@@ -111,6 +111,23 @@ export const core: Case[] = [
   // <region fix-number-locale>
   // </region fix-number-locale>
   // <region fix-date-locale>
+  {
+    name: "tamper/fix-date-locale",
+    run: () => {
+      const d = new Date(Date.UTC(2024, 0, 2, 3, 4, 5));
+      const restore = tamperBegin();
+      try {
+        tamper("Reflect.apply");
+        tamper("Function.prototype.call");
+        tamper("Function.prototype.apply");
+        tamper("String.prototype.charCodeAt");
+        tamper("String.prototype.slice");
+        // One agreeing default call per patched method: the block captured every method it calls at load, so tampering with the
+        // global bindings changes nothing and the three lines agree with Node.
+        return d.toLocaleString() + "|" + d.toLocaleDateString() + "|" + d.toLocaleTimeString();
+      } finally { restore(); }
+    },
+  },
   // </region fix-date-locale>
   // <region fix-compare>
   // </region fix-compare>

@@ -60,6 +60,15 @@ const presenceReporters: Array<() => PresenceReport> = [
   // The receiver is a logging Proxy over an object with its own toString, so the original's one read of `toString` is the log.
   () => report("Date.prototype[Symbol.toPrimitive]", (Date.prototype as any)[Symbol.toPrimitive],
     (log) => (Date.prototype as any)[Symbol.toPrimitive].call(logging(log, { toString: () => "x" }), "default")),
+  // fix-date-locale. The logging Proxy is an options object/locale array shape, which the block REFUSES with a RangeError once the
+  // original has run; the original ignores every argument, so the log is empty with the block on and off. The call is wrapped so
+  // the refusal (the point of the block) does not abort sweepPresence().
+  () => report("Date.prototype.toLocaleString", Date.prototype.toLocaleString,
+    (log) => { try { Date.prototype.toLocaleString.call(new Date(0), logging(log, {})); } catch { /* the block's loud refusal */ } }),
+  () => report("Date.prototype.toLocaleDateString", Date.prototype.toLocaleDateString,
+    (log) => { try { Date.prototype.toLocaleDateString.call(new Date(0), logging(log, {})); } catch { /* the block's loud refusal */ } }),
+  () => report("Date.prototype.toLocaleTimeString", Date.prototype.toLocaleTimeString,
+    (log) => { try { Date.prototype.toLocaleTimeString.call(new Date(0), logging(log, {})); } catch { /* the block's loud refusal */ } }),
 ];
 export function sweepPresence(): void {
   const lines: string[] = [];

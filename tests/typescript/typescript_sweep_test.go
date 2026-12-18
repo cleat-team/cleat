@@ -1640,8 +1640,12 @@ func TestTypeScriptSweepHarnessChecksRefuseWhatTheyAreFor(t *testing.T) {
 		checkSpecs(root, tb, &p)
 		wantClean(t, "generated labels in the structural check", p.errs)
 
-		sweepFixes["fix-gen"] = fixSpec{BroadClass: "number", Controls: []string{control0}, Fixed: []string{fixed999}}
-		defer delete(sweepFixes, "fix-gen")
+		// The fixture stands in for "the tables", so the REAL entries are set aside for the duration: checkRunSpecs reads the
+		// package-level sweepFixes, and a shipped block whose Controls live in the same area as the fixture's (any intl-area
+		// block) would otherwise be judged against a run that deliberately holds only the fixture's two labels.
+		saved := sweepFixes
+		sweepFixes = map[string]fixSpec{"fix-gen": {BroadClass: "number", Controls: []string{control0}, Fixed: []string{fixed999}}}
+		defer func() { sweepFixes = saved }()
 		ran := map[string]bool{"intl": true}
 		ok := map[string]sweepLine{control0: {"v:1", "v:1"}, fixed999: {"v:2", "v:2"}}
 		wantClean(t, "generated labels run and agree", checkRunSpecs(nil, ran, ok))

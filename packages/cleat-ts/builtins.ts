@@ -111,7 +111,145 @@ if (on("fix-date-suffix")) {
 // (reserved: cleat-4184-ts-disp-number)
 
 // ==== fix-date-locale ====
-// (reserved: cleat-4184-ts-disp-date-locale)
+// cleat#4184. Rows: the intl/date default-shape rows of the TypeScript sweep for Date#toLocaleString, Date#toLocaleDateString and
+// Date#toLocaleTimeString, and the owner-decision (2026-12-17) loud rows on the same three methods. Kind post+throw: one Proxy per
+// method, a default-shape fix and the loud refusals, never two blocks on one method.
+//
+// What differed. QuickJS printed the en-US default shape zero-padded — `01/02/2024, 03:04:05 AM` where Node prints
+// `1/2/2024, 3:04:05 AM` — because QuickJS formats the fields with `%02d` and the year with `%0*d` (width 4). Measured in the guest
+// 2026-12-18: the AM/PM separator is an ASCII space (0x20), hour 0 prints `12`, and the three shapes are `MM/DD/<year>`,
+// `hh:mm:ss AM|PM` and the first followed by `", "` and the second. Node 24.24.0 and 26.4.0 print the same bytes (measured); a year
+// of 1..9999 is unpadded, an Invalid Date prints `Invalid Date`, and a year of 10000 or more is printed in full, all of which the
+// rewrite below reproduces from the guest's padded field.
+//
+// Predicate (P2). On the ORIGINAL's result `r`, once: `typeof r === "string" && r !== "Invalid Date"`, the per-kind shape check in
+// the rewrite (separators, digit positions, the two AM/PM letters), and a year field of decimal digits whose value is at least 1.
+// The year test is what excludes the two fields the guest prints in a form Node never does: a negative year (`-0001`) and year
+// zero (`0000`), which Node folds by era. Those become a loud RangeError rather than a silent difference. An Invalid Date, a
+// non-Date receiver (whose TypeError propagates from P1) and a non-string result are returned untouched.
+//
+// Equivalence (P3). For every instant, QuickJS and V8 agree on the field VALUES (the same UTC fields, the same 12-hour clock and
+// AM/PM) and differ only in leading zeros, so removing the leading zero of the month, day, hour and year turns the guest's string
+// into Node's. Measured for years 1, 24, 99, 100, 999, 1000, 2024, 9999, 10000 and 275760 in both runtimes, and by the three
+// seeded families (one per method, 2,100 instants each over years 1..9999 and the boundary kinds), which agree in full.
+//
+// The owner decision also makes the non-default shapes LOUD. Measured 2026-12-18: the guest ignored every argument and printed its
+// default, while Node honours them, so each refusal changes a call the guest answered by silently ignoring the caller's intent.
+// The guard reads only `args[0]` and `args[1]` (Node ignores further arguments, measured) and only when they are present (G8), and
+// classifies by `typeof`: a non-null object or a function (an options object, a locale array) or a string other than `en-US` is
+// refused with a RangeError whose message starts `cleat: <method>: ` and names the sweep rows for that shape. A primitive
+// argument (`undefined`, a number, a boolean) falls through to the rewrite: Node ignores those too and the rows agree.
+// `null` is the one shape left uncased: Node throws TypeError and the guest ignores it, and no row pins it (stated in the PR body).
+//
+// Broad class: Date#toLocaleString, Date#toLocaleDateString and Date#toLocaleTimeString on any receiver, with any arguments.
+// tamper set: String.prototype.charCodeAt, String.prototype.slice
+if (on("fix-date-locale")) {
+  const RangeErrorCtor = RangeError;
+  const strCharCodeAt = String.prototype.charCodeAt;
+  const strSlice = String.prototype.slice;
+
+  // code(s, i): the char code at i, through the captured method. digits(s, from, to): every code in [from, to) is a decimal digit.
+  const code = (s: string, i: number): number => apply(strCharCodeAt, s, [i]) as number;
+  const digits = (s: string, from: number, to: number): boolean => {
+    for (let i = from; i < to; i++) {
+      const c = code(s, i);
+      if (c < 48 || c > 57) return false;
+    }
+    return true;
+  };
+
+  // stripPad(s, from): the two digits at [from, from+2) without a leading zero ("01" -> "1", "12" -> "12"). The caller has already
+  // checked that both are digits.
+  const stripPad = (s: string, from: number): string =>
+    code(s, from) === 48 ? (apply(strSlice, s, [from + 1, from + 2]) as string) : (apply(strSlice, s, [from, from + 2]) as string);
+
+  // The owner-decision throw shapes, classified by `typeof` only (G4). An empty string is not "en-US": Node throws RangeError for
+  // it too (measured on 24 and 26, only the message differs), so refusing it restores Node's behaviour rather than departing from it.
+  const unsupported = (v: unknown): string => {
+    if (typeof v === "string") return v === "en-US" ? "" : "non-default locale '" + v + "'";
+    if (v !== null && (typeof v === "object" || typeof v === "function")) return "options object or locale array";
+    return "";
+  };
+
+  // One impl per method. Everything it reads at call time is captured here, at load (G8): `method` and `row` are constants of this
+  // closure, so no property is looked up on a string while the block runs.
+  const localeImpl = (short: string, kind: string): Impl => {
+    const method = "Date.prototype." + short;
+    const row = "intl/date/" + short;
+
+    // The guest produced a string this block does not model. Never silent: a rewritten string that did not match the shape would be
+    // a wrong answer, so it is refused like the out-of-range years.
+    const unexpected = (): never => {
+      throw new RangeErrorCtor(
+        "cleat: " + method + ": the guest produced a date string this block cannot rewrite; report it with the value it produced " +
+        "(sweep rows: " + row + " default-shape rows)");
+    };
+    const outOfRangeYear = (year: string): never => {
+      throw new RangeErrorCtor(
+        "cleat: " + method + ": the year " + year + " is outside the range 1..275760 this guest can print the way Node does; " +
+        "Node folds a year of zero or less by era (sweep rows: " + row + "() at year " + year + ")");
+    };
+
+    // fixYear(s, from, to): the year field [from, to) without leading zeros. A negative year and year zero are refused (see above).
+    const fixYear = (s: string, from: number, to: number): string => {
+      if (code(s, from) === 45 || !digits(s, from, to)) outOfRangeYear(apply(strSlice, s, [from, to]) as string);
+      let k = from;
+      while (k < to - 1 && code(s, k) === 48) k++;
+      if (code(s, k) === 48) outOfRangeYear(apply(strSlice, s, [from, to]) as string);
+      return apply(strSlice, s, [k, to]) as string;
+    };
+
+    // fixDatePart(s): "MM/DD/<year>" -> "M/D/<year>". The month and day are always two digits, so the separators are at 2 and 5 and
+    // the year starts at 6 whatever its width.
+    const fixDatePart = (s: string): string => {
+      if (s.length < 7 || code(s, 2) !== 47 || code(s, 5) !== 47 || !digits(s, 0, 2) || !digits(s, 3, 5)) return unexpected();
+      return stripPad(s, 0) + "/" + stripPad(s, 3) + "/" + fixYear(s, 6, s.length);
+    };
+
+    // fixTimePart(s): "hh:mm:ss AM|PM" -> "h:mm:ss AM|PM". Minutes and seconds are never padded differently, so they are copied.
+    const fixTimePart = (s: string): string => {
+      if (s.length !== 11 || code(s, 2) !== 58 || code(s, 5) !== 58 || code(s, 8) !== 32 ||
+          !digits(s, 0, 2) || !digits(s, 3, 5) || !digits(s, 6, 8)) return unexpected();
+      const a = code(s, 9);
+      if (code(s, 10) !== 77 || (a !== 65 && a !== 80)) return unexpected(); // "AM" or "PM"
+      return stripPad(s, 0) + ":" + (apply(strSlice, s, [3, 5]) as string) + ":" +
+        (apply(strSlice, s, [6, 8]) as string) + " " + (apply(strSlice, s, [9, 11]) as string);
+    };
+
+    // fixBoth(s): "<date>, <time>". The year is the only variable-width field, so the date part ends at the first "," (a year field
+    // holds no comma) and the rest is " <time>".
+    const fixBoth = (s: string): string => {
+      let comma = 6;
+      while (comma < s.length && code(s, comma) !== 44) comma++;
+      const rest = apply(strSlice, s, [comma + 1]) as string;
+      if (rest.length !== 12 || code(rest, 0) !== 32) return unexpected();
+      return fixDatePart(apply(strSlice, s, [0, comma]) as string) + ", " + fixTimePart(apply(strSlice, rest, [1]) as string);
+    };
+
+    const refuse = (shape: string): never => {
+      throw new RangeErrorCtor(
+        "cleat: " + method + ": " + shape + " is not supported; only the default locale (no argument, undefined or 'en-US') and no " +
+        "options are (sweep rows: " + row + "(" + shape + "))");
+    };
+
+    return (orig, self, args) => {
+      const r = apply(orig, self, args); // P1, once; a TypeError from a non-Date receiver propagates unchanged
+      if (args.length > 0) {
+        const bad = unsupported(args[0]);
+        if (bad !== "") refuse(bad);
+      }
+      if (args.length > 1) {
+        const bad = unsupported(args[1]);
+        if (bad !== "") refuse(bad);
+      }
+      if (typeof r !== "string" || r === "Invalid Date") return r;
+      return kind === "date" ? fixDatePart(r) : kind === "time" ? fixTimePart(r) : fixBoth(r);
+    };
+  };
+  install(Date.prototype, "toLocaleString", localeImpl("toLocaleString", "both"));
+  install(Date.prototype, "toLocaleDateString", localeImpl("toLocaleDateString", "date"));
+  install(Date.prototype, "toLocaleTimeString", localeImpl("toLocaleTimeString", "time"));
+}
 
 // ==== fix-compare ====
 // (reserved: cleat-4184-ts-disp-compare-regex)

@@ -1,4 +1,4 @@
-import type { Case, Seeded } from "./lib";
+import type { Case, Rng, Seeded } from "./lib";
 
 const G: any = globalThis;
 const d1 = () => new Date(Date.UTC(2024, 0, 2, 3, 4, 5, 6));
@@ -6,6 +6,148 @@ const d2 = () => new Date(Date.UTC(2024, 6, 15, 15, 30, 0, 0));
 const d3 = () => new Date(Date.UTC(1999, 11, 31, 23, 59, 59, 999));
 const nonEnum = () => { const o = {}; Object.defineProperty(o, "maximumFractionDigits", { value: 5, enumerable: false }); return o; };
 const getterOpt = () => ({ get minimumFractionDigits() { return 2; } });
+
+// ---- fix-date-locale (the date-locale block of packages/cleat-ts/builtins.ts, cleat#4184) --------------------------------
+//
+// The block rewrites QuickJS's zero-padded en-US default shape into Node's, and REFUSES the owner-decision shapes (an options
+// object, a locale array, a non-default locale spelling) and the two year fields Node prints in a form the guest does not (year
+// zero and a negative year, which Node folds by era). The rows below are grouped by disposition, and the Go side
+// (typescript_sweep_fix_fix-date-locale_test.go) names every one of them.
+//
+// The seeded families are built with setUTCFullYear and never Date.UTC: Date.UTC folds a year of 0..99 to 1900+y (quickjs.c:56533,
+// the blind spot of date.ts's genTime kind 6), which would silently seed year 2024 while the label claimed year 24.
+const localeMethods = ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"];
+const localeAt = (y: number, mo: number, day: number, h: number, mi: number, s: number): Date => {
+  const d = new Date(0);
+  d.setUTCFullYear(y, mo, day);
+  d.setUTCHours(h, mi, s, 0);
+  return d;
+};
+// The agreeing default spellings. The empty-string locale is here because Node throws RangeError for it too (measured on 24 and 26,
+// only the message differs), so the block's refusal makes the two agree rather than depart.
+const localeSpellings: Array<[string, any[]]> = [
+  ["('en-US')", ["en-US"]],
+  ["(undefined)", [undefined]],
+  ["(undefined, undefined)", [undefined, undefined]],
+  ["('en-US', undefined)", ["en-US", undefined]],
+  ["('en-US', undefined, an ignored third argument)", ["en-US", undefined, {}]],
+  ["(empty string locale)", [""]],
+];
+// Instants whose every padded field the block removes (month, day and hour below 10) and the year boundaries. Each agrees with Node
+// after the rewrite, so each is a Fixed row.
+const localeInstants: Array<[string, () => Date]> = [
+  ["midnight", () => localeAt(2024, 0, 2, 0, 0, 0)],
+  ["noon", () => localeAt(2024, 0, 2, 12, 0, 0)],
+  ["a single-digit month, day and hour", () => localeAt(2024, 1, 3, 4, 5, 6)],
+  ["Jan 1", () => localeAt(2000, 0, 1, 0, 0, 0)],
+  ["a leap day", () => localeAt(2024, 1, 29, 12, 0, 0)],
+  ["year 1", () => localeAt(1, 0, 2, 3, 4, 5)],
+  ["year 24", () => localeAt(24, 0, 2, 3, 4, 5)],
+  ["year 99", () => localeAt(99, 0, 2, 3, 4, 5)],
+  ["year 999", () => localeAt(999, 0, 2, 3, 4, 5)],
+  ["year 1000", () => localeAt(1000, 0, 2, 3, 4, 5)],
+  ["year 9999", () => localeAt(9999, 0, 2, 3, 4, 5)],
+  ["year 10000", () => localeAt(10000, 0, 2, 3, 4, 5)],
+];
+// The agreeing spellings of an Invalid Date receiver: Node ignores every one of them and prints "Invalid Date", and the block
+// returns the original's result untouched for a primitive argument.
+const localeInvalidSpellings: Array<[string, any[]]> = [
+  ["()", []],
+  ["(undefined)", [undefined]],
+  ["('en-US')", ["en-US"]],
+  ["(5)", [5]],
+  ["(undefined, undefined)", [undefined, undefined]],
+  ["('en-US', undefined)", ["en-US", undefined]],
+  ["('en-US', 5)", ["en-US", 5]],
+];
+const localeArgs = (m: string, d: Date, args: any[]): unknown => (d as any)[m](...args);
+// Generated Fixed rows: the default spellings, the padded instants, the primitive arguments Node ignores, and the three routes that
+// reach the block without an argument.
+function dateLocaleFixed(): Case[] {
+  const out: Case[] = [];
+  for (const m of localeMethods) {
+    for (const [tok, args] of localeSpellings) {
+      out.push({ name: "date/" + m + tok + " at d1", run: () => localeArgs(m, d1(), args), dep: "icu" });
+    }
+    for (const [tok, mk] of localeInstants) {
+      out.push({ name: "date/" + m + "() at " + tok, run: () => (mk() as any)[m](), dep: "icu" });
+    }
+    out.push({ name: "date/" + m + "(5) at d1", run: () => (d1() as any)[m](5), dep: "icu" });
+    out.push({ name: "date/" + m + "('en-US', 5) at d1", run: () => (d1() as any)[m]("en-US", 5), dep: "icu" });
+  }
+  out.push({ name: "date/toLocaleString() of a Date subclass", run: () => { class D extends Date {} return new (D as any)(d1().getTime()).toLocaleString(); }, dep: "icu" });
+  out.push({ name: "date/toLocaleString() of a time value of -0", run: () => new Date(-0).toLocaleString(), dep: "icu" });
+  out.push({ name: "date/toLocaleString() of an input written at +05:00", run: () => new Date("2020-01-01T00:00:00+05:00").toLocaleString(), dep: "icu" });
+  return out;
+}
+// Generated Controls: an Invalid Date by every agreeing spelling, and a receiver that is not a Date (the original's TypeError
+// propagates through P1). A control is never one of the owner-decision shapes, because those throw.
+function dateLocaleControls(): Case[] {
+  const out: Case[] = [];
+  for (const m of localeMethods) {
+    for (const [tok, args] of localeInvalidSpellings) {
+      if (m === "toLocaleString" && tok === "()") continue; // the core row "toLocaleString() on Invalid Date" names it
+      out.push({ name: "date/" + m + tok + " on Invalid Date", run: () => localeArgs(m, new Date(NaN), args), dep: "icu" });
+    }
+    out.push({ name: "date/" + m + " called on a non-Date throws", run: () => (Date.prototype as any)[m].call({}) });
+  }
+  return out;
+}
+// The three seeded families (one per patched method, so the harness's >=2,000 floor is checked per method and not once for a pool
+// of three). Every member is an instant built through setUTCFullYear, over years 1..9999 and the boundary kinds, called through
+// one of the agreeing spellings. The requested year is carried with the Date and checked when the member runs, so a silent
+// Date.UTC-style fold would show as a different string on that member.
+const localeMonthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const localeLeap = (y: number): boolean => y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+const localeBoundaryYears = [1, 24, 99, 100, 999, 1000, 2024, 9999];
+function localeSeedDate(r: Rng, i: number): [Date, number] {
+  let y = 1 + r.int(9999);
+  let mo = r.int(12);
+  let day = 1 + r.int(31);
+  let h = r.int(24);
+  const mi = r.int(60);
+  const s = r.int(60);
+  switch (i % 10) {
+    case 1: y = localeBoundaryYears[r.int(localeBoundaryYears.length)]; break;
+    case 2: mo = 0; day = 1 + r.int(9); h = 1 + r.int(9); break;
+    case 3: y = 9999; mo = 11; day = 31; h = 23; break;
+    case 4: mo = r.int(2) ? 11 : 0; day = 1 + r.int(31); break;
+    case 5: h = 0; break;
+    case 6: h = 12; break;
+    case 7: y = [1996, 2000, 2024, 2400][r.int(4)]; mo = 1; day = 29; break;
+    case 8: y = 1970 + r.int(131); break;
+    default: break;
+  }
+  const max = mo === 1 && localeLeap(y) ? 29 : localeMonthDays[mo];
+  if (day > max) day = max;
+  const d = new Date(0);
+  d.setUTCFullYear(y, mo, day);
+  d.setUTCHours(h, mi, s, 0);
+  return [d, y];
+}
+function localeSeededMethod(kind: "both" | "date" | "time", seed: number): Seeded {
+  const m = kind === "both" ? "toLocaleString" : kind === "date" ? "toLocaleDateString" : "toLocaleTimeString";
+  return {
+    name: "date/locale" + (kind === "both" ? "" : "-" + kind),
+    seed,
+    count: 2100,
+    dep: "icu",
+    make: (r, i) => {
+      const [d, y] = localeSeedDate(r, i);
+      const spell = r.int(4);
+      return () => {
+        const args: any[] = spell === 0 ? [] : spell === 1 ? ["en-US"] : spell === 2 ? [undefined] : ["en-US", undefined];
+        const out = (d as any)[m](...args);
+        return d.getUTCFullYear() === y ? out : "generator: requested year " + y + " became " + d.getUTCFullYear();
+      };
+    },
+  };
+}
+export const seededDateLocale: Seeded[] = [
+  localeSeededMethod("both", 0x10ca1e),
+  localeSeededMethod("date", 0x20ca1e),
+  localeSeededMethod("time", 0x30ca1e),
+];
 
 export const core: Case[] = [
   // Number#toLocaleString, default shapes
@@ -52,6 +194,51 @@ export const core: Case[] = [
   // <region fix-number-locale>
   // </region fix-number-locale>
   // <region fix-date-locale>
+  ...dateLocaleFixed(),
+  ...dateLocaleControls(),
+  // The owner-decision loud rows. Each is REFUSED with a RangeError whose message starts `cleat: Date.prototype.<method>: ` and
+  // names the shape's sweep rows. Written literally (not generated) because the Go tables require a line-anchored
+  // `{ name: "<label>"` for every throw case.
+  { name: "date/toLocaleString(non-default locale 'de-DE') at d1", run: () => d1().toLocaleString("de-DE"), dep: "icu" },
+  { name: "date/toLocaleString(non-default locale 'en-GB') at d1", run: () => d1().toLocaleString("en-GB"), dep: "icu" },
+  { name: "date/toLocaleString(non-default locale 'tr') at d1", run: () => d1().toLocaleString("tr"), dep: "icu" },
+  { name: "date/toLocaleString(non-default locale 'en-us') at d1", run: () => d1().toLocaleString("en-us"), dep: "icu" },
+  { name: "date/toLocaleString(locale array ['en-US']) at d1", run: () => d1().toLocaleString(["en-US"] as any), dep: "icu" },
+  { name: "date/toLocaleString(empty locale array) at d1", run: () => d1().toLocaleString([] as any), dep: "icu" },
+  { name: "date/toLocaleString(options object or locale array) at d1", run: () => d1().toLocaleString("en-US", {}), dep: "icu" },
+  { name: "date/toLocaleString(options {hour12:false}) at d1", run: () => d1().toLocaleString("en-US", { hour12: false }), dep: "icu" },
+  { name: "date/toLocaleString(non-default locale 'de-DE') on Invalid Date", run: () => new Date(NaN).toLocaleString("de-DE"), dep: "icu" },
+  { name: "date/toLocaleString(options object or locale array) on Invalid Date", run: () => new Date(NaN).toLocaleString("en-US", {}), dep: "icu" },
+  { name: "date/toLocaleString() at year 0000", run: () => localeAt(0, 0, 2, 3, 4, 5).toLocaleString(), dep: "icu" },
+  { name: "date/toLocaleString() at year -0001", run: () => localeAt(-1, 0, 2, 3, 4, 5).toLocaleString(), dep: "icu" },
+  { name: "date/toLocaleString() at year -1200", run: () => localeAt(-1200, 0, 2, 3, 4, 5).toLocaleString(), dep: "icu" },
+  { name: "date/toLocaleDateString(non-default locale 'de-DE') at d1", run: () => d1().toLocaleDateString("de-DE"), dep: "icu" },
+  { name: "date/toLocaleDateString(non-default locale 'en-GB') at d1", run: () => d1().toLocaleDateString("en-GB"), dep: "icu" },
+  { name: "date/toLocaleDateString(non-default locale 'tr') at d1", run: () => d1().toLocaleDateString("tr"), dep: "icu" },
+  { name: "date/toLocaleDateString(non-default locale 'en-us') at d1", run: () => d1().toLocaleDateString("en-us"), dep: "icu" },
+  { name: "date/toLocaleDateString(locale array ['en-US']) at d1", run: () => d1().toLocaleDateString(["en-US"] as any), dep: "icu" },
+  { name: "date/toLocaleDateString(empty locale array) at d1", run: () => d1().toLocaleDateString([] as any), dep: "icu" },
+  { name: "date/toLocaleDateString(options object or locale array) at d1", run: () => d1().toLocaleDateString("en-US", {}), dep: "icu" },
+  { name: "date/toLocaleDateString(options {hour12:false}) at d1", run: () => d1().toLocaleDateString("en-US", { hour12: false }), dep: "icu" },
+  { name: "date/toLocaleDateString(options {timeZone:'UTC'}) at d1", run: () => d1().toLocaleDateString("en-US", { timeZone: "UTC" }), dep: "icu" },
+  { name: "date/toLocaleDateString(options {timeZone:'America/New_York'}) at d1", run: () => d1().toLocaleDateString("en-US", { timeZone: "America/New_York" }), dep: "icu" },
+  { name: "date/toLocaleDateString(non-default locale 'de-DE') on Invalid Date", run: () => new Date(NaN).toLocaleDateString("de-DE"), dep: "icu" },
+  { name: "date/toLocaleDateString(options object or locale array) on Invalid Date", run: () => new Date(NaN).toLocaleDateString("en-US", {}), dep: "icu" },
+  { name: "date/toLocaleDateString() at year 0000", run: () => localeAt(0, 0, 2, 3, 4, 5).toLocaleDateString(), dep: "icu" },
+  { name: "date/toLocaleDateString() at year -0001", run: () => localeAt(-1, 0, 2, 3, 4, 5).toLocaleDateString(), dep: "icu" },
+  { name: "date/toLocaleDateString() at year -1200", run: () => localeAt(-1200, 0, 2, 3, 4, 5).toLocaleDateString(), dep: "icu" },
+  { name: "date/toLocaleTimeString(non-default locale 'de-DE') at d1", run: () => d1().toLocaleTimeString("de-DE"), dep: "icu" },
+  { name: "date/toLocaleTimeString(non-default locale 'en-GB') at d1", run: () => d1().toLocaleTimeString("en-GB"), dep: "icu" },
+  { name: "date/toLocaleTimeString(non-default locale 'tr') at d1", run: () => d1().toLocaleTimeString("tr"), dep: "icu" },
+  { name: "date/toLocaleTimeString(non-default locale 'en-us') at d1", run: () => d1().toLocaleTimeString("en-us"), dep: "icu" },
+  { name: "date/toLocaleTimeString(locale array ['en-US']) at d1", run: () => d1().toLocaleTimeString(["en-US"] as any), dep: "icu" },
+  { name: "date/toLocaleTimeString(empty locale array) at d1", run: () => d1().toLocaleTimeString([] as any), dep: "icu" },
+  { name: "date/toLocaleTimeString(options object or locale array) at d1", run: () => d1().toLocaleTimeString("en-US", {}), dep: "icu" },
+  { name: "date/toLocaleTimeString(options {hour12:false}) at d1", run: () => d1().toLocaleTimeString("en-US", { hour12: false }), dep: "icu" },
+  { name: "date/toLocaleTimeString(options {timeZone:'UTC'}) at d1", run: () => d1().toLocaleTimeString("en-US", { timeZone: "UTC" }), dep: "icu" },
+  { name: "date/toLocaleTimeString(options {timeZone:'America/New_York'}) at d1", run: () => d1().toLocaleTimeString("en-US", { timeZone: "America/New_York" }), dep: "icu" },
+  { name: "date/toLocaleTimeString(non-default locale 'de-DE') on Invalid Date", run: () => new Date(NaN).toLocaleTimeString("de-DE"), dep: "icu" },
+  { name: "date/toLocaleTimeString(options object or locale array) on Invalid Date", run: () => new Date(NaN).toLocaleTimeString("en-US", {}), dep: "icu" },
   // </region fix-date-locale>
   // <region fix-compare>
   // </region fix-compare>
@@ -63,6 +250,7 @@ export const seeded: Seeded[] = [
   // <seeded fix-number-locale>
   // </seeded fix-number-locale>
   // <seeded fix-date-locale>
+  ...seededDateLocale,
   // </seeded fix-date-locale>
   // <seeded fix-compare>
   // </seeded fix-compare>
