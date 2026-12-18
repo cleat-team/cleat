@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"time"
+
+	"github.com/cleat-team/cleat/wasm"
 )
 
 // ExposureClass is one of a closed set of three, carried per workflow-definition
@@ -233,6 +236,32 @@ func ResolveDeployableExposure(declared, requested ExposureClass, tenantAllowsPu
 	return resolved, nil
 }
 
+// ValidateWorkflowMaxMemoryMB checks a definition's guest memory request against
+// the deploy target's cap and the measured startup minimum for its artifact.
+func ValidateWorkflowMaxMemoryMB(requestMB, capMB int, artifact []byte) error {
+	if requestMB < 0 || requestMB > math.MaxInt32 {
+		return fmt.Errorf("max_memory_mb must be between 0 (operator default) and %d, got %d", math.MaxInt32, requestMB)
+	}
+	if requestMB == 0 {
+		return nil
+	}
+	if requestMB > capMB {
+		return fmt.Errorf("requested guest memory limit %d MiB exceeds the deploy cap of %d MiB", requestMB, capMB)
+	}
+	// C# is the only language with a measured startup minimum (cleat#4077).
+	if minimum, measured := workflowMemoryStartupMinimumMB[wasm.DetectLanguage(artifact)]; measured && requestMB < minimum.mb {
+		return fmt.Errorf("requested guest memory limit %d MiB is below %d MiB, the measured %s startup minimum", requestMB, minimum.mb, minimum.runtime)
+	}
+	return nil
+}
+
+var workflowMemoryStartupMinimumMB = map[string]struct {
+	mb      int
+	runtime string
+}{
+	"csharp": {52, "C# .NET runtime"},
+}
+
 type WorkflowDef struct {
 	SortableStateKeys []string          `json:"sortable_state_keys,omitempty"`
 	Name              string            `json:"name"`
@@ -318,7 +347,7 @@ type WorkflowDef struct {
 	// chosen for. See cleat#889.
 	MaxHistoryLength int `json:"max_history_length,omitempty"`
 	// MaxMemoryMB is the requested guest memory limit in MiB. Zero selects the operator default.
-	MaxMemoryMB int `json:"-"`
+	MaxMemoryMB int `json:"max_memory_mb,omitempty"`
 	// ReplaceUnderOpenRuns lets DeployWorkflowDef replace the WASM of a
 	// (tenant, name, version) whose bytes differ while runs of that version are
 	// still open. Off by default, and deliberately: a run replays its history under

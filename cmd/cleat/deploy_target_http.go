@@ -184,6 +184,7 @@ type deployWorkerRequest struct {
 	PluginDeps               map[string]string `json:"plugin_deps,omitempty"`
 	TaskQueue                *string           `json:"task_queue,omitempty"`
 	MaxHistory               int               `json:"max_history_length,omitempty"`
+	MaxMemoryMB              int               `json:"max_memory_mb,omitempty"`
 	Schemas                  json.RawMessage   `json:"entry_point_schemas,omitempty"`
 	AllowMissingPlugins      bool              `json:"allow_missing_plugins,omitempty"`
 	AllowMissingCapabilities bool              `json:"allow_missing_capabilities,omitempty"`
@@ -200,7 +201,7 @@ func (t *httpDeployTarget) payload(req deployRequest) (deployWorkerRequest, erro
 			Cause: errors.New(t.credential.safeDetail(err.Error()))}
 	}
 	body := deployWorkerRequest{
-		Name: req.Name, WASMBytes: req.WASMBytes, MaxHistory: req.MaxHistory, Schemas: schemas,
+		Name: req.Name, WASMBytes: req.WASMBytes, MaxHistory: req.MaxHistory, MaxMemoryMB: req.MaxMemoryMB, Schemas: schemas,
 		AllowMissingPlugins: req.AllowMissingPlugins, AllowMissingCapabilities: req.AllowMissingCapabilities,
 	}
 	if req.TaskQueueSet {
@@ -238,6 +239,7 @@ func (t *httpDeployTarget) preview(stdout io.Writer, source string, req deployRe
 		fmt.Fprintln(stdout, "  Task queue: worker default for new versions, preserved on redeploy")
 	}
 	fmt.Fprintf(stdout, "  Max history length: %d (0 uses the worker default)\n", body.MaxHistory)
+	fmt.Fprintf(stdout, "  Max memory: %d MiB (0 uses the worker default)\n", body.MaxMemoryMB)
 	fmt.Fprintf(stdout, "  Entry point schemas present: %t\n", len(body.Schemas) > 0)
 	if body.AllowMissingPlugins {
 		fmt.Fprintln(stdout, "  Override: --allow-missing-plugins")

@@ -2,6 +2,7 @@
 """cleat#3806: what compaction does to a long WaitForEvent's re-check history. One arm per invocation.
 
   run.py --arm L|C|Q --bin DIR --out FILE [--minutes M]     (DIR holds cleat and cleat-worker)
+  run.py --arm C --compare baseline|candidate --revision REV --bin DIR --out FILE
   run.py --self-test                                          (no Docker; synthetic audit rows)
 
 Arms (see README.md): L = 6 s re-check (a worker built with eventRecheckMaxMs=6000), default compaction, plus a publish probe against a
@@ -27,6 +28,7 @@ spec = importlib.util.spec_from_file_location("step_throughput", os.path.join(HE
 common = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(common)
 Fail, Refuse, say = common.Fail, common.Refuse, common.say
+RAMP_MS = [6000, 12000, 24000, 48000, 96000, 192000, 300000]
 TERMINAL = ("done", "failed", "terminated", "cancelled")
 
 
@@ -96,6 +98,47 @@ def gate_cycles(table, n_ok, unclassified, need=3):
     if n_ok < need:
         bad.append("%d of %d reconciled cycles" % (n_ok, need))
     return "; ".join(bad) or None
+
+
+def comparison_identity(side, timeouts):
+    if timeouts[:7] != RAMP_MS or len(timeouts) < 8:
+        return False
+    if side == "baseline":
+        return all(ms == RAMP_MS[-1] for ms in timeouts[7:])
+    # Allow the time spent claiming and persisting the seven ramp slices.
+    return len(timeouts) == 8 and 6_490_000 <= timeouts[-1] <= 6_522_000
+
+
+def comparison_window(side, samples, wid):
+    pts = [(s["t_s"], next((r for r in s["runs"] if r["id"] == wid), {})) for s in samples]
+    if (not pts or pts[0][0] > 20 or pts[-1][0] < 1500
+            or any(b - a > 20 for (a, _), (b, _) in zip(pts, pts[1:]))
+            or any(not r or r["status"] in TERMINAL for _, r in pts)):
+        return "main run or observation window missing"
+    late = [r for ts, r in pts if ts >= 720]
+    if not late or any(not r.get("event_count") for r in late):
+        return "no persisted quota in the late window"
+    if not any(r.get("status") == "ready" and r.get("wake_in_s", 0) > 0 for r in late):
+        return "main run was never observed parked"
+    counts = [r["event_count"] for r in late]
+    if side == "baseline":
+        if counts[0] != 16 or counts[-1] < counts[0] + 4:
+            return "baseline did not advance at least two cap ticks"
+    elif (set(counts) != {16}
+          or len({(r["compaction_step"], r["state_bytes"]) for r in late}) != 1):
+        return "candidate quota or compaction checkpoint grew after the ramp"
+    return None
+
+
+def parked_for_probe(row):
+    return row["status"] == "ready" and (row["wake_in_s"] or 0) >= 30
+
+
+def timely_publish(probe):
+    reply = probe["reply"]
+    return (probe["http"] in (200, 201) and isinstance(reply, dict) and reply.get("status") == "published"
+            and probe["status"] == "done" and probe["nonce_in_result"]
+            and probe["publish_to_terminal_s"] <= 10)
 
 
 # The engine's own text: engine/wait_for_event.go, "wait_for_event: no event for <plugin>/<fn> within <N>ms". A generic "timeout" match is not accepted.
@@ -189,6 +232,9 @@ class Arm:
         self.pre = {}
         self.samples = []
         self.t0 = None
+        self.tag = a.arm
+        if a.compare:
+            self.tag += "-" + a.compare + "-" + re.sub(r"[^a-zA-Z0-9]", "_", os.environ["CLEW_SESSION"])
 
     def log(self, obj):
         obj = dict(obj, utc=common.utc())
@@ -220,7 +266,7 @@ class Arm:
         return str(uuid.UUID(r["id"]))
 
     def sample(self, ids):
-        q = ("SELECT l.id, l.status, l.continued_from, l.next_wake_at, i.event_count, p.compaction_step, "
+        q = ("SELECT l.id, l.status, l.continued_from, l.next_wake_at, coalesce(extract(epoch FROM l.next_wake_at - clock_timestamp()), 0) AS wake_in_s, i.event_count, p.compaction_step, "
              "octet_length(p.compaction_state::text) AS state_bytes, "
              "(SELECT json_object_agg(event_type, c) FROM (SELECT event_type, count(*) c FROM event_history e WHERE e.workflow_id = l.id GROUP BY 1) k) AS rows_by_kind, "
              "(SELECT count(*) FROM event_awaiters) AS awaiters "
@@ -243,19 +289,19 @@ class Arm:
         return sorted({int(x["timeout_ms"]) for x in self.jsql(
             "SELECT DISTINCT timeout_ms FROM wec_audit WHERE op='I' AND kind='await_signals' AND workflow_id='%s'" % wid)})
 
-    def publish(self, wid, et):
+    def publish(self, wid, et, bound=60):
         nonce = uuid.uuid4().hex
         t = time.time()
         code, r = self.req("POST", "/api/events/publish", {"id": str(uuid.uuid4()), "event_type": et, "data": {"nonce": nonce}})
         res = {"http": code, "reply": r, "nonce": nonce}
-        end = time.time() + 60
+        end = time.time() + bound
         while time.time() < end:
             rows = self.jsql("SELECT l.status, p.result FROM workflow_leases l LEFT JOIN workflow_payloads p ON p.id = l.id WHERE l.id = '%s'" % wid)
             if rows and rows[0]["status"] in TERMINAL:
                 res.update(status=rows[0]["status"], nonce_in_result=nonce in str(rows[0]["result"]), publish_to_terminal_s=round(time.time() - t, 2))
                 return res
             time.sleep(1)
-        res.update(status="not-terminal-in-60s", nonce_in_result=False)
+        res.update(status="not-terminal-in-%ds" % bound, nonce_in_result=False)
         return res
 
     def run(self):
@@ -263,18 +309,21 @@ class Arm:
         common.WORKER = os.path.join(a.bin, "cleat-worker")
         common.CLEAT = os.path.join(a.bin, "cleat")
         flags = {"L": [], "C": ["--compaction-threshold", "10"], "Q": ["--max-quota-events", "60"]}[a.arm]
-        wasm_dir = os.path.join(os.environ.get("TMPDIR", "/tmp"), "wec3806-wasm-" + a.arm)
+        wasm_dir = os.path.join(os.environ.get("TMPDIR", "/tmp"), "wec3806-wasm-" + self.tag)
         p = subprocess.run([common.CLEAT, "build", "--target", "go", "-o", wasm_dir, "./testdata/wait-event-compaction/guest"],
                            cwd=common.REPO, capture_output=True, text=True, timeout=300)
         if p.returncode:
             raise Fail("cleat build failed: " + (p.stdout + p.stderr)[-400:])
-        wasm = open(os.path.join(wasm_dir, "main.wasm"), "rb").read()
+        wasm = self.wasm_for()
+        if a.compare:
+            self.pre.update(side=a.compare, revision=a.revision, guest_sha256=hashlib.sha256(wasm).hexdigest(),
+                            timeout_ms=7200000, threshold=10, window_s=1500, sample_s=10)
         self.pre["worker_sha256"] = hashlib.sha256(open(common.WORKER, "rb").read()).hexdigest()
-        c = common.Container("wec" + a.arm)
+        c = common.Container("wec" + self.tag)
         try:
             c.start()
-            db = "wec_" + uuid.uuid4().hex[:8]
-            logpath = os.path.join(os.environ.get("TMPDIR", "/tmp"), "wec3806-%s-worker.log" % a.arm)
+            db = "wec_" + self.tag.lower().replace("-", "_") + "_" + uuid.uuid4().hex[:8]
+            logpath = os.path.join(os.environ.get("TMPDIR", "/tmp"), "wec3806-%s-worker.log" % self.tag)
             self.w = common.Worker(c, db, flags, logpath)
             self.w.prepare()
             c.sql(open(os.path.join(HERE, "audit.sql")).read(), db=self.w.db)
@@ -308,6 +357,7 @@ class Arm:
         main_id, main_et = ids["main"]
         limit = a.minutes * 60
         findings, in_wait = [], False
+        identified = False
         while time.time() - self.t0 < limit:
             time.sleep(10)
             rows = self.sample(ids)
@@ -318,23 +368,60 @@ class Arm:
             if not in_wait and time.time() - self.t0 > 120:
                 self.log({"kind": "verdict", "status": "UNMEASURED: the run never entered the wait loop within 2 min"})
                 return 2
+            if a.compare and not identified and self.samples[-1]["t_s"] >= 690:
+                durations = self.comparison_timeouts(main_id)
+                if len(durations) >= 8 or self.samples[-1]["t_s"] >= 720:
+                    if not comparison_identity(a.compare, durations):
+                        return self.comparison_verdict("wrong build or incomplete ramp: %s" % durations)
+                    identified = True
             if a.arm in ("L", "C"):
                 if m.get("status") in TERMINAL:
                     findings.append("main run left the wait loop: lease %s" % m["status"])
                     break
-                cyc, _ = cycles_from_audit(self.audit_rows(), main_id)
-                if len(cyc) >= 3 and time.time() - self.t0 > 60:
-                    break
+                if not a.compare:
+                    cyc, _ = cycles_from_audit(self.audit_rows(), main_id)
+                    if len(cyc) >= 3 and time.time() - self.t0 > 60:
+                        break
         return self.report(ids, findings, in_wait)
 
     def wasm_for(self):
         if not hasattr(self, "_wasm"):
-            wasm_dir = os.path.join(os.environ.get("TMPDIR", "/tmp"), "wec3806-wasm-" + self.a.arm)
+            wasm_dir = os.path.join(os.environ.get("TMPDIR", "/tmp"), "wec3806-wasm-" + self.tag)
             self._wasm = open(os.path.join(wasm_dir, "main.wasm"), "rb").read()
         return self._wasm
 
     def audit_rows(self):
         return self.jsql("SELECT id, xid, op, workflow_id, step, kind, timeout_ms, ec, live, at FROM wec_audit ORDER BY id")
+
+    def comparison_timeouts(self, wid):
+        return [r["timeout_ms"] for r in self.jsql(
+            "SELECT step, max(timeout_ms) AS timeout_ms FROM wec_audit "
+            "WHERE op='I' AND kind='await_signals' AND workflow_id='%s' GROUP BY step ORDER BY step" % wid)]
+
+    def comparison_verdict(self, why):
+        status = "UNMEASURED" if why else "MEASURED"
+        self.log({"kind": "verdict", "status": status, "reason": why})
+        say(status + (": " + why if why else ""))
+        return 2 if why else 0
+
+    def report_comparison(self, wid, et, table, n_ok, uncl):
+        why = gate_cycles(table, n_ok, uncl, need=1) or comparison_window(self.a.compare, self.samples, wid)
+        if why:
+            return self.comparison_verdict(why)
+        if not comparison_identity(self.a.compare, self.comparison_timeouts(wid)):
+            return self.comparison_verdict("wrong await durations at end of window")
+        # The baseline may need to cross another 300 s tick to find a parked lease.
+        end = time.monotonic() + 330
+        while time.monotonic() < end:
+            rows = self.jsql("SELECT status, extract(epoch FROM next_wake_at - clock_timestamp()) AS wake_in_s "
+                             "FROM workflow_leases WHERE id = '%s'" % wid)
+            if rows and parked_for_probe(rows[0]):
+                self.log({"kind": "parked_before_publish", **rows[0]})
+                probe = self.publish(wid, et, bound=10)
+                self.log({"kind": "publish_probe", **probe})
+                return self.comparison_verdict(None if timely_publish(probe) else "timely nonce delivery unobserved")
+            time.sleep(1)
+        return self.comparison_verdict("no parked lease with at least 30 s until its wake")
 
     def report(self, ids, findings, in_wait):
         a = self.a
@@ -354,6 +441,8 @@ class Arm:
         for r in table:
             say("  cycle " + json.dumps({k: v for k, v in r.items() if k not in ("xid", "at")}, sort_keys=True))
         say("  unclassified deletes: %s; slope=%s events/h (n=%d)" % (uncl, None if rate is None else round(rate, 1), len(pts)))
+        if a.compare:
+            return self.report_comparison(main_id, main_et, table, n_ok, uncl)
         if a.arm == "L" and (not tmo or max(tmo) > 6000):
             say("UNMEASURED: wrong build (await_signals timeouts %s, expected <= 6000)" % tmo)
             return 2
@@ -487,6 +576,46 @@ def self_test():
     case("r a done head is a finding even after the deadline", classify_q([mk("a", "done"), mk("b", "done", "a")], 1, 1000, 900000, {}, {}, set())[0] == 1)
     case("s a generic timeout word is not the wait timeout", classify_q(ended, 1, 1000, 900000, {"b": "context deadline exceeded"}, {"b": 1000})[0] == 1)
     case("q the same ending before the deadline is UNMEASURED", classify_q(ended, 1, 500, 900000, {"b": wt}, {"b": 500})[0] == 2)
+    capped = RAMP_MS + [300000] * 3
+    tail = RAMP_MS + [6520000]
+    case("comparison distinguishes builds", comparison_identity("baseline", capped) and comparison_identity("candidate", tail))
+    case("comparison rejects wrong baseline build", not comparison_identity("baseline", tail))
+    case("comparison rejects wrong candidate build", not comparison_identity("candidate", capped))
+    case("comparison rejects restarted tail budget", not comparison_identity("candidate", RAMP_MS + [7200000]))
+    case("comparison accepts one reconciled cycle", gate_cycles(t[:1], 1, [], need=1) is None)
+    case("comparison requires audit evidence", gate_cycles([], 0, [], need=1) is not None)
+
+    def comparison_samples(later_count=16, checkpoint_growth=False, ready=True):
+        return [{"t_s": ts, "runs": [{"id": "w", "status": "ready" if ready else "running", "wake_in_s": 60,
+                                      "event_count": later_count if ts >= 1280 else 16,
+                                      "compaction_step": 7, "state_bytes": 1001 + int(checkpoint_growth and ts >= 1280)}]}
+                for ts in range(10, 1501, 10)]
+
+    case("comparison accepts baseline growth", comparison_window("baseline", comparison_samples(20), "w") is None)
+    case("comparison requires baseline growth", comparison_window("baseline", comparison_samples(), "w") is not None)
+    case("comparison accepts candidate plateau", comparison_window("candidate", comparison_samples(), "w") is None)
+    case("comparison rejects candidate quota growth", comparison_window("candidate", comparison_samples(18), "w") is not None)
+    over_budget = comparison_samples()
+    for sample in over_budget:
+        sample["runs"][0]["event_count"] = 18
+    case("comparison rejects a plateau above 16", comparison_window("candidate", over_budget, "w") is not None)
+    case("comparison rejects candidate checkpoint growth",
+         comparison_window("candidate", comparison_samples(checkpoint_growth=True), "w") is not None)
+    case("comparison requires a parked observation", comparison_window("candidate", comparison_samples(ready=False), "w") is not None)
+    case("comparison requires the complete window", comparison_window("candidate", comparison_samples()[:-1], "w") is not None)
+    case("comparison requires continuous sampling", comparison_window("candidate", comparison_samples()[:40] + comparison_samples()[50:], "w") is not None)
+
+    parked = {"status": "ready", "wake_in_s": 30}
+    case("comparison accepts a parked probe", parked_for_probe(parked))
+    case("comparison rejects a short probe margin", not parked_for_probe(dict(parked, wake_in_s=29)))
+    case("comparison rejects a held probe", not parked_for_probe(dict(parked, status="running")))
+    probe = {"http": 200, "reply": {"status": "published"}, "status": "done",
+             "nonce_in_result": True, "publish_to_terminal_s": 1.2}
+    case("comparison accepts timely nonce delivery", timely_publish(probe))
+    case("comparison requires the nonce", not timely_publish(dict(probe, nonce_in_result=False)))
+    case("comparison requires timely completion", not timely_publish(dict(probe, publish_to_terminal_s=11)))
+    case("comparison requires a successful publish", not timely_publish(dict(probe, http=500)))
+    case("comparison requires a terminal success", not timely_publish(dict(probe, status="failed")))
     print("self-test:", "FAILED " + ",".join(fails) if fails else "all cases passed")
     return 1 if fails else 0
 
@@ -500,6 +629,8 @@ def main():
     ap.add_argument("--arm", choices="LCQ")
     ap.add_argument("--bin")
     ap.add_argument("--out")
+    ap.add_argument("--compare", choices=("baseline", "candidate"))
+    ap.add_argument("--revision", help="source revision of the worker build")
     ap.add_argument("--minutes", type=int)
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
@@ -507,6 +638,10 @@ def main():
         return self_test()
     if not (a.arm and a.bin and a.out):
         ap.error("--arm, --bin and --out are required")
+    if a.compare:
+        if a.arm != "C" or a.minutes not in (None, 25) or not a.revision or not os.environ.get("CLEW_SESSION"):
+            ap.error("--compare requires arm C, a 25-minute window, --revision and CLEW_SESSION")
+        a.minutes = 25
     a.minutes = a.minutes or {"L": 40, "C": 50, "Q": 22}[a.arm]
     arm = Arm(a)
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))

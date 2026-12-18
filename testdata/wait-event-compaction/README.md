@@ -4,7 +4,73 @@ Measured 2026-12-14 on one machine (macOS arm64 host, PostgreSQL 17 in Docker, w
 Every number below is **MEASURED** unless it says DERIVED or READ. `raw.jsonl` holds every sample, the per-cycle records and the publish
 probe (the audit's per-row `I`/`D` records are dropped from it; the `P` boundary rows stay, with the count dropped).
 
-## Re-run
+## Finite recheck cadence comparison
+
+The candidate retains the seven backoff slices through one 300-second wait. It then parks on the same signals for the rest of its budget
+and makes one last claim at expiry. A fresh quiet wait records eight claim/await pairs through the park. A signal can still prompt a claim at
+any time. After the ramp, a lost signal that the event-triggers reconciler cannot repair can delay a claim until expiry. A generic claim
+plugin without delivery repair has the same tradeoff. A cooperative cancel (`preemptive` false; `RequestCancellation` only sets the flag
+and the guest reads it via `PollCancellation` on its next fresh call) is likewise observed at the wait's expiry instead of within 300 s;
+pre-emptive cancel and guests that never poll are unaffected.
+
+### Reproduce the matched run
+
+Use the same host and guest for both workers. The 25-minute window starts with the wait and includes the nominal 678-second ramp. The
+ordered await durations identify each build when the first post-ramp await appears, before the late samples beginning at +720 s.
+Both workers use the two-hour guest timeout, compaction threshold 10, the default five-minute compaction interval, and 10-second sampling.
+They each require an audited compaction cycle, account for every delete and compaction log line in the window, and publish only after
+verifying a ready lease with at least 30 seconds until its scheduled wake.
+
+```sh
+B=$(mktemp -d "${TMPDIR:-/tmp}/wec3806.XXXXXX")
+base=4c33d471c9817371251126a895761857156cf902
+export CLEW_SESSION="${CLEW_SESSION:-manual-$$}"
+git worktree add --detach "$B/baseline-src" "$base"
+mkdir -p "$B/baseline" "$B/candidate"
+(cd "$B/baseline-src" && make wasmtime-archive && go build -o "$B/baseline/" ./cmd/cleat ./cmd/cleat-worker)
+make wasmtime-archive
+go build -o "$B/candidate/" ./cmd/cleat ./cmd/cleat-worker
+runner=testdata/wait-event-compaction/run.py
+python3 "$runner" --arm C --compare baseline --revision "$base" --bin "$B/baseline" --out "$B/baseline.jsonl" &
+baseline_pid=$!
+python3 "$runner" --arm C --compare candidate --revision "$(git rev-parse HEAD)" --bin "$B/candidate" --out "$B/candidate.jsonl"
+candidate_rc=$?
+wait "$baseline_pid"
+baseline_rc=$?
+test "$candidate_rc" -eq 0 && test "$baseline_rc" -eq 0
+```
+
+### Matched PostgreSQL results
+
+Measured December 17, 2026 on one macOS arm64 host with PostgreSQL 17.11 in Docker (image digest
+`sha256:b8faeff7712663c2773a190181e1246e37e364b887611c04658c28b44e2408fe`). The baseline was built from `4c33d471c981`.
+The candidate used that base plus the cadence change (Git blob `e9400a51129898c73121e08450ec72de361ce916` for `engine/wait_for_event.go`).
+Both used the identical guest WASM. The JSONL start records carry the guest and worker SHA-256 hashes.
+[Baseline trace](paired-baseline.jsonl), [candidate trace](paired-candidate.jsonl).
+
+Each cell uses the first sample at or after the requested time. Live rows are the sum of the claim and await rows.
+Checkpoint bytes are the PostgreSQL JSON text length of `compaction_state`.
+
+| Requested time | Baseline sample / count / live rows / checkpoint bytes | Candidate sample / count / live rows / checkpoint bytes |
+|---|---|---|
+| +720 s | 724.8 s / 16 / 9 / 1,001 | 724.3 s / 16 / 9 / 1,001 |
+| +1,000 s | 1,009.2 s / 18 / 11 / 1,001 | 1,008.6 s / 16 / 9 / 1,001 |
+| +1,300 s | 1,304.2 s / 20 / 7 / 1,735 | 1,303.3 s / 16 / 9 / 1,001 |
+| +1,500 s | 1,507.0 s / 20 / 7 / 1,735 | 1,505.8 s / 16 / 9 / 1,001 |
+
+Both runs were ready with a future persisted wake at all 148 samples per side. The longest sampling gap was 11.5 s on each side.
+Both first compactions deleted 7 of 12 rows, leaving 5. The baseline reconciled 2 of 2 cycles, including one after the ramp
+that deleted 6 of 11 rows. The candidate reconciled 1 of 1 cycles, with zero after the ramp. The baseline wrote two more
+300-second rechecks in the late window. The candidate recorded a single 6,520,538 ms tail. Its preceding claim was recorded
+679,462 ms after the lease's creation, so the tail was exactly the remaining 7,200,000 − 679,462 ms. This can be checked before
+publish by joining `event_history.workflow_id` to `workflow_leases.id` in the scratch database, reading `timeout_ms` on step 15,
+and subtracting the epoch millisecond floors of the lease's `created_at` from the claim's `created_at` on step 14.
+
+Both publishes returned HTTP 200 and the run finished with the published nonce. The baseline had 72.24 s until its scheduled
+wake and finished within **1.12 s** of publish. The candidate had 5,694.00 s until its scheduled wake and finished within
+**1.15 s**. These are upper bounds from one-second polling on one pair. Failed delivery and recovery latency were outside the probe.
+
+## Historical re-run
 
     make wasmtime-archive
     go build -o $B/dev/ ./cmd/cleat ./cmd/cleat-worker                        # develop as shipped (300 s cap)
@@ -145,7 +211,7 @@ deleting the `deleted == compacted` check turns case b red (it reports no `UNMEA
 classifier accept a `D`-only transaction crashes the analysis with an `IndexError` rather than failing a case cleanly, so that mutation
 shows the classifier is load-bearing but not that case c asserts on its own text.
 
-## Proposal (step 2; nothing here is implemented)
+## Original proposal (written before the deadline and cadence fixes)
 
 1. **The finding.** Each event-cap continue-as-new restarts the wait's window (Q, MEASURED, n = 1). A `WaitForEvent` whose timeout exceeds its
    time to the cap never times out. At the shipped cadence a parked run is about 87 days from 50,000 (DERIVED, C). A held run never reaches the cap at all (READ above),
@@ -171,7 +237,7 @@ shows the classifier is load-bearing but not that case c asserts on its own text
   such field. Not investigated beyond that; no follow-up filed for it.
 - (f) event-triggers `await_event` rather than a webhook source; one run per arm, one machine, PostgreSQL 17 only.
 
-## Not done
+## Not done in the original experiment
 
 MySQL and SQL Server; a 50,000-event run; the default threshold at the 300 s cadence; a real webhook source; repeat runs; claim, scheduling
 or processing latency beyond the 1.1 s publish-to-terminal reading; an injected-defect control on the audit's

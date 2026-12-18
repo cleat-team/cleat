@@ -149,6 +149,19 @@ func TestADirectDeployReachesMySQL(t *testing.T) {
 	})
 	pw := cfg.Passwd
 
+	t.Cleanup(func() {
+		if _, err := tenantDB.Exec(`DELETE FROM workflow_defs WHERE name IN (?, ?, ?)`, name+"-memory", name+"-memory-cap", name+"-memory-min"); err != nil {
+			t.Errorf("cleanup memory definitions: %v", err)
+		}
+	})
+	t.Run("memory_limit", func(t *testing.T) {
+		testDirectDeployMemory(t, dsn, name+"-memory", func(name string) (int, error) {
+			var got int
+			err := tenantDB.QueryRow(`SELECT max_memory_mb FROM workflow_defs WHERE name = ? AND version = 1`, name).Scan(&got)
+			return got, err
+		})
+	})
+
 	// (a) first deploy: created, version from the metadata, the schema default queue read back.
 	res, err := liveDeploy{dsn: dsn, name: name, version: 1}.run(t)
 	if err != nil || res.Outcome != deployCreated || res.Version != 1 || res.Dialect != dialectMySQL || !res.QueueRead || res.TaskQueue != "default" {
@@ -280,6 +293,19 @@ func TestADirectDeployReachesSQLServer(t *testing.T) {
 	name := "s5ms-" + randHex(t, 4)
 	t.Cleanup(func() { _, _ = admin.Exec(`DELETE FROM workflow_defs WHERE name = @p1`, name) })
 	assertable(t, pw, "the generated workflow name", name)
+
+	t.Cleanup(func() {
+		if _, err := admin.Exec(`DELETE FROM workflow_defs WHERE name IN (@p1, @p2, @p3)`, name+"-memory", name+"-memory-cap", name+"-memory-min"); err != nil {
+			t.Errorf("cleanup memory definitions: %v", err)
+		}
+	})
+	t.Run("memory_limit", func(t *testing.T) {
+		testDirectDeployMemory(t, dsn, name+"-memory", func(name string) (int, error) {
+			var got int
+			err := admin.QueryRow(`SELECT max_memory_mb FROM workflow_defs WHERE name = @p1 AND tenant_id = @p2 AND version = 1`, name, engine.DefaultTenantUUID).Scan(&got)
+			return got, err
+		})
+	})
 
 	readRow := func(db *sql.DB, tenant string) (exposure string, gc, ivd bool, queue string, err error) {
 		err = db.QueryRow(`SELECT exposure, gc_eligible, input_validation_disabled, task_queue FROM workflow_defs WHERE name = @p1 AND tenant_id = @p2 AND version = 1`, name, tenant).
