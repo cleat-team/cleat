@@ -57,6 +57,9 @@ func validateUploadFields(req *createDefRequest) error {
 		return fmt.Errorf("max_history_length must be between 0 (no limit) and %d, got %d",
 			math.MaxInt32, req.MaxHistoryLength)
 	}
+	if req.MaxMemoryMB < 0 || !storableInt(req.MaxMemoryMB) {
+		return fmt.Errorf("max_memory_mb must be between 0 (worker default) and %d, got %d", math.MaxInt32, req.MaxMemoryMB)
+	}
 	if strings.ContainsRune(req.TaskQueue, 0) {
 		return errors.New("task_queue contains a NUL character")
 	}

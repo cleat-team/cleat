@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"go/token"
 	"io"
+	"math"
 	"time"
 
 	"os"
@@ -1196,6 +1197,7 @@ func runDeploy(args []string) {
 	// per definition rather than per instance because the column is keyed
 	// (tenant_id, name, version) -- see WorkflowDef.MaxHistoryLength and #889.
 	fs.Int("max-history-length", 0, "cap this definition's event history before compaction, overriding the global threshold (0 = use the global)")
+	maxMemoryMB := fs.Int("max-memory-mb", 0, fmt.Sprintf("guest linear memory limit in MiB (0 = reset to worker default); worker HTTP uses its configured default as the cap, direct database deploys use the built-in %d MiB cap regardless of worker configuration, and execution clamps to the worker default", directDeployMemoryCapMB))
 	// cleat#2065. Without this, an unset --db/CLEAT_DATABASE_URL silently
 	// printed a preview and exited 0 -- the fullstack template's `make
 	// deploy` hit this on every run, and the operator had no way to tell
@@ -1213,10 +1215,14 @@ func runDeploy(args []string) {
 	allowMissingCapabilities := fs.Bool("allow-missing-capabilities", false, "allow deployment when required capabilities are missing from the worker pool (worker only, logged and recorded)")
 	force := fs.Bool("force", false, "replace the WASM of a version that has open runs and different bytes (a deliberate hot-fix: those runs will replay their history under the new code, and a running worker can keep the previous bytes for up to about 5 seconds after a replacement of the same length)")
 	fs.Parse(args)
+	if *maxMemoryMB < 0 || *maxMemoryMB > math.MaxInt32 {
+		fmt.Fprintf(os.Stderr, "--max-memory-mb must be between 0 (worker default) and %d, got %d\n", math.MaxInt32, *maxMemoryMB)
+		os.Exit(1)
+	}
 
 	remainder := fs.Args()
 	if len(remainder) < 1 {
-		fmt.Fprintf(os.Stderr, "Usage: cleat deploy [--db <conn> | --worker-url <url>] [--name <name>] [--task-queue <queue>] [--max-history-length <n>] [--force] [--allow-missing-plugins] [--allow-missing-capabilities] [--dry-run] <wasm-file>\n")
+		fmt.Fprintf(os.Stderr, "Usage: cleat deploy [--db <conn> | --worker-url <url>] [--name <name>] [--task-queue <queue>] [--max-history-length <n>] [--max-memory-mb <n>] [--force] [--allow-missing-plugins] [--allow-missing-capabilities] [--dry-run] <wasm-file>\n")
 		os.Exit(1)
 	}
 	wasmPath := remainder[0]
@@ -1290,6 +1296,9 @@ func runDeploy(args []string) {
 	}
 
 	if *dryRunFlag && worker == nil {
+		if err := validateDirectDeployMemory(*maxMemoryMB, wasmBytes); err != nil {
+			os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
+		}
 		version := 1
 		if metaErr == nil && meta.WorkflowVersion > 0 {
 			version = meta.WorkflowVersion
@@ -1308,6 +1317,7 @@ func runDeploy(args []string) {
 				fmt.Printf("  Source digest: %s\n", meta.SourceDigest)
 			}
 		}
+		fmt.Printf("  Max memory: %d MiB (0 uses the worker default)\n", *maxMemoryMB)
 		fmt.Println("Dry run: no changes were made.")
 		return
 	}

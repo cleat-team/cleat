@@ -437,7 +437,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		// field -- which the required-list table cannot see -- reds here. The
 		// concrete handler test that pins each one's meaning is named in the PR
 		// body's per-extraction table.
-		"CreateDefRequest":         {"allow_missing_capabilities", "allow_missing_plugins", "entry_point_schemas", "entry_points", "max_history_length", "name", "plugin_deps", "sortable_state_keys", "task_queue", "version", "wasm_bytes_base64"},
+		"CreateDefRequest":         {"allow_missing_capabilities", "allow_missing_plugins", "entry_point_schemas", "entry_points", "max_history_length", "max_memory_mb", "name", "plugin_deps", "sortable_state_keys", "task_queue", "version", "wasm_bytes_base64"},
 		"ScheduleCreateRequest":    {"catch_up_limit", "cron", "def_name", "entry_point", "input", "misfire_policy", "name", "overlap_policy", "timezone"},
 		"RetentionSweepRequest":    {"dry_run", "older_than"},
 		"ConfirmTenantRequest":     {"key_id"},
@@ -558,6 +558,8 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		{"UnchangedReplyWire", "sortable_state_keys", map[string]any{"type": "array", "items": map[string]any{"type": "string"}}},
 		{"CreateDefRequest", "task_queue", map[string]any{"type": "string"}},
 		{"CreateDefRequest", "max_history_length", map[string]any{"type": "integer"}},
+		{"CreateDefRequest", "max_memory_mb", map[string]any{"type": "integer"}},
+		{"WorkflowDefWire", "max_memory_mb", map[string]any{"type": "integer"}},
 		{"CreateDefRequest", "entry_point_schemas", map[string]any{
 			"type": []any{"object", "null"},
 			"additionalProperties": map[string]any{"type": "object", "properties": map[string]any{
@@ -1242,4 +1244,21 @@ func (p *policyCapableStore) ReadTenantPolicyForUpdate(context.Context) (engine.
 func (p *policyCapableStore) WriteTenantPolicy(_ context.Context, next engine.TenantPolicy, _ engine.TenantPolicyRevision) error {
 	p.policy = next
 	return nil
+}
+
+func TestWorkflowDefMemoryRequestJSON(t *testing.T) {
+	for _, limit := range []int{0, 32} {
+		b, err := json.Marshal(engine.WorkflowDef{MaxMemoryMB: limit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(b, &fields); err != nil {
+			t.Fatal(err)
+		}
+		raw, present := fields["max_memory_mb"]
+		if limit == 0 && present || limit != 0 && string(raw) != "32" {
+			t.Errorf("memory %d marshalled property %s (present=%v)", limit, raw, present)
+		}
+	}
 }

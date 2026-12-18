@@ -103,6 +103,14 @@ func TestThePostgresDeployTargetReportsCreatedThenUpdated(t *testing.T) {
 	testutil.CleanupPostgresTestData(t, db)
 	t.Cleanup(func() { testutil.CleanupPostgresTestData(t, db) })
 
+	t.Run("memory_limit", func(t *testing.T) {
+		testDirectDeployMemory(t, s3DSN(t, db, nil), "s3-memory", func(name string) (int, error) {
+			var got int
+			err := db.QueryRow(`SELECT max_memory_mb FROM workflow_defs WHERE name = $1 AND tenant_id = $2 AND version = 1`, name, engine.DefaultTenantUUID).Scan(&got)
+			return got, err
+		})
+	})
+
 	storedBytes := func(t *testing.T, name, tenant string) []byte {
 		t.Helper()
 		var b []byte
@@ -111,12 +119,17 @@ func TestThePostgresDeployTargetReportsCreatedThenUpdated(t *testing.T) {
 		}
 		return b
 	}
-	deploy := func(t *testing.T, dsn, name, tenant string, wasmBytes []byte) (deployResult, error) {
+	deploy := func(t *testing.T, dsn, name, tenant string, wasmBytes []byte, memoryMB ...int) (deployResult, error) {
 		t.Helper()
 		// A malformed sidecar beside a path that exists nowhere is not read; WASMPath is a
 		// temp path whose sidecar the caller may create.
+		var limit int
+		if len(memoryMB) > 0 {
+			limit = memoryMB[0]
+		}
 		return (&postgresTarget{ConnStr: dsn}).Deploy(ctx, deployRequest{
-			Name: name, WASMPath: t.TempDir() + "/w.wasm", WASMBytes: wasmBytes,
+			MaxMemoryMB: limit,
+			Name:        name, WASMPath: t.TempDir() + "/w.wasm", WASMBytes: wasmBytes,
 			Meta: mustMeta(t, wasmBytes), TaskQueue: "default", Tenant: tenant,
 		})
 	}
@@ -206,23 +219,30 @@ func TestThePostgresDeployTargetReportsCreatedThenUpdated(t *testing.T) {
 		exec("grant sequences", `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO `+role)
 		exec("revoke all", `REVOKE ALL ON workflow_defs FROM `+role)
 		exec("grant select columns", `GRANT SELECT (tenant_id, name, version, wasm_bytes, library, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, entry_point_schemas) ON workflow_defs TO `+role)
-		exec("grant insert columns", `GRANT INSERT (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas) ON workflow_defs TO `+role)
-		exec("grant update columns", `GRANT UPDATE (wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, entry_point_schemas) ON workflow_defs TO `+role)
+		exec("grant insert columns", `GRANT INSERT (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas, max_memory_mb) ON workflow_defs TO `+role)
+		exec("grant update columns", `GRANT UPDATE (wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, entry_point_schemas, max_memory_mb) ON workflow_defs TO `+role)
 
 		dsn := s3DSN(t, db, url.UserPassword(role, password))
 		const wf = "s3-column-grant-wf"
 		a := s3Artifact(t, wf, 1, "d", "2026-12-14T00:00:00Z")
 		b := s3Artifact(t, wf, 1, "d", "2026-12-14T01:00:00Z")
-		res, err := deploy(t, dsn, wf, s3Tenant, a)
+		res, err := deploy(t, dsn, wf, s3Tenant, a, 64)
 		if err != nil || res.Outcome != deployCreated {
 			t.Fatalf("create: %+v, %v; want created", res, err)
 		}
-		res, err = deploy(t, dsn, wf, s3Tenant, b)
+		var limit int
+		if err := db.QueryRow(`SELECT max_memory_mb FROM workflow_defs WHERE name = $1 AND tenant_id = $2 AND version = 1`, wf, s3Tenant).Scan(&limit); err != nil || limit != 64 {
+			t.Fatalf("insert under column grants: memory %d, %v", limit, err)
+		}
+		res, err = deploy(t, dsn, wf, s3Tenant, b, 48)
 		if err != nil || res.Outcome != deployUpdated {
 			t.Fatalf("update: %+v, %v; want updated", res, err)
 		}
 		if got := storedBytes(t, wf, s3Tenant); !bytes.Equal(got, b) {
 			t.Errorf("the stored bytes are not the second deploy's")
+		}
+		if err := db.QueryRow(`SELECT max_memory_mb FROM workflow_defs WHERE name = $1 AND tenant_id = $2 AND version = 1`, wf, s3Tenant).Scan(&limit); err != nil || limit != 48 {
+			t.Fatalf("updated column grant replay: memory %d, %v", limit, err)
 		}
 	})
 
@@ -236,7 +256,7 @@ func TestThePostgresDeployTargetReportsCreatedThenUpdated(t *testing.T) {
 		}
 		dsn := s3DSN(t, db, nil)
 		tenant := engine.DefaultTenantUUID
-		res, err := deploy(t, dsn, wf, tenant, a)
+		res, err := deploy(t, dsn, wf, tenant, a, 64)
 		if err != nil || res.Outcome != deployCreated {
 			t.Fatalf("deploy a: %+v, %v", res, err)
 		}
@@ -257,6 +277,10 @@ func TestThePostgresDeployTargetReportsCreatedThenUpdated(t *testing.T) {
 		res, err = deploy(t, dsn, wf, tenant, b)
 		if err != nil || res.Outcome != deployUnchanged || res.Version != 1 || res.NoOp == nil || res.NoOp.Digest != "digest-1" {
 			t.Fatalf("deploy b: %+v, %v; want unchanged v1 with digest-1", res, err)
+		}
+		var limit int
+		if err := db.QueryRow(`SELECT max_memory_mb FROM workflow_defs WHERE name = $1 AND tenant_id = $2 AND version = 1`, wf, tenant).Scan(&limit); err != nil || limit != 64 {
+			t.Fatalf("guarded replacement changed memory to %d, %v", limit, err)
 		}
 		if got := storedBytes(t, wf, tenant); !bytes.Equal(got, a) {
 			t.Fatal("the stored bytes changed on a same-source redeploy")
@@ -343,4 +367,68 @@ func mustMeta(t *testing.T, b []byte) *wasm.Metadata {
 		t.Fatalf("ReadMetadata: %v", err)
 	}
 	return m
+}
+
+// testDirectDeployMemory exercises the parsed flags and the real target against
+// the same version and bytes on each dialect.
+func testDirectDeployMemory(t *testing.T, dsn, name string, read func(string) (int, error)) {
+	t.Helper()
+	target, err := newDirectDeployTarget(dsn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact := s3Artifact(t, name, 1, "memory", "")
+	deploy := func(t *testing.T, name string, binary []byte, flags ...string) error {
+		t.Helper()
+		fs := deployTestFlagSet()
+		if err := fs.Parse(flags); err != nil {
+			t.Fatal(err)
+		}
+		meta := mustMeta(t, binary)
+		req, err := buildDeployRequest(fs, name, t.TempDir()+"/w.wasm", binary, meta, nil, "", nil, env(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = target.Deploy(context.Background(), req)
+		return err
+	}
+	for _, tc := range []struct {
+		label string
+		reset []string
+	}{{"omitted", nil}, {"explicit_zero", []string{"--max-memory-mb", "0"}}} {
+		t.Run(tc.label, func(t *testing.T) {
+			if err := deploy(t, name, artifact, "--max-memory-mb", "32"); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := read(name); err != nil || got != 32 {
+				t.Fatalf("lowering = %d, %v, want 32", got, err)
+			}
+			if err := deploy(t, name, artifact, tc.reset...); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := read(name); err != nil || got != 0 {
+				t.Fatalf("reset = %d, %v, want 0", got, err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		label, language, value, reason string
+	}{
+		{"cap", "go", "257", "deploy cap of 256 MiB"},
+		{"min", "csharp", "51", "52 MiB, the measured C# .NET runtime startup minimum"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			rejected := name + "-" + tc.label
+			binary, err := wasm.WriteMetadata(artifact[:8], &wasm.Metadata{
+				WorkflowName: rejected, WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, Language: tc.language,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireDeployFailure(t, deploy(t, rejected, binary, "--max-memory-mb", tc.value), errDeployRefused, stageMemoryValidation, tc.reason)
+			if _, err := read(rejected); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("refusal left a row or the absence check failed: %v", err)
+			}
+		})
+	}
 }

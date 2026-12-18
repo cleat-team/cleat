@@ -167,6 +167,20 @@ See [worker configuration](worker-config.md) for listener and authentication
 flags and [error codes](error-codes.md) for handler errors.
 
 
+### Guest memory limits
+
+`POST /api/definitions` accepts an optional integer `max_memory_mb` in MiB.
+A positive request sets the guest linear-memory limit for that definition
+version. The worker refuses requests above its configured default and C#
+requests below the measured 52 MiB .NET startup minimum with HTTP 400.
+Omitting the field or sending zero selects the operator default and clears
+any previous request on a successful same-byte redeploy. Definition reads
+include the field when the stored request is positive.
+
+During a rolling upgrade, `cleat deploy` checks the worker's OpenAPI schema
+before submitting a positive request. It omits the field when the flag is
+omitted or zero so these deployments can reach older workers.
+
 ### Sortable state key declarations
 
 `POST /api/definitions` accepts an optional `sortable_state_keys` array of

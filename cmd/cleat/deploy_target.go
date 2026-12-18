@@ -38,6 +38,7 @@ type deployRequest struct {
 	TaskQueue                string         // resolved value; the parser default "default" when not passed
 	TaskQueueSet             bool
 	MaxHistory               int
+	MaxMemoryMB              int
 	Tenant                   string // resolveDeployTenant(global --tenant, CLEAT_TENANT_ID)
 	TenantSet                bool   // the global --tenant was passed
 	Force                    bool
@@ -115,6 +116,7 @@ const (
 	stageQueueRead
 	stageWorkerSchema
 	stageWorkerUpload
+	stageMemoryValidation
 )
 
 // prefix is the literal text today's `cleat deploy` printed for the stage.
@@ -124,6 +126,8 @@ func (s deployStage) prefix() string {
 		return "Error connecting to database"
 	case stagePing:
 		return "Error pinging database"
+	case stageMemoryValidation:
+		return "Error validating --max-memory-mb"
 	case stageSchemas:
 		return "Error encoding entry point schemas"
 	case stageBegin:
@@ -333,6 +337,21 @@ func buildDeployRequest(fs *flag.FlagSet, name, wasmPath string, wasmBytes []byt
 		}
 		return v.String(), nil
 	}
+	integer := func(n string) (int, error) {
+		v, err := get(n)
+		if err != nil {
+			return 0, err
+		}
+		g, ok := v.(flag.Getter)
+		if !ok {
+			return 0, fmt.Errorf("internal error: deploy flag --%s is not readable", n)
+		}
+		i, ok := g.Get().(int)
+		if !ok {
+			return 0, fmt.Errorf("internal error: deploy flag --%s is not an int", n)
+		}
+		return i, nil
+	}
 	boolean := func(n string) (bool, error) {
 		v, err := get(n)
 		if err != nil {
@@ -354,16 +373,11 @@ func buildDeployRequest(fs *flag.FlagSet, name, wasmPath string, wasmBytes []byt
 	if req.TaskQueue, err = str("task-queue"); err != nil {
 		return deployRequest{}, err
 	}
-	v, err := get("max-history-length")
-	if err != nil {
+	if req.MaxHistory, err = integer("max-history-length"); err != nil {
 		return deployRequest{}, err
 	}
-	g, ok := v.(flag.Getter)
-	if !ok {
-		return deployRequest{}, errors.New("internal error: deploy flag --max-history-length is not readable")
-	}
-	if req.MaxHistory, ok = g.Get().(int); !ok {
-		return deployRequest{}, errors.New("internal error: deploy flag --max-history-length is not an int")
+	if req.MaxMemoryMB, err = integer("max-memory-mb"); err != nil {
+		return deployRequest{}, err
 	}
 	if req.Force, err = boolean("force"); err != nil {
 		return deployRequest{}, err
@@ -406,9 +420,10 @@ func buildDeployRequest(fs *flag.FlagSet, name, wasmPath string, wasmBytes []byt
 // successful Exec with zero affected rows is still a successful deploy (the base `cleat deploy`
 // committed and printed success for it). Whether the row existed before this write is read in
 // the same transaction first (see Deploy), using only tenant_id, name and version -- columns the
-// replacement check has already read.
-const postgresDeployUpsert = `INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas)
-			 VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)
+// replacement check has already read. The memory request uses $13 on conflict as well as insert,
+// so the deploy role needs no SELECT grant for the new column.
+const postgresDeployUpsert = `INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas, max_memory_mb)
+			 VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $13)
 			 ON CONFLICT (tenant_id, name, version) DO UPDATE SET
 			   wasm_bytes = EXCLUDED.wasm_bytes,
 			   abi_version = EXCLUDED.abi_version,
@@ -417,6 +432,7 @@ const postgresDeployUpsert = `INSERT INTO workflow_defs (name, version, wasm_byt
 			   entry_points = EXCLUDED.entry_points,
 			   task_queue = COALESCE($12::text, workflow_defs.task_queue),
 			   max_history_length = EXCLUDED.max_history_length,
+			   max_memory_mb = $13,
 			   entry_point_schemas = EXCLUDED.entry_point_schemas`
 
 // postgresDeployExistedQuery reads whether the row exists before the write, deciding the
@@ -434,7 +450,20 @@ type postgresTarget struct {
 // errPQDebugSet is fixed text (see fixedCause): it holds no byte of the string or environment.
 var errPQDebugSet = fixedCause("PQGO_DEBUG is set; the PostgreSQL driver's trace prints the connection settings, password included, to stderr, so no connection is made while it is set; unset PQGO_DEBUG and run again")
 
+const directDeployMemoryCapMB = int(engine.DefaultWasmtimeMemoryLimitBytes >> 20)
+
+func validateDirectDeployMemory(requestMB int, artifact []byte) error {
+	if err := engine.ValidateWorkflowMaxMemoryMB(requestMB, directDeployMemoryCapMB, artifact); err != nil {
+		// The diagnostic contains only policy text and integer limits.
+		return &deployError{Class: errDeployRefused, Stage: stageMemoryValidation, Cause: fixedCause(err.Error())}
+	}
+	return nil
+}
+
 func (t *postgresTarget) Deploy(ctx context.Context, req deployRequest) (deployResult, error) {
+	if err := validateDirectDeployMemory(req.MaxMemoryMB, req.WASMBytes); err != nil {
+		return deployResult{}, err
+	}
 	stderr := t.Stderr
 	if stderr == nil {
 		stderr = io.Discard
@@ -562,7 +591,7 @@ func (t *postgresTarget) Deploy(ctx context.Context, req deployRequest) (deployR
 	if _, err := tx.ExecContext(ctx, postgresDeployUpsert,
 		req.Name, version, req.WASMBytes, abiVersion, pluginDepsJSON, minVersion, []string{}, req.TaskQueue, req.MaxHistory,
 		req.Tenant, entryPointSchemasJSON,
-		sql.NullString{String: req.TaskQueue, Valid: req.TaskQueueSet},
+		sql.NullString{String: req.TaskQueue, Valid: req.TaskQueueSet}, req.MaxMemoryMB,
 	); err != nil {
 		_ = tx.Rollback()
 		return deployResult{}, &deployError{Class: classifyDBError(err, errTargetServerFault), Stage: stageInsert, Cause: err}
