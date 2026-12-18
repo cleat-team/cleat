@@ -1,0 +1,16 @@
+cleat#1381: a WASI preview 2 allowlist with default-fatal on the component path
+
+Deliver the remaining half of cleat#1381 — the owner's 2026-11-18 policy: every WASI function a guest can reach is on an allowlist, and anything not listed is fatal. Preview 1 already has this table (`engine/wasi_policy.go`, applied by `wasi_policy_wasmtime.go` and `wasi_policy_wazero.go`); the component path (`engine/component_cgo.go`, which calls `wasmtime_component_linker_add_wasip2`, and `engine/component_callbacks.go`'s `registerWasiDeterminismImports`) still exposes the whole preview-2 surface with no policy. #4079 is closed, so the sequencing condition is met.
+
+Read cleat#1381 in full — the 2026-11-18 owner decision, the 2026-11-23 measurement (among what the Python and C# fixtures reach, only `wasi:clocks/monotonic-clock` diverges; the preview-1 step-per-read model was removed in #1300 and must not be reintroduced) — and the existing preview-1 policy table before planning.
+
+Scope:
+- A preview-2 allowlist with default-fatal applied on the component path: every `wasi:*` interface and function a component guest can import is listed with a bucket — deterministic (passed through), intercepted (cleat's recorded/replayable source: the durable clock and entropy already shadowed by `registerWasiDeterminismImports`), or fatal (refused loudly: no replayable meaning, or no shipped guest needs it). Anything unlisted is fatal. Record the decision for each preview-2 interface in the same table shape, and with the same kind of reasoning comments, as `engine/wasi_policy.go` — including why preview-1's `poll_oneoff` entry was reverted.
+- The allowlist must keep every shipped Python and C# guest working: whatever the real fixtures import must be allowed (`wasi:clocks/monotonic-clock` is reached and stays deterministic; the shipped cli/io interfaces stay allowed as demanded). State where a refusal is observed (an unresolvable import refuses instantiation naming the interface, or a trap on call) and why; the preview-1 table's trap-on-call reasoning applies where a guest declares an interface it never reaches.
+- Tests that falsify it: a test that enumerates the preview-2 interfaces offered to a component guest and fails when the offered or allowed set changes (so a runtime bump that adds one turns red); a default-fatal refusal test for an unlisted interface; positive tests that the shipped Python and C# fixtures still run. Run the real fixture tests; state what is measured vs read.
+- Correct the stale header comment in `engine/wasmtime_wasi_determinism.go` that still describes the removed synthetic-counter model, per the 2026-11-23 correction.
+- **Not:** changing preview-1 behaviour beyond what the shared policy shape needs; #1300's clock/random work; adding new preview-2 capabilities; any design document not already in the tree (put decisions in the table comments and the PR).
+
+## Acceptance
+- `Refs #1381` on its own line; READY PR; body with summary, verification (the fixture runs, the offered-set test, refusal test, per-dialect DSN rules and skip-ledger fragments if DB-backed), Deviations (or none), Not done; changelog fragment `changelog.d/1381-*.md`; trailers contiguous and last; merge is by the agent.
+- CONTRACT.md is binding.
