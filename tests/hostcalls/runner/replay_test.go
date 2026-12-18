@@ -6,6 +6,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"
@@ -52,6 +53,20 @@ func TestReplayModes(t *testing.T) {
 			t.Errorf("fresh run + replay made %d service calls, want 1 (the replay answers from history)", got)
 		}
 		_ = run
+	})
+	t.Run("two fresh runs are byte-identical at the pinned S0", func(t *testing.T) {
+		a, err := Run(ctx, wasm, mk(nil)())
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Millisecond)
+		b, err := Run(ctx, wasm, mk(nil)())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Same(a, b); got != "" {
+			t.Errorf("two runs of one script differ in %s: the clock is not pinned", got)
+		}
 	})
 	t.Run("reenter", func(t *testing.T) {
 		run, err := RunReplay(ctx, wasm, mk(nil), Reenter, nil)

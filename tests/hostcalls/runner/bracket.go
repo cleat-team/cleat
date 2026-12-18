@@ -5,7 +5,6 @@ package runner
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"
@@ -45,9 +44,6 @@ func CheckProbe(fresh, replay []string) *Unmeasured {
 		if d := guard.FirstDifference("probe", ProbeTokens, run.tokens); d != "" {
 			return &Unmeasured{fmt.Sprintf("the bracket probe's %s tokens differ: %s", run.name, d)}
 		}
-	}
-	if !slices.Equal(fresh, replay) {
-		return &Unmeasured{"the bracket probe's replay tokens are not its fresh tokens"}
 	}
 	return nil
 }

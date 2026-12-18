@@ -51,8 +51,6 @@ type Observed struct {
 	Err string
 	// Raw is every trace event in entry order, as the result file records it.
 	Raw []guard.Dispatch
-	// Clock counts the reads of the engine clock.
-	Clock int
 }
 
 // Run executes the module once. The Wasmtime backend is created and closed per run, so no state leaks between a fresh run and its replay.
@@ -78,9 +76,8 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 		in.Args = json.RawMessage(`{}`)
 	}
 	var (
-		mu    sync.Mutex
-		raw   []guard.Dispatch
-		clock int
+		mu  sync.Mutex
+		raw []guard.Dispatch
 	)
 	trace := engine.HostCallTraceOptions{
 		Nonce: in.Nonce, ReturnsWord: in.ReturnsWord, FlagSources: in.FlagSources,
@@ -94,12 +91,7 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 		engine.WithBackends(engine.WasmtimeLanguages, backend),
 		engine.WithWorkflowID(in.Promises.Workflow()),
 		engine.WithWorkflowStartTime(S0),
-		engine.WithClock(func() int64 {
-			mu.Lock()
-			clock++
-			mu.Unlock()
-			return S0 + in.WakeMs
-		}),
+		engine.WithClock(func() int64 { return S0 + in.WakeMs }),
 		engine.WithPromiseStore(in.Promises),
 		engine.WithChildWorkflowStore(in.Children),
 	}
@@ -109,7 +101,7 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 	result, history, suspend, _, _, runErr := e.Replay(ctx, wasm, in.Entry, in.Args, slices.Clone(in.History))
 	out := Observed{Result: result, History: history, Suspend: suspend}
 	mu.Lock()
-	out.Raw, out.Clock = slices.Clone(raw), clock
+	out.Raw = slices.Clone(raw)
 	mu.Unlock()
 	if runErr != nil {
 		out.Err = runErr.Error()

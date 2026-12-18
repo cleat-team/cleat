@@ -55,7 +55,7 @@ func MatchLedger(entry *LedgerEntry, failed []Departure) Verdict {
 		if len(failed) == 0 {
 			return Verdict{"pass", ""}
 		}
-		return Verdict{"fail", "unlisted failure " + describe(observed, nil)}
+		return Verdict{"fail", "unlisted failure " + describe(observed)}
 	}
 	if len(failed) == 0 {
 		return Verdict{"stale", "the listed tuple passed: delete the entry (#" + strconv.Itoa(entry.Issue) + ")"}
@@ -80,7 +80,7 @@ func MatchLedger(entry *LedgerEntry, failed []Departure) Verdict {
 		}
 	}
 	if len(diffs) == 0 {
-		return Verdict{"known", "KNOWN FAILURE #" + strconv.Itoa(entry.Issue) + ": " + describe(observed, nil)}
+		return Verdict{"known", "KNOWN FAILURE #" + strconv.Itoa(entry.Issue) + ": " + describe(observed)}
 	}
 	return Verdict{"fail", strings.Join(diffs, "; ")}
 }
@@ -101,7 +101,7 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
-func describe(observed map[string]string, _ []string) string {
+func describe(observed map[string]string) string {
 	parts := make([]string, 0, len(observed))
 	for _, k := range sortedKeys(observed) {
 		parts = append(parts, k+"="+observed[k])
