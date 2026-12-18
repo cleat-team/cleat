@@ -35,6 +35,7 @@ func init() {
 			base+"(empty string locale) at d1"+icu,
 			base+"(5) at d1"+icu,
 			base+"('en-US', 5) at d1"+icu,
+			base+"('en-US', 'x') at d1"+icu,
 			base+"() at midnight"+icu,
 			base+"() at noon"+icu,
 			base+"() at a single-digit month, day and hour"+icu,
@@ -85,6 +86,7 @@ func init() {
 		{"intl/date/toLocaleString(options {hour12:false}) at d1" + icu, `v:"1/2/2024, 03:04:05"`},
 		{"intl/date/toLocaleString(non-default locale 'de-DE') on Invalid Date" + icu, `v:"Invalid Date"`},
 		{"intl/date/toLocaleString(options object or locale array) on Invalid Date" + icu, `v:"Invalid Date"`},
+		{"intl/date/toLocaleString(non-null object in locale position) at d1" + icu, `v:"1/2/2024, 3:04:05 AM"`},
 		{"intl/date/toLocaleString() at year 0000" + icu, `v:"1/2/1, 3:04:05 AM"`},
 		{"intl/date/toLocaleString() at year -0001" + icu, `v:"1/2/2, 3:04:05 AM"`},
 		{"intl/date/toLocaleString() at year -1200" + icu, `v:"1/2/1201, 3:04:05 AM"`},
@@ -105,6 +107,7 @@ func init() {
 		{"intl/date/toLocaleDateString(options {timeZone:'America/New_York'}) at d1" + icu, `v:"1/1/2024"`},
 		{"intl/date/toLocaleDateString(non-default locale 'de-DE') on Invalid Date" + icu, `v:"Invalid Date"`},
 		{"intl/date/toLocaleDateString(options object or locale array) on Invalid Date" + icu, `v:"Invalid Date"`},
+		{"intl/date/toLocaleDateString(non-null object in locale position) at d1" + icu, `v:"1/2/2024"`},
 		{"intl/date/toLocaleDateString() at year 0000" + icu, `v:"1/2/1"`},
 		{"intl/date/toLocaleDateString() at year -0001" + icu, `v:"1/2/2"`},
 		{"intl/date/toLocaleDateString() at year -1200" + icu, `v:"1/2/1201"`},
@@ -121,6 +124,7 @@ func init() {
 		{"intl/date/toLocaleTimeString(options {timeZone:'America/New_York'}) at d1" + icu, `v:"10:04:05 PM"`},
 		{"intl/date/toLocaleTimeString(non-default locale 'de-DE') on Invalid Date" + icu, `v:"Invalid Date"`},
 		{"intl/date/toLocaleTimeString(options object or locale array) on Invalid Date" + icu, `v:"Invalid Date"`},
+		{"intl/date/toLocaleTimeString(non-null object in locale position) at d1" + icu, `v:"3:04:05 AM"`},
 	}
 	// toLocaleTimeString has no year in its output, so year 0 and a negative year AGREE with Node there ("3:04:05 AM") and are Fixed
 	// rows, not throws. The block's year refusal fires only for the two methods that print a year.

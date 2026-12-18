@@ -74,6 +74,7 @@ function dateLocaleFixed(): Case[] {
     }
     out.push({ name: "date/" + m + "(5) at d1", run: () => (d1() as any)[m](5), dep: "icu" });
     out.push({ name: "date/" + m + "('en-US', 5) at d1", run: () => (d1() as any)[m]("en-US", 5), dep: "icu" });
+    out.push({ name: "date/" + m + "('en-US', 'x') at d1", run: () => (d1() as any)[m]("en-US", "x"), dep: "icu" });
   }
   out.push({ name: "date/toLocaleString() of a Date subclass", run: () => { class D extends Date {} return new (D as any)(d1().getTime()).toLocaleString(); }, dep: "icu" });
   out.push({ name: "date/toLocaleString() of a time value of -0", run: () => new Date(-0).toLocaleString(), dep: "icu" });
@@ -209,6 +210,7 @@ export const core: Case[] = [
   { name: "date/toLocaleString(options {hour12:false}) at d1", run: () => d1().toLocaleString("en-US", { hour12: false }), dep: "icu" },
   { name: "date/toLocaleString(non-default locale 'de-DE') on Invalid Date", run: () => new Date(NaN).toLocaleString("de-DE"), dep: "icu" },
   { name: "date/toLocaleString(options object or locale array) on Invalid Date", run: () => new Date(NaN).toLocaleString("en-US", {}), dep: "icu" },
+  { name: "date/toLocaleString(non-null object in locale position) at d1", run: () => d1().toLocaleString({} as any), dep: "icu" },
   { name: "date/toLocaleString() at year 0000", run: () => localeAt(0, 0, 2, 3, 4, 5).toLocaleString(), dep: "icu" },
   { name: "date/toLocaleString() at year -0001", run: () => localeAt(-1, 0, 2, 3, 4, 5).toLocaleString(), dep: "icu" },
   { name: "date/toLocaleString() at year -1200", run: () => localeAt(-1200, 0, 2, 3, 4, 5).toLocaleString(), dep: "icu" },
@@ -224,6 +226,7 @@ export const core: Case[] = [
   { name: "date/toLocaleDateString(options {timeZone:'America/New_York'}) at d1", run: () => d1().toLocaleDateString("en-US", { timeZone: "America/New_York" }), dep: "icu" },
   { name: "date/toLocaleDateString(non-default locale 'de-DE') on Invalid Date", run: () => new Date(NaN).toLocaleDateString("de-DE"), dep: "icu" },
   { name: "date/toLocaleDateString(options object or locale array) on Invalid Date", run: () => new Date(NaN).toLocaleDateString("en-US", {}), dep: "icu" },
+  { name: "date/toLocaleDateString(non-null object in locale position) at d1", run: () => d1().toLocaleDateString({} as any), dep: "icu" },
   { name: "date/toLocaleDateString() at year 0000", run: () => localeAt(0, 0, 2, 3, 4, 5).toLocaleDateString(), dep: "icu" },
   { name: "date/toLocaleDateString() at year -0001", run: () => localeAt(-1, 0, 2, 3, 4, 5).toLocaleDateString(), dep: "icu" },
   { name: "date/toLocaleDateString() at year -1200", run: () => localeAt(-1200, 0, 2, 3, 4, 5).toLocaleDateString(), dep: "icu" },
@@ -239,6 +242,7 @@ export const core: Case[] = [
   { name: "date/toLocaleTimeString(options {timeZone:'America/New_York'}) at d1", run: () => d1().toLocaleTimeString("en-US", { timeZone: "America/New_York" }), dep: "icu" },
   { name: "date/toLocaleTimeString(non-default locale 'de-DE') on Invalid Date", run: () => new Date(NaN).toLocaleTimeString("de-DE"), dep: "icu" },
   { name: "date/toLocaleTimeString(options object or locale array) on Invalid Date", run: () => new Date(NaN).toLocaleTimeString("en-US", {}), dep: "icu" },
+  { name: "date/toLocaleTimeString(non-null object in locale position) at d1", run: () => d1().toLocaleTimeString({} as any), dep: "icu" },
   // </region fix-date-locale>
   // <region fix-compare>
   // </region fix-compare>

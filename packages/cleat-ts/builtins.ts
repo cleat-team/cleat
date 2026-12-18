@@ -163,10 +163,16 @@ if (on("fix-date-locale")) {
   const stripPad = (s: string, from: number): string =>
     code(s, from) === 48 ? (apply(strSlice, s, [from + 1, from + 2]) as string) : (apply(strSlice, s, [from, from + 2]) as string);
 
-  // The owner-decision throw shapes, classified by `typeof` only (G4). An empty string is not "en-US": Node throws RangeError for
-  // it too (measured on 24 and 26, only the message differs), so refusing it restores Node's behaviour rather than departing from it.
-  const unsupported = (v: unknown): string => {
-    if (typeof v === "string") return v === "en-US" ? "" : "non-default locale '" + v + "'";
+  // The owner-decision throw shapes, classified by `typeof` only (G4). A non-default locale spelling is refused only in the
+  // locale position (args[0]): a string in the options position is a primitive Node coerces to an empty options object and answers
+  // with the default format. An empty string is not "en-US": Node throws RangeError for it too (measured on 24 and 26, only the
+  // message differs), so refusing it restores Node's behaviour rather than departing from it. In the locale position a non-null
+  // object or function is refused too (message "options object or locale array"): Node coerces a plain `{}` or a function there to
+  // an empty locale list and answers with the default, so this class is the owner-decision extension recorded as item 6 in the PR
+  // body; the breadth is forced by G4 (`{0:"de-DE",length:1}` cannot be told from `{}` without property reads). In the options
+  // position the same typeof test refuses an options object (or array).
+  const unsupported = (v: unknown, localePos: boolean): string => {
+    if (localePos && typeof v === "string") return v === "en-US" ? "" : "non-default locale '" + v + "'";
     if (v !== null && (typeof v === "object" || typeof v === "function")) return "options object or locale array";
     return "";
   };
@@ -235,11 +241,11 @@ if (on("fix-date-locale")) {
     return (orig, self, args) => {
       const r = apply(orig, self, args); // P1, once; a TypeError from a non-Date receiver propagates unchanged
       if (args.length > 0) {
-        const bad = unsupported(args[0]);
+        const bad = unsupported(args[0], true);
         if (bad !== "") refuse(bad);
       }
       if (args.length > 1) {
-        const bad = unsupported(args[1]);
+        const bad = unsupported(args[1], false);
         if (bad !== "") refuse(bad);
       }
       if (typeof r !== "string" || r === "Invalid Date") return r;
