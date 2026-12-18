@@ -60,6 +60,11 @@ const presenceReporters: Array<() => PresenceReport> = [
   // The receiver is a logging Proxy over an object with its own toString, so the original's one read of `toString` is the log.
   () => report("Date.prototype[Symbol.toPrimitive]", (Date.prototype as any)[Symbol.toPrimitive],
     (log) => (Date.prototype as any)[Symbol.toPrimitive].call(logging(log, { toString: () => "x" }), "default")),
+  // fix-number-locale. The original reads no argument (quickjs.c:45626), so the log is [] with the block on AND off; the logging
+  // Proxy sits in position 1, which is a shape the block throws on, and the try/catch keeps that RangeError from aborting
+  // sweepPresence() (the call's return value is not compared).
+  () => report("Number.prototype.toLocaleString", Number.prototype.toLocaleString,
+    (log) => { try { return (Number.prototype.toLocaleString as any).call(1234.5, logging(log, {})); } catch { return undefined; } }),
 ];
 export function sweepPresence(): void {
   const lines: string[] = [];
