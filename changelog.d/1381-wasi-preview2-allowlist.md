@@ -1,0 +1,4 @@
+---
+section: changed
+---
+- **A component guest is now held to a WASI preview 2 allowlist, default-fatal (cleat#1381).** Until now the component path offered every preview 2 interface wasmtime has and shadowed only the clock and entropy. A component that imports a `wasi:*` interface cleat does not list, at any version outside 0.2.x, or any `wasi:http` interface, is now refused at instantiation with a permanent error naming the interface. A guest that CALLS a socket root (`instance-network`, `create-tcp-socket`, `create-udp-socket`) or `wasi:filesystem/preopens` `get-directories` now traps with the policy's wording where it used to be told "not found" or "permission denied". The shipped Python and C# guests import and run as before. Every interface and its reason are in `wasiPreview2Policy` (`engine/wasi_policy.go`).

@@ -558,6 +558,44 @@ func componentCompile(engine *wasmtime.Engine, wasmBytes []byte) (*C.wasmtime_co
 	return ptr, nil
 }
 
+// componentImportNames returns the top-level import names of a compiled component, read with wasmtime's own type API and not a byte scan: an
+// import is whatever the runtime will try to link, which is the thing the WASI policy has to judge. Every item the API hands out is deleted.
+func componentImportNames(engine *wasmtime.Engine, component *C.wasmtime_component_t) ([]string, error) {
+	ty := C.wasmtime_component_type(component)
+	if ty == nil {
+		return nil, fmt.Errorf("component type is unavailable")
+	}
+	defer C.wasmtime_component_type_delete(ty)
+	eng := getEnginePtr(engine)
+	n := int(C.wasmtime_component_type_import_count(ty, eng))
+	names := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		var namePtr *C.char
+		var nameLen C.size_t
+		var item C.wasmtime_component_item_t
+		if !C.wasmtime_component_type_import_nth(ty, eng, C.size_t(i), &namePtr, &nameLen, &item) {
+			return nil, fmt.Errorf("component import %d of %d could not be read", i, n)
+		}
+		names = append(names, C.GoStringN(namePtr, C.int(nameLen)))
+		C.wasmtime_component_item_delete(&item)
+	}
+	return names, nil
+}
+
+// checkWasiPreview2Policy is LAYER A of the WASI preview 2 policy (wasi_policy.go, cleat#1381): it refuses a component that imports a wasi:
+// interface the table does not list, at instantiation and before anything is linked, naming the interface. It fails CLOSED when the imports
+// cannot be read. It returns the import names so Layer B can register its traps at the versions this guest imports.
+func checkWasiPreview2Policy(engine *wasmtime.Engine, component *C.wasmtime_component_t) ([]string, error) {
+	names, err := componentImportNames(engine, component)
+	if err != nil {
+		return nil, NewPermanentError("wasi-policy", "", fmt.Errorf("cannot judge a component whose imports cannot be read: %w", err))
+	}
+	if err := wasiP2Refusal(names); err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
 // -- component linker --------------------------------------------------------
 func componentLinkerNew(engine *wasmtime.Engine) *C.wasmtime_component_linker_t {
 	return C.wasmtime_component_linker_new(getEnginePtr(engine))
@@ -898,6 +936,12 @@ type cbEntry struct {
 	backend *wasmtimeBackend
 	typ     cbType
 	name    string
+	// refusal, when set, makes the callback trap with this text instead of dispatching: a WASI preview 2 function the policy refuses
+	// (wasiP2TrapFuncs, cleat#1381). It is checked before the cbType switch, so a refused function needs no case there.
+	refusal string
+	// emptyList, when set, answers the call with an empty list and dispatches nothing: wasi:filesystem/preopens get-directories, which a guest's libc
+	// calls on its first path operation and which cleat answers "no directories" whatever the WasiConfig says (wasiP2EmptyResults).
+	emptyList bool
 }
 
 // cbRegistry maps the id each linked host function carries (as its C env pointer) to the backend and callback type that serve it.
@@ -937,6 +981,28 @@ type cbScope struct {
 
 func (sc *cbScope) register(b *wasmtimeBackend, typ cbType, names ...string) uintptr {
 	id := registerCB(b, typ, names...)
+	sc.ids = append(sc.ids, id)
+	return id
+}
+
+// registerEmptyList registers a callback that answers with an empty list, whatever the backend is attached to.
+func (sc *cbScope) registerEmptyList(b *wasmtimeBackend) uintptr {
+	cbRegistry.Lock()
+	cbRegistry.next++
+	id := cbRegistry.next
+	cbRegistry.entries[id] = cbEntry{backend: b, typ: cbTypeDefault, emptyList: true}
+	cbRegistry.Unlock()
+	sc.ids = append(sc.ids, id)
+	return id
+}
+
+// registerRefusal registers a callback that traps with msg when called, whatever the backend is attached to.
+func (sc *cbScope) registerRefusal(b *wasmtimeBackend, msg string) uintptr {
+	cbRegistry.Lock()
+	cbRegistry.next++
+	id := cbRegistry.next
+	cbRegistry.entries[id] = cbEntry{backend: b, typ: cbTypeDefault, refusal: msg}
+	cbRegistry.Unlock()
 	sc.ids = append(sc.ids, id)
 	return id
 }
@@ -1552,6 +1618,17 @@ func goComponentCallback(
 	if entry.backend == nil {
 		return missingCallbackEntryTrap(uintptr(env))
 	}
+	// A REFUSED WASI FUNCTION TRAPS BEFORE THE NIL-HANDLER CARVE-OUT BELOW, which is for tools and tests that run a component with no session
+	// attached. A policy refusal is not a host-call outcome and must not depend on whether a session is attached (cleat#1381).
+	if entry.refusal != "" {
+		msg := C.CString(entry.refusal)
+		defer C.free(unsafe.Pointer(msg))
+		return C.wasmtime_error_new(msg)
+	}
+	if entry.emptyList {
+		setResultListU8(results, nresults, nil)
+		return nil
+	}
 	if entry.backend.handler == nil {
 		return nil
 	}
@@ -1831,6 +1908,13 @@ func (b *wasmtimeBackend) ExecuteComponentCGo(
 	wasiConfig.SetEnv([]string{"PYTHONHOME", "PYTHONPATH"}, []string{"/", "/"})
 	store.SetWasi(wasiConfig)
 
+	// THE DEFAULT-FATAL HALF OF THE WASI PREVIEW 2 POLICY (wasi_policy.go, cleat#1381): refuse before anything is linked, so an interface the table
+	// does not list never reaches wasmtime's own link error.
+	importNames, err := checkWasiPreview2Policy(b.engine, component)
+	if err != nil {
+		return nil, err
+	}
+
 	C.wasmtime_component_linker_allow_shadowing(linker, true)
 
 	if wasiErr := C.wasmtime_component_linker_add_wasip2(linker); wasiErr != nil {
@@ -1847,6 +1931,10 @@ func (b *wasmtimeBackend) ExecuteComponentCGo(
 	// the real ones. cleat#1410.
 	if err := b.registerWasiDeterminismImports(linker, wasiDeterminismVersionsOf(wasmBytes), scope); err != nil {
 		return nil, fmt.Errorf("register wasi determinism imports: %w", err)
+	}
+	// LAYER B: trap the WASI capability roots the table marks fatal, still inside the shadowing bracket and after add_wasip2.
+	if err := b.registerWasiPolicyTraps(linker, wasiPolicyVersionsOf(importNames), scope); err != nil {
+		return nil, fmt.Errorf("register wasi policy traps: %w", err)
 	}
 	if err := b.registerCleatComponentImports(linker, scope); err != nil {
 		return nil, fmt.Errorf("cleat component imports: %w", err)
