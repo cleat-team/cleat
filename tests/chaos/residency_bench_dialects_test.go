@@ -109,7 +109,7 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 	owner := swPin(t, d.swDialect, db)
 	svc := newService(t)
 	tag := fmt.Sprintf("%d", time.Now().Unix())
-	store := &dlBenchStore{t: t, d: d, conn: owner, client: &http.Client{Timeout: 30 * time.Second}}
+	store := &dlBenchStore{d: d, conn: owner, client: &http.Client{Timeout: 30 * time.Second}}
 	// The known-positive runs BEFORE any worker exists. Both counters are instance-wide, so every statement on the server is in them: with a
 	// worker up, its migrations and its poll would sit beside the known statements and the control would measure the machine, not the counter.
 	kp := benchKnownPositive(store, benchKPStatements)
@@ -166,7 +166,7 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 			w := swLaunchWith(t, d.swDialect, bin, workerDSN, svc.srv.URL, addr, dlArmFlags(arm)...)
 			prev = w
 			launched = true
-			benchAwaitAPI(t, addr)
+			benchAwaitAPI(t, addr, w)
 			c := &benchCtx{t: t, svc: svc, store: store, addr: addr, key: key, arm: arm, rep: rep, cfg: cfg, tag: tag,
 				client: &http.Client{Timeout: 30 * time.Second}, dialect: d.name, kp: kp}
 			if key == "" {
@@ -291,7 +291,6 @@ func dlDeploy(c *benchCtx, wasm []byte) {
 // dlBenchStore answers the common rows' questions on MySQL and SQL Server. Every statement runs on ONE pinned connection (see swPin): on SQL Server
 // the tables are RLS-filtered and a connection without SESSION_CONTEXT('tenant_id') sees zero rows even as sa, which would read as "not parked".
 type dlBenchStore struct {
-	t      *testing.T
 	d      dlDialect
 	conn   *sql.Conn
 	client *http.Client

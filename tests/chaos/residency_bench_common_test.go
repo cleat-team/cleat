@@ -228,15 +228,22 @@ func envOr(name, unset string) string {
 }
 
 // benchAwaitAPI waits until the worker's API answers /metrics with real cleat series: a start sent before that is refused, and the cell would
-// measure the wait for the listener.
-func benchAwaitAPI(t *testing.T, addr string) {
+// measure the wait for the listener. A worker that EXITED while we waited is reported with its last lines: on a busy host a migration can outlast
+// the budget, and "the API never came up" without the worker's own log is a dead end (the signal-wake precedent's fail closure carries it for the
+// same reason).
+func benchAwaitAPI(t *testing.T, addr string, w *worker) {
 	t.Helper()
 	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		select {
+		case <-w.exited:
+			t.Fatalf("UNMEASURED: the worker exited before its API came up: %s\n%s", w.exitReason(), swTailLines(w.output(), 30))
+		default:
+		}
 		if _, ok := residentRuns(addr); ok {
 			return
 		}
 	}
-	t.Fatalf("UNMEASURED: the worker's API at %s never came up", addr)
+	t.Fatalf("UNMEASURED: the worker's API at %s never came up within 90 s. Last lines of its log:\n%s", addr, swTailLines(w.output(), 30))
 }
 
 func (c *benchCtx) request(method, path, body string) (*http.Response, []byte, error) {

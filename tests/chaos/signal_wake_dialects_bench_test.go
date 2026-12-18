@@ -472,7 +472,7 @@ func swRun(t *testing.T, d swDialect, bin string, wasm []byte, sha string, seed 
 		t.Helper()
 		t.Fatalf(format+"\nworker log (last 40 lines):\n%s", append(a, swTailLines(w.output(), 40))...)
 	}
-	benchAwaitAPI(t, addr)
+	benchAwaitAPI(t, addr, w)
 	c := &swCtx{t: t, addr: addr, key: swAPIKey(t, d, bin, workerDSN, w), client: &http.Client{Timeout: 30 * time.Second}, svc: svc, d: d, owner: owner, w: w, tag: fmt.Sprintf("%d", time.Now().Unix())}
 	c.deploy(wasm)
 
