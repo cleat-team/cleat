@@ -495,6 +495,9 @@ func checkRunSpecs(filter *regexp.Regexp, ran map[string]bool, lines map[string]
 		for _, c := range f.Controls {
 			control(block, "control", c)
 		}
+		for _, c := range f.Fixed {
+			control(block, "fixed case", c)
+		}
 		for _, th := range f.Throws {
 			if inScope(th) {
 				if _, ok := lines[th]; !ok {
@@ -1067,12 +1070,9 @@ func checkSpecs(root string, tb sweepTables, p *sweepProblems) {
 		if len(f.Controls) == 0 {
 			p.errf("%s: no Controls: an agreeing input inside the broad class that the guard must not match", block)
 		}
-		for _, c := range f.Controls {
-			exists(block, "control", c)
-		}
-		for _, c := range f.Fixed {
-			exists(block, "fixed case", c)
-		}
+		// Controls and Fixed are checked in the run (checkRunSpecs), not against the corpus text: the corpus
+		// generates some of them with `+` concatenation (sweep/intl.ts builds "number/toLocaleString() on " + n),
+		// so there is no literal `{ name: ... }` line for corpusHasCase to find. Throws and Divergent are literal.
 		for _, th := range f.Throws {
 			exists(block, "throw case", th)
 			e, ok := tb.Accepted[th]
@@ -1627,6 +1627,29 @@ const goodPrelude = `export const core: Case[] = [
 `
 
 func TestTypeScriptSweepHarnessChecksRefuseWhatTheyAreFor(t *testing.T) {
+	t.Run("generated control and fixed labels are judged in the run, not against corpus text", func(t *testing.T) {
+		const control0, fixed999 = "intl/number/toLocaleString() on 0 {icu}", "intl/number/toLocaleString() on 999 {icu}"
+		tb := sweepTables{Areas: []string{"number", "intl"},
+			Fixes: map[string]fixSpec{"fix-gen": {Kind: "post", BroadClass: "number", Seeded: []string{"number/fam"},
+				Controls: []string{control0}, Fixed: []string{fixed999}}}}
+		root := writeTree(t, map[string]string{sweepCorpusDir + "/intl.ts": `export const core: Case[] = [
+  ...([["0", 0], ["999", 999]] as [string, number][]).map(([n, v]): Case => ({ name: "number/toLocaleString() on " + n, run: () => v.toLocaleString(), dep: "icu" })),
+];
+`})
+		var p sweepProblems
+		checkSpecs(root, tb, &p)
+		wantClean(t, "generated labels in the structural check", p.errs)
+
+		sweepFixes["fix-gen"] = fixSpec{BroadClass: "number", Controls: []string{control0}, Fixed: []string{fixed999}}
+		defer delete(sweepFixes, "fix-gen")
+		ran := map[string]bool{"intl": true}
+		ok := map[string]sweepLine{control0: {"v:1", "v:1"}, fixed999: {"v:2", "v:2"}}
+		wantClean(t, "generated labels run and agree", checkRunSpecs(nil, ran, ok))
+		wantProblem(t, "a generated fixed label absent from the run", checkRunSpecs(nil, ran, map[string]sweepLine{control0: {"v:1", "v:1"}}),
+			`fixed case "`+fixed999+`" does not exist in the run`)
+		wantProblem(t, "a generated fixed label disagreeing with Node", checkRunSpecs(nil, ran, map[string]sweepLine{control0: {"v:1", "v:1"}, fixed999: {"v:1", "v:2"}}),
+			`fixed case "`+fixed999+`" does not agree with Node`)
+	})
 	t.Run("block keys, by prefix and separately", func(t *testing.T) {
 		root := writeTree(t, map[string]string{builtinsTS: goodBuiltins})
 		var p sweepProblems
