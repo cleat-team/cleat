@@ -70,11 +70,6 @@ var engineOptionsNotWired = map[string]string{
 	// which is why it is kept rather than deleted.
 	"WithBackend": "cleat#878 TEST SEAM: production uses WithBackends (plural); 42 test call sites",
 
-	// TEST SEAM. A fake clock is the textbook reason for an option only tests
-	// set, and four independent test files inject one -- not the single-file
-	// signature that WithPluginStreamRegistry had.
-	"WithClock": "cleat#878 TEST SEAM: fake clock, injected by four independent test files",
-
 	// CONSEQUENCE, not an independent finding. This guards the call_plugin
 	// capability for WASM plugins, and WASM plugin execution is itself unwired:
 	// PluginLoader.LoadPlugin has no non-test callers (IMPROVEMENT-PLAN 3.315).
