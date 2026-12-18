@@ -27,7 +27,6 @@ engine/fault_injector.go	func FaultInjector.IsActive
 engine/fault_injector.go	func NewFaultInjector
 engine/helpers.go	func DeferralsFromHistory
 engine/hostcalltrace_sources.go	func CheckHostCallTraceFlagsForTest
-engine/hostcalltrace_sources.go	func ClassifyHostCallTraceSourcesForTest
 engine/idempotency.go	func Engine.CallerHonoursIdempotencyKeys
 engine/mssql_errors.go	func MSSQLConnectionString
 engine/mssql_lifecycle.go	func MSSQLStore.StartNewRunWithConcurrencyKey
