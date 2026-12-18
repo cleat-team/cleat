@@ -54,9 +54,10 @@ function callOrig(orig: Function, args: unknown[], newTarget: Function | undefin
 // is reset to the replacement, so `X.prototype.constructor === X` and `(instance).constructor === X` hold; `prototype`, `name`,
 // `length`, `Symbol.species` and `instanceof` are forwarded to the original and answer as Node does.
 //
-// WHAT IT CANNOT REACH: a regular expression LITERAL (`/x/v`) is built by the engine's own bytecode, with no call to the global
-// binding, so a block installed here never sees one. That is the plan's V exception, and the block that uses this says which
-// literal shapes escape it.
+// WHAT IT CANNOT REACH (measured in the guest, 2026-12-17, with a logging impl): a plain regular expression LITERAL (`/x/`,
+// `/x/g`) is built by the engine's own bytecode with no call to the global binding, so a block installed here never sees one; that
+// is the plan's V exception. A `v`-flag literal IS seen, because esbuild's es2020 target lowers it to `new RegExp("...", "v")` in
+// the bundle (`echo '/[\p{L}--[a-z]]/v' | esbuild --target=es2020`), and so is a construction through `Symbol.species` (split).
 function installConstruct(globalName: string, impl: ConstructImpl): void {
   const g = globalThis as any;
   const d = getOwnPropertyDescriptor(g, globalName)!;
