@@ -11,7 +11,7 @@ import (
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"
 )
 
-func seedsFor(t *testing.T, raw map[string]string) []Seed {
+func seedsFor(t *testing.T, raw map[string]string) []SeedSpec {
 	t.Helper()
 	m := make(map[string]json.RawMessage)
 	for k, v := range raw {
@@ -64,7 +64,7 @@ func TestSeedsReadBackThroughEveryRead(t *testing.T) {
 		}
 	})
 	t.Run("the instant is after S0", func(t *testing.T) {
-		late := append([]Seed(nil), seeds...)
+		late := append([]SeedSpec(nil), seeds...)
 		for i := range late {
 			if late[i].ID == "c2" {
 				late[i].InstantMs = S0 + 3600000
@@ -100,7 +100,7 @@ func TestCompletionInstantIsLoadBearing(t *testing.T) {
 	ctx := context.Background()
 	wasm := mustWat(t, pollChildWat)
 	seeds := seedsFor(t, map[string]string{"child:c2": `{"state":"completed","result":"r"}`})
-	answer := func(t *testing.T, seeds []Seed, drop bool) string {
+	answer := func(t *testing.T, seeds []SeedSpec, drop bool) string {
 		t.Helper()
 		in := Input{Promises: NewPromiseStore("w"), Children: NewChildStore()}
 		in.Children.DropCompletedAt = drop
@@ -123,7 +123,7 @@ func TestCompletionInstantIsLoadBearing(t *testing.T) {
 	if got := answer(t, seeds, true); !strings.HasPrefix(got, `{"status":"failed","error":"child is complete but has no completion timestamp`) {
 		t.Errorf("without the instant the answer is %s", got)
 	}
-	late := append([]Seed(nil), seeds...)
+	late := append([]SeedSpec(nil), seeds...)
 	late[0].InstantMs = S0 + 3600000
 	if got := answer(t, late, false); got != `{"status":"running"}` {
 		t.Errorf("a child completing after S0 answers %s, want running", got)

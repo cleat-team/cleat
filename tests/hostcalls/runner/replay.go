@@ -72,7 +72,7 @@ func Same(a, b Observed) string {
 	for _, f := range []struct {
 		name string
 		a, b any
-	}{{"result", a.Result, b.Result}, {"history", a.History, b.History}, {"suspension", a.Suspend, b.Suspend}, {"engine error", a.Err, b.Err}, {"raw trace", a.Raw, b.Raw}} {
+	}{{"result", a.Result, b.Result}, {"history", a.History, b.History}, {"suspension", a.Suspension, b.Suspension}, {"engine error", a.Err, b.Err}, {"raw trace", a.Raw, b.Raw}} {
 		x, _ := json.Marshal(f.a)
 		y, _ := json.Marshal(f.b)
 		if !bytes.Equal(x, y) {

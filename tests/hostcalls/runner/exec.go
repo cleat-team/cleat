@@ -44,9 +44,9 @@ type Input struct {
 
 // Observed is what one execution left behind.
 type Observed struct {
-	Result  string
-	History []engine.EventRecord
-	Suspend *engine.SuspendResult
+	Result     string
+	History    []engine.EventRecord
+	Suspension *engine.SuspendResult
 	// Err is the engine's own error (a replay divergence, for one); it is an observation and not a failure of the runner.
 	Err string
 	// Raw is every trace event in entry order, as the result file records it.
@@ -99,7 +99,7 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 	opts = append(opts, trace.AsEngineOption())
 	e := engine.NewEngine(nil, in.Caller, opts...)
 	result, history, suspend, _, _, runErr := e.Replay(ctx, wasm, in.Entry, in.Args, slices.Clone(in.History))
-	out := Observed{Result: result, History: history, Suspend: suspend}
+	out := Observed{Result: result, History: history, Suspension: suspend}
 	mu.Lock()
 	out.Raw = slices.Clone(raw)
 	mu.Unlock()

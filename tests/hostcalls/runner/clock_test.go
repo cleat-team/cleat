@@ -33,12 +33,12 @@ func TestEngineClockIsPinned(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.suspend != (got.Suspend != nil) {
-				t.Fatalf("suspended=%v, want %v (err=%q, result=%q): the engine clock is not S0+WakeMs", got.Suspend != nil, c.suspend, got.Err, got.Result)
+			if c.suspend != (got.Suspension != nil) {
+				t.Fatalf("suspended=%v, want %v (err=%q, result=%q): the engine clock is not S0+WakeMs", got.Suspension != nil, c.suspend, got.Err, got.Result)
 			}
 			if c.suspend {
-				if want := time.UnixMilli(S0 + 60000); !got.Suspend.SuspendUntil.Equal(want) {
-					t.Errorf("sleep deadline %v, want %v", got.Suspend.SuspendUntil, want)
+				if want := time.UnixMilli(S0 + 60000); !got.Suspension.SuspendUntil.Equal(want) {
+					t.Errorf("sleep deadline %v, want %v", got.Suspension.SuspendUntil, want)
 				}
 			}
 		})

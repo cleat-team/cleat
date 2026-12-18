@@ -14,8 +14,8 @@ import (
 func TestKeyedPromiseFake(t *testing.T) {
 	ctx := context.Background()
 	s := NewPromiseStore("w")
-	s.Seed("w", "p1", "pending", "", "")
-	s.Seed("w", "p2", "pending", "", "")
+	s.Put("w", "p1", "pending", "", "")
+	s.Put("w", "p2", "pending", "", "")
 	if err := s.ResolvePromise(ctx, "p1", "1"); err != nil {
 		t.Fatal(err)
 	}

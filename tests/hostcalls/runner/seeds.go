@@ -18,8 +18,8 @@ type Unmeasured struct{ Reason string }
 
 func (u *Unmeasured) Error() string { return "UNMEASURED: " + u.Reason }
 
-// Seed is one host seed: a child or a promise created before the script runs, so a step that takes a handle takes an id that exists.
-type Seed struct {
+// SeedSpec is one host seed: a child or a promise created before the script runs, so a step that takes a handle takes an id that exists.
+type SeedSpec struct {
 	Kind, ID, State, Result, Error string
 	// InstantMs overrides the completion instant the runner writes for a terminal child. It exists for the self-test that proves the instant is
 	// load-bearing; a case cannot set it, because `completed_at` is the runner's.
@@ -27,13 +27,13 @@ type Seed struct {
 }
 
 // ParseSeeds reads a case's host.seed: keys `child:<id>` and `promise:<id>`, values `{"state": ..., "result": ..., "error": ...}`.
-func ParseSeeds(raw map[string]json.RawMessage) ([]Seed, error) {
+func ParseSeeds(raw map[string]json.RawMessage) ([]SeedSpec, error) {
 	keys := make([]string, 0, len(raw))
 	for k := range raw {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	var out []Seed
+	var out []SeedSpec
 	for _, key := range keys {
 		kind, id, ok := strings.Cut(key, ":")
 		if !ok || id == "" || (kind != "child" && kind != "promise") {
@@ -53,7 +53,7 @@ func ParseSeeds(raw map[string]json.RawMessage) ([]Seed, error) {
 		if !contains(allowed, body.State) {
 			return nil, fmt.Errorf("seed %q: state %q, want one of %v", key, body.State, allowed)
 		}
-		out = append(out, Seed{Kind: kind, ID: id, State: body.State, Result: body.Result, Error: body.Error})
+		out = append(out, SeedSpec{Kind: kind, ID: id, State: body.State, Result: body.Result, Error: body.Error})
 	}
 	return out, nil
 }
@@ -68,7 +68,7 @@ func contains(list []string, s string) bool {
 }
 
 // completionInstant is the instant the runner gives a terminal child: a second before S0, so the parent's durable clock has already passed it.
-func completionInstant(s Seed) int64 {
+func completionInstant(s SeedSpec) int64 {
 	if s.InstantMs != 0 {
 		return s.InstantMs
 	}
@@ -77,11 +77,11 @@ func completionInstant(s Seed) int64 {
 
 // Apply writes the seeds into the boundary fakes. It is not the read-back: a fake that drops a write answers Apply without complaint, which is why
 // Verify exists and why a run never starts on Apply alone.
-func Apply(seeds []Seed, promises *PromiseStore, children *ChildStore) {
+func Apply(seeds []SeedSpec, promises *PromiseStore, children *ChildStore) {
 	for _, s := range seeds {
 		switch {
 		case s.Kind == "promise":
-			promises.Seed(promises.Workflow(), s.ID, s.State, s.Result, s.Error)
+			promises.Put(promises.Workflow(), s.ID, s.State, s.Result, s.Error)
 		case s.State == "running":
 			children.SeedRunning(s.ID)
 		default:
@@ -97,7 +97,7 @@ type ReadBackOptions struct{ SkipInstantCheck bool }
 // Verify reads every seed back through every read the engine makes of it, and returns Unmeasured when any answer is not the declared state. A child
 // is read through both of PollChild's reads, GetChildResult and GetChildCompletedAtMs (a completed child with no instant answers `failed`, so the
 // outcome alone proves nothing); a promise through GetPromise under the store's workflow.
-func Verify(ctx context.Context, seeds []Seed, promises *PromiseStore, children *ChildStore, opts ReadBackOptions) *Unmeasured {
+func Verify(ctx context.Context, seeds []SeedSpec, promises *PromiseStore, children *ChildStore, opts ReadBackOptions) *Unmeasured {
 	for _, s := range seeds {
 		if s.Kind == "promise" {
 			status, result, _, err := promises.GetPromise(ctx, promises.Workflow(), s.ID)

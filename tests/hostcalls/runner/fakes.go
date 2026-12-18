@@ -111,8 +111,8 @@ func (s *PromiseStore) note(op, id string) {
 	}
 }
 
-// Seed creates promise id in the given state under the store's workflow without logging it as a guest write.
-func (s *PromiseStore) Seed(workflow, id, status, result, errMsg string) {
+// Put creates promise id in the given state under the store's workflow without logging it as a guest write.
+func (s *PromiseStore) Put(workflow, id, status, result, errMsg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.rows[id] = &promiseRow{workflow, status, result, errMsg}

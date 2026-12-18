@@ -14,7 +14,7 @@ import (
 // engineOptionsNotWired are EngineOption constructors deliberately not called
 // by any production code, with the reason.
 //
-// EMPTY, and it may only grow with a reason that survives review. An option
+// It holds only entries whose reason survives review, and a new entry needs one. An option
 // nothing calls is a configuration knob the product cannot turn: the code
 // reading the field is complete, the code setting it does not exist, and every
 // test that constructs an Engine directly passes the option itself and so
