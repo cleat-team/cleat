@@ -514,6 +514,7 @@ mktree
 # The gate is `if: ${{ always() && steps.ci_paths.outputs.run != 'false' }}` now (cleat#4181), so the sed replaces the
 # WHOLE expression with a bare `if: false`: the `absent` row's text is anchored at the start of the line, and
 # `if: ${{ false && ... }}` would not match it.
+# shellcheck disable=SC2016  # a sed pattern: the `${{` is GitHub's expression syntax, not a shell expansion
 mutate "$TSY" 's/if: \${{ always().* }}/if: false/'
 run_tree
 fires examples/ts-workflow examples/rust-workflow

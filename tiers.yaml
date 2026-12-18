@@ -1775,13 +1775,18 @@ tier2:
 # measurement with a date on it, not a running census: `total:` is this file's own count
 # and scripts/check-required-contexts.py compares the two. Measured 2026-09-04:
 #
-#   * FIVE required contexts gate tier-2 code as must-pass:
+#   * Required contexts that gate tier-2 code as must-pass. The five below were measured on
+#     2026-09-04; the three TypeScript Tier 2 contexts were added 2026-12-18 and are DECLARED
+#     in `required_contexts` below, not yet live in develop's branch protection:
 #       Test Go (plugins)    -> ./plugins/...            (tier2.packages)
 #       Test Go (manifests)  -> ./tests/manifests/...    (tier2.packages)
 #       Test Go (scale)      -> ./tests/scale/...        (tier2.packages)
 #       Test Go (support)    -> ./migration/...          (tier2.packages), mixed with
 #                               ./plugin/... ./pluginapi/... ./auth/..., all tier 1
 #       Cluster Integration Tests -> ./tests/cluster/... (tier2.packages)
+#       TypeScript Tier 2 (Linux x86_64)             -> ./tests/typescript/... (tier2.packages)
+#       TypeScript Tier 2 (Linux x86_64, MySQL)      -> ./tests/typescript/... (tier2.packages)
+#       TypeScript Tier 2 (Linux x86_64, SQL Server) -> ./tests/typescript/... (tier2.packages)
 #
 #   * TWO packages inside a required context were in no tier at all:
 #       ./monitoring/...  ./packaging/...   (both in the `support` matrix entry)

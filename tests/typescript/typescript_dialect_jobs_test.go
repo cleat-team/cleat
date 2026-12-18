@@ -12,6 +12,10 @@ package typescript
 // function value, a table of literals, a method helper) is covered by construction.
 //
 // WHAT IT CHECKS, per job whose id starts with `typescript-tier2` (the predicates are in checkTypeScriptJobs):
+//   - the workflow's `on:` block (checkTypeScriptTriggers): `pull_request` present with the expected branches,
+//     `types` including `edited`, and no `paths:`/`paths-ignore:`/`branches-ignore:` filter; `merge_group:` present
+//     (without it the queue waits forever and nothing merges); `push` on `branches: [main]` only (`develop` stays
+//     off it, which scripts/check-develop-push-was-queued.py relies on);
 //   - exactly one job per dialect (postgres, mysql, mssql), none disabled by an `if`, `needs` or `continue-on-error`;
 //   - step 0 is the `Path classifier` (id ci_paths, CI_PATH_GROUP typescript, no `if`, no continue-on-error, no
 //     working-directory), and its run text extracts scripts/ci-path-groups.py from FETCH_HEAD and invokes `classify`
@@ -103,7 +107,22 @@ type tsJob struct {
 	Steps           []tsStep          `yaml:"steps"`
 }
 
+type tsTrigger struct {
+	Branches       []string  `yaml:"branches"`
+	BranchesIgnore yaml.Node `yaml:"branches-ignore"`
+	Paths          yaml.Node `yaml:"paths"`
+	PathsIgnore    yaml.Node `yaml:"paths-ignore"`
+	Types          []string  `yaml:"types"`
+}
+
+type tsOn struct {
+	Push        *tsTrigger `yaml:"push"`
+	PullRequest *tsTrigger `yaml:"pull_request"`
+	MergeGroup  yaml.Node  `yaml:"merge_group"`
+}
+
 type tsWorkflow struct {
+	On       tsOn              `yaml:"on"`
 	Env      map[string]string `yaml:"env"`
 	Defaults tsDefaults        `yaml:"defaults"`
 	Jobs     map[string]tsJob  `yaml:"jobs"`
@@ -574,9 +593,63 @@ func controlFlowLines(run string) []string {
 // ---------------------------------------------------------------------------------------------------------------------
 // The check.
 
+// expectedPRBranches is the branch filter `pull_request` must keep: the declared required contexts have to report on
+// every PR targeting these branches. A branch removed here leaves those PRs un-mergeable with nothing red to read --
+// a context that never registered is not pending.
+var expectedPRBranches = []string{"main", "develop", "release/**"}
+
+// expectedPushBranches is the push branch filter: `develop` left it when the merge queue took over (see the workflow
+// header), and scripts/check-develop-push-was-queued.py relies on the merge_group run being the one on a develop commit.
+var expectedPushBranches = []string{"main"}
+
+// checkTypeScriptTriggers polices the workflow's `on:` block, the other half of what makes the three declared contexts
+// report at all. A `paths:` filter under `pull_request` or a missing `merge_group:` never fails a check -- the workflow
+// simply never starts -- so nothing else in the repo can catch it, and every other guard reads only `jobs:`.
+func checkTypeScriptTriggers(on tsOn) []string {
+	var problems []string
+	add := func(format string, a ...any) {
+		problems = append(problems, "the workflow's `on:` block: "+fmt.Sprintf(format, a...))
+	}
+	sameSet := func(got, want []string) bool {
+		g := append([]string(nil), got...)
+		w := append([]string(nil), want...)
+		sort.Strings(g)
+		sort.Strings(w)
+		return strings.Join(g, ",") == strings.Join(w, ",")
+	}
+	if on.PullRequest == nil {
+		add("no `pull_request` trigger: the three declared required contexts would never report on a PR")
+	} else {
+		if !on.PullRequest.Paths.IsZero() {
+			add("`pull_request` carries a `paths:` filter: a required context on a workflow that never starts stays Expected forever and the PR cannot merge, with nothing red to read (the relevance gate is the `Path classifier` step in each job)")
+		}
+		if !on.PullRequest.PathsIgnore.IsZero() {
+			add("`pull_request` carries a `paths-ignore:` filter: a required context on a workflow that never starts stays Expected forever and the PR cannot merge, with nothing red to read")
+		}
+		if !on.PullRequest.BranchesIgnore.IsZero() {
+			add("`pull_request` carries a `branches-ignore:` filter: it can silently exclude a branch the required contexts must report on")
+		}
+		if !sameSet(on.PullRequest.Branches, expectedPRBranches) {
+			add("`pull_request.branches` is %v, want %v: a branch removed here would leave PRs targeting it un-mergeable with nothing red to read", on.PullRequest.Branches, expectedPRBranches)
+		}
+		if !contains(on.PullRequest.Types, "edited") {
+			add("`pull_request.types` is %v and does not include `edited`: a PR retargeted onto this branch filter would never trigger the workflow (scripts/check-workflow-pr-triggers.sh asserts the same thing)", on.PullRequest.Types)
+		}
+	}
+	if on.MergeGroup.IsZero() {
+		add("no `merge_group` trigger: in the merge queue the workflow never starts, the queue waits for a status that cannot arrive, and nothing merges -- with no check going red")
+	}
+	if on.Push == nil {
+		add("no `push` trigger: the main-push run is gone")
+	} else if !sameSet(on.Push.Branches, expectedPushBranches) {
+		add("`push.branches` is %v, want %v: `develop` must stay off the push trigger (scripts/check-develop-push-was-queued.py relies on the merge_group run being the one on a develop commit)", on.Push.Branches, expectedPushBranches)
+	}
+	return problems
+}
+
 // checkTypeScriptJobs is the pure check: one human-readable problem per finding, each naming the job (and step).
 func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles, modDirs []string) []string {
-	var problems []string
+	problems := checkTypeScriptTriggers(wf.On)
 	add := func(job, format string, a ...any) {
 		problems = append(problems, fmt.Sprintf("job %s: %s", job, fmt.Sprintf(format, a...)))
 	}
@@ -1155,6 +1228,15 @@ CLASSIFIER      - name: Install the pinned toolchain
 }
 
 const fixtureHead = `name: fixture
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/cleat-ts/**"
+  pull_request:
+    branches: [main, develop, "release/**"]
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
 env:
   CLEAT_REQUIRE_TOOLCHAINS: typescript,postgres,python
   CLEAT_TEST_POSTGRES: dsn
@@ -1258,6 +1340,19 @@ func TestTypeScriptJobGuardSeesEveryPlantedShape(t *testing.T) {
 		{"61 the classifier no longer writes the gate's output", pg, `--github-output "$GITHUB_OUTPUT"`, `--github-output "$OUT"`, []string{`--github-output "$GITHUB_OUTPUT"`, "does not contain"}},
 		{"62 the classifier carries an if", mysql, "        id: ci_paths\n", "        id: ci_paths\n        if: always()\n", []string{"Path classifier", "`if`"}},
 		{"63 the classifier sets working-directory", mysql, "        id: ci_paths\n", "        id: ci_paths\n        working-directory: sub\n", []string{"Path classifier", "working-directory"}},
+
+		// 64-71 pin the `on:` block. A workflow that never starts fails nothing; the declared required contexts only
+		// report if pull_request fires unrestricted and merge_group fires in the queue. Each asserts the finding's text,
+		// not only that one exists.
+		{"64 pull_request re-adds a paths filter", "", "  pull_request:\n    branches: [main, develop, \"release/**\"]\n", "  pull_request:\n    paths:\n      - \"packages/cleat-ts/**\"\n    branches: [main, develop, \"release/**\"]\n", []string{"pull_request", "paths"}},
+		{"65 pull_request gains paths-ignore", "", "  pull_request:\n    branches: [main, develop, \"release/**\"]\n", "  pull_request:\n    paths-ignore:\n      - \"docs/**\"\n    branches: [main, develop, \"release/**\"]\n", []string{"pull_request", "paths-ignore"}},
+		{"66 pull_request gains branches-ignore", "", "  pull_request:\n    branches: [main, develop, \"release/**\"]\n", "  pull_request:\n    branches-ignore: [develop]\n    branches: [main, develop, \"release/**\"]\n", []string{"pull_request", "branches-ignore"}},
+		{"67 merge_group is removed", "", "  merge_group:\n", "", []string{"merge_group"}},
+		{"68 pull_request is removed", "", "  pull_request:\n    branches: [main, develop, \"release/**\"]\n    types: [opened, synchronize, reopened, edited]\n", "", []string{"pull_request"}},
+		{"69 pull_request loses develop from its branches", "", "    branches: [main, develop, \"release/**\"]\n", "    branches: [main, \"release/**\"]\n", []string{"pull_request", "develop"}},
+		{"70 pull_request loses edited", "", "    types: [opened, synchronize, reopened, edited]\n", "    types: [opened, synchronize, reopened]\n", []string{"edited"}},
+		{"71 push re-adds develop", "", "  push:\n    branches: [main]\n", "  push:\n    branches: [main, develop]\n", []string{"push", "develop"}},
+		{"72 push trigger is removed", "", "  push:\n    branches: [main]\n    paths:\n      - \"packages/cleat-ts/**\"\n", "", []string{"push"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
