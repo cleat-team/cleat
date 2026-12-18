@@ -1558,7 +1558,11 @@ func TestTypeScriptSweepNPMLoadFailuresStayLoud(t *testing.T) {
 			}
 			node := nodeSweep(t, root, src, "sweepNpm")
 			if len(node) == 0 || node[0] != f.Node {
-				t.Errorf("Node's first line for %s is %q, pinned as the evidence %q", pkg, node, f.Node)
+				first := "(no lines)"
+				if len(node) > 0 {
+					first = node[0]
+				}
+				t.Errorf("Node's first line for %s is %q, pinned as the evidence %q", pkg, first, f.Node)
 			}
 		})
 	}
