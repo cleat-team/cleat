@@ -49,6 +49,7 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"strings"
 	"unsafe"
 
 	"github.com/cleat-team/cleat/wasm"
@@ -1983,6 +1984,75 @@ func (b *wasmtimeBackend) registerWasiDeterminismImports(linker *C.wasmtime_comp
 				if err := C.add_func_with_id(
 					sub, (*C.char)(unsafe.Pointer(&fnBytes[0])), C.size_t(len(fnName)), C.uintptr_t(cbID)); err != nil {
 					return fmt.Errorf("shadow %s.%s: %s", iface, fnName, componentErrorMessage(err))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// wasiPolicyVersionsOf returns every "@x.y.z" the policy traps must be registered under: the default, plus each version the component imports a
+// trapped interface at. A trap registered under a version the guest does not import shadows nothing, so the default alone would leave a guest
+// importing @0.2.6 on the real function.
+func wasiPolicyVersionsOf(importNames []string) []string {
+	versions := map[string]bool{wasiDeterminismVersion: true}
+	for _, n := range importNames {
+		if i := strings.LastIndex(n, "@"); i >= 0 {
+			_, trapped := wasiP2TrapFuncs[n[:i]]
+			_, emptied := wasiP2EmptyResults[n[:i]]
+			if (trapped || emptied) && wasiP2VersionRE.MatchString(n[i+1:]) {
+				versions[n[i:]] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(versions))
+	for v := range versions {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// registerWasiPolicyTraps is LAYER B of the WASI preview 2 policy: it shadows each wasiP2Fatal interface with an instance whose every function
+// traps. The interface names and function lists come from wasi_policy.go (wasiP2TrapFuncs) and no name is spelled here. Same ordering rule as
+// registerWasiDeterminismImports: after add_wasip2, inside the allow_shadowing bracket.
+func (b *wasmtimeBackend) registerWasiPolicyTraps(linker *C.wasmtime_component_linker_t, versions []string, scope *cbScope) error {
+	root := C.wasmtime_component_linker_root(linker)
+	if root == nil {
+		return fmt.Errorf("component linker root is nil")
+	}
+	for _, version := range versions {
+		for ifaceBase, funcs := range wasiP2EmptyResults {
+			iface := ifaceBase + version
+			nameBytes := []byte(iface)
+			var sub *C.wasmtime_component_linker_instance_t
+			if err := C.wasmtime_component_linker_instance_add_instance(
+				root, (*C.char)(unsafe.Pointer(&nameBytes[0])), C.size_t(len(iface)), &sub); err != nil {
+				return fmt.Errorf("empty %s: %s", iface, componentErrorMessage(err))
+			}
+			for _, fnName := range funcs {
+				fnBytes := []byte(fnName)
+				cbID := scope.registerEmptyList(b)
+				if err := C.add_func_with_id(
+					sub, (*C.char)(unsafe.Pointer(&fnBytes[0])), C.size_t(len(fnName)), C.uintptr_t(cbID)); err != nil {
+					return fmt.Errorf("empty %s.%s: %s", iface, fnName, componentErrorMessage(err))
+				}
+			}
+		}
+		for ifaceBase, funcs := range wasiP2TrapFuncs {
+			iface := ifaceBase + version
+			nameBytes := []byte(iface)
+			var sub *C.wasmtime_component_linker_instance_t
+			if err := C.wasmtime_component_linker_instance_add_instance(
+				root, (*C.char)(unsafe.Pointer(&nameBytes[0])), C.size_t(len(iface)), &sub); err != nil {
+				return fmt.Errorf("trap %s: %s", iface, componentErrorMessage(err))
+			}
+			for _, fnName := range funcs {
+				fnBytes := []byte(fnName)
+				cbID := scope.registerRefusal(b, wasiP2RefusalMessage(ifaceBase, fnName))
+				if err := C.add_func_with_id(
+					sub, (*C.char)(unsafe.Pointer(&fnBytes[0])), C.size_t(len(fnName)), C.uintptr_t(cbID)); err != nil {
+					return fmt.Errorf("trap %s.%s: %s", iface, fnName, componentErrorMessage(err))
 				}
 			}
 		}
