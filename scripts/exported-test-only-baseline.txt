@@ -10,7 +10,6 @@ engine/engine.go	func Engine.ExecuteCompiled
 engine/engine.go	func RunsOnWasmtime
 engine/engine.go	func WithAllowVersionMismatch
 engine/engine.go	func WithBackend
-engine/engine.go	func WithClock
 engine/engine.go	func WithContinueAsNewHandler
 engine/engine.go	func WithDeferPassBudget
 engine/engine.go	func WithPluginCallGuard
@@ -27,7 +26,6 @@ engine/fault_injector.go	func FaultInjector.InjectWorkerCrash
 engine/fault_injector.go	func FaultInjector.IsActive
 engine/fault_injector.go	func NewFaultInjector
 engine/helpers.go	func DeferralsFromHistory
-engine/hostcalltrace.go	func HostCallTraceOptions.AsEngineOption
 engine/hostcalltrace_sources.go	func CheckHostCallTraceFlagsForTest
 engine/hostcalltrace_sources.go	func ClassifyHostCallTraceSourcesForTest
 engine/idempotency.go	func Engine.CallerHonoursIdempotencyKeys
@@ -112,7 +110,6 @@ plugins/plugintest/migrations.go	func AssertMigrationsDoSomething
 plugins/plugintest/rebound.go	func ExecRebound
 plugins/plugintest/rebound.go	func QueryRowRebound
 plugins/plugintest/schema_cleanup.go	func CleanupPluginSchema
-plugins/plugintest/secrets.go	func FakeSecrets.Seed
 plugins/plugintest/secrets.go	func NewFakeSecrets
 plugins/plugintest/tenant_secrets_cleanup.go	func RemoveTenantSecretsWithPrefix
 plugins/plugintest/tenant_secrets_leak_check.go	func RunAndCheckTenantSecretLeaks
@@ -121,4 +118,3 @@ wasm/metadata.go	func HasImport
 wasm/metadata.go	func Metadata.EffectivePolicy
 wasm/usage.go	func AllUsage
 wasmrw/wasmrw.go	func OKWithLen
-wasmrw/wasmrw.go	func Suspend
