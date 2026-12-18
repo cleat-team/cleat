@@ -90,7 +90,12 @@ func BuildPythonGuest(ctx context.Context) ([]byte, error) {
 			return
 		}
 		defer os.RemoveAll(dir)
-		src := filepath.Join(root, PythonGuestPath, "workflow.py")
+		// The source is named relative to `root` and resolved by the child against cmd.Dir, exactly as BuildGoGuest names the Go guest: no
+		// value read from outside this package -- RepoRoot's `git rev-parse` output included -- reaches the command line, which is what
+		// gosec G204 flags; the only other variable argument is `dir`, a temp directory this function just created. `cleat build` makes
+		// the entry absolute against its own working directory (cmd/cleat/build_python.go), so the build sees the same file it did when
+		// this was passed as an absolute path.
+		src := "./" + PythonGuestPath + "/workflow.py"
 		cmd := exec.CommandContext(ctx, "go", "run", "./cmd/cleat", "build", "--target", "python", "--entry", src+":run", "-o", dir, src)
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(root, "python-sdk"))
