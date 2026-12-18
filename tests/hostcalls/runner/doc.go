@@ -1,8 +1,10 @@
 //go:build cgo
 
 // Package runner executes conformance scripts through the real engine and the real Wasmtime backend and turns what happened into the shapes the guard
-// reads: the raw dispatch trace, keyed fakes for the child and promise boundaries with write logs, seeds read back through every engine read the
-// runner makes, the bracket probe, the replay modes and the D0 template comparison.
+// reads: the raw dispatch trace, keyed fakes for the child, promise, signal and update boundaries with access logs, seeds read back through every
+// engine read the runner makes, the bracket probe, the replay modes, the D0 template comparison, and the leg that runs a case's tuples through an SDK's
+// script guest: build.go builds the Go guest, leg.go runs a tuple and applies the `unsupported` and credit rules, optable.go is the op table with its
+// surface check, loghandler.go is the `log` boundary's one recorder, and stores.go holds the signal and update fakes.
 //
 // Every file in this package is built only with cgo. Without it NewWasmtimeBackend is a stub that returns an error, so a runner that compiled there
 // would measure nothing. Measured 2026-12-17 with CGO_ENABLED=0: `./...` patterns (go build, vet, list, test) skip the package and exit 0, so the

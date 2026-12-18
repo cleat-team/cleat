@@ -20,6 +20,15 @@ func treeFor(t *testing.T, m Milestone) Tree {
 		t.Fatal(err)
 	}
 	tree.Milestone = m
+	// The guard's fixtures build their own case files over a tree that has none. The real tree's K3 rows are required with files since S1b-2b, so a
+	// fixture starts from the same rows with every case file removed and its row pending again; the real tree is read by the tests that say so.
+	tree.Calls.Calls = slices.Clone(tree.Calls.Calls)
+	for i := range tree.Calls.Calls {
+		if tree.Calls.Calls[i].Cases == "required" {
+			tree.Calls.Calls[i].Cases = "pending: the fixture writes its own case file #1"
+		}
+	}
+	tree.Cases = make(map[string]CaseFile)
 	for _, name := range tree.Tier1 {
 		sdk := tree.Inventory.SDKs[name]
 		sdk.Leg = "required"

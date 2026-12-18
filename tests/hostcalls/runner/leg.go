@@ -1,0 +1,1034 @@
+//go:build cgo
+
+package runner
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/bytecodealliance/wasmtime-go/v48"
+
+	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/tests/hostcalls/guard"
+)
+
+// GuestOutcome is one step's normalised result as the script guest writes it (design section 3.4). `guard.StepResult` is only the results-file
+// record of it and has no value; `guard.Outcome` is the want side. `$from` and the value comparison use this type.
+type GuestOutcome struct {
+	Path       string            `json:"path"`
+	Op         string            `json:"op"`
+	Kind       guard.OutcomeKind `json:"kind"`
+	Value      json.RawMessage   `json:"value,omitempty"`
+	Empty      bool              `json:"empty,omitempty"`
+	Code       *int              `json:"code,omitempty"`
+	Retryable  *bool             `json:"retryable,omitempty"`
+	Text       *string           `json:"text,omitempty"`
+	DeadlineMs *int64            `json:"deadline_ms,omitempty"`
+	Attempt    *int              `json:"attempt,omitempty"`
+}
+
+// Env is one leg: the tree, the SDK, the built guest and the self-test switches. A real leg sets none of the switches.
+type Env struct {
+	Tree guard.Tree
+	SDK  string
+	Wasm []byte
+	// Imports is the set of `cleat_*` imports the guest module declares from `env`; see ImportsOf.
+	Imports map[string]bool
+	// SkipInstantCheck and DropCompletedAt are the self-test switches of the completion-instant control (section 6.2); a real leg never sets them.
+	SkipInstantCheck bool
+	DropCompletedAt  bool
+}
+
+// ImportsOf lists the `env` imports a core module declares, which is the static half of "unsupported" (section 5.4): a module that does not import
+// an identity cannot dispatch it.
+func ImportsOf(wasm []byte) (map[string]bool, error) {
+	engine := wasmtime.NewEngine()
+	module, err := wasmtime.NewModule(engine, wasm)
+	if err != nil {
+		return nil, fmt.Errorf("reading the guest's imports: %w", err)
+	}
+	out := make(map[string]bool)
+	for _, imp := range module.Imports() {
+		if imp.Module() == "env" {
+			if n := imp.Name(); n != nil {
+				out[*n] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+// Nonce is the run's bracket nonce, derived from the tuple so two runs of one tuple write the same bytes and no two tuples share one.
+func Nonce(t guard.Tuple) string {
+	sum := sha256.Sum256([]byte(t.String()))
+	return "n" + hex.EncodeToString(sum[:6])
+}
+
+func (e *Env) abi() guard.ABI { return e.Tree.Inventory.SDKs[e.SDK].ABI }
+
+func (e *Env) caseOf(t guard.Tuple) (guard.Case, guard.CallRow, bool) {
+	file, ok := e.Tree.Cases["tests/hostcalls/cases/"+t.Call+".json"]
+	if !ok {
+		return guard.Case{}, guard.CallRow{}, false
+	}
+	var row guard.CallRow
+	for _, r := range e.Tree.Calls.Calls {
+		if r.Call == t.Call {
+			row = r
+		}
+	}
+	for _, c := range file.Cases {
+		if c.ID == t.Case {
+			return c, row, true
+		}
+	}
+	return guard.Case{}, row, false
+}
+
+// opIndex maps an op to its call-table row.
+func (e *Env) opIndex() map[string]guard.CallRow {
+	out := make(map[string]guard.CallRow)
+	for _, row := range e.Tree.Calls.Calls {
+		for _, op := range row.Ops {
+			out[op] = row
+		}
+	}
+	return out
+}
+
+func (e *Env) target(op string) string {
+	row, ok := e.opIndex()[op]
+	if !ok {
+		return ""
+	}
+	switch e.abi() {
+	case guard.Core:
+		if row.Identities.Core != "" {
+			return "core:" + row.Identities.Core
+		}
+	case guard.Component:
+		if row.Identities.WIT != "" {
+			return "wit:" + row.Identities.WIT
+		}
+	}
+	return ""
+}
+
+func serviceStep(operation string) guard.Step {
+	return guard.Step{Op: "service", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": mustJSON(operation)}}
+}
+
+func mustJSON(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// SeedID is the id the runner gives a seeded object: derived from the case id and the seed's name, so two cases never share one.
+func SeedID(caseID, name string) string {
+	return strings.NewReplacer("/", "_", " ", "_").Replace(caseID) + "-" + name
+}
+
+var handleRef = regexp.MustCompile(`^\{\s*"\$handle"\s*:\s*"([^"]+)"\s*\}$`)
+
+// substituteHandles replaces each {"$handle": "c1"} in args with the seeded id literal, so the guest sees only literals (section 3.3).
+func substituteHandles(steps []guard.Step, caseID string, seeds map[string]bool) ([]guard.Step, error) {
+	out := make([]guard.Step, len(steps))
+	for i, s := range steps {
+		out[i] = guard.Step{Op: s.Op}
+		if s.Args != nil {
+			out[i].Args = make(map[string]json.RawMessage, len(s.Args))
+			for k, raw := range s.Args {
+				if m := handleRef.FindSubmatch(raw); m != nil {
+					if !seeds[string(m[1])] {
+						return nil, fmt.Errorf("$handle %s names no seed", m[1])
+					}
+					raw = mustJSON(SeedID(caseID, string(m[1])))
+				}
+				out[i].Args[k] = raw
+			}
+		}
+		if s.Body != nil {
+			body, err := substituteHandles(s.Body, caseID, seeds)
+			if err != nil {
+				return nil, err
+			}
+			out[i].Body = body
+		}
+	}
+	return out, nil
+}
+
+// flatten lists every step of a script, body steps included, at its path.
+func flatten(steps []guard.Step) []guard.ScriptStep {
+	var out []guard.ScriptStep
+	var walk func(steps []guard.Step, prefix string)
+	walk = func(steps []guard.Step, prefix string) {
+		for i, s := range steps {
+			path := fmt.Sprintf("%s%d", prefix, i)
+			out = append(out, guard.ScriptStep{Path: path, Op: s.Op})
+			walk(s.Body, path+".")
+		}
+	}
+	walk(steps, "")
+	return out
+}
+
+type hostBlock struct {
+	Signals struct {
+		Deliveries []struct {
+			Name    string `json:"name"`
+			Payload string `json:"payload"`
+		} `json:"deliveries"`
+		Cancel string `json:"cancel"`
+	}
+	Script struct {
+		Updates []struct {
+			RequestID string `json:"request_id"`
+			Name      string `json:"name"`
+			Payload   string `json:"payload"`
+		} `json:"updates"`
+	}
+	Service map[string]string
+	Stores  []string
+	// Signal and Update say which stores the case selects, so a case that names a signal delivery gets the signal store.
+	Signal, Update bool
+}
+
+func parseHost(h guard.Host) (hostBlock, error) {
+	var out hostBlock
+	if len(h.Signals) != 0 {
+		if err := strictJSON(h.Signals, &out.Signals); err != nil {
+			return out, fmt.Errorf("host.signals: %w", err)
+		}
+		out.Signal = true
+	}
+	if len(h.Script) != 0 {
+		if err := strictJSON(h.Script, &out.Script); err != nil {
+			return out, fmt.Errorf("host.script: %w", err)
+		}
+		out.Update = len(out.Script.Updates) != 0
+	}
+	if len(h.Service) != 0 {
+		if err := strictJSON(h.Service, &out.Service); err != nil {
+			return out, fmt.Errorf("host.service: %w", err)
+		}
+	}
+	for _, s := range h.Stores {
+		switch s {
+		case "update":
+			out.Update = true
+		case "signal":
+			out.Signal = true
+		default:
+			return out, fmt.Errorf("host.stores: %q is not a store the runner has (update, signal)", s)
+		}
+	}
+	return out, nil
+}
+
+func strictJSON(raw []byte, dst any) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	return d.Decode(dst)
+}
+
+// fixture builds the Input of one run of a case: fresh fakes, the seeds written and read back, the stores the case selects. A seed that cannot be read
+// back is UNMEASURED and the run never starts.
+func (e *Env) fixture(ctx context.Context, caseID string, h guard.Host, args json.RawMessage, nonce string, extra []engine.EngineOption) (Input, *Unmeasured, error) {
+	block, err := parseHost(h)
+	if err != nil {
+		return Input{}, nil, err
+	}
+	in := Input{Nonce: nonce, Args: args, Extra: extra, Caller: &RecordingCaller{Responses: block.Service}, Promises: NewPromiseStore("w"), Children: NewChildStore()}
+	in.Children.DropCompletedAt = e.DropCompletedAt
+	if block.Signal {
+		in.Signals = NewSignalStore()
+		for _, d := range block.Signals.Deliveries {
+			in.Signals.Deliver(d.Name, d.Payload)
+		}
+		if block.Signals.Cancel != "" {
+			in.Signals.SeedCancel(block.Signals.Cancel)
+		}
+	}
+	if block.Update {
+		in.Updates = NewUpdateStore()
+		for _, u := range block.Script.Updates {
+			in.Updates.Enqueue(u.RequestID, u.Name, u.Payload)
+		}
+	}
+	seeds, err := ParseSeeds(h.SeedValues)
+	if err != nil {
+		return in, nil, err
+	}
+	for i := range seeds {
+		seeds[i].ID = SeedID(caseID, seeds[i].ID)
+	}
+	Apply(seeds, in.Promises, in.Children)
+	if u := Verify(ctx, seeds, in.Promises, in.Children, ReadBackOptions{SkipInstantCheck: e.SkipInstantCheck}); u != nil {
+		return in, u, nil
+	}
+	return in, nil, nil
+}
+
+// scriptInput is the guest's whole input: the nonce and the step list. No `want` crosses.
+func scriptInput(nonce string, noBrackets bool, steps []guard.Step) json.RawMessage {
+	return mustJSON(map[string]any{"nonce": nonce, "noBrackets": noBrackets, "steps": steps})
+}
+
+func seedNames(h guard.Host) map[string]bool {
+	out := make(map[string]bool)
+	for key := range h.SeedValues {
+		_, name, _ := strings.Cut(key, ":")
+		out[name] = true
+	}
+	return out
+}
+
+// ParseOutcomes reads the guest's result. A run that stopped has no result and so no outcomes: that is not an error, it is a stop.
+func ParseOutcomes(result string) ([]GuestOutcome, error) {
+	if strings.TrimSpace(result) == "" {
+		return nil, nil
+	}
+	var wire struct {
+		Outcomes []GuestOutcome `json:"outcomes"`
+	}
+	if err := json.Unmarshal([]byte(result), &wire); err != nil {
+		return nil, fmt.Errorf("the guest's result is not an outcome list: %w", err)
+	}
+	return wire.Outcomes, nil
+}
+
+// observation is one run seen through the guard's vocabulary.
+type observation struct {
+	obs      Observed
+	steps    []guard.ScriptStep
+	outcomes []GuestOutcome
+	tokens   guard.TokenResult
+}
+
+func (e *Env) observe(obs Observed, steps []guard.Step) (observation, error) {
+	o := observation{obs: obs, steps: flatten(steps)}
+	var err error
+	if o.outcomes, err = ParseOutcomes(obs.Result); err != nil {
+		return o, err
+	}
+	o.tokens = guard.BuildTokens(e.Tree, e.SDK, o.steps, obs.Raw)
+	return o, nil
+}
+
+func (o observation) stepResults() []guard.StepResult {
+	byPath := make(map[string]GuestOutcome, len(o.outcomes))
+	for _, g := range o.outcomes {
+		byPath[g.Path] = g
+	}
+	out := make([]guard.StepResult, 0, len(o.steps))
+	for _, s := range o.steps {
+		r := guard.StepResult{Path: s.Path, Op: s.Op}
+		if g, ok := byPath[s.Path]; ok {
+			r.Outcome, r.Code, r.Retryable, r.Text = g.Kind, g.Code, g.Retryable, g.Text
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// RunTuple runs one tuple of E and returns its result with the evidence the aggregate re-derives from. It never panics on a bad case: a case it cannot
+// run is UNMEASURED, by name. Credits are applied afterwards by ApplyCredits, because an SDK-side refusal needs the whole leg.
+func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
+	tr := guard.TupleResult{Tuple: t}
+	unmeasured := func(reason string) guard.TupleResult {
+		tr.Status, tr.Reason = guard.StatusUnmeasured, reason
+		return tr
+	}
+	c, row, ok := e.caseOf(t)
+	if !ok {
+		return unmeasured(fmt.Sprintf("tuple %s names no case of tests/hostcalls/cases/%s.json", t, t.Call))
+	}
+	nonce := Nonce(t)
+	// freshSteps is the case's own script; steps is the script this tuple runs, which the replay variant replaces when the case states one
+	// (section 3.5). The two are kept apart because the fresh half of a replay tuple always runs freshSteps: a run observed against a script it
+	// did not run is mislabelled exactly where the two lists differ.
+	freshSteps := c.Steps
+	steps := freshSteps
+	switch t.Mode {
+	case "d0":
+		if row.DSlot == nil || len(c.Steps) != 1 {
+			return unmeasured("a d0 case is one call under test (step x) and its call's d_slot")
+		}
+		steps = []guard.Step{
+			{Op: "defer", Body: []guard.Step{serviceStep("cleanup")}},
+			c.Steps[0],
+			serviceStep("after"),
+		}
+		freshSteps = steps
+	case "replay":
+		if c.Replay != nil && c.Replay.Steps != nil {
+			steps = c.Replay.Steps
+		}
+	case "fresh":
+	default:
+		return unmeasured(fmt.Sprintf("mode %s is not run by this slice (S4 writes the g1, g2, h, d0reg and wake modes)", t.Mode))
+	}
+	freshSteps, err := substituteHandles(freshSteps, c.ID, seedNames(c.Host))
+	if err != nil {
+		return unmeasured(err.Error())
+	}
+	steps, err = substituteHandles(steps, c.ID, seedNames(c.Host))
+	if err != nil {
+		return unmeasured(err.Error())
+	}
+	mk := func(script []guard.Step, extra ...engine.EngineOption) (func() Input, *Unmeasured, error) {
+		// The first fixture answers whether the case can run at all (a seed that cannot be read back is UNMEASURED); each run then builds its own.
+		if _, u, err := e.fixture(ctx, c.ID, c.Host, scriptInput(nonce, false, script), nonce, extra); err != nil || u != nil {
+			return nil, u, err
+		}
+		return func() Input {
+			in, _, _ := e.fixture(ctx, c.ID, c.Host, scriptInput(nonce, false, script), nonce, extra)
+			return in
+		}, nil, nil
+	}
+	var (
+		primary observation
+		fresh   observation
+		run     ReplayRun
+		expect  ReplayMode
+	)
+	switch t.Mode {
+	case "d0":
+		build, u, err := mk(steps, engine.WithDeferPhase())
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if u != nil {
+			return unmeasured(u.Reason)
+		}
+		obs, err := Run(ctx, e.Wasm, build())
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if primary, err = e.observe(obs, steps); err != nil {
+			return unmeasured(err.Error())
+		}
+		fresh = primary
+	case "fresh":
+		build, u, err := mk(steps)
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if u != nil {
+			return unmeasured(u.Reason)
+		}
+		obs, err := Run(ctx, e.Wasm, build())
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if primary, err = e.observe(obs, steps); err != nil {
+			return unmeasured(err.Error())
+		}
+		fresh = primary
+	case "replay":
+		expect, err = replayMode(c.Replay)
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if expect == Diverge && (c.Replay == nil || c.Replay.Steps == nil) {
+			return unmeasured("a diverge replay needs replay.steps: the variant that swaps the recorded call")
+		}
+		freshBuild, u, err := mk(freshSteps)
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if u != nil {
+			return unmeasured(u.Reason)
+		}
+		replayBuild, u, err := mk(steps)
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if u != nil {
+			return unmeasured(u.Reason)
+		}
+		var alter func([]engine.EventRecord) []engine.EventRecord
+		if expect == Diverge {
+			// The variant is the replay script, so the recorded history is replayed unchanged and the engine reports the mismatch between the call
+			// recorded there and the one the variant asks for. An identity alteration keeps RunReplay's "diverge needs one" rule honest.
+			alter = func(h []engine.EventRecord) []engine.EventRecord { return h }
+		}
+		if run, err = RunReplay(ctx, e.Wasm, freshBuild, replayBuild, expect, alter); err != nil {
+			return unmeasured(err.Error())
+		}
+		if fresh, err = e.observe(run.Fresh, freshSteps); err != nil {
+			return unmeasured(err.Error())
+		}
+		if primary, err = e.observe(run.Replay, steps); err != nil {
+			return unmeasured(err.Error())
+		}
+	}
+	tr.Steps, tr.Raw, tr.Tokens = primary.stepResults(), primary.obs.Raw, primary.tokens.Tokens
+	for _, msg := range primary.tokens.Errors {
+		tr.Reason += msg + "; "
+	}
+
+	// A `$from` that named a step that did not end ok measured nothing about the step that took it.
+	for _, g := range primary.outcomes {
+		if g.Kind == guard.Raised && g.Text != nil {
+			if path, ok := strings.CutPrefix(*g.Text, "cleat-hostcalls: $from "); ok {
+				path, _, _ = strings.Cut(path, " ")
+				u := ResolveFrom(primary.stepResults(), path)
+				if u == nil {
+					u = &Unmeasured{fmt.Sprintf("`$from %s` is not ok", path)}
+				}
+				return unmeasured(u.Reason)
+			}
+		}
+	}
+
+	// unsupported is a step's status first. Once it is established, no want-side assertion is evaluated: ApplyUnsupported alone decides unsupported
+	// against fail, so a deliberately wrong `want` still reports unsupported (section 3.4).
+	if unsupported := e.unsupportedSteps(t, c, primary); len(unsupported) != 0 {
+		tr.Status = guard.StatusUnsupported
+		tr.Reason = "unsupported: " + strings.Join(unsupported, "; ")
+		return tr
+	}
+	for _, msg := range primary.tokens.Errors {
+		tr.Failed = append(tr.Failed, departure("trace", msg))
+	}
+	// A divergence is the observation a diverge replay is about, so it is asserted by text rather than surfacing as an unexpected engine error. Any
+	// other engine error is still a departure, a diverge case included.
+	if primary.obs.Err != "" && !(expect == Diverge && strings.Contains(primary.obs.Err, divergenceMarker)) {
+		tr.Failed = append(tr.Failed, departure("end", primary.obs.Err))
+	}
+	if expect == Diverge && divergenceText(primary) == "" {
+		tr.Failed = append(tr.Failed, departure("result", "the replay asked for a different call and the engine reported no divergence"))
+	}
+	if t.Mode == "d0" {
+		tr.Failed = append(tr.Failed, e.checkD0(row, c, primary)...)
+	} else {
+		effects := effectsOf(c, t.Mode)
+		// Section 3.5's counterpart to the effects check: an effect asserted on a boundary the runner does not record would compare against nothing, so the
+		// tuple is UNMEASURED and never a pass on zero evidence.
+		if u := Unrecorded(effects); len(u) != 0 {
+			return unmeasured(strings.Join(u, "; "))
+		}
+		tr.Failed = append(tr.Failed, e.checkWant(t, c, fresh, primary, effects)...)
+	}
+	if surface := e.failureSurface(primary); len(surface) != 0 {
+		tr.Failed = append(tr.Failed, surface...)
+	}
+	return e.settle(tr)
+}
+
+// replayMode maps a case's `replay.expect` onto the mode the runner runs (section 3.5). An absent block or an empty value is `recorded`; `wake` is a
+// design value this slice does not run; anything else is named rather than silently run as a recorded replay.
+func replayMode(r *guard.Replay) (ReplayMode, error) {
+	if r == nil || r.Expect == "" || r.Expect == string(Recorded) {
+		return Recorded, nil
+	}
+	switch r.Expect {
+	case string(Reenter):
+		return Reenter, nil
+	case string(Diverge):
+		return Diverge, nil
+	case "wake":
+		return "", fmt.Errorf("replay.expect wake is a mode this slice does not run (S4 writes it)")
+	}
+	return "", fmt.Errorf("replay.expect %q is not recorded, reenter, diverge or wake", r.Expect)
+}
+
+// divergenceMarker is the engine's own wording for a replay that asked for something other than what was recorded (engine/durablecalls.go,
+// engine/children.go). A diverge replay asserts this text rather than an error code, because the guest sees it as the failed call's message.
+const divergenceMarker = "replay divergence"
+
+// divergenceText is the engine's replay-divergence message from either half of a run's evidence: the guest sees it as the failed call's text, and a run
+// that stopped on it carries it as the engine's own error.
+func divergenceText(o observation) string {
+	if strings.Contains(o.obs.Err, divergenceMarker) {
+		return o.obs.Err
+	}
+	for _, g := range o.outcomes {
+		if g.Text != nil && strings.Contains(*g.Text, divergenceMarker) {
+			return *g.Text
+		}
+	}
+	return ""
+}
+
+// effectsOf is the effects block a tuple asserts: the replay block's on a replay tuple, the want block's otherwise (section 3.5). A nil block is not
+// "no rule" — it is a case that named no boundary, so every access is unnamed and the tuple has still to be checked against nothing.
+func effectsOf(c guard.Case, mode guard.Mode) guard.Effects {
+	if mode == "replay" && c.Replay != nil {
+		return c.Replay.Effects
+	}
+	return c.Want.Effects
+}
+
+// settle applies the ledger to a tuple's failed set and sets its status (section 7.5).
+func (e *Env) settle(tr guard.TupleResult) guard.TupleResult {
+	var entry *guard.LedgerEntry
+	for i := range e.Tree.Ledger.Entries {
+		if e.Tree.Ledger.Entries[i].Tuple() == tr.Tuple {
+			entry = &e.Tree.Ledger.Entries[i]
+		}
+	}
+	verdict := guard.MatchLedger(entry, tr.Failed)
+	switch verdict.Status {
+	case "pass":
+		tr.Status = guard.StatusPass
+	case "known":
+		tr.Status, tr.Reason = guard.StatusKnown, verdict.Message
+	default:
+		tr.Status, tr.Reason = guard.StatusFail, verdict.Message
+	}
+	return tr
+}
+
+func departure(name string, observed any) guard.Departure {
+	return guard.Departure{Assertion: name, Observed: mustJSON(observed)}
+}
+
+// unsupportedSteps names the steps whose binding the guest does not have: the guest's own `unsupported` outcome, or, for a run that stopped before it
+// could write one, an X whose identity the module does not import (a module that does not import an identity cannot dispatch it, section 5.4).
+func (e *Env) unsupportedSteps(t guard.Tuple, c guard.Case, o observation) []string {
+	var out []string
+	for _, g := range o.outcomes {
+		if g.Kind == guard.Unsupported {
+			out = append(out, fmt.Sprintf("op %s step %s (%s)", g.Op, g.Path, e.target(g.Op)))
+		}
+	}
+	if len(out) == 0 && len(o.outcomes) == 0 && e.Imports != nil {
+		for _, s := range o.steps {
+			target := e.target(s.Op)
+			if name, ok := strings.CutPrefix(target, "core:"); ok && !e.Imports[name] && o.tokens.Inside[s.Path] != nil {
+				out = append(out, fmt.Sprintf("op %s step %s (%s)", s.Op, s.Path, target))
+			}
+		}
+	}
+	return out
+}
+
+func (e *Env) failureSurface(o observation) []guard.Departure {
+	surface := e.Tree.Inventory.SDKs[e.SDK].FailureSurface
+	var out []guard.Departure
+	for _, g := range o.outcomes {
+		for field, present := range map[string]bool{"code": g.Code != nil, "retryable": g.Retryable != nil, "text": g.Text != nil} {
+			if present && !slices.Contains(surface, field) {
+				out = append(out, departure("outcome@"+g.Path+"."+field, fmt.Sprintf("field %s outside %s's failure surface", field, e.SDK)))
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b guard.Departure) int { return strings.Compare(a.Assertion, b.Assertion) })
+	return out
+}
+
+// checkD0 compares a d0 run with the runner's template for the call's declared slot, and X's answer where the case states one.
+func (e *Env) checkD0(row guard.CallRow, c guard.Case, o observation) []guard.Departure {
+	var out []guard.Departure
+	x := c.Steps[0].Op
+	template, _, err := D0Template(*row.DSlot, x)
+	if err != nil {
+		return []guard.Departure{departure("trace", err.Error())}
+	}
+	identity := map[string]string{"0": e.target("defer"), "1": e.target(x), "2": e.target("service"), "0.0": e.target("service")}
+	verdict := CompareD0(template, o.tokens.Tokens, identity, nil)
+	switch verdict.Status {
+	case "fail":
+		out = append(out, departure("trace", verdict.Difference))
+	case "unmeasured":
+		out = append(out, departure("trace", "UNMEASURED: "+strings.Join(verdict.Reasons, "; ")))
+	}
+	for _, msg := range CheckStopSources(o.obs.Raw, nil) {
+		out = append(out, departure("trace", msg))
+	}
+	if services := keysOf(o.obs.Accesses, "service"); !slices.Equal(services, []string{"svc/cleanup"}) {
+		out = append(out, departure("effects.service", services))
+	}
+	for path, want := range c.Want.Answer {
+		got := answerAt(o, path)
+		if got == nil {
+			out = append(out, departure("answer@"+path, "no answer recorded for the dispatch"))
+			continue
+		}
+		if !jsonEqual(*got, string(want)) {
+			out = append(out, departure("answer@"+path, *got))
+		}
+	}
+	return out
+}
+
+// answerAt is the answer the host handed the guest for the dispatch inside step `path`, read from the trace because a stopped run writes no outcomes.
+func answerAt(o observation, path string) *string {
+	for _, d := range o.tokens.Inside[path] {
+		if d.Kind == "dispatch" && d.Answer != nil {
+			return d.Answer
+		}
+	}
+	return nil
+}
+
+// checkWant evaluates want.* of a fresh or replay tuple. primary is the run the tuple is about; fresh is the fresh run of the same tuple (the same
+// observation for a fresh tuple); effects is the block effectsOf chose for the tuple's mode, never nil.
+func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation, effects guard.Effects) []guard.Departure {
+	var out []guard.Departure
+	mode := t.Mode
+	if trace, ok := c.Want.Trace[mode]; ok {
+		if trace.AliasFresh {
+			trace.Sequence = c.Want.Trace["fresh"].Sequence
+		}
+		want, errs := guard.ResolveSequence(e.Tree, e.abi(), trace.Sequence)
+		for _, msg := range errs {
+			out = append(out, departure("trace", msg))
+		}
+		if d := guard.FirstDifference("sequence", want, primary.tokens.Tokens); d != "" {
+			out = append(out, departure("trace", d))
+		}
+	}
+	if len(c.Want.Outcomes) != 0 {
+		out = append(out, e.checkOutcomes(c, fresh, primary, mode)...)
+	}
+	out = append(out, checkEffects(effects, primary.obs.Accesses)...)
+	for _, msg := range Unnamed(primary.obs.Accesses, effects) {
+		out = append(out, departure("effects."+strings.Fields(strings.TrimPrefix(msg, "boundary "))[0], msg))
+	}
+	if s := c.Want.Suspended; s != nil {
+		suspended := primary.obs.Suspension != nil
+		reason := ""
+		if suspended {
+			reason = primary.obs.Suspension.Reason
+		}
+		if s.ReasonContains == "" && suspended || s.ReasonContains != "" && !strings.Contains(reason, s.ReasonContains) {
+			out = append(out, departure("suspended", map[string]any{"suspended": suspended, "reason": reason}))
+		}
+	}
+	for i, want := range c.Want.History {
+		out = append(out, checkHistory(i, want, primary.obs.History)...)
+	}
+	return out
+}
+
+func checkHistory(i int, want map[string]json.RawMessage, history []engine.EventRecord) []guard.Departure {
+	var n int
+	if raw, ok := want["n"]; ok {
+		_ = json.Unmarshal(raw, &n)
+	} else {
+		n = i
+	}
+	if n < 0 || n >= len(history) {
+		return []guard.Departure{departure(fmt.Sprintf("history.%d.n", n), fmt.Sprintf("history has %d rows", len(history)))}
+	}
+	row := map[string]json.RawMessage{}
+	b, _ := json.Marshal(history[n])
+	_ = json.Unmarshal(b, &row)
+	var out []guard.Departure
+	for field, raw := range want {
+		if field == "n" {
+			continue
+		}
+		got, ok := row[field]
+		if !ok || !jsonEqual(string(got), string(raw)) {
+			out = append(out, departure(fmt.Sprintf("history.%d.%s", n, field), got))
+		}
+	}
+	return out
+}
+
+func keysOf(all []Access, boundary string) []string {
+	out := []string{}
+	for _, a := range all {
+		if a.Boundary == boundary {
+			out = append(out, a.Key)
+		}
+	}
+	return out
+}
+
+// checkEffects compares each named effect with the accesses made. A key is a boundary (`service`, `log`) or `<boundary>.<op>`; its list is the keys
+// of that boundary's accesses with that op, in order. A bare non-service, non-log boundary lists `<op> <key>`.
+func checkEffects(named guard.Effects, accesses []Access) []guard.Departure {
+	var out []guard.Departure
+	keys := make([]string, 0, len(named))
+	for k := range named {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		boundary, op, hasOp := strings.Cut(key, ".")
+		got := []string{}
+		for _, a := range accesses {
+			if a.Boundary != boundary || hasOp && a.Op != op {
+				continue
+			}
+			switch {
+			case hasOp || boundary == "service" || boundary == "log":
+				got = append(got, a.Key)
+			default:
+				got = append(got, strings.TrimSpace(a.Op+" "+a.Key))
+			}
+		}
+		want := named[key]
+		if want == nil {
+			want = []string{}
+		}
+		if !slices.Equal(got, want) {
+			out = append(out, departure("effects."+strings.ReplaceAll(strings.ReplaceAll(key, ".", "_"), "-", "_"), got))
+		}
+	}
+	return out
+}
+
+func jsonEqual(a, b string) bool {
+	canon := func(s string) string {
+		var v any
+		d := json.NewDecoder(strings.NewReader(s))
+		d.UseNumber()
+		if d.Decode(&v) != nil {
+			return s
+		}
+		out, _ := json.Marshal(v)
+		return string(out)
+	}
+	return canon(a) == canon(b)
+}
+
+var uuidShape = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// checkOutcomes compares each top-level step's outcome with want.outcomes, field by field (section 3.4), and the relations: a shape predicate,
+// equality across fresh and replay, and equality across two steps (the non-deterministic reads cannot state a value).
+func (e *Env) checkOutcomes(c guard.Case, fresh, primary observation, mode guard.Mode) []guard.Departure {
+	var out []guard.Departure
+	if len(primary.outcomes) != len(c.Want.Outcomes) {
+		return []guard.Departure{departure("result", fmt.Sprintf("%d outcomes, the case states %d", len(primary.outcomes), len(c.Want.Outcomes)))}
+	}
+	for i, want := range c.Want.Outcomes {
+		got := primary.outcomes[i]
+		at := func(field string) string { return fmt.Sprintf("outcome@%s.%s", got.Path, field) }
+		if got.Kind != want.Kind {
+			out = append(out, departure(at("kind"), got.Kind))
+			continue
+		}
+		if want.Value != nil && !jsonEqual(string(got.Value), string(want.Value)) {
+			out = append(out, departure(at("value"), orNull(got.Value)))
+		}
+		if want.Empty != nil && *want.Empty != got.Empty {
+			out = append(out, departure(at("empty"), got.Empty))
+		}
+		if want.Code != nil && (got.Code == nil || *got.Code != *want.Code) {
+			out = append(out, departure(at("code"), got.Code))
+		}
+		if want.Retryable != nil && (got.Retryable == nil || *got.Retryable != *want.Retryable) {
+			out = append(out, departure(at("retryable"), got.Retryable))
+		}
+		if want.Text != nil && (got.Text == nil || *got.Text != *want.Text) {
+			out = append(out, departure(at("text"), got.Text))
+		}
+		if want.TextContains != "" && (got.Text == nil || !strings.Contains(*got.Text, want.TextContains)) {
+			out = append(out, departure(at("text"), got.Text))
+		}
+		if want.Reason != "" && (got.Text == nil || !strings.Contains(*got.Text, want.Reason)) {
+			out = append(out, departure(at("reason"), got.Text))
+		}
+		if want.Shape != "" && !shapeHolds(want.Shape, got) {
+			out = append(out, departure("result", fmt.Sprintf("step %s value %s is not of shape %s", got.Path, orNull(got.Value), want.Shape)))
+		}
+		if len(want.EqualAcross) != 0 && mode == "replay" && slices.Contains(want.EqualAcross, "fresh") {
+			if i < len(fresh.outcomes) && !jsonEqual(string(fresh.outcomes[i].Value), string(got.Value)) {
+				out = append(out, departure("result", fmt.Sprintf("step %s replayed %s, the fresh run read %s", got.Path, orNull(got.Value), orNull(fresh.outcomes[i].Value))))
+			}
+		}
+		for _, other := range want.EqualAcrossSteps {
+			if other >= 0 && other < len(primary.outcomes) && !jsonEqual(string(primary.outcomes[other].Value), string(got.Value)) {
+				out = append(out, departure("result", fmt.Sprintf("step %s read %s and step %d read %s, which the case says are equal", got.Path, orNull(got.Value), other, orNull(primary.outcomes[other].Value))))
+			}
+		}
+	}
+	return out
+}
+
+func orNull(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage("null")
+	}
+	return raw
+}
+
+func shapeHolds(shape string, g GuestOutcome) bool {
+	var n json.Number
+	switch shape {
+	case "u64", "epoch-ms":
+		d := json.NewDecoder(bytes.NewReader(g.Value))
+		d.UseNumber()
+		if d.Decode(&n) != nil {
+			return false
+		}
+		_, err := n.Int64()
+		return err == nil
+	case "uuid":
+		var s string
+		return json.Unmarshal(g.Value, &s) == nil && uuidShape.MatchString(s)
+	}
+	return false
+}
+
+// creditedPaths is the set of step paths the case's credits name, where `x` is the call under test.
+func creditedPaths(c guard.Case, mode guard.Mode) map[string]bool {
+	out := make(map[string]bool)
+	for _, credit := range c.Credits {
+		path := credit.Step
+		if path == "x" {
+			path = "1"
+			if mode == "g1" || mode == "g2" || mode == "h" {
+				path = "1.1"
+			}
+		}
+		out[path] = true
+	}
+	return out
+}
+
+// ApplyUnsupported is the leg's rule set for the `unsupported` status (section 3.4), applied to the tuples after the run:
+//
+//   - a tuple takes `unsupported` only from credited steps; an unsupported step no credit names fails the tuple whatever the SDK declares;
+//   - an unsupported credited step for an identity the SDK does not declare in `expected_unsupported` fails the tuple;
+//   - a declared identity with any tuple of its call that is not `unsupported` is stale.
+//
+// The fourth rule, that a declared identity is `listed pending` with the same issue, is the guard's and is not copied: the leg calls guard.CheckTree.
+// It returns the tuples with their final status (a tuple it fails says why in its Reason) and the leg-level violations, which are the stale
+// declarations.
+func ApplyUnsupported(tree guard.Tree, sdk string, results []guard.TupleResult) ([]guard.TupleResult, []string) {
+	entry := tree.Inventory.SDKs[sdk]
+	targets := make(map[string]guard.CallRow)
+	ops := make(map[string]guard.CallRow)
+	for _, row := range tree.Calls.Calls {
+		for _, op := range row.Ops {
+			ops[op] = row
+		}
+		id := ""
+		switch entry.ABI {
+		case guard.Core:
+			if row.Identities.Core != "" {
+				id = "core:" + row.Identities.Core
+			}
+		default:
+			if row.Identities.WIT != "" {
+				id = "wit:" + row.Identities.WIT
+			}
+		}
+		if id != "" {
+			targets[id] = row
+		}
+	}
+	identityOf := func(op string) string {
+		row := ops[op]
+		if entry.ABI == guard.Core {
+			return "core:" + row.Identities.Core
+		}
+		return "wit:" + row.Identities.WIT
+	}
+	out := slices.Clone(results)
+	var violations []string
+	for i, tr := range out {
+		if tr.Status != guard.StatusUnsupported {
+			continue
+		}
+		file := tree.Cases["tests/hostcalls/cases/"+tr.Tuple.Call+".json"]
+		var c guard.Case
+		for _, cc := range file.Cases {
+			if cc.ID == tr.Tuple.Case {
+				c = cc
+			}
+		}
+		credited := creditedPaths(c, tr.Tuple.Mode)
+		var credits []string
+		for _, credit := range c.Credits {
+			credits = append(credits, credit.Outcome)
+		}
+		for _, s := range tr.Steps {
+			if s.Outcome != guard.Unsupported && !(len(tr.Steps) != 0 && stoppedUnsupported(tr, s)) {
+				continue
+			}
+			identity := identityOf(s.Op)
+			_, declared := entry.ExpectedUnsupported[identity]
+			switch {
+			case !credited[s.Path]:
+				kind := "declared unsupported"
+				if !declared {
+					kind = "unsupported (and not declared)"
+				}
+				out[i].Status = guard.StatusFail
+				out[i].Reason = fmt.Sprintf("helper op %s is %s on %s (%s) and is used by case %s step %s, which no credit names; the case's credits (%s of %s) cannot be earned on %s",
+					s.Op, kind, sdk, identity, tr.Tuple.Case, s.Path, strings.Join(credits, ", "), tr.Tuple.Call, sdk)
+			case !declared:
+				out[i].Status = guard.StatusFail
+				out[i].Reason = fmt.Sprintf("unexpected unsupported: %s has no binding for %s (op %s, step %s, case %s)", sdk, identity, s.Op, s.Path, tr.Tuple.Case)
+			}
+		}
+	}
+	ids := make([]string, 0, len(entry.ExpectedUnsupported))
+	for id := range entry.ExpectedUnsupported {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		row, ok := targets[id]
+		if !ok {
+			continue
+		}
+		for _, tr := range out {
+			if tr.Tuple.Call == row.Call && tr.Status != guard.StatusUnsupported {
+				violations = append(violations, fmt.Sprintf("stale: %s binds %s: tuple %s is %s; delete the expected_unsupported entry", sdk, id, tr.Tuple, tr.Status))
+				break
+			}
+		}
+	}
+	return out, violations
+}
+
+// stoppedUnsupported says whether an unsupported tuple's reason names this step: a run that stopped has no outcome list, so the step carries no
+// outcome and the reason (set by RunTuple from the import list) is what names it.
+func stoppedUnsupported(tr guard.TupleResult, s guard.StepResult) bool {
+	return s.Outcome == "" && strings.Contains(tr.Reason, " step "+s.Path+" (")
+}
+
+// ApplyCredits evaluates the credit rule for every credit of every passing tuple (section 5.4) and records one CreditResult per credit, with the layer
+// that earned it. A credit that is not earned fails the tuple, naming why. It needs the whole leg because an SDK-side refusal needs a sibling.
+func ApplyCredits(tree guard.Tree, results []guard.TupleResult) []guard.TupleResult {
+	out := slices.Clone(results)
+	for i, tr := range results {
+		if tr.Status != guard.StatusPass {
+			continue
+		}
+		file := tree.Cases["tests/hostcalls/cases/"+tr.Tuple.Call+".json"]
+		var c guard.Case
+		for _, cc := range file.Cases {
+			if cc.ID == tr.Tuple.Case {
+				c = cc
+			}
+		}
+		for _, credit := range c.Credits {
+			applies := false
+			for _, rule := range guard.ModesForOutcome(credit.Outcome) {
+				applies = applies || rule.Mode == tr.Tuple.Mode
+			}
+			if !applies {
+				continue
+			}
+			earned, errs := guard.EarnCredit(tree, results, tr, guard.Credit{Outcome: credit.Outcome, Step: credit.Step, Layers: credit.Layers})
+			if len(errs) != 0 {
+				out[i].Status = guard.StatusFail
+				out[i].Reason = strings.Join(append([]string{"credit " + credit.Outcome + " of step " + credit.Step + " was not earned"}, errs...), ": ")
+				continue
+			}
+			out[i].Credits = append(out[i].Credits, earned)
+		}
+	}
+	return out
+}

@@ -4,6 +4,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -49,16 +50,23 @@ func CheckProbe(fresh, replay []string) *Unmeasured {
 }
 
 // RunProbe runs the probe fresh with `fresh`, replays its history with `replay` (the same module in a real leg), and applies CheckProbe. The SDK
-// names the ABI the tokens are labelled for.
-func RunProbe(ctx context.Context, tree guard.Tree, sdk string, fresh, replay []byte, nonce string) (*Unmeasured, error) {
-	first, err := Run(ctx, fresh, Input{Nonce: nonce})
+// names the ABI the tokens are labelled for. freshArgs and replayArgs are each run's guest input: nil for a hand-built module that takes none, and the
+// probe script `[log "probe"]` (ProbeScript) for a real script guest, where a replay input with `noBrackets` is the known-negative.
+func RunProbe(ctx context.Context, tree guard.Tree, sdk string, fresh, replay []byte, nonce string, freshArgs, replayArgs json.RawMessage) (*Unmeasured, error) {
+	first, err := Run(ctx, fresh, Input{Nonce: nonce, Args: freshArgs})
 	if err != nil {
 		return nil, err
 	}
-	second, err := Run(ctx, replay, Input{Nonce: nonce, History: first.History})
+	second, err := Run(ctx, replay, Input{Nonce: nonce, Args: replayArgs, History: first.History})
 	if err != nil {
 		return nil, err
 	}
 	steps := []guard.ScriptStep{{Path: "0", Op: "log"}}
 	return CheckProbe(guard.BuildTokens(tree, sdk, steps, first.Raw).Tokens, guard.BuildTokens(tree, sdk, steps, second.Raw).Tokens), nil
+}
+
+// ProbeScript is the guest input of the probe `[log "probe"]` (section 5.4). noBrackets makes the guest emit no bracket at all, which is the probe's
+// known-negative: a binding that drops brackets on replay.
+func ProbeScript(nonce string, noBrackets bool) json.RawMessage {
+	return scriptInput(nonce, noBrackets, []guard.Step{{Op: "log", Args: map[string]json.RawMessage{"message": json.RawMessage(`"probe"`)}}})
 }

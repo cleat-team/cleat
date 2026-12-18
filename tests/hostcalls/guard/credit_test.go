@@ -469,3 +469,32 @@ func TestPatternRolesAreCheckedBeforeAnyRun(t *testing.T) {
 		})
 	}
 }
+
+// TestUnwindAfterAStopIsAmbient: the guest unwinds through its SDK's entry wrapper after a stop, which reports the suspension with cleat_complete
+// (measured with the real Go guest, 2026-12-18: `1 call refused stop`, then a core:cleat_complete dispatch with the bracket still open, then `drain host`).
+// That dispatch is the SDK runtime's, not the step's: declared in ambient.outside it is listed and is no token, so the d0 template's `1 call refused
+// stop`, `drain host` holds; undeclared, it is an error naming it; and it earns nothing, because it is not in Inside.
+func TestUnwindAfterAStopIsAmbient(t *testing.T) {
+	tree := treeFor(t, InventoryMilestone)
+	raw := trace("open 0", "core:cleat_defer", "close 0", "open 1", "core:cleat_call refused stop", "core:cleat_complete", "drain host", "open 0.0", "core:cleat_call", "close 0.0", "end suspended")
+	got := BuildTokens(tree, "go", steps("0=defer", "1=call", "0.0=service"), raw)
+	want := []string{"open 0", "0 defer", "close 0", "open 1", "1 call refused stop", "drain host", "open 0.0", "0.0 service", "close 0.0", "end suspended"}
+	if !slices.Equal(got.Tokens, want) || len(got.Errors) != 0 || len(got.Ambient) != 1 || got.Ambient[0].Identity != "core:cleat_complete" {
+		t.Fatalf("tokens %q errors %v ambient %v", got.Tokens, got.Errors, got.Ambient)
+	}
+	if len(got.Inside["1"]) != 1 {
+		t.Errorf("step 1's brackets hold %d dispatches, want only its own call", len(got.Inside["1"]))
+	}
+	undeclared := treeFor(t, InventoryMilestone)
+	goEntry := undeclared.Inventory.SDKs["go"]
+	goEntry.Ambient.Outside = map[string]string{"core:cleat_defer_phase": "declared for the control, not the unwind"}
+	undeclared.Inventory.SDKs["go"] = goEntry
+	got = BuildTokens(undeclared, "go", steps("0=defer", "1=call", "0.0=service"), raw)
+	assertViolations(t, got.Errors, "undeclared dispatch after the stop at step 1: core:cleat_complete at seq 6")
+	// A dispatch that is not after a stop is still a token inside its step: the rule is not a filter.
+	noStop := trace("open 1", "core:cleat_call", "core:cleat_complete", "close 1", "end completed")
+	got = BuildTokens(tree, "go", steps("1=call"), noStop)
+	if !slices.Contains(got.Tokens, "1 !core:cleat_complete") {
+		t.Errorf("a dispatch inside a step with no stop before it must stay a token: %q", got.Tokens)
+	}
+}

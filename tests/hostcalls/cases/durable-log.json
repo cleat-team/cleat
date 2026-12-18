@@ -1,0 +1,138 @@
+{
+  "call": "durable-log",
+  "class": "K3",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "D3.answers"
+  ],
+  "na": {
+    "V.msg": "n/a: any string is a valid log message and is logged unchanged"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the ordinary answer of a read, not a failure it can report"
+    },
+    "1": {
+      "na": "n/a: a read of local state or a store has no timeout that could produce code 1"
+    },
+    "2": {
+      "na": "n/a: a read asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {
+      "na": "n/a: a missing object is answered as a value (not found, running, empty), not as code 3"
+    },
+    "4": {
+      "na": "n/a: a read takes no request body the host could refuse as invalid (code 4 is a call's)"
+    },
+    "5": {
+      "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
+    },
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+    },
+    "7": {
+      "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
+    },
+    "8": {
+      "na": "n/a: the output write cannot fail for an answer this short; the K1 cases exercise code 8"
+    }
+  },
+  "cases": [
+    {
+      "id": "log/emits-once",
+      "why": "DurableLog writes one record carrying source=workflow and a replay returns before it logs (engine/durablecalls.go:1150-1158), so R.recorded is zero log accesses on the replay. The message carries no bracket prefix, so it is a step's dispatch and not a carrier",
+      "steps": [
+        {
+          "op": "log",
+          "args": {
+            "message": "hello"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "log": [
+            "hello"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 log",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "log": [],
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "log/answered-in-a-defer-segment",
+      "why": "durable-log records nothing and is not a step, so a defer segment never refuses it (engine/durablecalls.go:1150-1158)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "log",
+          "args": {
+            "message": "hello"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D3.answers",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

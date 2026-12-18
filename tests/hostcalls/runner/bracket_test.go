@@ -32,18 +32,18 @@ func TestBracketProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Clean twin: brackets seen fresh and on replay, and the tokens are exactly the fixed list.
-	u, err := RunProbe(ctx, tree, "go", good, good, "n1")
+	u, err := RunProbe(ctx, tree, "go", good, good, "n1", nil, nil)
 	if err != nil || u != nil {
 		t.Fatalf("clean probe: %v, %v", u, err)
 	}
 	// Known-positive: a replay whose guest drops its brackets makes the leg UNMEASURED, naming the first missing token.
-	u, err = RunProbe(ctx, tree, "go", good, dropped, "n1")
+	u, err = RunProbe(ctx, tree, "go", good, dropped, "n1", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertUnmeasured(t, u, "the bracket probe's replay tokens differ: `end completed` where the probe has `open 0`")
 	// Brackets dropped on both runs: UNMEASURED in the fresh run, before replay is even looked at.
-	u, err = RunProbe(ctx, tree, "go", dropped, dropped, "n1")
+	u, err = RunProbe(ctx, tree, "go", dropped, dropped, "n1", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

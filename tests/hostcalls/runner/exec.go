@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 
@@ -38,6 +39,11 @@ type Input struct {
 	Caller   *RecordingCaller
 	Promises *PromiseStore
 	Children *ChildStore
+	// Signals and Updates are selected by the case's host block; nil means the engine has no such store, as the worker without one does.
+	Signals *SignalStore
+	Updates *UpdateStore
+	// Log is the one access log the fakes and the `log` handler write to; a nil one is replaced by a fresh log.
+	Log *AccessLog
 	// Extra options (WithDeferPhase, WithStopAtLastStoppable) come last.
 	Extra []engine.EngineOption
 }
@@ -51,6 +57,8 @@ type Observed struct {
 	Err string
 	// Raw is every trace event in entry order, as the result file records it.
 	Raw []guard.Dispatch
+	// Accesses is every access to an effect boundary (service, log, child, promise, signal_store, update), in order.
+	Accesses []Access
 }
 
 // Run executes the module once. The Wasmtime backend is created and closed per run, so no state leaks between a fresh run and its replay.
@@ -68,6 +76,21 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 	}
 	if in.Children == nil {
 		in.Children = NewChildStore()
+	}
+	if in.Log == nil {
+		in.Log = &AccessLog{}
+	}
+	// A fake that already has its own log keeps it (a test that shares one log across a fresh run and its replay); the others write to this run's.
+	for _, slot := range []**AccessLog{&in.Caller.Log, &in.Promises.Log, &in.Children.Log} {
+		if *slot == nil {
+			*slot = in.Log
+		}
+	}
+	if in.Signals != nil && in.Signals.Log == nil {
+		in.Signals.Log = in.Log
+	}
+	if in.Updates != nil && in.Updates.Log == nil {
+		in.Updates.Log = in.Log
 	}
 	if in.Entry == "" {
 		in.Entry = "run"
@@ -94,6 +117,13 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 		engine.WithClock(func() int64 { return S0 + in.WakeMs }),
 		engine.WithPromiseStore(in.Promises),
 		engine.WithChildWorkflowStore(in.Children),
+		engine.WithLogger(slog.New(NewLogHandler(in.Log, in.Nonce))),
+	}
+	if in.Signals != nil {
+		opts = append(opts, engine.WithSignalStore(in.Signals))
+	}
+	if in.Updates != nil {
+		opts = append(opts, engine.WithUpdateStore(in.Updates))
 	}
 	opts = append(opts, in.Extra...)
 	opts = append(opts, trace.AsEngineOption())
@@ -103,6 +133,7 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 	mu.Lock()
 	out.Raw = slices.Clone(raw)
 	mu.Unlock()
+	out.Accesses = in.Log.All()
 	if runErr != nil {
 		out.Err = runErr.Error()
 	}

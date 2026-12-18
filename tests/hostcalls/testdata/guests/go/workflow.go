@@ -1,0 +1,278 @@
+// Package hostcallsscript is the Go script guest of the cross-SDK host-call conformance suite (cleat#4193, docs/design/cross-sdk-conformance.md
+// sections 5.2 and 5.4). One entry, `Run`, interprets a JSON step list; each step is looked up in a dispatch table of the SDK's real public
+// bindings, run, and mapped onto the closed outcome vocabulary of section 3.4. The input is the step list and nothing else: no `want` crosses into
+// the guest, so an outcome cannot be shaped to fit an expectation.
+//
+//	input:  {"nonce": "<run nonce>", "noBrackets": false, "steps": [{"op": "<name>", "args": {...}, "body": [...]}, ...]}
+//	output: {"outcomes": [<outcome>, ...]}   one per top-level step, written only when the run completes
+//
+// Every step is bracketed through the SDK's log binding with `cleat-hostcalls/<nonce>/open/<path>` and `.../close/<path>`, and the script ends
+// with `.../return`, so the runner can tell which host calls a step's own binding made (section 5.4). `noBrackets` suppresses every bracket and is the
+// self-test's known-negative only: the runner never sets it for a real case.
+//
+// The arms call the adapter field names on a handle named `h` (`DurableCall`, `Now`, `SideEffect`, ...), because the method surface
+// scripts/sdk-host-call-coverage.py computes for Go is the set of those field names and its call pattern is `\bh\.<Field>\s*\(`.
+//
+// There is deliberately NO arm for the ops whose Go binding does not dispatch the host call: uuid, json_parse, json_stringify and
+// interrupt_requested. An arm calling h.UUID would return a value with no dispatch inside its brackets, which is a fabricated `ok` and not a
+// conformance result. The step reports `unsupported`, which the leg accepts only for an identity Go declares in `expected_unsupported`.
+// `fetch` and `defer_phase` have ops in tests/hostcalls/calls.json, are not K3 rows, and have no arm either.
+//
+// The guest never catches the SDK's stop signal: a step that stops the run unwinds through the entry wrapper and no outcome list is written.
+package hostcallsscript
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/cleat-team/cleat/cleat"
+)
+
+type step struct {
+	Op   string                     `json:"op"`
+	Args map[string]json.RawMessage `json:"args"`
+	Body []step                     `json:"body"`
+}
+
+type scriptInput struct {
+	Nonce      string `json:"nonce"`
+	NoBrackets bool   `json:"noBrackets"`
+	Steps      []step `json:"steps"`
+}
+
+// outcome is one step's normalised result (design section 3.4). A field the SDK does not expose is absent, never filled in.
+type outcome struct {
+	Path       string          `json:"path"`
+	Op         string          `json:"op"`
+	Kind       string          `json:"kind"`
+	Value      json.RawMessage `json:"value,omitempty"`
+	Empty      bool            `json:"empty,omitempty"`
+	Code       *int            `json:"code,omitempty"`
+	Retryable  *bool           `json:"retryable,omitempty"`
+	Text       *string         `json:"text,omitempty"`
+	DeadlineMs *int64          `json:"deadline_ms,omitempty"`
+	Attempt    *int            `json:"attempt,omitempty"`
+}
+
+type guest struct {
+	h        cleat.HostCalls
+	nonce    string
+	brackets bool
+	outcomes map[string]outcome
+}
+
+// Run interprets the script.
+func Run(h cleat.HostCalls, input string) (string, error) {
+	var in scriptInput
+	if err := json.Unmarshal([]byte(input), &in); err != nil {
+		return "", fmt.Errorf("hostcallsscript: input is not a script: %w", err)
+	}
+	g := &guest{h: h, nonce: in.Nonce, brackets: !in.NoBrackets, outcomes: map[string]outcome{}}
+	var list []outcome
+	for i, s := range in.Steps {
+		list = append(list, g.runStep(s, fmt.Sprint(i)))
+	}
+	g.bracket("return")
+	out, _ := json.Marshal(map[string]any{"outcomes": list})
+	return string(out), nil
+}
+
+func (g *guest) bracket(what string) {
+	if g.brackets {
+		g.h.DurableLog("cleat-hostcalls/" + g.nonce + "/" + what)
+	}
+}
+
+func (g *guest) runBody(steps []step, prefix string) {
+	for i, s := range steps {
+		g.runStep(s, prefix+fmt.Sprint(i))
+	}
+}
+
+func (g *guest) runStep(s step, path string) outcome {
+	g.bracket("open/" + path)
+	o := g.dispatch(s, path)
+	o.Path, o.Op = path, s.Op
+	g.outcomes[path] = o
+	g.bracket("close/" + path)
+	return o
+}
+
+// arg resolves one argument: a literal, or the `value` of an earlier step's `ok` outcome for {"$from": "<path>"}.
+func (g *guest) arg(s step, name string) (json.RawMessage, error) {
+	raw, ok := s.Args[name]
+	if !ok {
+		return nil, nil
+	}
+	var ref struct {
+		From *string `json:"$from"`
+	}
+	if json.Unmarshal(raw, &ref) == nil && ref.From != nil {
+		prior, found := g.outcomes[*ref.From]
+		if !found || prior.Kind != "ok" {
+			return nil, fmt.Errorf("cleat-hostcalls: $from %s is not ok", *ref.From)
+		}
+		return prior.Value, nil
+	}
+	return raw, nil
+}
+
+func (g *guest) str(s step, name, def string) (string, error) {
+	raw, err := g.arg(s, name)
+	if err != nil {
+		return "", err
+	}
+	if raw == nil {
+		return def, nil
+	}
+	var v string
+	if json.Unmarshal(raw, &v) == nil {
+		return v, nil
+	}
+	return string(raw), nil
+}
+
+func ok(value string) outcome {
+	raw, _ := json.Marshal(value)
+	return outcome{Kind: "ok", Value: raw, Empty: value == ""}
+}
+
+func okNumber(n int64) outcome {
+	return outcome{Kind: "ok", Value: json.RawMessage(fmt.Sprint(n))}
+}
+
+// okDocument is ok for a result that is a JSON document: it is decoded, and a string that is not JSON is kept as a string.
+func okDocument(value string) outcome {
+	if value != "" && json.Valid([]byte(value)) {
+		return outcome{Kind: "ok", Value: json.RawMessage(value)}
+	}
+	return ok(value)
+}
+
+func notFound() outcome { return outcome{Kind: "not_found"} }
+
+// raised maps an SDK error onto `raised`, with only the fields the SDK's public error exposes: Go's are code, retryable and text.
+func raised(err error) outcome {
+	text := fmt.Sprint(err)
+	o := outcome{Kind: "raised", Text: &text}
+	var ce *cleat.CallError
+	if errors.As(err, &ce) {
+		code, retry := int(ce.Code), ce.Retryable()
+		o.Code, o.Retryable = &code, &retry
+	}
+	return o
+}
+
+func (g *guest) dispatch(s step, path string) outcome {
+	h := g.h
+	switch s.Op {
+	case "log":
+		msg, err := g.str(s, "message", "")
+		if err != nil {
+			return raised(err)
+		}
+		h.DurableLog(msg)
+		return outcome{Kind: "ok"}
+	case "now":
+		return okNumber(h.Now().UnixMilli())
+	case "random":
+		return okNumber(h.Random())
+	case "version":
+		return okNumber(int64(h.Version()))
+	case "min_version":
+		return okNumber(int64(h.MinVersion()))
+	case "workflow_id":
+		return ok(h.WorkflowID())
+	case "run_id":
+		return ok(h.RunID())
+	case "get_scope":
+		objectType, instanceKey := h.GetScope()
+		raw, _ := json.Marshal(map[string]string{"object_type": objectType, "instance_key": instanceKey})
+		return outcome{Kind: "ok", Value: raw}
+	case "poll_cancellation":
+		// The host answers one string and "" means nothing is pending (engine/component_callbacks.go), so not-cancelled is `not_found` on both ABIs.
+		cancelled, reason := h.PollCancellation()
+		if !cancelled {
+			return notFound()
+		}
+		return ok(reason)
+	case "poll_signal":
+		name, err := g.str(s, "name", "")
+		if err != nil {
+			return raised(err)
+		}
+		payload, found, err := h.PollSignal(name)
+		switch {
+		case err != nil:
+			return raised(err)
+		case !found:
+			return notFound()
+		}
+		return okDocument(payload)
+	case "poll_update":
+		envelope, found, err := h.PollUpdate()
+		switch {
+		case err != nil:
+			return raised(err)
+		case !found:
+			return notFound()
+		}
+		return okDocument(envelope)
+	case "poll_child":
+		runID, err := g.str(s, "run_id", "")
+		if err != nil {
+			return raised(err)
+		}
+		status, result, err := h.PollChild(runID)
+		if err != nil {
+			return raised(err)
+		}
+		answer := map[string]string{"status": status}
+		if result != "" {
+			answer["result"] = result
+		}
+		raw, _ := json.Marshal(answer)
+		return outcome{Kind: "ok", Value: raw}
+	case "side_effect_recorded":
+		// The op under test is the lookup SideEffect makes first (cleat#4113); the closure's value is only what a fresh run records.
+		value, err := g.str(s, "value", "v")
+		if err != nil {
+			return raised(err)
+		}
+		held, err := h.SideEffect(func() (string, error) { return value, nil })
+		if err != nil {
+			return raised(err)
+		}
+		return ok(held)
+	case "call", "service":
+		svc, err := g.str(s, "svc", "svc")
+		if err != nil {
+			return raised(err)
+		}
+		operation, err := g.str(s, "operation", "op")
+		if err != nil {
+			return raised(err)
+		}
+		request, err := g.str(s, "request", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		response, err := h.DurableCall(svc, operation, request)
+		if err != nil {
+			return raised(err)
+		}
+		return okDocument(response)
+	case "defer":
+		id, err := h.DurableDeferFunc(func() { g.runBody(s.Body, path+".") })
+		if err != nil {
+			return raised(err)
+		}
+		return ok(id)
+	}
+	if strings.TrimSpace(s.Op) == "" {
+		return raised(errors.New("hostcallsscript: step has no op"))
+	}
+	return outcome{Kind: "unsupported"}
+}

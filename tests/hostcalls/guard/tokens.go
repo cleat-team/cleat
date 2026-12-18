@@ -60,11 +60,18 @@ func BuildTokens(t Tree, sdkName string, steps []ScriptStep, raw []Dispatch) Tok
 	}
 	out := TokenResult{Inside: make(map[string][]Dispatch), Targets: make(map[string]int)}
 	cur := ""
+	// stopped is set by a dispatch that handed the guest a stop. The guest then unwinds through its SDK's entry wrapper, which reports the suspension to
+	// the host (the generated Go entry calls cleat_complete): a dispatch of the SDK's own runtime, made after the step's binding returned, that lands
+	// inside the stopped step's still-open bracket. It is not the step's dispatch (section 5.4 rules out crediting a step with one) and, nothing having
+	// closed the bracket, it would otherwise be a `!` token in every stopped step of every leg. Measured 2026-12-18 with the real Go guest: `1 call
+	// refused stop`, `1 !core:cleat_complete`, `drain host`. It is attributed to no step: it must be declared in ambient.outside, as any dispatch outside
+	// every step must, and then it is listed and is not a token; undeclared, it is an error naming it.
+	stopped := false
 	for _, d := range raw {
 		switch d.Kind {
 		case "drain host":
 			out.Tokens = append(out.Tokens, "drain host")
-			cur = ""
+			cur, stopped = "", false
 			continue
 		case "end":
 			tok := "end " + d.Status
@@ -72,13 +79,13 @@ func BuildTokens(t Tree, sdkName string, steps []ScriptStep, raw []Dispatch) Tok
 				tok += " " + d.Reason
 			}
 			out.Tokens = append(out.Tokens, tok)
-			cur = ""
+			cur, stopped = "", false
 			continue
 		}
 		if d.Bracket != "" {
 			out.Tokens = append(out.Tokens, d.Bracket)
 			verb, path, _ := strings.Cut(d.Bracket, " ")
-			cur = ""
+			cur, stopped = "", false
 			if verb == "open" {
 				cur = path
 				if _, opened := out.Inside[path]; !opened {
@@ -87,14 +94,17 @@ func BuildTokens(t Tree, sdkName string, steps []ScriptStep, raw []Dispatch) Tok
 			}
 			continue
 		}
-		if cur == "" {
+		if cur == "" || stopped {
 			if _, declared := sdk.Ambient.Outside[d.Identity]; declared {
 				out.Ambient = append(out.Ambient, d)
-			} else {
+			} else if cur == "" {
 				out.Errors = append(out.Errors, fmt.Sprintf("undeclared dispatch outside every step: %s at seq %d", d.Identity, d.Seq))
+			} else {
+				out.Errors = append(out.Errors, fmt.Sprintf("undeclared dispatch after the stop at step %s: %s at seq %d", cur, d.Identity, d.Seq))
 			}
 			continue
 		}
+		stopped = d.Stop
 		out.Inside[cur] = append(out.Inside[cur], d)
 		op := ops[cur]
 		target := index.ops[op].Identities.name(abi)
