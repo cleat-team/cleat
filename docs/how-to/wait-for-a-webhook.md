@@ -137,13 +137,18 @@ the in-process `cleattest` runtime words it differently), so the `err` branch is
 your timeout branch. `examples/order-lifecycle` uses it and
 turns the timeout into a compensation.
 
-Two limits. While no event arrives the engine re-checks the claim, waiting 6 s
-and then doubling to a cap of 5 minutes, and records history events each time:
-24 events in 35 minutes on a real worker, about 24 an hour once past the first
-five minutes (cleat#3806), so a window of hours is affordable and still grows. A
-wake that fails to deliver can take up to those 5 minutes to be noticed. And it
-landed in cleat#3804; **as of 2026-11-14 it is not in 0.6.0**, so on 0.6.0 use
-the loop above.
+Two limits. While no event arrives the engine re-checks the claim through seven
+backoff slices (6 s, doubling to a 5-minute cap), recording a claim and an await
+on each, then parks on the wait's signals until the wait's expiry and makes one
+final claim at expiry: a quiet wait records eight claim/await pairs whatever its
+length (cleat#3804, cleat#3806). A signal still prompts a claim at any time. A
+lost signal that the event-triggers reconciler cannot repair can therefore delay
+a claim until expiry (the reconciler itself retries in roughly 15-45 s). A
+cooperative cancel (`preemptive` false) is likewise read by the guest's
+`PollCancellation` at the next fresh call, so a guest that polls before each
+`WaitForEvent` now observes it at the wait's expiry rather than within 5 minutes;
+pre-emptive cancel is unaffected. And it landed in cleat#3804; **as of
+2026-11-14 it is not in 0.6.0**, so on 0.6.0 use the loop above.
 
 ## 4. Deliver an event
 
