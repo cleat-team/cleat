@@ -430,7 +430,7 @@ func TestFuelIsConfiguredOnlyWhenAnInstructionLimitIsAskedFor(t *testing.T) {
 
 // Known-positives. Each fact is shown to report the constructs it exists to refuse, in each place such a construct can sit (Go code, a `C.` call, C code in a cgo preamble, a string literal), and to stay quiet about a comment that only mentions it.
 func TestTheSurfaceFactsReportTheirOwnViolations(t *testing.T) {
-	const head = "package x\n\nimport \"github.com/bytecodealliance/wasmtime-go/v48\"\n\nvar _ = wasmtime.NewConfig\n"
+	const head = "package x\n\nimport \"github.com/bytecodealliance/wasmtime-go/v51\"\n\nvar _ = wasmtime.NewConfig\n"
 	cases := []struct {
 		name string
 		fact surfaceFact

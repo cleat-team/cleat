@@ -144,6 +144,24 @@ enum wasmtime_trap_code_enum {
   WASMTIME_TRAP_CODE_WAITABLE_SYNC_AND_ASYNC = 48,
   /// An exception propagated out of a component without being caught.
   WASMTIME_TRAP_CODE_UNCAUGHT_EXCEPTION = 49,
+  /// Guest attempted to read from a stream after being notified that the
+  /// writable end was dropped.
+  WASMTIME_TRAP_READ_FROM_DROPPED_STREAM = 50,
+  /// Guest attempted to write to a stream after being notified that the
+  /// readable end was dropped.
+  WASMTIME_TRAP_WRITE_TO_DROPPED_STREAM = 51,
+  /// Guest attempted to write to a future after being notified that the
+  /// readable end was dropped.
+  WASMTIME_TRAP_WRITE_TO_DROPPED_FUTURE = 52,
+  /// Guest attempted to lift a stream after being notified that the writable
+  /// end was dropped.
+  WASMTIME_TRAP_LIFT_DROPPED_STREAM = 53,
+  /// `task.return` or `task.cancel` was called by a task which was not
+  /// created by an `async`-lifted export.
+  WASMTIME_TRAP_CODE_TASK_RETURN_OR_CANCEL_SYNC_LIFTED = 54,
+  /// More data was copied between the host and the guest, or between two
+  /// guests, than the store's hostcall fuel allows.
+  WASMTIME_TRAP_CODE_HOSTCALL_FUEL_EXHAUSTED = 55,
 };
 
 /**

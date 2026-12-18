@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // The decomposition path is gone; the native Component Model path is the only
@@ -68,8 +68,8 @@ const componentWithNoImports = `(component
   (export $outcomeX "run-outcome" (type $outcome))
   (func $lifted (param "input" string) (result $outcomeX)
     (canon lift (core func $i "run")
-      (memory $i "memory")
-      (realloc (func $i "realloc"))
+      (memory (core memory $i "memory"))
+      (realloc (core func $i "realloc"))
       string-encoding=utf8))
   (export "run" (func $lifted))
 )`

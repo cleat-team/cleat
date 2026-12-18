@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // infiniteLoopGoStartWat is a hand-written WASM module (no wasi imports, no

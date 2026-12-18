@@ -37,7 +37,7 @@ import (
 
 // wasmtimeGoModule is the Go module whose bundled library was refused by Go 1.27.4. The major is part of the path, and
 // the pinned release (scripts/wasmtime-archive.pins) is built for this one.
-const wasmtimeGoModule = "github.com/bytecodealliance/wasmtime-go/v48"
+const wasmtimeGoModule = "github.com/bytecodealliance/wasmtime-go/v51"
 
 // embeddedLib is what a release cleat carries for its own platform: a gzipped tar holding build/<platform>/libwasmtime.a
 // and build/include/**/*.h, and the manifest scripts/wasmtime-archive.sh embed wrote beside it.

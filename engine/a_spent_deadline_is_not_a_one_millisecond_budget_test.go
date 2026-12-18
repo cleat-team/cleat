@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // cleat#3746. A merge-group run failed TestPluginCalls_Wasm_Python's replay with

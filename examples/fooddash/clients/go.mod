@@ -25,4 +25,6 @@ toolchain go1.27.5
 
 require github.com/cleat-team/cleat/cleat v0.0.0
 
+require github.com/bytecodealliance/wasmtime-go/v48 v48.0.0 // indirect
+
 replace github.com/cleat-team/cleat/cleat => ../../../cleat

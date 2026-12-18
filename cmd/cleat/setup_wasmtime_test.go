@@ -120,7 +120,7 @@ func swProject(t *testing.T) (proj, mod string) {
 	}
 	w(filepath.Join(mod, "build", wasmtimePlatform(), "empty.go"), "package x\n")
 	w(filepath.Join(mod, "build", wasmtimePlatform(), "libwasmtime.a"), "UNSTRIPPED OLD LIBRARY")
-	w(filepath.Join(proj, "go.mod"), "module example.com/p\n\ngo 1.21\n\nrequire "+wasmtimeGoModule+" v48.0.0\n\nreplace "+wasmtimeGoModule+" => "+mod+"\n")
+	w(filepath.Join(proj, "go.mod"), "module example.com/p\n\ngo 1.21\n\nrequire "+wasmtimeGoModule+" v51.0.0\n\nreplace "+wasmtimeGoModule+" => "+mod+"\n")
 	return proj, mod
 }
 
@@ -145,7 +145,7 @@ func swDest(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(cache, "cleat", "wasmtime", "9.9.9", wasmtimePlatform(), "v48.0.0", "wasmtime-go")
+	return filepath.Join(cache, "cleat", "wasmtime", "9.9.9", wasmtimePlatform(), "v51.0.0", "wasmtime-go")
 }
 
 func swRead(t *testing.T, p string) string {
@@ -261,7 +261,7 @@ func TestSetupWasmtimeCheckSaysOkForAProjectAnEarlierCleatSetUp(t *testing.T) {
 	if err := os.WriteFile(libPath, []byte("STRIPPED NEW LIBRARY"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stamp := stampFor(parseWasmtimeManifest(lib.manifest), "v48.0.0") + "\n"
+	stamp := stampFor(parseWasmtimeManifest(lib.manifest), "v51.0.0") + "\n"
 	if err := os.WriteFile(filepath.Join(dest, preparedStampName), []byte(stamp), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -392,8 +392,8 @@ func TestSetupWasmtimeCheckRefusesGOWORKOff(t *testing.T) {
 func TestSetupWasmtimeDoesNotReadABrokenProjectAsHavingNothingToDo(t *testing.T) {
 	swLib(t, swFiles())
 	for name, gomod := range map[string]string{
-		"an unterminated require":            "module example.com/p\n\ngo 1.21\n\nrequire (\n\t" + wasmtimeGoModule + " v48.0.0\n",
-		"a go line newer than the toolchain": "module example.com/p\n\ngo 1.99\n\nrequire " + wasmtimeGoModule + " v48.0.0\n",
+		"an unterminated require":            "module example.com/p\n\ngo 1.21\n\nrequire (\n\t" + wasmtimeGoModule + " v51.0.0\n",
+		"a go line newer than the toolchain": "module example.com/p\n\ngo 1.99\n\nrequire " + wasmtimeGoModule + " v51.0.0\n",
 	} {
 		proj, _ := swProject(t)
 		if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte(gomod), 0o644); err != nil {

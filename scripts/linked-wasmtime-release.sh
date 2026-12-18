@@ -3,7 +3,7 @@
 # linked-wasmtime-release.sh -- which wasmtime release does this binary link?
 #
 # Usage:
-#   scripts/linked-wasmtime-release.sh <binary>                 print the release(s) linked, e.g. 48.0.10
+#   scripts/linked-wasmtime-release.sh <binary>                 print the release(s) linked, e.g. 51.0.2
 #   scripts/linked-wasmtime-release.sh --expect-pinned <binary> ... and fail unless it is the one in
 #                                                                scripts/wasmtime-archive.pins
 #   scripts/linked-wasmtime-release.sh --self-test
@@ -13,14 +13,14 @@
 #               2 could not establish it: no such file, no `go`, or no versioned symbol in the binary.
 #                 This is a failure of the check, not a finding about the binary.
 #
-# Why this exists: go.mod names the wasmtime-go MODULE (v48.0.0), and that module publishes one tag per wasmtime
+# Why this exists: go.mod names the wasmtime-go MODULE (v51.0.0), and that module publishes one tag per wasmtime
 # major while wasmtime ships patch releases, so nothing in the Go tooling says which wasmtime a build contains.
 # What does say is the binary, read two ways:
-#   symbols  a few of the library's exported symbols carry the release in their names (wasmtime_using_libunwind_48_0_10),
+#   symbols  a few of the library's exported symbols carry the release in their names (wasmtime_using_libunwind_51_0_2),
 #            read with `go tool nm`. They are in the symbol table, and `-ldflags='-s -w'` removes the symbol table from an
 #            ELF binary (measured on linux/arm64: no .symtab, "no symbol section"; a Mach-O binary keeps them). goreleaser's
 #            default ldflags include -s, so a release worker is exactly the binary this cannot read.
-#   string   the library's own `version: 48.0.10` string, which is data and survives stripping. Both 48.0.0 and 48.0.10
+#   string   the library's own `version: 51.0.2` string, which is data and survives stripping. Both 48.0.0 and 48.0.10
 #            were measured carrying exactly one such line. It is read with grep -a, which needs no binutils.
 # When both can be read they must agree; when only the string can be read, the string is the answer; more than one
 # distinct release by either route, or two routes that disagree, is exit 2 rather than a guess. The same reading is

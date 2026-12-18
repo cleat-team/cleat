@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // cleat_poll_work was the only host function in the wasmtime layer that wrote

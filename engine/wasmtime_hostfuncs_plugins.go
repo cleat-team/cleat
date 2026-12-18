@@ -5,7 +5,7 @@ package engine
 import (
 	"context"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 func (b *wasmtimeBackend) registerCleatPluginCall(linker *wasmtime.Linker) error {

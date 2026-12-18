@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"

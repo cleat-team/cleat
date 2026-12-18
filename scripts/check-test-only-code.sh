@@ -174,7 +174,7 @@ scan() {
   fi
 
   local out="" all="" broken=""
-  local m prefix mod_out noise mw goline wsenv mdir
+  local m prefix mod_out noise mw goline wsenv mdir wmod
   while IFS= read -r m; do
     [ -n "$m" ] || continue
     # GOWORK=off below is the point of this pass: each module must resolve on its own requirements, without the workspace's help. It also drops go.work's
@@ -191,11 +191,17 @@ scan() {
         return
       fi
       mw="$TOOLDIR/ws-$(printf '%s' "$m" | tr '/.' '__').work"
+      # The major is part of the module path, so take it from the PREPARED module's own go.mod rather than writing it here: that is the path the replace
+      # target declares, and a replace naming any other path is refused by go ("module declares its path as ... but was required as ..."). A bump to /v51
+      # (cleat#4384) is exactly the change that would leave a hardcoded /v48 pointing at a module nothing requires. Read from the target, not from "$m" --
+      # examples/fooddash/clients requires /v48 for the PUBLISHED root module in its graph while the prepared library is /v51, so the consumer's go.mod
+      # names both and its first match is the wrong one.
+      wmod="$(sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' "$REPO_ROOT/.wasmtime/wasmtime-go/go.mod" | head -1)"
       goline="$(sed -n 's/^go[[:space:]]\{1,\}\([0-9][0-9.]*\)[[:space:]]*$/\1/p' "$m/go.mod" | head -1)"
       {
         if [ "$m" = "." ]; then mdir="$REPO_ROOT"; else mdir="$REPO_ROOT/$m"; fi
         printf 'go %s\n\nuse %s\n\n' "${goline:-1.27.0}" "$mdir"
-        printf 'replace github.com/bytecodealliance/wasmtime-go/v48 => %s\n' "$REPO_ROOT/.wasmtime/wasmtime-go"
+        printf 'replace %s => %s\n' "$wmod" "$REPO_ROOT/.wasmtime/wasmtime-go"
       } > "$mw"
       wsenv="GOWORK=$mw"
     fi

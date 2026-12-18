@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 
 	"github.com/cleat-team/cleat/wasm"
 )

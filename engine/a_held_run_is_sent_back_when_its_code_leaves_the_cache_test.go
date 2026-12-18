@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // The cache half of "a hold never outlives its code's cache entry": the module cache reports every entry it EVICTS, once, with no lock held, and not an entry it replaces.
