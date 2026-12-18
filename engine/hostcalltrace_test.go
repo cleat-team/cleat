@@ -443,6 +443,12 @@ func assertTraceSourceError(t *testing.T, err error, parts ...string) {
 
 // The lower and lift share a memory. The guest returns "1" only if the
 // canonical result it reads passes the supplied condition.
+//
+// TWO SPELLINGS OF ONE REFERENCE, on purpose. wasmtime 51's wat parser requires the nested
+// `(core memory …)` / `(core func …)` form in canon lift/lower, and legacy `(memory $m "memory")` there is
+// refused unless WAST_STRICT_COMPONENT_INDICES=0. The core-instance export below keeps the SHORT form because
+// nesting it there is the opposite: `(export "memory" (memory (core memory $m "memory")))` is rejected as an
+// unexpected token. Both spellings were measured against the 51 parser, not assumed.
 func traceComponentWat(iface, types, declaration, coreSignature, condition string) string {
 	return fmt.Sprintf(`(component
 	  (import "%s" (instance $host %s %s))
