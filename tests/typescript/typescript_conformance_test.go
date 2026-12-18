@@ -57,7 +57,14 @@ func guestResult(t *testing.T, root, src, entry string, env ...string) []string 
 // wall-clock budget limits execution, so that is the only span a margin against it can be read from.
 func guestResultTimed(t *testing.T, root, src, entry string, env ...string) ([]string, time.Duration) {
 	t.Helper()
-	res := build(t, root, src, entry, env...)
+	return guestEntry(t, buildModule(t, root, src, entry, env...), src, entry)
+}
+
+// buildModule builds src with build.sh for the comma-separated ABI entries and returns the module's bytes. A build that does not
+// succeed fails the test: the toolchain is declared, so a refusal here is the source's or the setup's, and never a skip.
+func buildModule(t *testing.T, root, src, entries string, env ...string) []byte {
+	t.Helper()
+	res := build(t, root, src, entries, env...)
 	if res.exit != 0 {
 		t.Fatalf("building %s failed (exit %d):\n%s", src, res.exit, res.output)
 	}
@@ -65,16 +72,23 @@ func guestResultTimed(t *testing.T, root, src, entry string, env ...string) ([]s
 	if err != nil {
 		t.Fatal(err)
 	}
+	return wasm
+}
+
+// guestEntry runs one ABI entry of a module buildModule made, in the same in-process engine the numbers test uses, and returns the
+// string array it passes to __cleat_result and how long Execute took. what names the source in a failure.
+func guestEntry(t *testing.T, wasm []byte, what, entry string) ([]string, time.Duration) {
+	t.Helper()
 	e, closeRT := newBenchEngine(t)
 	defer closeRT()
 	start := time.Now()
 	result, _, susp, _, _, err := e.Execute(context.Background(), wasm, entry, json.RawMessage(`{}`))
 	elapsed := time.Since(start)
 	if err != nil {
-		t.Fatalf("running %s in the guest: %v", src, err)
+		t.Fatalf("running %s (%s) in the guest: %v", what, entry, err)
 	}
 	if susp != nil {
-		t.Fatalf("%s suspended (%s); a conformance case must not wait for anything", src, susp.Reason)
+		t.Fatalf("%s (%s) suspended (%s); a conformance case must not wait for anything", what, entry, susp.Reason)
 	}
 	var lines []string
 	if err := json.Unmarshal([]byte(result), &lines); err != nil {
@@ -125,7 +139,7 @@ func needNodeAtLeast(t *testing.T, major int) {
 	t.Helper()
 	v, got := nodeVersion(t)
 	if got < major {
-		t.Fatalf("this corpus needs Node %d or newer as its oracle (older versions disagree with the current specification); this is Node %s", major, v)
+		t.Fatalf("this corpus needs Node %d or newer as its oracle; this is Node %s", major, v)
 	}
 }
 
