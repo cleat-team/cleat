@@ -48,6 +48,11 @@ func listing() bool {
 
 func TestMain(m *testing.M) {
 	flag.Parse()
+	// The invocation id is printed at start, before any tuple runs (section 7.4 step 4): a run that dies partway still leaves the id its artifact
+	// would have carried, and a locally generated nonce is otherwise visible nowhere.
+	if sdk := os.Getenv(envSDK); sdk != "" && !listing() {
+		fmt.Fprintf(os.Stderr, "LEG: %s invocation %s\n", sdk, invocation())
+	}
 	code := m.Run()
 	if sdk := os.Getenv(envSDK); sdk != "" && !listing() {
 		if problems := finish(sdk, narrowed()); len(problems) != 0 {
@@ -63,6 +68,11 @@ func TestMain(m *testing.M) {
 // finish is the leg's completeness check (section 7.4 steps 3 and 4): the result file must be this run's, for this tree, and hold exactly one
 // terminal result per expected tuple. A selected leg whose test never ran has no tuples, so every tuple is missing and the leg fails naming them. An
 // `unmeasured` tuple fails the leg, and a `skipped` one does when the toolchain was required.
+//
+// The header it passes to guard.Fresh is this run's own, as both the artifact and the want header, so Fresh's invocation/head_sha/cases_digest
+// comparisons are self-comparisons here and cannot fire: a run this process just produced cannot be stale against itself. What Fresh does for the leg
+// is the tuple half (one terminal result per expected tuple, no extra tuple, `partial`). The staleness half is the aggregate's, reading somebody
+// else's artifact (S7a), and TestFreshHeaderStalenessIsChecked pins that it works before anything relies on it.
 func finish(sdk string, partial bool) []string {
 	root, err := runner.RepoRoot()
 	if err != nil {
@@ -138,14 +148,27 @@ var (
 	invocationID   string
 )
 
+// runIdentity is the invocation id section 7.4 step 4 asks for, in the order the design gives it: an explicit CLEAT_HOSTCALLS_INVOCATION, then the CI
+// run identity, then a random nonce this process prints at start. The CI form is `<GITHUB_RUN_ID>.<GITHUB_RUN_ATTEMPT>`, so two attempts of one run
+// are two invocations; the aggregate (S7a) composes the same string from the same variables.
+func runIdentity(getenv func(string) string) string {
+	if v := getenv(envInvocation); v != "" {
+		return v
+	}
+	if run := getenv("GITHUB_RUN_ID"); run != "" {
+		if attempt := getenv("GITHUB_RUN_ATTEMPT"); attempt != "" {
+			return run + "." + attempt
+		}
+		return run
+	}
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
 func invocation() string {
 	invocationOnce.Do(func() {
-		invocationID = os.Getenv(envInvocation)
-		if invocationID == "" {
-			b := make([]byte, 8)
-			_, _ = rand.Read(b)
-			invocationID = hex.EncodeToString(b)
-		}
+		invocationID = runIdentity(os.Getenv)
 	})
 	return invocationID
 }

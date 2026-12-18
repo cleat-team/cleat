@@ -15,7 +15,7 @@
       "na": "n/a: a read of local state or a store has no timeout that could produce code 1"
     },
     "2": {
-      "na": "n/a: a read asks no service, so no service can be unavailable (code 2 is a call's)"
+      "na": "n/a: a read asks no service, so no service can be unavailable (code 2 of engine.GuestCallErrorCodes() is a call's). Not to be confused with this call's own status 2, `nothing is recorded`, which the fresh trace below carries as the dispatch's abi_code, not as a failure code"
     },
     "3": {
       "na": "n/a: a missing object is answered as a value (not found, running, empty), not as code 3"

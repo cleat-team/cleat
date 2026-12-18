@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -53,6 +54,33 @@ func TestInventoryMilestoneRealTree(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A `replay.expect` outside section 3.5's four values is a case-file error here, not a recorded replay at run time: a typo has to be named by the tree
+// check, because the leg cannot tell it from the mode it meant. The real tree, whose 17 files use recorded and reenter, is the clean control.
+func TestReplayExpectIsAClosedSet(t *testing.T) {
+	tree, err := LoadTree(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := casePath("side-effect-recorded")
+	file := tree.Cases[path]
+	file.Cases = slices.Clone(file.Cases)
+	edited := false
+	for i := range file.Cases {
+		if file.Cases[i].Replay == nil {
+			continue
+		}
+		replay := *file.Cases[i].Replay
+		replay.Expect = "recored"
+		file.Cases[i].Replay = &replay
+		edited = true
+	}
+	if !edited {
+		t.Fatal("side-effect-recorded has no replay block to edit")
+	}
+	tree.Cases[path] = file
+	assertViolations(t, CheckTree(tree), `replay.expect "recored" is not one of recorded, reenter, wake, diverge`)
 }
 
 // The tree entry never reads O: a leg has none, and a covered row with no results must not read as "no passing credit" there.

@@ -33,6 +33,15 @@ var modeTable = []outcomeModes{
 	{[]string{"D2.continue"}, []ModeRule{{"h", "h template", ""}}},
 }
 
+// ReplayExpects is the closed set of `replay.expect` values section 3.5 names. An absent replay block, or an absent value, means `recorded`.
+var ReplayExpects = []string{"recorded", "reenter", "wake", "diverge"}
+
+// ValidReplayExpect says whether value is one the design names. The leg maps these onto its modes; `wake` is a value the runner has not written yet,
+// so it is valid here and UNMEASURED there rather than a case-file error.
+func ValidReplayExpect(value string) bool {
+	return value == "" || slices.Contains(ReplayExpects, value)
+}
+
 func ModesForOutcome(outcome string) []ModeRule {
 	for _, row := range modeTable {
 		for _, selector := range row.selectors {
@@ -59,6 +68,10 @@ func (v *violations) checkCase(label string, c Case, required map[string]bool, c
 	if c.Replay != nil && c.Replay.Steps != nil {
 		replayPaths = make(map[string]bool)
 		stepPaths(c.Replay.Steps, "", replayPaths)
+	}
+	// An unrecognised `expect` is a case-file error, never a recorded replay: the leg cannot tell a typo from the mode it names.
+	if c.Replay != nil && !ValidReplayExpect(c.Replay.Expect) {
+		v.add("%s: replay.expect %q is not one of %s", label, c.Replay.Expect, strings.Join(ReplayExpects, ", "))
 	}
 	modes := make(map[Mode]ModeRule)
 	for _, credit := range c.Credits {

@@ -29,12 +29,13 @@ type ReplayRun struct {
 	Again         *Observed
 }
 
-// RunReplay runs the module fresh and then replays it in the given mode. mk builds the Input for each run, because the boundary fakes carry state
-// (their write logs, a settled promise) and a replay against a used fake would measure the fake. alter is applied to the history for Diverge.
-func RunReplay(ctx context.Context, wasm []byte, mk func() Input, mode ReplayMode, alter func([]engine.EventRecord) []engine.EventRecord) (ReplayRun, error) {
+// RunReplay runs the module fresh and then replays it in the given mode. `fresh` and `replay` build the Input for each half, because the two halves
+// run different scripts when a case states a replay variant (section 3.5), and because the boundary fakes carry state (their write logs, a settled
+// promise) so a replay against a used fake would measure the fake. alter is applied to the history for Diverge.
+func RunReplay(ctx context.Context, wasm []byte, fresh, replay func() Input, mode ReplayMode, alter func([]engine.EventRecord) []engine.EventRecord) (ReplayRun, error) {
 	var out ReplayRun
 	var err error
-	if out.Fresh, err = Run(ctx, wasm, mk()); err != nil {
+	if out.Fresh, err = Run(ctx, wasm, fresh()); err != nil {
 		return out, err
 	}
 	history := out.Fresh.History
@@ -44,13 +45,13 @@ func RunReplay(ctx context.Context, wasm []byte, mk func() Input, mode ReplayMod
 		}
 		history = alter(cloneHistory(history))
 	}
-	in := mk()
+	in := replay()
 	in.History = history
 	if out.Replay, err = Run(ctx, wasm, in); err != nil {
 		return out, err
 	}
 	if mode == Reenter {
-		in = mk()
+		in = replay()
 		in.History = out.Replay.History
 		again, err := Run(ctx, wasm, in)
 		if err != nil {

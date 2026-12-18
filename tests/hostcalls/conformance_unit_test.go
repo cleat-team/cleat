@@ -33,6 +33,57 @@ func TestPartialIsByValue(t *testing.T) {
 	}
 }
 
+// TestRunIdentity: the invocation id is the explicit override, else the CI run identity (attempt included), else a fresh random nonce the leg prints
+// at start (section 7.4 step 4).
+func TestRunIdentity(t *testing.T) {
+	env := func(pairs map[string]string) func(string) string {
+		return func(k string) string { return pairs[k] }
+	}
+	got := runIdentity(env(nil))
+	if len(got) != 16 {
+		t.Errorf("no environment: %q, want a printed 16-character nonce", got)
+	}
+	if second := runIdentity(env(nil)); second == got {
+		t.Error("two local invocations share one nonce")
+	}
+	if got := runIdentity(env(map[string]string{"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "2"})); got != "42.2" {
+		t.Errorf("CI: %q", got)
+	}
+	if got := runIdentity(env(map[string]string{"GITHUB_RUN_ID": "42"})); got != "42" {
+		t.Errorf("CI without an attempt: %q", got)
+	}
+	if got := runIdentity(env(map[string]string{envInvocation: "explicit", "GITHUB_RUN_ID": "42"})); got != "explicit" {
+		t.Errorf("override: %q", got)
+	}
+}
+
+// TestFreshHeaderStalenessIsChecked: the leg hands guard.Fresh its own header as both artifact and want, so Fresh's staleness comparisons never fire
+// there. This feeds it somebody else's header, which is what the aggregate (S7a) will do, and pins that the comparison works before anything relies
+// on it.
+func TestFreshHeaderStalenessIsChecked(t *testing.T) {
+	tree := realTree(t)
+	expected, problems := guard.ExpectedSet(tree, "go")
+	if len(problems) != 0 {
+		t.Fatalf("the real tree's E has problems: %v", problems)
+	}
+	want := guard.Header{Invocation: "this-run", HeadSHA: "a", SDK: "go", Schema: guard.ResultsSchema, CasesDigest: "d"}
+	stale := want
+	stale.Invocation, stale.HeadSHA, stale.CasesDigest = "another-run", "b", "e"
+	tuples := make([]guard.TupleResult, 0, len(expected))
+	for _, tuple := range expected {
+		tuples = append(tuples, guard.TupleResult{Tuple: tuple, Status: guard.StatusPass})
+	}
+	got := guard.Fresh(guard.Results{Header: stale, Tuples: tuples}, want, expected)
+	for _, w := range []string{`stale results: invocation "another-run", this run is "this-run"`, `stale results: head_sha "b", this tree is "a"`, "results cases_digest e does not match this tree's d"} {
+		if !slices.ContainsFunc(got, func(v string) bool { return strings.Contains(v, w) }) {
+			t.Errorf("missing %q in %v", w, got)
+		}
+	}
+	if clean := guard.Fresh(guard.Results{Header: want, Tuples: tuples}, want, expected); len(clean) != 0 {
+		t.Errorf("clean twin: %v", clean)
+	}
+}
+
 // TestLegUnselected: with no CLEAT_HOSTCALLS_SDK the leg skips by name and measures nothing.
 func TestLegUnselected(t *testing.T) {
 	t.Setenv(envSDK, "")

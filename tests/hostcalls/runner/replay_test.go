@@ -19,11 +19,42 @@ func mk(log *AccessLog) func() Input {
 	}
 }
 
+// TestReplayRunsEachHalfOnItsOwnScript: the fresh half runs the case's own script and the replay half the variant, so the two builders are not
+// interchangeable (section 3.5). A single shared builder would run `now` on both halves here.
+func TestReplayRunsEachHalfOnItsOwnScript(t *testing.T) {
+	ctx := context.Background()
+	wasm, err := BuildGoGuest(ctx)
+	if err != nil {
+		t.Fatalf("UNMEASURED: %v", err)
+	}
+	build := func(steps ...guard.Step) func() Input {
+		return func() Input { return Input{Nonce: "n4", Args: scriptInput("n4", false, steps)} }
+	}
+	run, err := RunReplay(ctx, wasm, build(guard.Step{Op: "version"}), build(guard.Step{Op: "now"}), Recorded, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := ParseOutcomes(run.Fresh.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := ParseOutcomes(run.Replay.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh) != 1 || fresh[0].Op != "version" || len(replay) != 1 || replay[0].Op != "now" {
+		t.Fatalf("fresh ran %+v, replay ran %+v: the fresh half must run the fresh script and the replay its variant", fresh, replay)
+	}
+	if string(fresh[0].Value) == string(replay[0].Value) {
+		t.Errorf("both halves read %s: the replay ran the fresh script", fresh[0].Value)
+	}
+}
+
 func TestReplayModes(t *testing.T) {
 	ctx := context.Background()
 	wasm := mustWat(t, serviceWat("n2"))
 	t.Run("recorded", func(t *testing.T) {
-		run, err := RunReplay(ctx, wasm, mk(nil), Recorded, nil)
+		run, err := RunReplay(ctx, wasm, mk(nil), mk(nil), Recorded, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,11 +73,11 @@ func TestReplayModes(t *testing.T) {
 	})
 	t.Run("a replay makes no service call", func(t *testing.T) {
 		var fresh, replay AccessLog
-		if _, err := RunReplay(ctx, wasm, func() Input { return Input{Nonce: "n2", Caller: &RecordingCaller{Log: &fresh}} }, Recorded, nil); err != nil {
+		if _, err := RunReplay(ctx, wasm, func() Input { return Input{Nonce: "n2", Caller: &RecordingCaller{Log: &fresh}} }, mk(nil), Recorded, nil); err != nil {
 			t.Fatal(err)
 		}
 		// RunReplay builds one Input per run, so the shared log holds the fresh run's call and, if the replay reached the service, a second.
-		run, err := RunReplay(ctx, wasm, mk(&replay), Recorded, nil)
+		run, err := RunReplay(ctx, wasm, mk(&replay), mk(&replay), Recorded, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +101,7 @@ func TestReplayModes(t *testing.T) {
 		}
 	})
 	t.Run("reenter", func(t *testing.T) {
-		run, err := RunReplay(ctx, wasm, mk(nil), Reenter, nil)
+		run, err := RunReplay(ctx, wasm, mk(nil), mk(nil), Reenter, nil)
 		if err != nil || run.Again == nil {
 			t.Fatalf("%v, %v", run.Again, err)
 		}
@@ -79,7 +110,7 @@ func TestReplayModes(t *testing.T) {
 		}
 	})
 	t.Run("diverge", func(t *testing.T) {
-		run, err := RunReplay(ctx, wasm, mk(nil), Diverge, func(h []engine.EventRecord) []engine.EventRecord {
+		run, err := RunReplay(ctx, wasm, mk(nil), mk(nil), Diverge, func(h []engine.EventRecord) []engine.EventRecord {
 			for i := range h {
 				if h[i].Service != "" {
 					h[i].EventType = engine.EventTypeAcquireLock
@@ -97,7 +128,7 @@ func TestReplayModes(t *testing.T) {
 		if !strings.Contains(run.Replay.Result, "replay divergence at step") || strings.Contains(run.Fresh.Result, "replay divergence") {
 			t.Errorf("an altered history was not reported as a divergence: fresh %q, replay %q", run.Fresh.Result, run.Replay.Result)
 		}
-		if _, err := RunReplay(ctx, wasm, mk(nil), Diverge, nil); err == nil {
+		if _, err := RunReplay(ctx, wasm, mk(nil), mk(nil), Diverge, nil); err == nil {
 			t.Error("diverge with no altered history was accepted")
 		}
 	})
@@ -122,7 +153,7 @@ func logThenCallWat() string {
 func TestUndeclaredLogAccessOnReplay(t *testing.T) {
 	ctx := context.Background()
 	wasm := mustWat(t, logThenCallWat())
-	run, err := RunReplay(ctx, wasm, func() Input { return Input{Nonce: "n3"} }, Recorded, nil)
+	run, err := RunReplay(ctx, wasm, func() Input { return Input{Nonce: "n3"} }, func() Input { return Input{Nonce: "n3"} }, Recorded, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +195,7 @@ func TestLogHandlerSkipsBrackets(t *testing.T) {
 		t.Errorf("the probe's brackets must not count, and its one real line must: %v", got)
 	}
 	// A bracketed history with a recorded call: the carriers are not accesses on the fresh run, and the replay's handler sees nothing at all.
-	run, err := RunReplay(ctx, mustWat(t, serviceWat("n3")), func() Input { return Input{Nonce: "n3"} }, Recorded, nil)
+	run, err := RunReplay(ctx, mustWat(t, serviceWat("n3")), func() Input { return Input{Nonce: "n3"} }, func() Input { return Input{Nonce: "n3"} }, Recorded, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -47,8 +47,9 @@ var OpTable = map[string][]OpRow{
 	},
 }
 
-// NoArm is, per SDK, the ops that deliberately have no arm: the binding does not dispatch the host call, so an arm would be a fabricated `ok`
-// (section 3.4). Each is an op of a call-table row and is declared in the SDK's `expected_unsupported`; a step with such an op reports `unsupported`.
+// NoArm is, per SDK, the ops that deliberately have no arm because the op is a K3 call-table row whose binding does not dispatch the host call: an arm
+// would be a fabricated `ok` (section 3.4). Each is declared in the SDK's `expected_unsupported`. `fetch` and `defer_phase` have no arm either (the Go
+// guest's comment says so), but they are not K3 rows and so declare nothing; NoArm lists the declared ones.
 var NoArm = map[string][]string{
 	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested"},
 }

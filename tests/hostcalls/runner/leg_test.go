@@ -58,6 +58,13 @@ func editCase(t *testing.T, tree guard.Tree, call, id string, edit func(*guard.C
 	out := cloneTree(tree)
 	path, file, i := caseOfFile(t, tree, call, id)
 	file.Cases = slices.Clone(file.Cases)
+	// A Case's Replay is a pointer, so cloning the slice alone would let an edit to c.Replay reach the tree it was cloned from.
+	for j := range file.Cases {
+		if file.Cases[j].Replay != nil {
+			replay := *file.Cases[j].Replay
+			file.Cases[j].Replay = &replay
+		}
+	}
 	edit(&file.Cases[i])
 	out.Cases[path] = file
 	return out
@@ -68,6 +75,116 @@ var versionFresh = guard.Tuple{SDK: "go", Call: "durable-version", Case: "versio
 func runOne(t *testing.T, tree guard.Tree, tuple guard.Tuple) guard.TupleResult {
 	t.Helper()
 	return legEnv(t, tree).RunTuple(context.Background(), tuple)
+}
+
+// TestReplayVariantIsLabelledByTheScriptItRan: a replay tuple's fresh half runs c.Steps and the replay half c.Replay.Steps, so `equal_across: fresh`
+// compares two different calls rather than the variant against itself. This is the leg-level half of TestReplayRunsEachHalfOnItsOwnScript.
+func TestReplayVariantIsLabelledByTheScriptItRan(t *testing.T) {
+	tree := loadTree(t)
+	tuple := guard.Tuple{SDK: "go", Call: "durable-version", Case: "version/value", Mode: "replay"}
+	variant := editCase(t, tree, "durable-version", "version/value", func(c *guard.Case) {
+		c.Steps = []guard.Step{{Op: "version"}}
+		c.Replay.Steps = []guard.Step{{Op: "now"}}
+		c.Want.Outcomes = []guard.Outcome{{Kind: "ok", EqualAcross: []guard.Mode{"fresh"}}}
+	})
+	got := runOne(t, variant, tuple)
+	if !slices.ContainsFunc(got.Failed, func(d guard.Departure) bool {
+		return strings.Contains(string(d.Observed), "replayed") && strings.Contains(string(d.Observed), "the fresh run read")
+	}) {
+		t.Errorf("the fresh half was not observed as having read a different value: %v", got.Failed)
+	}
+	// The same case with no variant records the two equal values the case asserts, so the departure above is the variant's doing.
+	same := editCase(t, tree, "durable-version", "version/value", func(c *guard.Case) {
+		c.Want.Outcomes = []guard.Outcome{{Kind: "ok", EqualAcross: []guard.Mode{"fresh"}}}
+	})
+	if got := runOne(t, same, tuple); slices.ContainsFunc(got.Failed, func(d guard.Departure) bool {
+		return strings.Contains(string(d.Observed), "the fresh run read")
+	}) {
+		t.Errorf("clean twin: %v", got.Failed)
+	}
+}
+
+// TestDivergeReplayIsAsserted: `expect: diverge` runs the replay variant and the tuple fails when no divergence is reported. With a variant that
+// swaps the recorded service call the engine reports one; with the recorded script it reports none, so the assertion is not vacuous.
+func TestDivergeReplayIsAsserted(t *testing.T) {
+	tree := loadTree(t)
+	tuple := guard.Tuple{SDK: "go", Call: "side-effect-recorded", Case: "side-effect-recorded/lookup-then-write", Mode: "replay"}
+	const noDivergence = "the replay asked for a different call and the engine reported no divergence"
+	diverging := editCase(t, tree, "side-effect-recorded", "side-effect-recorded/lookup-then-write", func(c *guard.Case) {
+		c.Replay.Expect = "diverge"
+		c.Replay.Steps = []guard.Step{c.Steps[0], {Op: "service", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"other"`)}}}
+	})
+	if got := runOne(t, diverging, tuple); got.Status == guard.StatusUnmeasured {
+		t.Fatalf("the diverging replay did not run: %s", got.Reason)
+	} else if slices.ContainsFunc(got.Failed, func(d guard.Departure) bool { return d.Assertion == "result" && string(d.Observed) == `"`+noDivergence+`"` }) {
+		t.Errorf("the swapped call was not reported as a divergence: %v", got.Failed)
+	}
+	identical := editCase(t, tree, "side-effect-recorded", "side-effect-recorded/lookup-then-write", func(c *guard.Case) {
+		c.Replay.Expect = "diverge"
+		c.Replay.Steps = c.Steps
+	})
+	if got := runOne(t, identical, tuple); got.Status != guard.StatusFail || !strings.Contains(got.Reason, noDivergence) {
+		t.Errorf("a diverge case whose variant is the recorded script: %s %q", got.Status, got.Reason)
+	}
+}
+
+// TestReplayExpectIsNamedNotGuessed: the design's four values map onto the runner's modes, and anything else is UNMEASURED by name rather than run as
+// a recorded replay.
+func TestReplayExpectIsNamedNotGuessed(t *testing.T) {
+	for _, tc := range []struct {
+		expect string
+		want   ReplayMode
+		err    bool
+	}{
+		{"", Recorded, false}, {"recorded", Recorded, false}, {"reenter", Reenter, false}, {"diverge", Diverge, false},
+		{"wake", "", true}, {"recored", "", true},
+	} {
+		got, err := replayMode(&guard.Replay{Expect: tc.expect})
+		if (err != nil) != tc.err || got != tc.want {
+			t.Errorf("replay.expect %q: %q, %v", tc.expect, got, err)
+		}
+	}
+	if got, err := replayMode(nil); err != nil || got != Recorded {
+		t.Errorf("no replay block: %q, %v", got, err)
+	}
+	tree := loadTree(t)
+	tuple := guard.Tuple{SDK: "go", Call: "side-effect-recorded", Case: "side-effect-recorded/lookup-then-write", Mode: "replay"}
+	typo := editCase(t, tree, "side-effect-recorded", "side-effect-recorded/lookup-then-write", func(c *guard.Case) { c.Replay.Expect = "recored" })
+	if got := runOne(t, typo, tuple); got.Status != guard.StatusUnmeasured || !strings.Contains(got.Reason, `replay.expect "recored"`) {
+		t.Errorf("a typo: %s %q", got.Status, got.Reason)
+	}
+}
+
+// TestEffectsAreCheckedWithoutABlock: a case that names no boundary still has every access checked, so an access it did not anticipate is a named
+// difference (§3.5) rather than silence.
+func TestEffectsAreCheckedWithoutABlock(t *testing.T) {
+	tree := loadTree(t)
+	tuple := guard.Tuple{SDK: "go", Call: "side-effect-recorded", Case: "side-effect-recorded/lookup-then-write", Mode: "fresh"}
+	if got := runOne(t, tree, tuple); got.Status != guard.StatusPass {
+		t.Fatalf("the unedited case: %s %s", got.Status, got.Reason)
+	}
+	blockless := editCase(t, tree, "side-effect-recorded", "side-effect-recorded/lookup-then-write", func(c *guard.Case) { c.Want.Effects = nil })
+	got := runOne(t, blockless, tuple)
+	if got.Status != guard.StatusFail || !strings.Contains(got.Reason, "effects.service") || !strings.Contains(got.Reason, "boundary service has 1 access the case did not name") {
+		t.Errorf("no effects block: %s %q", got.Status, got.Reason)
+	}
+}
+
+// TestUnrecordedEffectIsUnmeasured: an effect asserted on a boundary with no recorder would be compared against nothing, so the tuple is UNMEASURED
+// and never a pass on zero evidence.
+func TestUnrecordedEffectIsUnmeasured(t *testing.T) {
+	tree := loadTree(t)
+	tuple := guard.Tuple{SDK: "go", Call: "durable-version", Case: "version/value", Mode: "fresh"}
+	clock := editCase(t, tree, "durable-version", "version/value", func(c *guard.Case) {
+		c.Want.Effects = guard.Effects{"clock": {}}
+	})
+	got := runOne(t, clock, tuple)
+	if got.Status != guard.StatusUnmeasured || !strings.Contains(got.Reason, "boundary clock is named in want.effects and the runner records no accesses to it") {
+		t.Errorf("an unrecorded boundary: %s %q", got.Status, got.Reason)
+	}
+	if got := runOne(t, tree, tuple); got.Status != guard.StatusPass {
+		t.Errorf("clean twin: %s %s", got.Status, got.Reason)
+	}
 }
 
 // TestAssertionDepartures: each want-side assertion that is wrong produces its named departure, on a case that passes unedited.

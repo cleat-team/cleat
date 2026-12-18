@@ -355,7 +355,11 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		return unmeasured(fmt.Sprintf("tuple %s names no case of tests/hostcalls/cases/%s.json", t, t.Call))
 	}
 	nonce := Nonce(t)
-	steps := c.Steps
+	// freshSteps is the case's own script; steps is the script this tuple runs, which the replay variant replaces when the case states one
+	// (section 3.5). The two are kept apart because the fresh half of a replay tuple always runs freshSteps: a run observed against a script it
+	// did not run is mislabelled exactly where the two lists differ.
+	freshSteps := c.Steps
+	steps := freshSteps
 	switch t.Mode {
 	case "d0":
 		if row.DSlot == nil || len(c.Steps) != 1 {
@@ -366,6 +370,7 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 			c.Steps[0],
 			serviceStep("after"),
 		}
+		freshSteps = steps
 	case "replay":
 		if c.Replay != nil && c.Replay.Steps != nil {
 			steps = c.Replay.Steps
@@ -374,17 +379,21 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 	default:
 		return unmeasured(fmt.Sprintf("mode %s is not run by this slice (S4 writes the g1, g2, h, d0reg and wake modes)", t.Mode))
 	}
-	steps, err := substituteHandles(steps, c.ID, seedNames(c.Host))
+	freshSteps, err := substituteHandles(freshSteps, c.ID, seedNames(c.Host))
 	if err != nil {
 		return unmeasured(err.Error())
 	}
-	mk := func(extra ...engine.EngineOption) (func() Input, *Unmeasured, error) {
+	steps, err = substituteHandles(steps, c.ID, seedNames(c.Host))
+	if err != nil {
+		return unmeasured(err.Error())
+	}
+	mk := func(script []guard.Step, extra ...engine.EngineOption) (func() Input, *Unmeasured, error) {
 		// The first fixture answers whether the case can run at all (a seed that cannot be read back is UNMEASURED); each run then builds its own.
-		if _, u, err := e.fixture(ctx, c.ID, c.Host, scriptInput(nonce, false, steps), nonce, extra); err != nil || u != nil {
+		if _, u, err := e.fixture(ctx, c.ID, c.Host, scriptInput(nonce, false, script), nonce, extra); err != nil || u != nil {
 			return nil, u, err
 		}
 		return func() Input {
-			in, _, _ := e.fixture(ctx, c.ID, c.Host, scriptInput(nonce, false, steps), nonce, extra)
+			in, _, _ := e.fixture(ctx, c.ID, c.Host, scriptInput(nonce, false, script), nonce, extra)
 			return in
 		}, nil, nil
 	}
@@ -392,10 +401,11 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		primary observation
 		fresh   observation
 		run     ReplayRun
+		expect  ReplayMode
 	)
 	switch t.Mode {
 	case "d0":
-		build, u, err := mk(engine.WithDeferPhase())
+		build, u, err := mk(steps, engine.WithDeferPhase())
 		if err != nil {
 			return unmeasured(err.Error())
 		}
@@ -411,7 +421,7 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		}
 		fresh = primary
 	case "fresh":
-		build, u, err := mk()
+		build, u, err := mk(steps)
 		if err != nil {
 			return unmeasured(err.Error())
 		}
@@ -427,21 +437,37 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		}
 		fresh = primary
 	case "replay":
-		build, u, err := mk()
+		expect, err = replayMode(c.Replay)
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if expect == Diverge && (c.Replay == nil || c.Replay.Steps == nil) {
+			return unmeasured("a diverge replay needs replay.steps: the variant that swaps the recorded call")
+		}
+		freshBuild, u, err := mk(freshSteps)
 		if err != nil {
 			return unmeasured(err.Error())
 		}
 		if u != nil {
 			return unmeasured(u.Reason)
 		}
-		mode := Recorded
-		if c.Replay != nil && c.Replay.Expect == "reenter" {
-			mode = Reenter
-		}
-		if run, err = RunReplay(ctx, e.Wasm, build, mode, nil); err != nil {
+		replayBuild, u, err := mk(steps)
+		if err != nil {
 			return unmeasured(err.Error())
 		}
-		if fresh, err = e.observe(run.Fresh, c.Steps); err != nil {
+		if u != nil {
+			return unmeasured(u.Reason)
+		}
+		var alter func([]engine.EventRecord) []engine.EventRecord
+		if expect == Diverge {
+			// The variant is the replay script, so the recorded history is replayed unchanged and the engine reports the mismatch between the call
+			// recorded there and the one the variant asks for. An identity alteration keeps RunReplay's "diverge needs one" rule honest.
+			alter = func(h []engine.EventRecord) []engine.EventRecord { return h }
+		}
+		if run, err = RunReplay(ctx, e.Wasm, freshBuild, replayBuild, expect, alter); err != nil {
+			return unmeasured(err.Error())
+		}
+		if fresh, err = e.observe(run.Fresh, freshSteps); err != nil {
 			return unmeasured(err.Error())
 		}
 		if primary, err = e.observe(run.Replay, steps); err != nil {
@@ -477,18 +503,73 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 	for _, msg := range primary.tokens.Errors {
 		tr.Failed = append(tr.Failed, departure("trace", msg))
 	}
-	if primary.obs.Err != "" && (t.Mode != "replay" || c.Replay == nil || c.Replay.Expect != "diverge") {
+	// A divergence is the observation a diverge replay is about, so it is asserted by text rather than surfacing as an unexpected engine error. Any
+	// other engine error is still a departure, a diverge case included.
+	if primary.obs.Err != "" && !(expect == Diverge && strings.Contains(primary.obs.Err, divergenceMarker)) {
 		tr.Failed = append(tr.Failed, departure("end", primary.obs.Err))
+	}
+	if expect == Diverge && divergenceText(primary) == "" {
+		tr.Failed = append(tr.Failed, departure("result", "the replay asked for a different call and the engine reported no divergence"))
 	}
 	if t.Mode == "d0" {
 		tr.Failed = append(tr.Failed, e.checkD0(row, c, primary)...)
 	} else {
-		tr.Failed = append(tr.Failed, e.checkWant(t, c, fresh, primary)...)
+		effects := effectsOf(c, guard.Mode(t.Mode))
+		// §3.5's counterpart to the effects check: an effect asserted on a boundary the runner does not record would compare against nothing, so the
+		// tuple is UNMEASURED and never a pass on zero evidence.
+		if u := Unrecorded(effects); len(u) != 0 {
+			return unmeasured(strings.Join(u, "; "))
+		}
+		tr.Failed = append(tr.Failed, e.checkWant(t, c, fresh, primary, effects)...)
 	}
 	if surface := e.failureSurface(primary); len(surface) != 0 {
 		tr.Failed = append(tr.Failed, surface...)
 	}
 	return e.settle(tr)
+}
+
+// replayMode maps a case's `replay.expect` onto the mode the runner runs (section 3.5). An absent block or an empty value is `recorded`; `wake` is a
+// design value this slice does not run; anything else is named rather than silently run as a recorded replay.
+func replayMode(r *guard.Replay) (ReplayMode, error) {
+	if r == nil || r.Expect == "" || r.Expect == string(Recorded) {
+		return Recorded, nil
+	}
+	switch r.Expect {
+	case string(Reenter):
+		return Reenter, nil
+	case string(Diverge):
+		return Diverge, nil
+	case "wake":
+		return "", fmt.Errorf("replay.expect wake is a mode this slice does not run (S4 writes it)")
+	}
+	return "", fmt.Errorf("replay.expect %q is not recorded, reenter, diverge or wake", r.Expect)
+}
+
+// divergenceMarker is the engine's own wording for a replay that asked for something other than what was recorded (engine/durablecalls.go,
+// engine/children.go). A diverge replay asserts this text rather than an error code, because the guest sees it as the failed call's message.
+const divergenceMarker = "replay divergence"
+
+// divergenceText is the engine's replay-divergence message from either half of a run's evidence: the guest sees it as the failed call's text, and a run
+// that stopped on it carries it as the engine's own error.
+func divergenceText(o observation) string {
+	if strings.Contains(o.obs.Err, divergenceMarker) {
+		return o.obs.Err
+	}
+	for _, g := range o.outcomes {
+		if g.Text != nil && strings.Contains(*g.Text, divergenceMarker) {
+			return *g.Text
+		}
+	}
+	return ""
+}
+
+// effectsOf is the effects block a tuple asserts: the replay block's on a replay tuple, the want block's otherwise (section 3.5). A nil block is not
+// "no rule" — it is a case that named no boundary, so every access is unnamed and the tuple has still to be checked against nothing.
+func effectsOf(c guard.Case, mode guard.Mode) guard.Effects {
+	if mode == "replay" && c.Replay != nil {
+		return c.Replay.Effects
+	}
+	return c.Want.Effects
 }
 
 // settle applies the ledger to a tuple's failed set and sets its status (section 7.5).
@@ -595,8 +676,8 @@ func answerAt(o observation, path string) *string {
 }
 
 // checkWant evaluates want.* of a fresh or replay tuple. primary is the run the tuple is about; fresh is the fresh run of the same tuple (the same
-// observation for a fresh tuple).
-func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation) []guard.Departure {
+// observation for a fresh tuple); effects is the block effectsOf chose for the tuple's mode, never nil.
+func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation, effects guard.Effects) []guard.Departure {
 	var out []guard.Departure
 	mode := guard.Mode(t.Mode)
 	if trace, ok := c.Want.Trace[mode]; ok {
@@ -614,15 +695,9 @@ func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation)
 	if len(c.Want.Outcomes) != 0 {
 		out = append(out, e.checkOutcomes(c, fresh, primary, mode)...)
 	}
-	effects := c.Want.Effects
-	if mode == "replay" && c.Replay != nil {
-		effects = c.Replay.Effects
-	}
-	if effects != nil {
-		out = append(out, checkEffects(effects, primary.obs.Accesses)...)
-		for _, msg := range Unnamed(primary.obs.Accesses, effects) {
-			out = append(out, departure("effects."+strings.Fields(strings.TrimPrefix(msg, "boundary "))[0], msg))
-		}
+	out = append(out, checkEffects(effects, primary.obs.Accesses)...)
+	for _, msg := range Unnamed(primary.obs.Accesses, effects) {
+		out = append(out, departure("effects."+strings.Fields(strings.TrimPrefix(msg, "boundary "))[0], msg))
 	}
 	if s := c.Want.Suspended; s != nil {
 		suspended := primary.obs.Suspension != nil

@@ -13,8 +13,8 @@ import (
 // Access is one touch of an effect boundary: which boundary, what was done, and to what key.
 type Access struct{ Boundary, Op, Key string }
 
-// AccessLog records every access to the six boundaries a case can name: service, log, child, promise, update and clock. A boundary the case does not
-// name must have none, so a call that writes somewhere unexpected is a named difference and not silence.
+// AccessLog records every access to the six boundaries that have a recorder (Recording): service, log, child, promise, signal_store and update. A
+// boundary the case does not name must have none, so a call that writes somewhere unexpected is a named difference and not silence.
 type AccessLog struct {
 	mu      sync.Mutex
 	entries []Access
