@@ -450,6 +450,7 @@ func TestPatternRolesAreCheckedBeforeAnyRun(t *testing.T) {
 		{"a raw identity", "(target code=9 (core:cleat_poll_update)*)* target", op, "go", true, `element "core:cleat_poll_update" is not a role`},
 		{"an undeclared role", "(target code=9 (@durable-poll-update)*)* target", op, "go", false, "role @durable-poll-update is not declared in the op's in-step list"},
 		{"an op in no row", "target", "no_such_op", "go", true, "no_such_op is not an op of any call-table row"},
+		{"an op whose row has no identity on the ABI", "target", "json_parse", "python", true, "its row cleat_json_parse has no identity on component"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := treeFor(t, InventoryMilestone)
