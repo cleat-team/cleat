@@ -2,7 +2,7 @@ import type { Case } from "./lib";
 const R = (src: string, flags: string) => new RegExp(src, flags);
 export const core: Case[] = [
   { name: "named groups", run: () => "2024-01-02".match(R("(?<y>\\d+)-(?<m>\\d+)", ""))!.groups },
-  { name: "duplicate named groups across alternatives", run: () => { try { return R("(?<a>x)|(?<a>y)", "").exec("y")!.groups; } catch (e) { return "syntax"; } } },
+  { name: "duplicate named groups across alternatives", run: () => R("(?<a>x)|(?<a>y)", "").exec("y")!.groups },
   { name: "variable-length lookbehind", run: () => R("(?<=a+)b", "").exec("aaab")!.index },
   { name: "negative lookbehind", run: () => R("(?<!a)b", "").exec("abcb")!.index },
   { name: "\\p{L}", run: () => R("\\p{L}+", "u").exec("héllo wörld")![0], dep: "ucd" },

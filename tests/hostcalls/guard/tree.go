@@ -23,6 +23,7 @@ const (
 	InventoryMilestone Milestone = "inventory"
 	GatedMilestone     Milestone = "gated"
 	workflow                     = ".github/workflows/hostcalls.yml"
+	ledgerPath                   = "tests/hostcalls/known-failures.json"
 )
 
 type Universe map[ABI]map[string][]string
@@ -34,6 +35,7 @@ type Tree struct {
 	Tier1       []string
 	Cases       map[string]CaseFile
 	Calls       CallTable
+	Ledger      Ledger
 	bareResults map[string]bool
 	root        string
 	tracked     map[string]bool
@@ -114,6 +116,9 @@ func LoadTree(root string) (Tree, error) {
 		return t, err
 	}
 	if err := readJSON(filepath.Join(root, "tests/hostcalls/calls.json"), &t.Calls); err != nil {
+		return t, err
+	}
+	if err := readJSON(filepath.Join(root, ledgerPath), &t.Ledger); err != nil {
 		return t, err
 	}
 	caseDir := filepath.Join(root, "tests/hostcalls/cases")

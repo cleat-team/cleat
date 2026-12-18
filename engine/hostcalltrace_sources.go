@@ -33,6 +33,12 @@ func CheckHostCallTraceFlagsForTest(event HostCallTraceEvent, sources map[string
 // plus the dispatchers and handler methods they reach. Word rows use wit:
 // identities and are required for every bare u64 or s64 callback.
 func ClassifyHostCallTraceSourcesForTest(goSources map[string][]byte, wit []byte, wordRows map[string]bool) (map[string]HostCallFlagSources, map[string]bool, error) {
+	return classifyHostCallTraceSources(goSources, wit, wordRows, voidNoResultSlot)
+}
+
+// classifyHostCallTraceSources is the classifier with its list of void no-result-slot identities passed in, so a test can read the same sources
+// under another list without touching the package's own.
+func classifyHostCallTraceSources(goSources map[string][]byte, wit []byte, wordRows map[string]bool, voidNoResult map[string]bool) (map[string]HostCallFlagSources, map[string]bool, error) {
 	src, err := parseHostCallSource(goSources)
 	if err != nil {
 		return nil, nil, err
@@ -66,6 +72,12 @@ func ClassifyHostCallTraceSourcesForTest(goSources map[string][]byte, wit []byte
 			return nil, nil, fmt.Errorf("%s has no Go callback dispatch", id)
 		}
 		goFlags := src.flags(target, make(map[*ast.FuncDecl]bool))
+		if layout == "" && voidNoResult[id] {
+			// A void callback has no result slot, so the numeric setter it reaches returns before it writes or traces anything
+			// (setResultU64, engine/component_cgo.go) and nothing it passes can reach the guest. Only the identities listed in
+			// voidNoResultSlot are read this way: any other void call that sets a numeric result keeps reporting a stop.
+			goFlags.word = false
+		}
 		goStop := goFlags.outcome || goFlags.word
 		if goFlags.outcome != witOutcome || goFlags.word != witWord {
 			return nil, nil, fmt.Errorf("%s Go stop=%t (outcome=%t, word=%t), WIT stop=%t (layout=%q)", id, goStop, goFlags.outcome, goFlags.word, witStop, layout)
@@ -83,6 +95,11 @@ func ClassifyHostCallTraceSourcesForTest(goSources map[string][]byte, wit []byte
 	return sources, returnsWord, nil
 }
 
+// voidNoResultSlot names the void WIT calls whose Go callback passes a value to a numeric setter although the call returns nothing. The setter
+// returns before writing or tracing when the callback has no result slot, so that value is not a stop. The list is closed on purpose: a second void
+// call that sentinel-returns is a disagreement a person must read and add here with its reason, not one the classifier absorbs.
+var voidNoResultSlot = map[string]bool{"wit:durable-delete-cron": true}
+
 var (
 	hostCallWITFunc       = regexp.MustCompile(`([a-z][a-z0-9-]*)\s*:\s*func\s*\([^)]*\)\s*(?:->\s*([^;]+))?;`)
 	hostCallWITExportFunc = regexp.MustCompile(`\bexport\s+[a-z][a-z0-9-]*\s*:\s*func\s*\([^)]*\)\s*(?:->\s*[^;]+)?\s*;`)
@@ -93,6 +110,8 @@ type hostCallSource struct {
 	funcs         map[string]*ast.FuncDecl
 	registrations map[string]string
 	dispatch      map[string]*ast.FuncDecl
+	// neverStopSpecs names the package-level stepSpec declarations a call can go through without becoming a stop site (see neverStopSpec).
+	neverStopSpecs map[string]bool
 }
 
 func parseHostCallSource(sources map[string][]byte) (*hostCallSource, error) {
@@ -100,6 +119,8 @@ func parseHostCallSource(sources map[string][]byte) (*hostCallSource, error) {
 		funcs:         make(map[string]*ast.FuncDecl),
 		registrations: make(map[string]string),
 		dispatch:      make(map[string]*ast.FuncDecl),
+
+		neverStopSpecs: make(map[string]bool),
 	}
 	fset := token.NewFileSet()
 	for name, data := range sources {
@@ -119,6 +140,9 @@ func parseHostCallSource(sources map[string][]byte) (*hostCallSource, error) {
 			case *ast.GenDecl:
 				for _, spec := range d.Specs {
 					v, ok := spec.(*ast.ValueSpec)
+					if ok && len(v.Names) == 1 && len(v.Values) == 1 && neverStopSpec(v.Values[0]) {
+						src.neverStopSpecs[v.Names[0].Name] = true
+					}
 					if !ok || len(v.Names) != 1 || v.Names[0].Name != "witTypeMap" {
 						continue
 					}
@@ -166,6 +190,51 @@ func parseHostCallSource(sources map[string][]byte) (*hostCallSource, error) {
 		return false
 	})
 	return src, nil
+}
+
+// neverStopSpec says whether a `stepSpec{...}` literal is a spec the dispatcher can never answer with the stop sentinel: it is never refused
+// (Refuse: neverRefuse), it names its own answer after a suspension (an AfterSuspend, because without one step answers callSuspendSentinel), and its
+// declaration neither calls suspendingAwaitResult or awaitSuspendOrPark nor names callSuspendSentinel. It reads the same three tokens as
+// canAnswerWithTheStop in stop_correspondence_guard_test.go, which is a _test.go file this non-test source cannot import; keep the two together.
+// "Never refused" alone is not the rule: await_promise is never refused and is a stop site, because a suspending await answers with the sentinel
+// (W4 of cleat#4152). The AfterSuspend requirement only narrows that predicate, so a spec this misses reads as a stop, the safe direction.
+func neverStopSpec(expr ast.Expr) bool {
+	lit, ok := expr.(*ast.CompositeLit)
+	if !ok || hostCallExprName(lit.Type) != "stepSpec" {
+		return false
+	}
+	neverRefused, afterSuspend := false, false
+	for _, elt := range lit.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		switch hostCallExprName(kv.Key) {
+		case "Refuse":
+			neverRefused = hostCallExprName(kv.Value) == "neverRefuse"
+		case "AfterSuspend":
+			if id, nilLit := kv.Value.(*ast.Ident); !nilLit || id.Name != "nil" {
+				afterSuspend = true
+			}
+		}
+	}
+	if !neverRefused || !afterSuspend {
+		return false
+	}
+	canStop := false
+	ast.Inspect(lit, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.Ident:
+			canStop = canStop || x.Name == "callSuspendSentinel"
+		case *ast.CallExpr:
+			switch hostCallExprName(x.Fun) {
+			case "suspendingAwaitResult", "awaitSuspendOrPark":
+				canStop = true
+			}
+		}
+		return !canStop
+	})
+	return !canStop
 }
 
 func hostCallExprName(expr ast.Expr) string {
@@ -272,6 +341,9 @@ func (src *hostCallSource) hasStopBit(f *ast.FuncDecl, expr ast.Expr, slot int, 
 		if callee == nil {
 			return false
 		}
+		if callee == src.funcs["execSession.step"] && src.stepSpecNeverStops(x) {
+			return false
+		}
 		key := hostCallReturn{callee, slot}
 		if visiting[key] {
 			return false
@@ -295,6 +367,22 @@ func (src *hostCallSource) hasStopBit(f *ast.FuncDecl, expr ast.Expr, slot int, 
 		return found
 	}
 	return false
+}
+
+// stepSpecNeverStops says whether a call to the dispatcher hands it a spec in neverStopSpecs: the third argument is `&name` of a recorded spec.
+// Any other argument (a spec through a variable, a spec not recorded, a spec that can answer with the stop) leaves the dispatcher's own returns
+// in play, so it reads as a stop.
+func (src *hostCallSource) stepSpecNeverStops(call *ast.CallExpr) bool {
+	if len(call.Args) < 3 {
+		return false
+	}
+	// The only unary expression that yields a *stepSpec from a name is &name.
+	addr, ok := call.Args[2].(*ast.UnaryExpr)
+	if !ok {
+		return false
+	}
+	id, ok := addr.X.(*ast.Ident)
+	return ok && src.neverStopSpecs[id.Name]
 }
 
 type hostCallDefinition struct {

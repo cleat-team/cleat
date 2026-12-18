@@ -10,7 +10,6 @@ engine/engine.go	func Engine.ExecuteCompiled
 engine/engine.go	func RunsOnWasmtime
 engine/engine.go	func WithAllowVersionMismatch
 engine/engine.go	func WithBackend
-engine/engine.go	func WithClock
 engine/engine.go	func WithContinueAsNewHandler
 engine/engine.go	func WithDeferPassBudget
 engine/engine.go	func WithPluginCallGuard
@@ -27,7 +26,6 @@ engine/fault_injector.go	func FaultInjector.InjectWorkerCrash
 engine/fault_injector.go	func FaultInjector.IsActive
 engine/fault_injector.go	func NewFaultInjector
 engine/helpers.go	func DeferralsFromHistory
-engine/hostcalltrace.go	func HostCallTraceOptions.AsEngineOption
 engine/hostcalltrace_sources.go	func CheckHostCallTraceFlagsForTest
 engine/hostcalltrace_sources.go	func ClassifyHostCallTraceSourcesForTest
 engine/idempotency.go	func Engine.CallerHonoursIdempotencyKeys

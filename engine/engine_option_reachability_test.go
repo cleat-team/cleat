@@ -14,7 +14,7 @@ import (
 // engineOptionsNotWired are EngineOption constructors deliberately not called
 // by any production code, with the reason.
 //
-// EMPTY, and it may only grow with a reason that survives review. An option
+// It holds only entries whose reason survives review, and a new entry needs one. An option
 // nothing calls is a configuration knob the product cannot turn: the code
 // reading the field is complete, the code setting it does not exist, and every
 // test that constructs an Engine directly passes the option itself and so
@@ -69,11 +69,6 @@ var engineOptionsNotWired = map[string]string{
 	// cmd/cleat-worker/setup.go. The singular is a 42-site test convenience,
 	// which is why it is kept rather than deleted.
 	"WithBackend": "cleat#878 TEST SEAM: production uses WithBackends (plural); 42 test call sites",
-
-	// TEST SEAM. A fake clock is the textbook reason for an option only tests
-	// set, and four independent test files inject one -- not the single-file
-	// signature that WithPluginStreamRegistry had.
-	"WithClock": "cleat#878 TEST SEAM: fake clock, injected by four independent test files",
 
 	// CONSEQUENCE, not an independent finding. This guards the call_plugin
 	// capability for WASM plugins, and WASM plugin execution is itself unwired:
