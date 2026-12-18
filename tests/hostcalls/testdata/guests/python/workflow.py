@@ -54,8 +54,22 @@ def _run_body(h, state, steps, prefix):
 
 
 def _run_step(h, state, step, path):
+    """One step: the open bracket, the arm, the outcome, and the close bracket (section 5.4).
+
+    An exception from the arm is the step's `raised` outcome, not a failure of the run: an SDK-layer
+    refusal dispatches nothing, so the raw trace has `open p` and `close p` with no dispatch between
+    them. The stop is the one exception -- it belongs to the entry wrapper and must unwind, so no
+    outcome and no close is written for it (the Go guest's dispatch panics the same way).
+    """
     _bracket(h, state, "open/" + path)
-    outcome = _dispatch(h, state, step, path)
+    try:
+        outcome = _dispatch(h, state, step, path)
+    except SuspendSentinel:
+        # A stop belongs to the entry wrapper (entry.py:664), which reports the suspension; catching it
+        # here would report a workflow that is still running as one that finished.
+        raise
+    except Exception as err:  # noqa: BLE001 - the guest's own argument errors are outcomes
+        outcome = _raised(err)
     outcome["path"] = path
     outcome["op"] = step.get("op", "")
     state.outcomes[path] = outcome
@@ -198,20 +212,8 @@ def _raised(err):
 @cleat_entry("run")
 def run(h: HostCalls, nonce: str, steps: list, noBrackets: bool = False) -> dict:
     state = _State(nonce, not noBrackets)
-    outcomes = []
-    for i, step in enumerate(steps):
-        try:
-            outcomes.append(_run_step(h, state, step, str(i)))
-        except SuspendSentinel:
-            # A stop belongs to the entry wrapper; catching it here would report a workflow that is
-            # still running as one that finished.
-            raise
-        except Exception as err:  # noqa: BLE001 - the guest's own argument errors are outcomes
-            outcome = _raised(err)
-            path = str(i)
-            outcome["path"] = path
-            outcome["op"] = step.get("op", "")
-            state.outcomes[path] = outcome
-            outcomes.append(outcome)
+    # _run_step settles every step's outcome and both of its brackets; a stop unwinds through this
+    # loop to the entry wrapper, which reports the suspension (section 5.4).
+    outcomes = [_run_step(h, state, step, str(i)) for i, step in enumerate(steps)]
     _bracket(h, state, "return")
     return {"outcomes": outcomes}

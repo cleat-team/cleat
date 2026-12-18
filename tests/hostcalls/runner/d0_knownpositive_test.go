@@ -43,53 +43,57 @@ func knownPositiveD0(t *testing.T, ctx context.Context, tree guard.Tree, templat
 	t.Helper()
 	var (
 		wasm    []byte
-		err     error
 		id      map[string]string
 		in      Input
 		sources map[string]engine.HostCallFlagSources
 	)
 	switch sdk {
 	case "go":
+		var err error
 		wasm, err = BuildGoGuest(ctx)
+		if err != nil {
+			t.Fatalf("building the Go script guest: %v", err)
+		}
 		id = map[string]string{"0": "core:cleat_defer", "1": "core:cleat_call", "2": "core:cleat_call", "0.0": "core:cleat_call"}
 	case "python":
 		if missing := missingPythonTools(); missing != "" {
-			if requiredToolchains() {
+			if toolchainRequired("python") {
 				t.Fatalf("the Python guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
 			}
 			t.Skip("the Python guest toolchain is not installed: " + missing)
 		}
+		var err error
 		wasm, err = BuildPythonGuest(ctx)
-		if err == nil {
-			root, rootErr := RepoRoot()
-			if rootErr != nil {
-				t.Fatal(rootErr)
-			}
-			var returnsWord map[string]bool
-			sources, returnsWord, err = ComponentSources(root)
-			in.ReturnsWord = returnsWord
+		if err != nil {
+			t.Fatalf("building the Python script guest: %v", err)
 		}
+		root, err := RepoRoot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var returnsWord map[string]bool
+		sources, returnsWord, err = ComponentSources(root)
+		if err != nil {
+			t.Fatalf("deriving the component trace sources: %v", err)
+		}
+		in.ReturnsWord = returnsWord
 		// Python has no core identities: the same two bindings are the WIT ones on a component.
 		id = map[string]string{"0": "wit:durable-defer", "1": "wit:durable-call", "2": "wit:durable-call", "0.0": "wit:durable-call"}
 	default:
 		t.Fatalf("%s has no d0 known-positive arm in this slice", sdk)
 	}
-	if err != nil {
-		t.Fatalf("building the %s script guest: %v", sdk, err)
+	// One script, used both as the guest's input and for the token labelling below: two literals could
+	// drift, and the tokens would then describe a script the guest did not run.
+	script := []guard.Step{
+		{Op: "defer", Body: []guard.Step{serviceStep("cleanup")}},
+		{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`)}},
+		serviceStep("after"),
 	}
 	in.Nonce = "d0kp"
-	in.Args = scriptInput("d0kp", false, []guard.Step{
-		{Op: "defer", Body: []guard.Step{serviceStep("cleanup")}},
-		{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`)}},
-		serviceStep("after"),
-	})
+	in.Args = scriptInput("d0kp", false, script)
 	in.Extra = []engine.EngineOption{engine.WithDeferPhase()}
 	in.FlagSources = sources
-	steps := flatten([]guard.Step{
-		{Op: "defer", Body: []guard.Step{serviceStep("cleanup")}},
-		{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`)}},
-		serviceStep("after"),
-	})
+	steps := flatten(script)
 	obs, err := Run(ctx, wasm, in)
 	if err != nil {
 		t.Fatal(err)

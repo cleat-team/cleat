@@ -121,9 +121,12 @@ func TestSkippedFailsCILeg(t *testing.T) {
 	if got := legFailures(skipped, false); len(got) != 0 {
 		t.Errorf("not declared: %v", got)
 	}
-	t.Setenv(envToolchains, "go")
-	if !requiredToolchains() {
-		t.Error("CLEAT_REQUIRE_TOOLCHAINS=go is not read as declared")
+	t.Setenv(envToolchains, "csharp,go")
+	if !toolchainRequired("go") {
+		t.Error("CLEAT_REQUIRE_TOOLCHAINS=csharp,go is not read as declaring go")
+	}
+	if toolchainRequired("python") {
+		t.Error("a job that declared csharp and go must not be read as declaring python")
 	}
 }
 

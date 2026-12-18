@@ -15,7 +15,21 @@ import (
 // reads the same variable for its own gate; these are the runner package's copy, for the tests that build a guest themselves.
 const envToolchains = "CLEAT_REQUIRE_TOOLCHAINS"
 
-func requiredToolchains() bool { return os.Getenv(envToolchains) != "" }
+// toolchainRequired reports whether this job declared that it provides the named toolchain. The value is a
+// comma-separated list (e2e-cross-language.yml sets rust,python,java; full-matrix.yml sets
+// typescript,postgres,python), so membership is the question -- a job that declared csharp has said nothing
+// about python, and a non-empty variable is not a declaration of this leg's toolchain. When it did declare
+// python, a missing toolchain is a FAILURE, not a skip: a job that promised python and silently skipped
+// would report green while measuring nothing. The same helper and convention live in
+// cmd/cleat-worker/a_real_python_fixture_validates_start_input_test.go.
+func toolchainRequired(name string) bool {
+	for _, want := range strings.Split(os.Getenv(envToolchains), ",") {
+		if strings.TrimSpace(want) == name {
+			return true
+		}
+	}
+	return false
+}
 
 // missingPythonTools names the tools a Python component build needs and PATH lacks, or "" when both are there. wasm-tools is a second,
 // independent prerequisite: componentize-py alone builds nothing here (scripts/docker/python-toolchain.Dockerfile).

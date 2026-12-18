@@ -18,7 +18,7 @@ func TestOpTableMatchesTheSurface(t *testing.T) {
 	}
 	surface, err := LoadSurface(context.Background(), root)
 	if err != nil {
-		if _, lookErr := exec.LookPath("python3"); lookErr != nil && os.Getenv("CLEAT_REQUIRE_TOOLCHAINS") == "" {
+		if _, lookErr := exec.LookPath("python3"); lookErr != nil && !toolchainRequired("python") {
 			t.Skip("python3 is not installed: the surface check imports scripts/sdk-host-call-coverage.py")
 		}
 		t.Fatal(err)
@@ -74,9 +74,14 @@ func TestOpTableRowsAreTheGuestsArms(t *testing.T) {
 	}
 }
 
-// TestPythonOpTableRowsAreTheGuestsArms: every python op the table lists has an arm in the python guest, and that arm calls the table's method
-// with an `h.<method>(` call -- the same pattern scripts/sdk-host-call-coverage.py reads for Python. A row with no arm, or an arm calling another
-// method, is a table that describes a guest nobody wrote.
+// TestPythonOpTableRowsAreTheGuestsArms: every python op the table lists has a dispatch arm in the python
+// guest, and that arm calls the table's method with an `h.<method>(` call -- the same pattern
+// scripts/sdk-host-call-coverage.py reads for Python. A row with no arm, or an arm calling another method, is a
+// table that describes a guest nobody wrote.
+//
+// The op must be matched in the dispatch comparison (`if op == "x"` or `if op in ("x", "y")`), not anywhere in
+// the file: the module docstring and the comments name every op, so a whole-file search could be satisfied by a
+// sentence describing an arm rather than the arm itself.
 func TestPythonOpTableRowsAreTheGuestsArms(t *testing.T) {
 	root, err := RepoRoot()
 	if err != nil {
@@ -86,15 +91,74 @@ func TestPythonOpTableRowsAreTheGuestsArms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	arms := string(src)
+	arms := pythonArms(string(src))
 	for _, row := range OpTable["python"] {
-		if !strings.Contains(arms, `"`+row.Op+`"`) || !strings.Contains(arms, "h."+row.Method+"(") {
-			t.Errorf("op %s has no arm calling h.%s in the python guest", row.Op, row.Method)
+		body, ok := arms[row.Op]
+		if !ok {
+			t.Errorf("op %s has no dispatch arm in the python guest", row.Op)
+			continue
+		}
+		if !strings.Contains(body, "h."+row.Method+"(") {
+			t.Errorf("op %s's arm does not call h.%s", row.Op, row.Method)
 		}
 	}
 	for _, op := range NoArm["python"] {
-		if strings.Contains(arms, `"`+op+`"`) {
+		if _, ok := arms[op]; ok {
 			t.Errorf("op %s must have no arm in the python guest (section 3.4), and the guest has one", op)
 		}
 	}
+}
+
+// pythonArms splits the guest's dispatch on its `if op ...` comparisons, mapping each op named in one to the text
+// of that arm, with comment-only lines dropped. An arm begins at a line indented inside `_dispatch` that compares
+// `op` and ends at the next one, so a method search inside an arm body cannot be satisfied by a call in another
+// arm, and dropping comment lines stops a commented-out call from satisfying it either.
+func pythonArms(src string) map[string]string {
+	const armStart = "    if op " // `if op ==` and `if op in`; `op.strip()` has no space after op and is not an arm
+	lines := strings.SplitAfter(src, "\n")
+	var (
+		arms  = map[string]string{}
+		start = -1
+		ops   []string
+	)
+	flush := func(end int) {
+		if start < 0 {
+			return
+		}
+		var code strings.Builder
+		for _, line := range lines[start:end] {
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			code.WriteString(line)
+		}
+		for _, op := range ops {
+			arms[op] = code.String()
+		}
+		start, ops = -1, nil
+	}
+	for i, line := range lines {
+		if !strings.HasPrefix(line, armStart) {
+			continue
+		}
+		flush(i)
+		start = i
+		// The op names are the double-quoted strings of the comparison itself.
+		rest := line
+		for {
+			a := strings.IndexByte(rest, '"')
+			if a < 0 {
+				break
+			}
+			rest = rest[a+1:]
+			b := strings.IndexByte(rest, '"')
+			if b < 0 {
+				break
+			}
+			ops = append(ops, rest[:b])
+			rest = rest[b+1:]
+		}
+	}
+	flush(len(lines))
+	return arms
 }

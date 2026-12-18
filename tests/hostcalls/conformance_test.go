@@ -91,7 +91,7 @@ func finish(sdk string, partial bool) []string {
 		return append(problems, "UNMEASURED: "+err.Error())
 	}
 	problems = append(problems, guard.Fresh(guard.Results{Header: header, Tuples: results}, header, expected)...)
-	problems = append(problems, legFailures(results, requiredToolchains())...)
+	problems = append(problems, legFailures(results, toolchainRequired(sdk))...)
 	if path := os.Getenv(envResults); path != "" {
 		data, err := guard.Results{Header: header, Tuples: results}.Canonical()
 		if err == nil {
@@ -118,7 +118,14 @@ func legFailures(results []guard.TupleResult, required bool) []string {
 	return out
 }
 
-func requiredToolchains() bool { return os.Getenv(envToolchains) != "" }
+func toolchainRequired(name string) bool {
+	for _, want := range strings.Split(os.Getenv(envToolchains), ",") {
+		if strings.TrimSpace(want) == name {
+			return true
+		}
+	}
+	return false
+}
 
 // missingPythonTools names the tools a Python component build needs and PATH lacks, or "" when both are there. wasm-tools is a second,
 // independent prerequisite: componentize-py alone builds nothing here (scripts/docker/python-toolchain.Dockerfile).
@@ -194,7 +201,7 @@ func TestHostCallConformance(t *testing.T) {
 	switch sdk {
 	case "go":
 		if _, err := exec.LookPath("go"); err != nil {
-			if requiredToolchains() {
+			if toolchainRequired("go") {
 				t.Fatalf("the go toolchain is not installed and %s is declared", envToolchains)
 			}
 			t.Skip("go is not installed: the Go script guest cannot be built")
@@ -203,13 +210,13 @@ func TestHostCallConformance(t *testing.T) {
 		// The same convention the engine's Python tests use: a missing toolchain is a failure when the job declared python, and a skip only
 		// when nobody asked for it (engine/python_wasm_e2e_test.go).
 		if missing := missingPythonTools(); missing != "" {
-			if requiredToolchains() {
+			if toolchainRequired("python") {
 				t.Fatalf("the Python guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
 			}
 			t.Skip("the Python guest toolchain is not installed: " + missing)
 		}
 	default:
-		t.Fatalf("UNMEASURED: %s=%s, and this slice has the Go and Python script guests (S3-S6 add the others)", envSDK, sdk)
+		t.Fatalf("UNMEASURED: %s=%s, and this slice has the Go and Python script guests (S5-S6 add the others)", envSDK, sdk)
 	}
 	ctx := context.Background()
 	root, err := runner.RepoRoot()
