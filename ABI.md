@@ -1255,6 +1255,20 @@ a missing one.
 |---|---|
 | 0-31 | `errCode` — 0 = success |
 
+#### 2.26c A component guest cannot observe a status code on a string or variant callback, and `durable-poll-update`'s refusal does not stop it
+
+This is an **open departure produced by the engine**, tracked by #5145. On a component ABI the
+dispatch trace records a status code only for a failed `call-failure` outcome; a callback that
+succeeds through a string or a variant answer records none. A component guest therefore cannot see
+the code a core module reports for the same call: `cleat_poll_cancellation`'s cancelled bit,
+`cleat_poll_update`'s update-found bit, and `cleat_side_effect_recorded`'s "nothing recorded" status.
+Separately, when `cleat_poll_update` is refused in a defer segment, a component is answered with the
+empty string, which a guest reads as "nothing pending": it runs on instead of unwinding, so the
+refusal never reaches it. Both are engine behaviour, not an SDK's — an SDK cannot observe what the
+ABI does not deliver. Measured on the Python conformance leg (cleat#4193 slice S2) on 2026-12-18,
+base `4ba058fb`; the conformance ledger records the affected tuple as a departure under #5145 until
+the engine change lands.
+
 #### 2.27 `set_query_state`
 
 Set a key-value pair in the workflow's query state.

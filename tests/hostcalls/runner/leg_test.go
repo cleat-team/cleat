@@ -451,20 +451,44 @@ func TestProbeRealGuestSteps(t *testing.T) {
 }
 
 // TestFromGuestSide: the guest resolves a `$from` from an `ok` producer, and a non-ok producer makes the step raise the design's text, which the leg
-// turns into UNMEASURED naming the path. The runner never resolves a value.
+// turns into UNMEASURED naming the path. The runner never resolves a value. It runs through every SDK's script guest this slice has: the case
+// edit is guest-agnostic, and the Python guest's `$from` path needs the same red-before as the Go guest's.
 func TestFromGuestSide(t *testing.T) {
+	for _, sdk := range []string{"go", "python"} {
+		t.Run(sdk, func(t *testing.T) { fromGuestSide(t, sdk) })
+	}
+}
+
+func fromGuestSide(t *testing.T, sdk string) {
+	t.Helper()
+	ctx := context.Background()
 	tree := loadTree(t)
 	withFrom := func(producer guard.Step) guard.Tree {
 		return editCase(t, tree, "durable-version", "version/value", func(c *guard.Case) {
 			c.Steps = []guard.Step{producer, {Op: "service", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"op"`), "request": json.RawMessage(`{"$from":"0"}`)}}}
 		})
 	}
-	wasm, err := BuildGoGuest(context.Background())
+	var (
+		wasm []byte
+		err  error
+	)
+	switch sdk {
+	case "go":
+		wasm, err = BuildGoGuest(ctx)
+	case "python":
+		if missing := missingPythonTools(); missing != "" {
+			if requiredToolchains() {
+				t.Fatalf("the Python guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+			}
+			t.Skip("the Python guest toolchain is not installed: " + missing)
+		}
+		wasm, err = BuildPythonGuest(ctx)
+	}
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("building the %s script guest: %v", sdk, err)
 	}
 	steps := withFrom(guard.Step{Op: "version"}).Cases["tests/hostcalls/cases/durable-version.json"].Cases[0].Steps
-	obs, err := Run(context.Background(), wasm, Input{Nonce: "n", Args: scriptInput("n", false, steps)})
+	obs, err := Run(ctx, wasm, Input{Nonce: "n", Args: scriptInput("n", false, steps)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +501,7 @@ func TestFromGuestSide(t *testing.T) {
 	}
 	// A producer that is not ok (a poll that found nothing): the guest raises, and the tuple is UNMEASURED.
 	bad := withFrom(guard.Step{Op: "poll_signal", Args: map[string]json.RawMessage{"name": json.RawMessage(`"none"`)}})
-	got := runOne(t, bad, versionFresh)
+	got := (&Env{Tree: bad, SDK: sdk, Wasm: wasm}).RunTuple(ctx, guard.Tuple{SDK: sdk, Call: "durable-version", Case: "version/value", Mode: "fresh"})
 	if got.Status != guard.StatusUnmeasured || !strings.Contains(got.Reason, "`$from 0` is not ok: step 0 ended not_found") {
 		t.Errorf("%s %q", got.Status, got.Reason)
 	}

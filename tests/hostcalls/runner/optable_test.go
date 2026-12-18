@@ -40,6 +40,7 @@ func TestOpTableMatchesTheSurface(t *testing.T) {
 		{"composite without a reason", map[string][]OpRow{"go": {{Op: "side_effect_recorded", Method: "SideEffect", CompositeOnly: "SideEffectRecorded"}}},
 			"needs a reason of at least 16 characters"},
 		{"an SDK the script does not measure", map[string][]OpRow{"typescript": {{Op: "call", Method: "call"}}}, "n/a: typescript is not measured by scripts/sdk-host-call-coverage.py"},
+		{"a python typo", map[string][]OpRow{"python": {{Op: "call", Method: "Call"}}}, "method Call (python, op call) is not in the surface scripts/sdk-host-call-coverage.py computes"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) { assertViolations(t, CheckOpTable(c.table, surface), c.want) })
@@ -70,5 +71,30 @@ func TestOpTableRowsAreTheGuestsArms(t *testing.T) {
 	rows := OpTable["go"]
 	if !slices.ContainsFunc(rows, func(r OpRow) bool { return r.CompositeOnly == "SideEffectRecorded" }) {
 		t.Error("side_effect_recorded must be declared composite-only")
+	}
+}
+
+// TestPythonOpTableRowsAreTheGuestsArms: every python op the table lists has an arm in the python guest, and that arm calls the table's method
+// with an `h.<method>(` call -- the same pattern scripts/sdk-host-call-coverage.py reads for Python. A row with no arm, or an arm calling another
+// method, is a table that describes a guest nobody wrote.
+func TestPythonOpTableRowsAreTheGuestsArms(t *testing.T) {
+	root, err := RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(root + "/" + PythonGuestPath + "/workflow.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	arms := string(src)
+	for _, row := range OpTable["python"] {
+		if !strings.Contains(arms, `"`+row.Op+`"`) || !strings.Contains(arms, "h."+row.Method+"(") {
+			t.Errorf("op %s has no arm calling h.%s in the python guest", row.Op, row.Method)
+		}
+	}
+	for _, op := range NoArm["python"] {
+		if strings.Contains(arms, `"`+op+`"`) {
+			t.Errorf("op %s must have no arm in the python guest (section 3.4), and the guest has one", op)
+		}
 	}
 }

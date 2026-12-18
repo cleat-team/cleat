@@ -755,6 +755,19 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {},
+      "ambient": {
+        "outside": {
+          "wit:durable-defer-phase": "the entry wrapper always calls run_deferred() before it returns (python-sdk/cleat_sdk/entry.py:659), and run_deferred tells the host the drain has begun and ended with durable-defer-phase(true) then (false) (python-sdk/cleat_sdk/defer.py:162,177); both land after the guest's own return bracket, outside every step"
+        },
+        "in_step": {
+          "side_effect_recorded": [
+            {
+              "op": "@side-effect",
+              "reason": "HostCalls.side_effect asks durable-side-effect-recorded first and, on a fresh run, then writes the value with durable-side-effect inside the same step (python-sdk/cleat_sdk/host_calls.py:3464-3517, cleat#4113)"
+            }
+          ]
+        }
+      },
       "identities": {
         "wit:continue-as-new-versioned": {
           "status": "listed",
@@ -846,7 +859,7 @@
         },
         "wit:durable-poll-cancellation": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-poll-cancellation through the python script guest #4193"
+          "reason": "pending: a component cannot see the poll's cancelled status code (ABI.md:1260) #5145"
         },
         "wit:durable-poll-child": {
           "status": "listed",
@@ -858,7 +871,7 @@
         },
         "wit:durable-poll-update": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-poll-update through the python script guest #4193"
+          "reason": "pending: a component cannot see the poll's update-found status code, and its frontier refusal does not stop a component guest (ABI.md:1260) #5145"
         },
         "wit:durable-random": {
           "status": "listed",
@@ -958,7 +971,7 @@
         },
         "wit:side-effect-recorded": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure side-effect-recorded through the python script guest #4193"
+          "reason": "pending: a component cannot see the lookup's nothing-recorded status code (ABI.md:1260) #5145"
         },
         "wit:uuid": {
           "status": "listed",

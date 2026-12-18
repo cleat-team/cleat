@@ -120,6 +120,18 @@ func legFailures(results []guard.TupleResult, required bool) []string {
 
 func requiredToolchains() bool { return os.Getenv(envToolchains) != "" }
 
+// missingPythonTools names the tools a Python component build needs and PATH lacks, or "" when both are there. wasm-tools is a second,
+// independent prerequisite: componentize-py alone builds nothing here (scripts/docker/python-toolchain.Dockerfile).
+func missingPythonTools() string {
+	var missing []string
+	for _, tool := range []string{"componentize-py", "wasm-tools"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			missing = append(missing, tool)
+		}
+	}
+	return strings.Join(missing, ", ")
+}
+
 func header(root string, tree guard.Tree, sdk string, partial bool) (guard.Header, error) {
 	sha, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
 	if err != nil {
@@ -179,14 +191,25 @@ func TestHostCallConformance(t *testing.T) {
 	if sdk == "" {
 		t.Skip(envSDK + " unset: no leg is selected, so nothing is measured")
 	}
-	if sdk != "go" {
-		t.Fatalf("UNMEASURED: %s=%s, and this slice has only the Go script guest (S2 and later add the others)", envSDK, sdk)
-	}
-	if _, err := exec.LookPath("go"); err != nil {
-		if requiredToolchains() {
-			t.Fatalf("the go toolchain is not installed and %s is declared", envToolchains)
+	switch sdk {
+	case "go":
+		if _, err := exec.LookPath("go"); err != nil {
+			if requiredToolchains() {
+				t.Fatalf("the go toolchain is not installed and %s is declared", envToolchains)
+			}
+			t.Skip("go is not installed: the Go script guest cannot be built")
 		}
-		t.Skip("go is not installed: the Go script guest cannot be built")
+	case "python":
+		// The same convention the engine's Python tests use: a missing toolchain is a failure when the job declared python, and a skip only
+		// when nobody asked for it (engine/python_wasm_e2e_test.go).
+		if missing := missingPythonTools(); missing != "" {
+			if requiredToolchains() {
+				t.Fatalf("the Python guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+			}
+			t.Skip("the Python guest toolchain is not installed: " + missing)
+		}
+	default:
+		t.Fatalf("UNMEASURED: %s=%s, and this slice has the Go and Python script guests (S3-S6 add the others)", envSDK, sdk)
 	}
 	ctx := context.Background()
 	root, err := runner.RepoRoot()
@@ -204,7 +227,13 @@ func TestHostCallConformance(t *testing.T) {
 	for _, p := range problems {
 		t.Error(p)
 	}
-	wasm, err := runner.BuildGoGuest(ctx)
+	var wasm []byte
+	switch sdk {
+	case "go":
+		wasm, err = runner.BuildGoGuest(ctx)
+	case "python":
+		wasm, err = runner.BuildPythonGuest(ctx)
+	}
 	if err != nil {
 		t.Fatalf("UNMEASURED: %v", err)
 	}
@@ -212,11 +241,27 @@ func TestHostCallConformance(t *testing.T) {
 	if u := runner.CheckLanguage(wasm, sdk, abi); u != nil {
 		t.Fatal(u)
 	}
-	imports, err := runner.ImportsOf(wasm)
-	if err != nil {
-		t.Fatal(err)
+	// The version word separates a core module from a component; the declared language separates two component SDKs. A Python leg handed a C#
+	// component would pass the first and measure C# twice (section 5.2).
+	if u := runner.CheckDeclaredLanguage(wasm, sdk); u != nil {
+		t.Fatal(u)
 	}
-	env := &runner.Env{Tree: tree, SDK: sdk, Wasm: wasm, Imports: imports}
+	env := &runner.Env{Tree: tree, SDK: sdk, Wasm: wasm}
+	if sdk == "go" {
+		// ImportsOf parses core modules only, and a component imports the whole world, so it is meaningless there. Env.Imports nil already means
+		// "use the guest's own outcomes" (leg.go), which is what a component leg wants.
+		imports, err := runner.ImportsOf(wasm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.Imports = imports
+	} else {
+		sources, returnsWord, err := runner.ComponentSources(root)
+		if err != nil {
+			t.Fatalf("UNMEASURED: %v", err)
+		}
+		env.Sources, env.ReturnsWord = sources, returnsWord
+	}
 	probe, err := runner.RunProbe(ctx, tree, sdk, wasm, wasm, "probe", runner.ProbeScript("probe", false), runner.ProbeScript("probe", false))
 	if err != nil {
 		t.Fatal(err)

@@ -41,6 +41,11 @@ type Env struct {
 	Wasm []byte
 	// Imports is the set of `cleat_*` imports the guest module declares from `env`; see ImportsOf.
 	Imports map[string]bool
+	// Sources and ReturnsWord describe the component identities to the trace and to the d0 comparison (section 3.6). A core leg leaves both nil:
+	// the engine supplies core identities' flags, and hasSource treats a core identity as able to produce any flag. A component leg must set them
+	// (ComponentSources); nil there makes every flag sourceless and every d0 tuple UNMEASURED.
+	Sources     map[string]engine.HostCallFlagSources
+	ReturnsWord map[string]bool
 	// SkipInstantCheck and DropCompletedAt are the self-test switches of the completion-instant control (section 6.2); a real leg never sets them.
 	SkipInstantCheck bool
 	DropCompletedAt  bool
@@ -249,7 +254,8 @@ func (e *Env) fixture(ctx context.Context, caseID string, h guard.Host, args jso
 	if err != nil {
 		return Input{}, nil, err
 	}
-	in := Input{Nonce: nonce, Args: args, Extra: extra, Caller: &RecordingCaller{Responses: block.Service}, Promises: NewPromiseStore("w"), Children: NewChildStore()}
+	in := Input{Nonce: nonce, Args: args, Extra: extra, Caller: &RecordingCaller{Responses: block.Service}, Promises: NewPromiseStore("w"), Children: NewChildStore(),
+		ReturnsWord: e.ReturnsWord, FlagSources: e.Sources}
 	in.Children.DropCompletedAt = e.DropCompletedAt
 	if block.Signal {
 		in.Signals = NewSignalStore()
@@ -639,14 +645,14 @@ func (e *Env) checkD0(row guard.CallRow, c guard.Case, o observation) []guard.De
 		return []guard.Departure{departure("trace", err.Error())}
 	}
 	identity := map[string]string{"0": e.target("defer"), "1": e.target(x), "2": e.target("service"), "0.0": e.target("service")}
-	verdict := CompareD0(template, o.tokens.Tokens, identity, nil)
+	verdict := CompareD0(template, o.tokens.Tokens, identity, e.Sources)
 	switch verdict.Status {
 	case "fail":
 		out = append(out, departure("trace", verdict.Difference))
 	case "unmeasured":
 		out = append(out, departure("trace", "UNMEASURED: "+strings.Join(verdict.Reasons, "; ")))
 	}
-	for _, msg := range CheckStopSources(o.obs.Raw, nil) {
+	for _, msg := range CheckStopSources(o.obs.Raw, e.Sources) {
 		out = append(out, departure("trace", msg))
 	}
 	if services := keysOf(o.obs.Accesses, "service"); !slices.Equal(services, []string{"svc/cleanup"}) {

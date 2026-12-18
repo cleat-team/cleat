@@ -13,11 +13,14 @@ import (
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"
 )
 
-// TestD0KnownPositive is the d0 harness's known-positive on `durable-call` (section 3.6). It is a Go test and not a case file, because the K1 case
-// file does not exist yet and a file holding one d0 case would be partial (section 3.3). One script, built in Go and run through the Go script guest:
-// `0 defer` with body `0.0 service cleanup`, `1 call`, `2 service after`, with X's flags taken from `durable-call`'s call-table row. Step 1 and the
-// drain's step 0.0 dispatch the same identity and take their own step's declared op, so this is also the in-tree positive control for labelling. It
-// never skips: the guest is built here, and a build failure is a failure.
+// TestD0KnownPositive is the d0 harness's known-positive on `durable-call` (section 3.6), run through each SDK's script guest that this slice
+// has. It is a test and not a case file, because the K1 case file does not exist yet and a file holding one d0 case would be partial (section
+// 3.3). One script, built in the SDK's own guest: `0 defer` with body `0.0 service cleanup`, `1 call`, `2 service after`, with X's flags taken
+// from `durable-call`'s call-table row. Step 1 and the drain's step 0.0 dispatch the same identity and take their own step's declared op, so
+// this is also the in-tree positive control for labelling.
+//
+// The go arm never skips: its guest is built here, and a build failure is a failure. The python arm skips only for an absent toolchain, under the
+// repo's CLEAT_REQUIRE_TOOLCHAINS convention (a declared python makes the absence a failure, not a skip).
 func TestD0KnownPositive(t *testing.T) {
 	ctx := context.Background()
 	tree := loadTree(t)
@@ -29,28 +32,76 @@ func TestD0KnownPositive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wasm, err := BuildGoGuest(ctx)
-	if err != nil {
-		t.Fatalf("building the Go script guest: %v", err)
+	for _, sdk := range []string{"go", "python"} {
+		t.Run(sdk, func(t *testing.T) {
+			knownPositiveD0(t, ctx, tree, template, omitted, sdk)
+		})
 	}
-	steps := []guard.Step{
+}
+
+func knownPositiveD0(t *testing.T, ctx context.Context, tree guard.Tree, template, omitted []string, sdk string) {
+	t.Helper()
+	var (
+		wasm    []byte
+		err     error
+		id      map[string]string
+		in      Input
+		sources map[string]engine.HostCallFlagSources
+	)
+	switch sdk {
+	case "go":
+		wasm, err = BuildGoGuest(ctx)
+		id = map[string]string{"0": "core:cleat_defer", "1": "core:cleat_call", "2": "core:cleat_call", "0.0": "core:cleat_call"}
+	case "python":
+		if missing := missingPythonTools(); missing != "" {
+			if requiredToolchains() {
+				t.Fatalf("the Python guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+			}
+			t.Skip("the Python guest toolchain is not installed: " + missing)
+		}
+		wasm, err = BuildPythonGuest(ctx)
+		if err == nil {
+			root, rootErr := RepoRoot()
+			if rootErr != nil {
+				t.Fatal(rootErr)
+			}
+			var returnsWord map[string]bool
+			sources, returnsWord, err = ComponentSources(root)
+			in.ReturnsWord = returnsWord
+		}
+		// Python has no core identities: the same two bindings are the WIT ones on a component.
+		id = map[string]string{"0": "wit:durable-defer", "1": "wit:durable-call", "2": "wit:durable-call", "0.0": "wit:durable-call"}
+	default:
+		t.Fatalf("%s has no d0 known-positive arm in this slice", sdk)
+	}
+	if err != nil {
+		t.Fatalf("building the %s script guest: %v", sdk, err)
+	}
+	in.Nonce = "d0kp"
+	in.Args = scriptInput("d0kp", false, []guard.Step{
 		{Op: "defer", Body: []guard.Step{serviceStep("cleanup")}},
 		{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`)}},
 		serviceStep("after"),
-	}
-	obs, err := Run(ctx, wasm, Input{Nonce: "d0kp", Args: scriptInput("d0kp", false, steps), Extra: []engine.EngineOption{engine.WithDeferPhase()}})
+	})
+	in.Extra = []engine.EngineOption{engine.WithDeferPhase()}
+	in.FlagSources = sources
+	steps := flatten([]guard.Step{
+		{Op: "defer", Body: []guard.Step{serviceStep("cleanup")}},
+		{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`)}},
+		serviceStep("after"),
+	})
+	obs, err := Run(ctx, wasm, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if obs.Err != "" {
 		t.Fatalf("engine error: %s", obs.Err)
 	}
-	tokens := guard.BuildTokens(tree, "go", flatten(steps), obs.Raw)
+	tokens := guard.BuildTokens(tree, sdk, steps, obs.Raw)
 	for _, e := range tokens.Errors {
 		t.Errorf("undeclared dispatch: %s", e)
 	}
-	id := map[string]string{"0": "core:cleat_defer", "1": "core:cleat_call", "2": "core:cleat_call", "0.0": "core:cleat_call"}
-	verdict := CompareD0(template, tokens.Tokens, id, nil)
+	verdict := CompareD0(template, tokens.Tokens, id, sources)
 	if verdict.Status != "pass" {
 		t.Fatalf("d0 template for durable-call: %s: %s\nobserved: %s\ntemplate: %s", verdict.Status, verdict.Difference, strings.Join(tokens.Tokens, " | "), strings.Join(template, " | "))
 	}

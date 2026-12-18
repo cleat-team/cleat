@@ -45,6 +45,28 @@ var OpTable = map[string][]OpRow{
 		{Op: "service", Method: "DurableCall"},
 		{Op: "defer", Method: "DurableDeferFunc"},
 	},
+	// Python's methods are the public methods of cleat_sdk.host_calls.HostCalls, which is what scripts/sdk-host-call-coverage.py's
+	// python_surface() reads. `side_effect_recorded` is not composite-only here: that declaration exists because Go's surface subtracts
+	// COMPOSITE_ONLY_ADAPTER_FIELDS, and Python has no such adaptation. `uuid` has a row because Python binds it (h.uuid).
+	"python": {
+		{Op: "log", Method: "log"},
+		{Op: "now", Method: "now"},
+		{Op: "random", Method: "random"},
+		{Op: "version", Method: "version"},
+		{Op: "min_version", Method: "min_version"},
+		{Op: "workflow_id", Method: "current_workflow_id"},
+		{Op: "run_id", Method: "current_run_id"},
+		{Op: "get_scope", Method: "get_scope"},
+		{Op: "uuid", Method: "uuid"},
+		{Op: "poll_cancellation", Method: "poll_cancellation"},
+		{Op: "poll_signal", Method: "poll_signal"},
+		{Op: "poll_update", Method: "poll_update"},
+		{Op: "poll_child", Method: "poll_child"},
+		{Op: "side_effect_recorded", Method: "side_effect"},
+		{Op: "call", Method: "call"},
+		{Op: "service", Method: "call"},
+		{Op: "defer", Method: "defer_func"},
+	},
 }
 
 // NoArm is, per SDK, the ops that deliberately have no arm because the op is a K3 call-table row whose binding does not dispatch the host call: an arm
