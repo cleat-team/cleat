@@ -36,6 +36,9 @@ type promSample struct {
 //
 // Two matching series are reported as ambiguous rather than the first one being picked: an exposition can carry the same metric under two
 // label sets, and choosing between them silently is how a number from the wrong series gets published with the right metric's name on it.
+// The _count and the _sum must also carry the SAME label set: this pairs two lines into one sample, and a pair drawn from two different series
+// would publish a mean that is not any series' mean. The worker's own writer always emits them together, so this refuses only a page the parser
+// does not model — which is the point, because a page it does not model is exactly where a silently wrong pair would come from.
 //
 // The _bucket lines are deliberately not read. Their values are CUMULATIVE and summing them answers a different question ("how many observations
 // are at or below each bound") than _count, so a parser built on them would disagree with this one on any non-trivial distribution — which is
@@ -44,6 +47,7 @@ func parsePromHistogram(body, name string, want map[string]string) (promSample, 
 	countName, sumName := name+"_count", name+"_sum"
 	var counts []uint64
 	var sums []float64
+	var countLabels, sumLabels []map[string]string
 	for _, line := range strings.Split(body, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -62,6 +66,7 @@ func parsePromHistogram(body, name string, want map[string]string) (promSample, 
 				return promSample{}, false, fmt.Sprintf("%s carries %q, which is not an integer count", series, value)
 			}
 			counts = append(counts, n)
+			countLabels = append(countLabels, labels)
 			continue
 		}
 		f, err := strconv.ParseFloat(value, 64)
@@ -69,6 +74,7 @@ func parsePromHistogram(body, name string, want map[string]string) (promSample, 
 			return promSample{}, false, fmt.Sprintf("%s carries %q, which is not a number", series, value)
 		}
 		sums = append(sums, f)
+		sumLabels = append(sumLabels, labels)
 	}
 	if len(counts) == 0 && len(sums) == 0 {
 		return promSample{}, false, fmt.Sprintf("no series named %s matches %s: the worker has not recorded this observation, which is not a zero", name, promWant(want))
@@ -82,7 +88,23 @@ func parsePromHistogram(body, name string, want map[string]string) (promSample, 
 	if len(sums) == 0 {
 		return promSample{}, false, fmt.Sprintf("%s has a _count but no _sum for %s: the exposition is incomplete", name, promWant(want))
 	}
+	if !promLabelsEqual(countLabels[0], sumLabels[0]) {
+		return promSample{}, false, fmt.Sprintf("%s's _count and _sum carry different label sets for %s: they are not one series, and their pair would publish a mean that is no series' mean", name, promWant(want))
+	}
 	return promSample{Count: counts[0], Sum: sums[0]}, true, ""
+}
+
+// promLabelsEqual reports whether two label sets are the same set of pairs — which is what makes a _count and a _sum line one series.
+func promLabelsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if got, ok := b[k]; !ok || got != v {
+			return false
+		}
+	}
+	return true
 }
 
 // parsePromLine splits one exposition sample line into its metric name, labels and value. The label block may contain `,`, `}` and spaces inside
@@ -226,12 +248,54 @@ func expectDelta(n uint64, what string) error {
 	return nil
 }
 
+// breakdownAgreementMs is how far a component's metric mean and the run's own log-line reading may differ. Both derive from one elapsed
+// (replay: engineElapsed, setup.go:5149/5162-5164; finalize: finalizeElapsed, :5343) and the log value is Milliseconds(), truncated, so the
+// legitimate gap is under 1 ms. Two is the tolerance; a bucket-width-based tolerance could never refuse (the top finite bucket is 3600 s wide for
+// replay and 10 s for the database metric, against observations of milliseconds to seconds).
+const breakdownAgreementMs = 2.0
+
+func absFloat(v float64) float64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// breakdownAgreementRefusal is the 2 ms agreement gate, as a pure function so that the branch which refuses a disagreeing pair of readings can
+// be made to go red by a unit test: the row's own path is a live cell, and no live mutation drives a metric and a log line apart on purpose.
+// metricMs is the component's window mean, logMs the run's own line reading, and secondReading explains for the message what the second
+// reading contains ("" where the two are the same quantity). It returns "" when the pair agrees.
+//
+// The direction is safe: a preemption over the tolerance loses a trial and says so with both numbers, rather than publishing a mean that does
+// not belong to the run it is attributed to.
+func breakdownAgreementRefusal(component string, metricMs float64, logMs int64, secondReading string) string {
+	if absFloat(metricMs-float64(logMs)) <= breakdownAgreementMs {
+		return ""
+	}
+	return fmt.Sprintf("%s: the metric's mean is %.3f ms and the run's own %s_ms is %d ms; they differ by more than %.0f ms%s, so the observation was mis-attributed",
+		component, metricMs, component, logMs, breakdownAgreementMs, secondReading)
+}
+
+// breakdownHistoryCountRefusal is the store proxy's gate on the event count, as a pure function for the same reason: it is the branch that
+// refuses a read through a connection pointed at the wrong database, and that read can return 0 rows with NO error (SQL Server's `master`,
+// MySQL's base database), so "the call succeeded" would accept it. The expected K+3 is derived from the scenario — call A, K calls H, call Z and
+// the await — not from the read. It returns "" when the count is the expected one.
+func breakdownHistoryCountRefusal(events, k int) string {
+	if events == k+3 {
+		return ""
+	}
+	return fmt.Sprintf("history load: the proxy loaded %d events, want K+3 = %d (call A, K calls H, call Z and the await); a read through a mis-pointed connection returns 0 with no error", events, k+3)
+}
+
 // parseWorkerLines reads the window's slice of the worker's JSON log for one run: how many `claimed workflow` lines it carries and what the
 // `workflow completed` line says. from is a byte offset into log (the length recorded immediately before the signal), so the slice starts at a
 // line boundary in practice; a partial first line is simply not valid JSON and is skipped.
 //
-// The two lines are unconditional in cmd/cleat-worker/setup.go (:4332, :5414), which is why they can be used here at all: CLEAT_DEBUG_TIMING is
-// not set, and the only timing line it would add is unreachable for every campaign guest anyway.
+// `claimed workflow` is unconditional (cmd/cleat-worker/setup.go:4332) and so is the completed line for a run that ENDS — it is logged only when
+// finalStatus == "done" (:5399, :5414), because a suspended run logs `workflow suspended` instead and a failed one never reaches the finalize.
+// The row's own scenario ends with call B, so this run is a "done" run; a line that is absent anyway is a timeout the caller reports as
+// UNMEASURED, never a zero. Neither line depends on CLEAT_DEBUG_TIMING, which is not set: the only timing line it would add is unreachable for
+// every campaign guest.
 func parseWorkerLines(log string, from int, id string) (claimed int, replayMs, finalizeMs int64, completed bool, why string) {
 	if from < 0 || from > len(log) {
 		from = 0
@@ -277,6 +341,69 @@ func promJSONInt(v any) int64 {
 		return i
 	}
 	return 0
+}
+
+// claimAttribution words the claim component's provenance from the TRIALS, not from whether any one of them produced a value. A rep whose claim
+// gate refused one trial carries a claim median over the trials that passed it, and a string saying "exactly one" beside a `claim_count` array
+// reading [2,1,1,1,1] and a `claim_unmeasured` refusal would overstate the evidence in the direction that flatters it. measured counts the
+// trials that established a claim (a measured value, or the held arm's derived zero); refused holds the raw window counts of the trials the gate
+// turned away, and is what makes the wording say "4 of 5" rather than "measured".
+func claimAttribution(wantPath string, derived bool, measured int, used int, refused []uint64) string {
+	held := derived && wantPath == "held"
+	refusedText := func() string {
+		parts := make([]string, 0, len(refused))
+		for _, n := range refused {
+			parts = append(parts, fmt.Sprintf("%d observation(s)", n))
+		}
+		return strings.Join(parts, ", ")
+	}
+	switch {
+	case held && len(refused) == 0:
+		return "derived zero: no `claimed workflow` line for this run on the held path; the raw claim delta is printed and is not attributable (empty poll calls are observations)"
+	case held:
+		return fmt.Sprintf("derived zero on %d of %d held trials; %d refused by the claim gate (%s, see claim_unmeasured): the raw claim delta is printed and is not attributable",
+			measured, used, len(refused), refusedText())
+	case measured > 0 && len(refused) == 0:
+		return fmt.Sprintf("measured: exactly one claim observation in the window and exactly one `claimed workflow` line for this run, in every one of the %d measured trials", used)
+	case measured > 0:
+		return fmt.Sprintf("measured on %d of %d trials; %d refused by the claim gate (%s, see claim_unmeasured); the claim median is of the trials that passed it",
+			measured, used, len(refused), refusedText())
+	default:
+		return "UNMEASURED"
+	}
+}
+
+// benchRiseRefusal is the live-scrape control's per-series decision, as a pure function so that the `exact` arm can be made to go red by a unit
+// test: the control runs against a live worker, and no live run makes a series rise twice on purpose. exact is for the series that move by
+// EXACTLY one per fresh run (WASM load, fresh duration, finalize), where a scrape that double-counted one run is the failure the control exists
+// to catch and `>=` would pass it. !exact is for the claim series alone: it counts every poll call, so a fresh run moves it by one or more.
+// present is the after-scrape's reading of whether the series exists at all: an absent series is UNMEASURED, never a rise of zero.
+func benchRiseRefusal(metric string, before, after uint64, present bool, want uint64, exact bool) string {
+	if !present {
+		return fmt.Sprintf("the scrape cannot see %s after a fresh run, so it cannot see a wake's either", metric)
+	}
+	if after < before {
+		return fmt.Sprintf("%s went backwards over the fresh run (%d then %d): the two scrapes are not the same series", metric, before, after)
+	}
+	got := after - before
+	if exact && got != want {
+		return fmt.Sprintf("%s rose by %d over the fresh run, want exactly %d", metric, got, want)
+	}
+	if !exact && got < want {
+		return fmt.Sprintf("%s rose by %d over the fresh run, want at least %d", metric, got, want)
+	}
+	return ""
+}
+
+// benchKsList renders the depths a cell actually ran at, for provenance that names what was run rather than what the default was. It sits in this
+// `chaos`-only file so the one caller's test compiles in a CI job: a hardcoded "K=0,10,100,500" in a header is how a gate cell re-run at other
+// depths publishes a row naming four it never ran.
+func benchKsList(ks []int) string {
+	parts := make([]string, 0, len(ks))
+	for _, k := range ks {
+		parts = append(parts, strconv.Itoa(k))
+	}
+	return strings.Join(parts, ",")
 }
 
 // benchBreakdownHeaderKeys are the provenance keys the breakdown row adds. They are required only when `breakdown` is selected, exactly as the
@@ -343,8 +470,8 @@ func TestBenchBreakdownParserReadsOneSeriesAndRefusesTheRest(t *testing.T) {
 	if s, found, why := parsePromHistogram(promFixture, "cleat_replay_duration_seconds", nil); !found || why != "" || s.Count != 3 || s.Sum != 1.2345 {
 		t.Errorf("replay series = %+v found=%v why=%q, want count 3 sum 1.2345", s, found, why)
 	}
-	// The negative control this parser exists for: a reader that summed the per-bucket values would report 1 for the claim histogram (0+1) and 4
-	// for replay (0+1+3), and either would be published as an observation count. The correct reading is the _count line.
+	// The negative control this parser exists for: a reader that summed the per-bucket values would report 3 for the claim histogram (0+1+2) and
+	// 4 for replay (0+1+3), and either would be published as an observation count. The correct reading is the _count line.
 	var naive uint64
 	for _, line := range strings.Split(promFixture, "\n") {
 		series, labels, value, ok := parsePromLine(strings.TrimSpace(line))
@@ -391,6 +518,77 @@ func TestBenchBreakdownLabelParsingKeepsQuotedCommas(t *testing.T) {
 	}
 	if labels["note"] != `a,}b"c` {
 		t.Errorf("the quoted label value = %q, want a,}b\"c", labels["note"])
+	}
+}
+
+// A _count and a _sum under two different label sets are two different series, and pairing them would publish a mean belonging to neither. The
+// selector matches both, so only the pair check can refuse it.
+func TestBenchBreakdownParserRefusesAPairFromTwoLabelSets(t *testing.T) {
+	body := "cleat_claim_latency_seconds_count{worker_id=\"w1\",workflow_name=\"\"} 4\n" +
+		"cleat_claim_latency_seconds_sum{worker_id=\"w2\",workflow_name=\"\"} 0.4\n"
+	if _, found, why := parsePromHistogram(body, "cleat_claim_latency_seconds", map[string]string{"workflow_name": ""}); found || !strings.Contains(why, "different label sets") {
+		t.Errorf("a count and a sum from two label sets: found=%v why=%q, want found=false and a label-set refusal", found, why)
+	}
+	// The pair the worker actually writes carries the same labels and must be accepted: this refuses the pathological page, not a normal one.
+	same := "cleat_claim_latency_seconds_count{worker_id=\"w1\",workflow_name=\"\"} 4\n" +
+		"cleat_claim_latency_seconds_sum{worker_id=\"w1\",workflow_name=\"\"} 0.4\n"
+	if s, found, why := parsePromHistogram(same, "cleat_claim_latency_seconds", map[string]string{"workflow_name": ""}); !found || why != "" || s.Count != 4 {
+		t.Errorf("a matching pair was refused: %+v found=%v why=%q", s, found, why)
+	}
+}
+
+// The 2 ms agreement gate. The row's live path gives this branch a disagreeing pair only when the host misbehaves, so the branch is exercised
+// here on the numbers it exists to refuse: a metric mean and a log reading that are not the same observation.
+func TestBenchBreakdownAgreementGateRefusesADisagreeingPair(t *testing.T) {
+	// The legitimate pair: the log truncates to whole milliseconds, so 29.06 against 29 is one observation, not two.
+	if why := breakdownAgreementRefusal("replay", 29.056, 29, ""); why != "" {
+		t.Errorf("a truncated pair was refused: %q", why)
+	}
+	if why := breakdownAgreementRefusal("finalize", 20.178, 20, " (the metric is a second clock reading, taken after the commit)"); why != "" {
+		t.Errorf("a truncated pair was refused: %q", why)
+	}
+	// The boundary is asserted rather than assumed: exactly breakdownAgreementMs apart is the same observation, a hair over is not.
+	if why := breakdownAgreementRefusal("replay", 31.0, 29, ""); why != "" {
+		t.Errorf("a pair exactly %.0f ms apart was refused: %q", breakdownAgreementMs, why)
+	}
+	// The pair this gate exists for: the right count, the wrong value — a metric observation attributed to a run whose own line says otherwise.
+	for _, tc := range []struct {
+		component string
+		metricMs  float64
+		logMs     int64
+	}{
+		{"replay", 60.45, 29},
+		{"replay", 1.0, 60},
+		{"finalize", 20.18, 60},
+		{"finalize", 31.001, 29}, // a hair past the tolerance
+	} {
+		why := breakdownAgreementRefusal(tc.component, tc.metricMs, tc.logMs, "")
+		if why == "" {
+			t.Errorf("%s: %.3f ms against a log reading of %d ms was accepted; the observation was mis-attributed", tc.component, tc.metricMs, tc.logMs)
+			continue
+		}
+		x := fmt.Sprintf("%.3f", tc.metricMs)
+		if !strings.Contains(why, x) || !strings.Contains(why, fmt.Sprintf("%s_ms is %d ms", tc.component, tc.logMs)) {
+			t.Errorf("%s: the refusal does not print both readings: %q (want %.3f and %d)", tc.component, why, tc.metricMs, tc.logMs)
+		}
+	}
+}
+
+// The store proxy's K+3 gate. A read through a connection pointed at the wrong database returns 0 rows with no error, so this count is the only
+// thing that separates it from a fast, correct read.
+func TestBenchBreakdownHistoryGateRefusesAWrongEventCount(t *testing.T) {
+	if why := breakdownHistoryCountRefusal(103, 100); why != "" {
+		t.Errorf("the expected count was refused: %q", why)
+	}
+	for _, events := range []int{0, 3, 102, 104, 200} {
+		why := breakdownHistoryCountRefusal(events, 100)
+		if why == "" {
+			t.Errorf("%d events against K=100 (want 103) was accepted; a mis-pointed read returns a plausible-looking count", events)
+			continue
+		}
+		if !strings.Contains(why, fmt.Sprintf("loaded %d events", events)) || !strings.Contains(why, "want K+3 = 103") {
+			t.Errorf("the refusal does not print both counts: %q", why)
+		}
 	}
 }
 
@@ -442,6 +640,69 @@ TIMING: not json at all
 	}
 	if _, _, _, completed, _ := parseWorkerLines(log, 0, "run-absent"); completed {
 		t.Errorf("a run with no completed line read as completed")
+	}
+}
+
+// claimAttribution must not say "measured" without qualification when its own trial list contains a refusal: the exact case is Go × PostgreSQL
+// K=500 on the suspended arm, whose raw row carries claim_count [2,1,1,1,1], a claim median over 4 trials and a claim_unmeasured beside it.
+func TestBenchBreakdownClaimAttributionCountsItsTrials(t *testing.T) {
+	if got := claimAttribution("suspended", false, 5, 5, nil); !strings.Contains(got, "every one of the 5") {
+		t.Errorf("a fully measured rep: %q, want the trial count stated", got)
+	}
+	got := claimAttribution("suspended", false, 4, 5, []uint64{2})
+	if !strings.Contains(got, "measured on 4 of 5 trials") || !strings.Contains(got, "1 refused") || !strings.Contains(got, "2 observation(s)") {
+		t.Errorf("a rep with one refused trial: %q, want 4 of 5 and the refused trial's count", got)
+	}
+	if strings.Contains(got, "exactly one claim observation") {
+		t.Errorf("a rep with a refused trial still claims exactly one observation: %q", got)
+	}
+	if got := claimAttribution("held", true, 4, 5, []uint64{1}); !strings.Contains(got, "derived zero on 4 of 5") {
+		t.Errorf("a held rep with one refused trial: %q, want the count stated", got)
+	}
+	if got := claimAttribution("held", true, 5, 5, nil); !strings.Contains(got, "derived zero") {
+		t.Errorf("a fully derived held rep: %q", got)
+	}
+	if got := claimAttribution("suspended", false, 0, 5, []uint64{0, 0, 0, 0, 0}); got != "UNMEASURED" {
+		t.Errorf("a rep with no measured claim: %q, want UNMEASURED", got)
+	}
+}
+
+func TestBenchBreakdownLiveScrapeControlRefusesADoubleCount(t *testing.T) {
+	wasm := `cleat_wasm_load_latency_seconds{def_name="chaosscript"}`
+	// One fresh run moves each of these by exactly one; a scrape that double-counted one run would show 2 and used to pass a `>= 1` control.
+	if why := benchRiseRefusal(wasm, 4, 5, true, 1, true); why != "" {
+		t.Errorf("a single fresh run was refused: %q", why)
+	}
+	if why := benchRiseRefusal(wasm, 4, 6, true, 1, true); why == "" {
+		t.Errorf("a double-counted run was accepted; the control is weaker than the row's own delta == 1 gate")
+	} else if !strings.Contains(why, "want exactly 1") {
+		t.Errorf("the refusal does not say what was wanted: %q", why)
+	}
+	// The claim series counts every poll call, so one or more is the correct reading there and 2 must NOT be refused.
+	if why := benchRiseRefusal("cleat_claim_latency_seconds", 4, 6, true, 1, false); why != "" {
+		t.Errorf("the claim series legitimately rising by 2 was refused: %q", why)
+	}
+	// An absent series is UNMEASURED, never a rise of zero, and a series that went backwards is not the same series.
+	if why := benchRiseRefusal(wasm, 0, 0, false, 1, true); why == "" {
+		t.Errorf("an absent series was accepted as a rise")
+	}
+	if why := benchRiseRefusal(wasm, 5, 4, true, 1, true); why == "" {
+		t.Errorf("a series that went backwards was accepted")
+	}
+}
+
+func TestBenchBreakdownKsListNamesWhatWasRun(t *testing.T) {
+	for _, tc := range []struct {
+		ks   []int
+		want string
+	}{
+		{[]int{0, 10, 100, 500}, "0,10,100,500"},
+		{[]int{0, 100}, "0,100"},
+		{[]int{7}, "7"},
+	} {
+		if got := benchKsList(tc.ks); got != tc.want {
+			t.Errorf("benchKsList(%v) = %q, want %q", tc.ks, got, tc.want)
+		}
 	}
 }
 

@@ -19,7 +19,8 @@ package chaos
 //
 // S2 keys on the LOG LINE, not on c.done(id). The finalize commits, then its metric is recorded (time.Since(queryStart) at
 // cmd/cleat-worker/setup.go:5376), then the line is logged (:5414); waiting for the line orders S2 after the observation by construction. The
-// line is unconditional and carries replay_ms and finalize_ms, so no CLEAT_DEBUG_TIMING is needed.
+// line is logged for every run that ends `done`, carries replay_ms and finalize_ms, and needs no CLEAT_DEBUG_TIMING; a run that never reaches it
+// (suspended, failed, or wedged) surfaces as the caller's UNMEASURED timeout, never as a zero.
 //
 // WHAT IS NOT MEASURED, AND WHY IT IS NOT A RESIDUAL. Instantiation is UNMEASURED in every cell: the Go wasip1 branch returns at
 // engine/backend_wasmtime.go:1219, before the TIMING-WASMTIME print at :1288-1296 (reachable only from the non-Go fall-through opened at
@@ -173,7 +174,7 @@ func (c *benchCtx) rowBreakdown(cell string, k int, wantPath string, trials int)
 	if c.dialect == "postgres" && guestLanguage() == "go" && c.arm.name == "off" && len(c.cfg.Ks) >= 3 {
 		s.Extra["replay_fit"] = "pending: computed after every K of this arm has run"
 	} else {
-		s.Extra["replay_fit"] = "n/a: gate cell only (Go/PostgreSQL, K=0,10,100,500, suspended arm)"
+		s.Extra["replay_fit"] = "n/a: gate cell only (Go/PostgreSQL, suspended arm)"
 	}
 	if c.breakdownWhy != "" {
 		s.Unmeasured = "the breakdown known-positive did not pass: " + c.breakdownWhy
@@ -341,10 +342,12 @@ func (c *benchCtx) breakdownTrialFrom(path string, k, claimedLines int, replayLo
 		switch {
 		case replayCount != 1:
 			bt.whys["replay"] = fmt.Sprintf("replay: the window saw %d observation(s), want exactly 1", replayCount)
-		case absFloat(replayMs-float64(replayLogMs)) > breakdownAgreementMs:
-			bt.whys["replay"] = fmt.Sprintf("replay: the metric's mean is %.3f ms and the run's own replay_ms is %d ms; they differ by more than %.0f ms, so the observation was mis-attributed rather than noisy", replayMs, replayLogMs, breakdownAgreementMs)
 		default:
-			bt.values["replay"] = replayMs
+			if why := breakdownAgreementRefusal("replay", replayMs, replayLogMs, ""); why != "" {
+				bt.whys["replay"] = why
+			} else {
+				bt.values["replay"] = replayMs
+			}
 		}
 	}
 
@@ -356,13 +359,15 @@ func (c *benchCtx) breakdownTrialFrom(path string, k, claimedLines int, replayLo
 		bt.whys["finalize"] = finWhy
 	case finCount != 1:
 		bt.whys["finalize"] = fmt.Sprintf("finalize: the window saw %d observation(s) of cleat_db_query_latency_seconds{operation=\"finalize\"}, want exactly 1", finCount)
-	case absFloat(finMs-float64(finalizeLogMs)) > breakdownAgreementMs:
-		// The metric re-reads the clock (time.Since(queryStart) at :5376) rather than using finalizeElapsed (:5343), so whatever ran between
-		// the two readings is in it as well. The direction is safe — a preemption over the tolerance loses a trial, never invents a green —
-		// and the trial is refused with both numbers printed.
-		bt.whys["finalize"] = fmt.Sprintf("finalize: the metric's mean is %.3f ms and the run's own finalize_ms is %d ms; they differ by more than %.0f ms (the metric is a second clock reading, taken after the commit), so the observation was mis-attributed", finMs, finalizeLogMs, breakdownAgreementMs)
 	default:
-		bt.values["finalize"] = finMs
+		// The metric re-reads the clock (time.Since(queryStart) at :5376) rather than using finalizeElapsed (:5343), so whatever ran between
+		// the two readings is in it as well. The direction is safe — a preemption over the tolerance loses a trial, never invents a green — and
+		// the trial is refused with both numbers printed.
+		if why := breakdownAgreementRefusal("finalize", finMs, finalizeLogMs, " (the metric is a second clock reading, taken after the commit)"); why != "" {
+			bt.whys["finalize"] = why
+		} else {
+			bt.values["finalize"] = finMs
+		}
 	}
 
 	// ---- dispatch, published only as a labelled whole-wait figure and only where a claim happened: it is time.Since(wf.CreatedAt), i.e. the
@@ -378,10 +383,12 @@ func (c *benchCtx) breakdownTrialFrom(path string, k, claimedLines int, replayLo
 	switch {
 	case histWhy != "":
 		bt.whys["history_load"] = histWhy
-	case histEvents != k+3:
-		bt.whys["history_load"] = fmt.Sprintf("history load: the proxy loaded %d events, want K+3 = %d (call A, K calls H, call Z and the await); a read through a mis-pointed connection returns 0 with no error", histEvents, k+3)
 	default:
-		bt.values["history_load"] = float64(histMed.Microseconds()) / 1000
+		if why := breakdownHistoryCountRefusal(histEvents, k); why != "" {
+			bt.whys["history_load"] = why
+		} else {
+			bt.values["history_load"] = float64(histMed.Microseconds()) / 1000
+		}
 	}
 	return bt
 }
@@ -391,10 +398,13 @@ func (c *benchCtx) breakdownTrialFrom(path string, k, claimedLines int, replayLo
 //
 // replay_fit is a key on EVERY breakdown cell even though only the gate cell computes a fit: a non-gate cell says so, rather than leaving the key
 // empty, because an empty value is a key somebody meant to fill in and the guard rightly refuses it.
+//
+// The gate cell's line names the depths IT was run at, formatted from cfg.Ks rather than written down: a gate cell re-run with a different
+// CLEAT_BENCH_K used to publish a header naming four depths it had not run.
 func addBenchBreakdownHeader(header map[string]any, dialect string, cfg benchConfig) {
-	fit := "n/a: gate cell only (Go/PostgreSQL, K=0,10,100,500, suspended arm)"
+	fit := "n/a: gate cell only (Go/PostgreSQL, suspended arm)"
 	if dialect == "postgres" && guestLanguage() == "go" && len(cfg.Ks) >= 3 {
-		fit = "taken on the suspended arm over K=0,10,100,500; the gate cell's rows say whether it was measurable"
+		fit = fmt.Sprintf("taken on the suspended arm over K=%s; the gate cell's rows say whether it was measurable", benchKsList(cfg.Ks))
 	}
 	header["breakdown_windows"] = "S0 immediately before the signal; S1 when the post-wake step reaches the service; S2 when the run's own workflow completed line is logged"
 	header["metrics_source"] = "the worker's own /metrics in Prometheus text: _count and _sum, so a one-observation window's mean is the observation exactly (no bucket interpolation, no quantile)"
@@ -406,22 +416,9 @@ func addBenchBreakdownHeader(header map[string]any, dialect string, cfg benchCon
 	header["replay_fit"] = fit
 }
 
-// breakdownAgreementMs is how far the metric's mean and the run's own log line may differ. Both derive from the same engineElapsed /
-// finalizeElapsed (setup.go:5162-5164, :5342, :5376) and the log value is Milliseconds(), truncated, so the legitimate gap is under 1 ms.
-// Two is the tolerance; a bucket-width-based tolerance could never refuse (the top finite bucket is 3600 s wide for replay and 10 s for the
-// database metric against observations of milliseconds to seconds).
-const breakdownAgreementMs = 2.0
-
 // historyProxyReps is how many LoadEventHistory reads one trial's proxy takes. Five is enough for a median to be a median and cheap enough to
 // run inside every trial of every cell.
 const historyProxyReps = 5
-
-func absFloat(v float64) float64 {
-	if v < 0 {
-		return -v
-	}
-	return v
-}
 
 // finishBreakdown pools one rep's measured trials: the median of each component that was established, the raw window counts, and the reasons for
 // each component that was not. It marks the sample UNMEASURED only for a component the arm was supposed to establish — the held arm's replay is
@@ -489,14 +486,17 @@ func (c *benchCtx) finishBreakdown(s *benchSample, wantPath string, used []break
 	s.Extra["claim_log_lines"] = claimed
 	s.Extra["trials_measured"] = len(used)
 	s.Extra["trials_excluded_wrong_path"] = s.Excluded
-	switch {
-	case derived && wantPath == "held":
-		s.Extra["claim_attribution"] = "derived zero: no `claimed workflow` line for this run on the held path; the raw claim delta is printed and is not attributable (empty poll calls are observations)"
-	case len(vals["claim"]) > 0:
-		s.Extra["claim_attribution"] = "measured: exactly one claim observation in the window and exactly one `claimed workflow` line for this run"
-	default:
-		s.Extra["claim_attribution"] = "UNMEASURED"
+	// claim_attribution is worded from the trials, not from whether any one of them produced a value (claimAttribution).
+	measured, refused := 0, []uint64{}
+	for _, bt := range used {
+		if _, ok := bt.values["claim"]; ok {
+			measured++
+		}
+		if _, ok := bt.whys["claim"]; ok {
+			refused = append(refused, bt.counts["claim"])
+		}
 	}
+	s.Extra["claim_attribution"] = claimAttribution(wantPath, derived, measured, len(used), refused)
 
 	// The components the ARM was supposed to establish. `replay` is one of them only on a suspended wake, where a wake replay is real; on a
 	// held wake its absence IS the finding.
@@ -654,19 +654,22 @@ func (c *benchCtx) breakdownKnownPositive() string {
 		return "the post-run scrape: " + err.Error()
 	}
 	var problems []string
-	rise := func(key, metric string, wantMin uint64) {
-		if !after.present[key] {
-			problems = append(problems, fmt.Sprintf("the scrape cannot see %s after a fresh run, so it cannot see a wake's either", metric))
-			return
-		}
-		beforeCount := before.samples[key].Count // absent before is 0: this run is the first observation
-		if after.samples[key].Count < beforeCount || after.samples[key].Count-beforeCount < wantMin {
-			problems = append(problems, fmt.Sprintf("%s rose by %d over the fresh run, want at least %d", metric, after.samples[key].Count-beforeCount, wantMin))
+	// rose is the control for a series that must move by EXACTLY want for one fresh run. `>=` would let a scrape that double-counted one run
+	// through, which is the failure this control exists to catch: the docs and the row's own gate both say delta == 1.
+	rose := func(key, metric string, want uint64) {
+		if why := benchRiseRefusal(metric, before.samples[key].Count, after.samples[key].Count, after.present[key], want, true); why != "" {
+			problems = append(problems, why)
 		}
 	}
-	rise("claim", "cleat_claim_latency_seconds{workflow_name=\"\"}", 1)
-	rise("wasm_load", "cleat_wasm_load_latency_seconds{def_name=\"chaosscript\"}", 1)
-	rise("fresh", "cleat_fresh_duration_seconds{def_name=\"chaosscript\"}", 1)
-	rise("finalize", "cleat_db_query_latency_seconds{operation=\"finalize\"}", 1)
+	// roseAtLeast is for the claim series alone: it counts every poll call, so a fresh run legitimately moves it by one or more.
+	roseAtLeast := func(key, metric string, wantMin uint64) {
+		if why := benchRiseRefusal(metric, before.samples[key].Count, after.samples[key].Count, after.present[key], wantMin, false); why != "" {
+			problems = append(problems, why)
+		}
+	}
+	roseAtLeast("claim", "cleat_claim_latency_seconds{workflow_name=\"\"}", 1)
+	rose("wasm_load", "cleat_wasm_load_latency_seconds{def_name=\"chaosscript\"}", 1)
+	rose("fresh", "cleat_fresh_duration_seconds{def_name=\"chaosscript\"}", 1)
+	rose("finalize", "cleat_db_query_latency_seconds{operation=\"finalize\"}", 1)
 	return strings.Join(problems, "; ")
 }

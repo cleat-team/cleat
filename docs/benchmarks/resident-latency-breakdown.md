@@ -1,9 +1,10 @@
 # Per-wait cost breakdown: claim, WASM load, replay, finalize, history load (cleat#4187)
 
-> **MEASURED** on one Mac (Apple M4, 10 cores, macOS 27.2.1) on 2026-12-19, tree `61f636a2`, for
-> [cleat#4187](https://github.com/cleat-team/cleat/issues/4187). Not a public performance claim: these observations describe this workload,
-> these guests and this machine. **DERIVED** marks arithmetic on measured inputs; **READ** marks a behaviour or a default taken from the tree;
-> **UNMEASURED** marks a component that could not be measured, with the reason. Raw rows are in
+> **MEASURED** on one Mac (Apple M4, 10 cores, macOS 27.2.1) on 2026-12-19, from tree `4abc29a4` — the harness commit the campaign was run
+> from, which every raw header's `tree_sha` names. The rows and this note are committed by the commit after it, which changes no measurement
+> code. For [cleat#4187](https://github.com/cleat-team/cleat/issues/4187). Not a public performance claim: these observations describe this
+> workload, these guests and this machine. **DERIVED** marks arithmetic on measured inputs; **READ** marks a behaviour or a default taken from
+> the tree; **UNMEASURED** marks a component that could not be measured, with the reason. Raw rows are in
 > [`resident-latency/raw/breakdown-<dialect>-<guest>.jsonl`](resident-latency/raw/), one file per cell, with the same header discipline as the
 > `latency-*.jsonl` rows beside them.
 
@@ -138,9 +139,13 @@ and runs the guest to the segment's return. **Replay therefore contains compile+
 
 ## The measured rows
 
-All numbers are milliseconds at the **median of 5 measured trials** (after the discarded first run of each cell), `CLEAT_BENCH_REPS=1`,
-`CLEAT_BENCH_POLL=500ms`, `--concurrency 1`; the raw rows carry every trial's per-component window count beside its mean. "store" is the
-history-load proxy; "events" is what it read (the K+3 gate).
+All numbers are milliseconds, each the **median of the trials that passed that component's own gate** (up to 5, after the discarded first run
+of each cell), `CLEAT_BENCH_REPS=1`, `CLEAT_BENCH_POLL=500ms`, `--concurrency 1`; the raw rows carry every trial's per-component window count
+beside its mean, and `claim_attribution` states how many trials contributed. **A component whose gate refused some trials is a median of the
+rest, not of the whole rep:** the claim column on Go × PostgreSQL at K=500 and Go × SQL Server at K=100 is a median of 4 trials, because one
+trial in each saw two `cleat_claim_latency_seconds` observations in its window (the idle poll and the real claim) and the gate refused it
+rather than averaging the two. Those rows say so in `claim_attribution` and `claim_unmeasured`. "store" is the history-load proxy; "events" is
+what it read (the K+3 gate).
 
 | guest | dialect | K | arm | claim | WASM load | replay | finalize | store history | events |
 |---|---|---:|---|---:|---:|---:|---:|---:|---:|
