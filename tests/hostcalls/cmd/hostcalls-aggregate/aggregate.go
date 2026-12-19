@@ -171,6 +171,7 @@ func aggregate(root, invocation string, tree guard.Tree, results map[string]guar
 		}
 	}
 
+	writePromotion(stdout, tree, results)
 	writeSummary(summary, tree, sdks, results)
 
 	findings = compactFindings(findings)
@@ -273,6 +274,75 @@ func coveredPairs(tree guard.Tree) []coveredPair {
 		return strings.Compare(a.id, b.id)
 	})
 	return out
+}
+
+// writePromotion prints #4185's bar for every SDK whose leg is required (design section 8, row S8), and names any SDK
+// outside tier 1 that meets it. It is stdout and NOT a finding, on purpose: both required legs are blocked today by
+// their own pending coverage, so a finding would make this command permanently red on a wholly correct tree. #4185 owns
+// the decision to gate on it.
+//
+// The last line carries the denominator and the promotable names, because "promotable: none" and "evaluated nothing"
+// print identically without it.
+func writePromotion(w io.Writer, tree guard.Tree, results map[string]guard.Results) {
+	sdks := make([]string, 0, len(tree.Inventory.SDKs))
+	for sdk := range tree.Inventory.SDKs {
+		sdks = append(sdks, sdk)
+	}
+	sort.Strings(sdks)
+	required, outsideTier1 := 0, 0
+	var promotable []string
+	for _, sdk := range sdks {
+		var artifact *guard.Results
+		if r, ok := results[sdk]; ok {
+			artifact = &r
+		}
+		bar := guard.PromotionBar(tree, sdk, artifact)
+		requiredLeg := tree.Inventory.SDKs[sdk].Leg == "required"
+		if requiredLeg {
+			required++
+			fmt.Fprintf(w, "promotion: %s: %s", sdk, promotionVerdict(bar))
+		}
+		if bar.Tier2 {
+			outsideTier1++
+			if bar.Promotable {
+				promotable = append(promotable, sdk)
+			}
+		}
+	}
+	named := "none"
+	if len(promotable) != 0 {
+		named = strings.Join(promotable, ", ")
+	}
+	fmt.Fprintf(w, "promotion: %d required leg(s) and %d SDK(s) not in tier 1 evaluated; promotable: %s\n",
+		required, outsideTier1, named)
+}
+
+// promotionVerdict renders one SDK's Bar with this repository's three outcomes: PROMOTABLE, BLOCKED when a clause is
+// unmet, and UNMEASURED when nothing is unmet but the predicate could not establish part of its evidence -- a bar that
+// could not look must not print as one that looked and found nothing. The unmeasured reasons print beside a BLOCKED
+// verdict too, since they name what the verdict does not cover.
+func promotionVerdict(bar guard.Bar) string {
+	var parts []string
+	for _, unmet := range bar.Unmet {
+		// The count goes after the clause rather than in front of it: the clause names are written in the plural the design's
+		// own bar uses ("no pending: entries"), so a prefix count reads as "1 known failures" at a count of one.
+		part := fmt.Sprintf("%s (%d", unmet.Clause, unmet.Count)
+		if len(unmet.Examples) != 0 {
+			part += ", e.g. " + strings.Join(unmet.Examples, ", ")
+		}
+		parts = append(parts, part+")")
+	}
+	var unmeasured []string
+	for _, reason := range bar.Unmeasured {
+		unmeasured = append(unmeasured, "UNMEASURED: "+reason)
+	}
+	switch {
+	case len(parts) == 0 && len(unmeasured) == 0:
+		return "PROMOTABLE\n"
+	case len(parts) == 0:
+		return strings.Join(unmeasured, "; ") + "\n"
+	}
+	return "BLOCKED — " + strings.Join(append(parts, unmeasured...), "; ") + "\n"
 }
 
 // writeSummary writes the matrix section 7.3 asks for: rows are identities, columns are the SDKs this run knows
