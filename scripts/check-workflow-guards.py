@@ -1333,7 +1333,9 @@ def guard_wasmtime_prepare_follows_setup_go(errors: list[str]) -> None:
 FETCH_WASM_TOOLS_INVOCATION_RE = re.compile(
     r"(?:^|&&|\|\||[;|(])\s*"
     r"(?:(?:sudo|env|nohup|exec|bash|sh)\s+|-[A-Za-z]\S*\s+|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
-    r"scripts/fetch-wasm-tools\.sh(?:\s|$)"
+    # `./`-spelled is a real command form, not prose: it is what a step copied by hand often
+    # carries, and the first version of this pattern missed it (measured 2026-12-19).
+    r"(?:\./)?scripts/fetch-wasm-tools\.sh(?:\s|$)"
 )
 # `--self-test` needs no pin: it serves itself a synthetic release over file://, and ci.yml's Lint
 # job runs exactly that with no env at all.
@@ -1371,8 +1373,8 @@ def shell_command_lines(run: str) -> list[str]:
 def find_unpinned_wasm_tools_fetches(path: str, doc: dict) -> list[str]:
     """Every step that fetches wasm-tools must be able to see both halves of its pin.
 
-    Measured on this tree, 2026-12-19: five fetch invocations (tier1-gate.yml twice, chaos.yml,
-    engine-stack-move.yml, e2e-cross-language.yml, hostcalls.yml) and one `--self-test` in
+    Measured on this tree, 2026-12-19: fetch invocations in tier1-gate.yml (twice), chaos.yml,
+    engine-stack-move.yml, e2e-cross-language.yml and hostcalls.yml, and one `--self-test` in
     ci.yml. Nothing checked any of them before this, which is how hostcalls.yml's first version
     reached CI without the pin and failed the required Python leg.
     """
@@ -2229,11 +2231,14 @@ def self_test() -> int:
     )
 
     # --- wasm-tools fetch pin (cleat#4193 S7a; the class cleat#5154's fix range hit) ---------
-    # Five invocations exist on this tree and every one supplies both halves, from one of three
-    # scopes: the step's env (hostcalls.yml, engine-stack-move.yml, e2e-cross-language.yml), the
-    # job's env (chaos.yml) and the workflow's top-level env (tier1-gate.yml). Each shape is a
-    # negative control below, and the positive is the shape hostcalls.yml shipped first: the
-    # script's body copied without the two env lines above it.
+    # Every invocation on this tree supplies both halves, from one of three scopes: the step's env
+    # (hostcalls.yml, engine-stack-move.yml, e2e-cross-language.yml), the job's env (chaos.yml) and
+    # the workflow's top-level env (tier1-gate.yml). Each shape is a negative control below, and the
+    # positive is the shape hostcalls.yml shipped first: the script's body copied without the two env
+    # lines above it. Deliberately no count here: the population grows, and a census in a comment is
+    # wrong the next time a workflow is added (CLAUDE.md, "a count of a growing population is
+    # guaranteed to be wrong"). Re-derive the population with
+    # `grep -rn 'fetch-wasm-tools\.sh' .github/workflows/`.
     def wasmfetch(label: str, steps: list, want: int, job_env: dict | None = None, top_env: dict | None = None):
         nonlocal cases
         cases += 1
@@ -2263,13 +2268,24 @@ def self_test() -> int:
               [{"run": "# scripts/fetch-wasm-tools.sh exists because exactly that happened\necho hi"}], 0)
     wasmfetch("KNOWN-NEGATIVE: a trailing comment after a real command",
               [{"run": "echo hi  # scripts/fetch-wasm-tools.sh is elsewhere"}], 0)
-    wasmfetch("KNOWN-POSITIVE: the fetch is a line in a multi-line run, as all five real ones are",
+    wasmfetch("KNOWN-POSITIVE: the fetch is a line in a multi-line run, as the real ones are",
               [{"run": "set -euo pipefail\n" + fetch + "\nwasm-tools --version"}], 1)
     wasmfetch("KNOWN-POSITIVE: the fetch after a && on the same line",
               [{"run": "mkdir -p x && " + fetch}], 1)
     wasmfetch("KNOWN-POSITIVE: a backslash-continued fetch", [{"run": "bash scripts/fetch-wasm-tools.sh \\\n  \"${RUNNER_TEMP}/w.tar.gz\""}], 1)
     wasmfetch("KNOWN-POSITIVE: behind sudo", [{"run": "sudo bash scripts/fetch-wasm-tools.sh /tmp/w.tgz"}], 1)
     wasmfetch("KNOWN-POSITIVE: behind env with assignments", [{"run": "env FOO=1 bash scripts/fetch-wasm-tools.sh /tmp/w.tgz"}], 1)
+    # `./`-spelled. Measured 2026-12-19 on the pattern as first shipped: it matched none of these,
+    # so a step copied by hand with a `./` prefix would have fetched unpinned with the guard green.
+    wasmfetch("KNOWN-POSITIVE: `./`-spelled with no pin", [{"run": "./scripts/fetch-wasm-tools.sh /tmp/w.tgz"}], 1)
+    wasmfetch("KNOWN-POSITIVE: `bash ./`-spelled with only the version half",
+              [{"run": "bash ./scripts/fetch-wasm-tools.sh /tmp/w.tgz", "env": {"WASM_TOOLS_VERSION": "1.255.0"}}], 1)
+    wasmfetch("KNOWN-NEGATIVE: `bash ./`-spelled with both halves",
+              [{"run": "bash ./scripts/fetch-wasm-tools.sh /tmp/w.tgz", "env": pin}], 0)
+    wasmfetch("KNOWN-NEGATIVE: `./`-spelled `--self-test` needs no pin",
+              [{"run": "./scripts/fetch-wasm-tools.sh --self-test"}], 0)
+    wasmfetch("KNOWN-NEGATIVE: prose naming the `./`-spelled script",
+              [{"run": "echo 'see ./scripts/fetch-wasm-tools.sh'"}], 0)
     # KNOWN LIMIT, listed rather than left to be discovered: a command behind a shell keyword (`if`,
     # `then`, `while`) is not seen. Nothing on the tree invokes the script that way, and the miss errs
     # toward a violation NOT reported, never toward a false one. Flip this to 1 when it is modelled.
