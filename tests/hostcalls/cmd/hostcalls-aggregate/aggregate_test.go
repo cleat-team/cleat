@@ -605,8 +605,14 @@ func TestWritePromotionNamesAPromotableLeg(t *testing.T) {
 	if want := "promotable: rust"; !strings.Contains(got, want) {
 		t.Errorf("a tier-2 SDK meets the bar and the line does not name it (%q):\n%s", want, got)
 	}
-	if want := "2 required leg(s) and 4 SDK(s) not in tier 1 evaluated"; !strings.Contains(got, want) {
+	// The counts in the denominator are a census of a growing population -- S5 and S6 add four legs -- so the assertion is
+	// on the LINE's shape and on the name, not on 2 and 4: a test that pinned those would go red on a correct tree the day
+	// a leg is added, which is the census trap this repo has paid for repeatedly.
+	if want := "required leg(s) and "; !strings.Contains(got, want) {
 		t.Errorf("missing the denominator %q in:\n%s", want, got)
+	}
+	if want := "SDK(s) not in tier 1 evaluated; promotable: rust"; !strings.Contains(got, want) {
+		t.Errorf("missing the denominator tail %q in:\n%s", want, got)
 	}
 }
 
