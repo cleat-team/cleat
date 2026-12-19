@@ -93,6 +93,9 @@ func aggregate(root, invocation string, tree guard.Tree, results map[string]guar
 	// leg ran; a problem it reports is a finding, never filtered out of the comparison.
 	expected := make(map[string][]guard.Tuple)
 	want := make(map[string]guard.Header)
+	// expectedClean marks a tree-side precondition for trusting an artifact: the expected set had no problem and this
+	// tree's header was computed. Fresh and reconcileArtifact below add the artifact-side half.
+	expectedClean := make(map[string]bool)
 	for _, sdk := range sdks {
 		if _, ok := tree.Inventory.SDKs[sdk]; !ok {
 			fail("results for SDK %s, which is not in the inventory", sdk)
@@ -112,6 +115,7 @@ func aggregate(root, invocation string, tree guard.Tree, results map[string]guar
 		if r, ok := results[sdk]; ok && r.Header.CasesDigest != header.CasesDigest {
 			fail("results cases_digest %s for %s does not match this tree's %s", r.Header.CasesDigest, sdk, header.CasesDigest)
 		}
+		expectedClean[sdk] = len(problems) == 0
 	}
 
 	// Step 5.3: every artifact, reconciled tuple by tuple. guard.Fresh already applies the header checks and the
@@ -119,6 +123,12 @@ func aggregate(root, invocation string, tree guard.Tree, results map[string]guar
 	// rule and the expected_unsupported rules, re-derived from the recorded outcome kinds, for EVERY parsed artifact
 	// -- including a non-qualifying leg's, which CheckResults below never sees.
 	var accepted []guard.Results
+	// trusted is the only set the promotion verdict may read (step 5.1 and 5.3 gates): this tree's header, a
+	// complete artifact (guard.Fresh: no partial, stale invocation/head/digest, missing or extra tuple), reconciled
+	// statuses and expected gaps, and -- for a required leg -- a job that concluded success. Anything else is
+	// passed as absent; writePromotion is never handed the raw results map, so a partial, stale, failed-leg or
+	// otherwise rejected artifact cannot print PROMOTABLE.
+	trusted := make(map[string]guard.Results)
 	for _, sdk := range sdks {
 		r, ok := results[sdk]
 		if !ok {
@@ -127,17 +137,29 @@ func aggregate(root, invocation string, tree guard.Tree, results map[string]guar
 			}
 			continue
 		}
-		header, headerOK := want[sdk]
-		if headerOK {
-			for _, problem := range guard.Fresh(r, header, expected[sdk]) {
+		clean := expectedClean[sdk]
+		if header, headerOK := want[sdk]; headerOK {
+			if problems := guard.Fresh(r, header, expected[sdk]); len(problems) != 0 {
+				clean = false
+				for _, problem := range problems {
+					fail("%s", problem)
+				}
+			}
+		} else {
+			clean = false
+		}
+		if problems := reconcileArtifact(tree, sdk, r); len(problems) != 0 {
+			clean = false
+			for _, problem := range problems {
 				fail("%s", problem)
 			}
 		}
-		for _, problem := range reconcileArtifact(tree, sdk, r) {
-			fail("%s", problem)
-		}
 		if qualifying[sdk] {
 			accepted = append(accepted, r)
+		}
+		entry, inInventory := tree.Inventory.SDKs[sdk]
+		if inInventory && clean && (entry.Leg != "required" || qualifying[sdk]) {
+			trusted[sdk] = r
 		}
 	}
 
@@ -171,6 +193,7 @@ func aggregate(root, invocation string, tree guard.Tree, results map[string]guar
 		}
 	}
 
+	writePromotion(stdout, tree, trusted)
 	writeSummary(summary, tree, sdks, results)
 
 	findings = compactFindings(findings)
@@ -273,6 +296,79 @@ func coveredPairs(tree guard.Tree) []coveredPair {
 		return strings.Compare(a.id, b.id)
 	})
 	return out
+}
+
+// writePromotion evaluates #4185's bar for every SDK in the inventory (design section 8, row S8), prints a line for each
+// SDK whose leg is `required`, and names every SDK outside tier 1 that meets the bar. It is stdout and NOT a finding, on
+// purpose: both required legs are blocked today by their own pending coverage, so a finding would make this command
+// permanently red on a wholly correct tree. #4185 owns the decision to gate on it.
+//
+// The last line carries the denominator and the promotable names, because "promotable: none" and "evaluated nothing"
+// print identically without it.
+//
+// trusted is the artifact set that passed aggregate's gates (leg qualified, guard.Fresh, reconcileArtifact), keyed by
+// SDK; an SDK with no entry is handed to guard.PromotionBar as nil and reads Unmeasured, never clean. It is never the
+// raw results map: a partial, stale or failed-leg artifact must not contribute to a promotion verdict.
+func writePromotion(w io.Writer, tree guard.Tree, trusted map[string]guard.Results) {
+	sdks := make([]string, 0, len(tree.Inventory.SDKs))
+	for sdk := range tree.Inventory.SDKs {
+		sdks = append(sdks, sdk)
+	}
+	sort.Strings(sdks)
+	required, outsideTier1 := 0, 0
+	var promotable []string
+	for _, sdk := range sdks {
+		var artifact *guard.Results
+		if r, ok := trusted[sdk]; ok {
+			artifact = &r
+		}
+		bar := guard.PromotionBar(tree, sdk, artifact)
+		requiredLeg := tree.Inventory.SDKs[sdk].Leg == "required"
+		if requiredLeg {
+			required++
+			fmt.Fprintf(w, "promotion: %s: %s", sdk, promotionVerdict(bar))
+		}
+		if bar.Tier2 {
+			outsideTier1++
+			if bar.Promotable {
+				promotable = append(promotable, sdk)
+			}
+		}
+	}
+	named := "none"
+	if len(promotable) != 0 {
+		named = strings.Join(promotable, ", ")
+	}
+	fmt.Fprintf(w, "promotion: %d required leg(s) and %d SDK(s) not in tier 1 evaluated; promotable: %s\n",
+		required, outsideTier1, named)
+}
+
+// promotionVerdict renders one SDK's Bar with this repository's three outcomes: PROMOTABLE, BLOCKED when a clause is
+// unmet, and UNMEASURED when nothing is unmet but the predicate could not establish part of its evidence -- a bar that
+// could not look must not print as one that looked and found nothing. The unmeasured reasons print beside a BLOCKED
+// verdict too, since they name what the verdict does not cover.
+func promotionVerdict(bar guard.Bar) string {
+	var parts []string
+	for _, unmet := range bar.Unmet {
+		// The count goes after the clause rather than in front of it: the clause names are written in the plural the design's
+		// own bar uses ("no pending: entries"), so a prefix count reads as "1 known failures" at a count of one.
+		part := fmt.Sprintf("%s (%d", unmet.Clause, unmet.Count)
+		if len(unmet.Examples) != 0 {
+			part += ", e.g. " + strings.Join(unmet.Examples, ", ")
+		}
+		parts = append(parts, part+")")
+	}
+	var unmeasured []string
+	for _, reason := range bar.Unmeasured {
+		unmeasured = append(unmeasured, "UNMEASURED: "+reason)
+	}
+	switch {
+	case len(parts) == 0 && len(unmeasured) == 0:
+		return "PROMOTABLE\n"
+	case len(parts) == 0:
+		return strings.Join(unmeasured, "; ") + "\n"
+	}
+	return "BLOCKED — " + strings.Join(append(parts, unmeasured...), "; ") + "\n"
 }
 
 // writeSummary writes the matrix section 7.3 asks for: rows are identities, columns are the SDKs this run knows

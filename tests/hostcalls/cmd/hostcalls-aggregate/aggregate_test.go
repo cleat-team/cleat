@@ -551,6 +551,206 @@ func TestAggregateRequiredCaseFileDeleted(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Section 8's S8 row: the promotion verdict, printed and never a finding.
+// ---------------------------------------------------------------------------------------------
+
+// A green run prints the predicate for every required leg, with its verdict and the count of each unmet clause, and a
+// final line carrying the denominator and the promotable names. The text is the assertion: "printed nothing" and
+// "printed nobody is promotable" are the same silence otherwise.
+func TestAggregatePrintsThePromotionVerdict(t *testing.T) {
+	f := newFixture(t)
+	out, findings, exit := f.runAggregate()
+	if exit != 0 || len(findings) != 0 {
+		t.Fatalf("exit = %d, want 0 with no findings; findings:\n%s", exit, texts(findings))
+	}
+	for _, sdk := range []string{"go", "python"} {
+		want := "promotion: " + sdk + ": BLOCKED — "
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in stdout:\n%s", want, out)
+		}
+	}
+	for _, want := range []string{string(guard.ClausePending), "not in tier 1 evaluated", "promotable: none"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in stdout:\n%s", want, out)
+		}
+	}
+}
+
+// A leg that meets the bar prints PROMOTABLE, and the line still carries the denominator and names it in the promotable
+// list. This drives writePromotion directly rather than aggregate(), because the tree a promotable required leg needs is
+// one where every call has a required case file, and inventing thirty of those would make the fixture about the
+// aggregate's tree checks rather than about the verdict.
+func TestWritePromotionNamesAPromotableLeg(t *testing.T) {
+	root := testRepoRoot(t)
+	tree, err := guard.LoadTree(root)
+	if err != nil {
+		t.Fatalf("loading the tree: %v", err)
+	}
+	tree.Milestone = guard.GatedMilestone
+	clearPromotionBar(t, &tree, "go")
+	// rust is the SDK the design's S8 row is really about: a TIER-2 SDK that meets the bar must be NAMED, and its leg is
+	// not required, so it appears nowhere else. Each SDK gets an artifact that records nothing known, which is the
+	// precondition for any verdict at all; a nil artifact is UNMEASURED and can never be promotable, which is its own
+	// fixture in guard/promotion_test.go.
+	clearPromotionBar(t, &tree, "rust")
+	var out bytes.Buffer
+	writePromotion(&out, tree, map[string]guard.Results{
+		"go":   {Header: guard.Header{SDK: "go"}},
+		"rust": {Header: guard.Header{SDK: "rust"}},
+	})
+	got := out.String()
+	if want := "promotion: go: PROMOTABLE\n"; !strings.Contains(got, want) {
+		t.Errorf("missing %q in:\n%s", want, got)
+	}
+	if want := "promotable: rust"; !strings.Contains(got, want) {
+		t.Errorf("a tier-2 SDK meets the bar and the line does not name it (%q):\n%s", want, got)
+	}
+	// The counts in the denominator are a census of a growing population -- S5 and S6 add four legs -- so the assertion is
+	// on the LINE's shape and on the name, not on 2 and 4: a test that pinned those would go red on a correct tree the day
+	// a leg is added, which is the census trap this repo has paid for repeatedly.
+	if want := "required leg(s) and "; !strings.Contains(got, want) {
+		t.Errorf("missing the denominator %q in:\n%s", want, got)
+	}
+	if want := "SDK(s) not in tier 1 evaluated; promotable: rust"; !strings.Contains(got, want) {
+		t.Errorf("missing the denominator tail %q in:\n%s", want, got)
+	}
+}
+
+// A required leg whose job did not conclude success earns no credit whatever its artifact says, and the promotion
+// verdict must not read that artifact either: the same cleared tree reads PROMOTABLE when the job succeeded and
+// UNMEASURED when it was skipped, even though the artifact itself is complete and reconciled.
+func TestAggregatePromotionIgnoresANonQualifyingLegsArtifact(t *testing.T) {
+	f := newFixture(t)
+	clearPromotionBar(t, &f.tree, "go")
+	f.rebuild("go")
+	f.rebuild("python")
+	out, _, _ := f.runAggregate()
+	if !strings.Contains(out, "promotion: go: PROMOTABLE") {
+		t.Fatalf("control: a cleared, qualifying leg does not read PROMOTABLE:\n%s", out)
+	}
+	f.jobs[legJobName("go")] = "skipped"
+	out, _, _ = f.runAggregate()
+	if strings.Contains(out, "promotion: go: PROMOTABLE") {
+		t.Fatalf("a skipped leg's full artifact still reads PROMOTABLE:\n%s", out)
+	}
+	if !strings.Contains(out, "promotion: go: UNMEASURED") {
+		t.Errorf("a skipped leg's promotion line does not read UNMEASURED:\n%s", out)
+	}
+}
+
+// An artifact outside the tier-1 required legs that failed a gate -- guard.Fresh (partial, or a missing tuple) or
+// reconcileArtifact (a status the aggregate refuses) -- is never evidence for a promotion verdict: the tier-2 SDK it
+// names is not named promotable, while the clean control is.
+func TestAggregatePromotionIgnoresAnUntrustedTier2Artifact(t *testing.T) {
+	clean := func(t *testing.T) (*fixture, string) {
+		t.Helper()
+		f := newFixture(t)
+		clearPromotionBar(t, &f.tree, "rust")
+		f.rebuild("go")
+		f.rebuild("python")
+		f.results["rust"] = f.artifact("rust")
+		out, _, _ := f.runAggregate()
+		return f, out
+	}
+	_, out := clean(t)
+	if !strings.Contains(out, "promotable: rust") {
+		t.Fatalf("control: a cleared tier-2 SDK with a clean artifact is not named promotable:\n%s", out)
+	}
+
+	t.Run("partial header", func(t *testing.T) {
+		f, _ := clean(t)
+		r := f.results["rust"]
+		r.Header.Partial = true
+		f.results["rust"] = r
+		out, findings, _ := f.runAggregate()
+		if strings.Contains(out, "promotable: rust") {
+			t.Fatalf("a partial tier-2 artifact still names rust promotable:\n%s", out)
+		}
+		if !strings.Contains(texts(findings), "partial results") {
+			t.Errorf("a partial artifact did not fail guard.Fresh:\n%s", texts(findings))
+		}
+	})
+
+	t.Run("missing tuple", func(t *testing.T) {
+		f, _ := clean(t)
+		r := f.results["rust"]
+		r.Tuples = r.Tuples[1:]
+		f.results["rust"] = r
+		out, findings, _ := f.runAggregate()
+		if strings.Contains(out, "promotable: rust") {
+			t.Fatalf("a stale (incomplete) tier-2 artifact still names rust promotable:\n%s", out)
+		}
+		if !strings.Contains(texts(findings), "missing from the artifact") {
+			t.Errorf("a missing tuple did not fail guard.Fresh:\n%s", texts(findings))
+		}
+	})
+
+	t.Run("refused status", func(t *testing.T) {
+		f, _ := clean(t)
+		r := f.results["rust"]
+		r.Tuples = slices.Clone(r.Tuples)
+		r.Tuples[0].Status = guard.Status("skipped")
+		f.results["rust"] = r
+		out, findings, _ := f.runAggregate()
+		if strings.Contains(out, "promotable: rust") {
+			t.Fatalf("a tier-2 artifact with a refused status still names rust promotable:\n%s", out)
+		}
+		if !strings.Contains(texts(findings), "status skipped") {
+			t.Errorf("a refused status was not named by reconcileArtifact:\n%s", texts(findings))
+		}
+	})
+}
+
+// The fixture that catches the regression this slice is most likely to cause: the real tree is BLOCKED for both required
+// legs and the run still exits 0, because the promotion line is a print and not a finding.
+func TestWritePromotionIsNotAFinding(t *testing.T) {
+	f := newFixture(t)
+	out, findings, exit := f.runAggregate()
+	if exit != 0 || len(findings) != 0 {
+		t.Fatalf("exit = %d, want 0 with no findings; findings:\n%s", exit, texts(findings))
+	}
+	if !strings.Contains(out, "promotion: go: BLOCKED") {
+		t.Errorf("go does not read blocked:\n%s", out)
+	}
+	for _, found := range findings {
+		if strings.Contains(found.Text, "promotion") {
+			t.Errorf("the promotion verdict is a finding: %q", found.Text)
+		}
+	}
+}
+
+// clearPromotionBar resolves one SDK's bar in a fixture tree: every K1-K4 identity that is not a `permanent:` departure
+// covered, its `failure_gaps` cleared, its pending `expected_unsupported` entries cleared, and its ledger entries
+// dropped. The `permanent:` records stay, so a predicate that counted them would not read this SDK as promotable.
+func clearPromotionBar(t *testing.T, tree *guard.Tree, sdk string) {
+	t.Helper()
+	entry := tree.Inventory.SDKs[sdk]
+	byIdentity := make(map[string]guard.CallRow, len(tree.Calls.Calls))
+	for _, row := range tree.Calls.Calls {
+		if id := row.RowIdentity(entry.ABI); id != "" {
+			byIdentity[id] = row
+		}
+	}
+	for id, listing := range entry.Identities {
+		if strings.HasPrefix(strings.TrimSpace(listing.Reason), "permanent:") {
+			continue
+		}
+		if row, ok := byIdentity[id]; ok && row.Class == "K5" {
+			continue
+		}
+		entry.Identities[id] = guard.Listing{Status: "covered"}
+	}
+	for id, reason := range entry.ExpectedUnsupported {
+		if strings.Contains(strings.TrimSpace(reason), "pending:") {
+			delete(entry.ExpectedUnsupported, id)
+		}
+	}
+	entry.FailureGaps = nil
+	tree.Inventory.SDKs[sdk] = entry
+	tree.Ledger.Entries = slices.DeleteFunc(slices.Clone(tree.Ledger.Entries), func(e guard.LedgerEntry) bool { return e.SDK == sdk })
+}
+
+// ---------------------------------------------------------------------------------------------
 // The command's own plumbing.
 // ---------------------------------------------------------------------------------------------
 
