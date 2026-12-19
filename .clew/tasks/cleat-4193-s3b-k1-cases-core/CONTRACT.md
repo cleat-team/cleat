@@ -1,5 +1,10 @@
 **Parent:** cleat-4193-s3-k1-go-python
 
+serial-after: cleat-4193-s3a-runner-fakes
+
+
+This is the S3b decomposition child of cleat-4193-s3-k1-go-python, dispatched as a leaf task after the S3 decomposition's round-3 review impasse. The coordinator amended this child's CONTRACT.md on `clew/clew_state` (commit 3b572820) to add the missing 14th identity, `durable-run-detached` (K1; a separate row from `cleat_start_detached`, op `run_detached`, identities `{wit: durable-run-detached, core: cleat_run_detached}`, d_slot D0.refused/inline, returns_word true; no store fake needed — the child store is always configured), with its case file, calls.json flip, Go (`RunDetached`) and Python (`run_detached`) arms, OpTable row and inventory credit. Dispatch only after `cleat-4193-s3a-runner-fakes` merges. Review artifact: `task_state/cleat-4193-s3-k1-go-python/artifacts/review-decomp-round3-ec7a32ba-*.md`.
+
 ## Scope
 
 The 14 K1 identities that need no new runner mechanism (durable-run-detached is here: a separate K1 row from cleat_start_detached, op `run_detached`, identities `{wit: durable-run-detached, core: cleat_run_detached}`, d_slot D0.refused/inline, returns_word true; it needs no store fake, the child store is always configured). Per identity: tests/hostcalls/cases/<call>.json written whole per design §3.3 — every floor ID (S.value, the full 0-8 codes table with produced_at verified by the guard's token rule, the row's d_slot ID, R.recorded, R.diverge, the V.<param> list per WIT parameter, N.no-store) credited or na with a >=16-char reason; fresh + replay + d0 cases; a replay.steps variant for R.diverge. cleat_start_detached's params list is written by hand (core-only, no WIT parameter names, design §3.2).
