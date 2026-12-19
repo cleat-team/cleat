@@ -21,10 +21,11 @@ namespace ChaosScript;
 /// </para>
 /// <para>
 /// OPERATIONS. The four named by this guest's contract (call, side_effect, await_signal, sleep). The benchmark's five rows drive the
-/// first, third and fourth; <c>side_effect</c> is implemented because the contract names it and because it is the op a later row would
-/// reach for, but NO row of this benchmark sends it. This guest is NOT interchangeable with the Go and Python script guests: the seeded
-/// fault-injection suite drives the other ops those two implement (retries, promises, cron, send, signal, set_scope, continue_as_new,
-/// await0, defer), and a script that sends one of them is refused here by name rather than silently ignored — see tests/chaos/README.md.
+/// first, third and fourth; <c>side_effect</c> is driven by no row, so <c>tests/chaos/the_csharp_guest_runs_every_op_it_claims_test.go</c>
+/// runs all four once and asserts the effects each one performs. This guest is NOT interchangeable with the Go and Python script guests:
+/// the seeded fault-injection suite drives the other ops those two implement (retries, promises, cron, send, signal, set_scope,
+/// continue_as_new, await0, defer), and a script that sends one of them is refused here by name rather than silently ignored — see
+/// tests/chaos/README.md.
 /// </para>
 /// <para>
 /// A <see cref="CleatSuspendException"/> is deliberately NOT caught: the generated entry wrapper (<c>EntryHost.Run</c>) catches it and

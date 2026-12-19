@@ -35,7 +35,8 @@ package chaos
 //
 // Knobs (environment): CLEAT_BENCH_TRIALS (default 30, per fast cell, after the discarded first), CLEAT_BENCH_REPS (default 3), CLEAT_BENCH_ROWS (default "start,signal,timer,history,queries"),
 // CLEAT_BENCH_K (default "0,10,100,500"), CLEAT_BENCH_OUT (a file; one JSON object per cell and rep, plus a header with the configuration), CLEAT_BENCH_NOISY_LOAD (default: the core count),
-// CLEAT_BENCH_IMAGE (the PostgreSQL image and digest, for the header). CLEAT_CHAOS_GUEST=python runs the same rows with the Python guest, as the rest of this harness does.
+// CLEAT_BENCH_IMAGE (the PostgreSQL image and digest, for the header; required — a row that does not name its server is refused). CLEAT_CHAOS_GUEST=python runs the same rows with the Python
+// guest and CLEAT_CHAOS_GUEST=csharp with the C# one (tests/chaos/README.md, "The C# guest"), as the rest of this harness does.
 
 import (
 	"database/sql"

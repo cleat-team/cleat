@@ -274,10 +274,13 @@ docker and the image; the caller ASKED for this guest by name, so a missing tool
 builds this arm (`-tags 'chaos bench'` is run by hand), which is why the raw rows' provenance is the only record of what built them.
 
 **It is a BENCHMARK guest, not an interchangeable sibling of the other two.** It implements the four ops its contract names — `call`,
-`side_effect`, `await_signal`, `sleep` — and the five rows above drive three of them: **no row sends `side_effect`**, which is implemented
-because the contract names it and is unexercised here. Any other op is refused by name, so the seeded fault-injection suite (its retries,
-promises, cron, send, signal, set_scope, continue_as_new and defer ops) cannot run on this guest: `CLEAT_CHAOS_GUEST=csharp` is for the
-benchmark, and running the seeded suite on it fails naming the op instead of silently measuring a different workflow.
+`side_effect`, `await_signal`, `sleep`. The five rows above drive three of them; `side_effect` is driven by nothing there, so
+`TestChaosTheCSharpScriptGuestRunsEveryOpItClaims` runs each of the four once through a real worker and asserts the effects the recording
+service received, in order — a documented op nothing runs would be a mechanism wired to nothing. That test returns without asserting
+anything unless `CLEAT_CHAOS_GUEST=csharp`, and it holds no `t.Skip`, so it needs no skip-ledger entry. Any other op is refused by name,
+so the seeded fault-injection suite (its retries, promises, cron, send, signal, set_scope, continue_as_new and defer ops) cannot run on
+this guest: `CLEAT_CHAOS_GUEST=csharp` is for the benchmark, and running the seeded suite on it fails naming the op instead of silently
+measuring a different workflow.
 
 Not measured here: a loaded or multi-worker deployment, x86-64, the Rust guest, and any residency flag's *value* (the arms are the product
 defaults against `--resident-max-runs 0`; the flags' range is not swept).
