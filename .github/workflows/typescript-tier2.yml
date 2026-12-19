@@ -379,7 +379,7 @@ jobs:
     name: TypeScript Tier 2 (Linux x86_64, MySQL)
     runs-on: ubuntu-latest
     # The whole package took 12.5 min on PostgreSQL (run 49242407601, 2026-12-14) and the worker tests are slower on MySQL and SQL Server,
-    # so 40 for the job and 25m for `go test`, against 30 and 20m on PostgreSQL.
+    # so 40 for the job and 30m for `go test`, against 35 and 25m on PostgreSQL.
     timeout-minutes: 40
     env:
       # Overrides the workflow-level list: this job declares ITS database and python, so an unset DSN or an absent componentize-py is a failure here.
@@ -625,7 +625,7 @@ jobs:
     name: TypeScript Tier 2 (Linux x86_64, SQL Server)
     runs-on: ubuntu-latest
     # The whole package took 12.5 min on PostgreSQL (run 49242407601, 2026-12-14) and the worker tests are slower on MySQL and SQL Server,
-    # so 40 for the job and 25m for `go test`, against 30 and 20m on PostgreSQL.
+    # so 40 for the job and 30m for `go test`, against 35 and 25m on PostgreSQL.
     timeout-minutes: 40
     env:
       # Overrides the workflow-level list: this job declares ITS database and python, so an unset DSN or an absent componentize-py is a failure here.
