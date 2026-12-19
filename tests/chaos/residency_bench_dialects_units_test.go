@@ -250,30 +250,27 @@ var benchQueriesHeaderKeys = []string{"queries_quantity", "queries_counter", "kn
 
 // benchHeaderMissing returns the required keys the header does not carry, an empty value counting as absent: a key set to "" is a key someone
 // meant to fill in. It answers with the LIST rather than a count, so a reader is told which provenance is missing. With withQueries false the
-// five keys that describe the `queries` counter are not required; with guest != csharp the two keys that describe the guest's own toolchain
-// are not required either.
-func benchHeaderMissing(h map[string]any, withQueries bool) []string {
-	guestKey := func(k string) bool {
-		for _, gk := range benchGuestHeaderKeys {
-			if k == gk {
+// five keys that describe the `queries` counter are not required; with withBreakdown false the eight keys that describe the `breakdown` row are
+// not required either (a CLEAT_BENCH_ROWS=signal invocation has no such windows); with guest != csharp the two keys that describe the guest's
+// own toolchain are not required.
+func benchHeaderMissing(h map[string]any, withQueries, withBreakdown bool) []string {
+	in := func(k string, list []string) bool {
+		for _, lk := range list {
+			if k == lk {
 				return true
 			}
 		}
 		return false
 	}
+	guestKey := func(k string) bool { return in(k, benchGuestHeaderKeys) }
 	var missing []string
-	for _, k := range benchRequiredHeaderKeys {
-		if !withQueries {
-			isQueriesKey := false
-			for _, qk := range benchQueriesHeaderKeys {
-				if k == qk {
-					isQueriesKey = true
-					break
-				}
-			}
-			if isQueriesKey {
-				continue
-			}
+	keys := append(append([]string(nil), benchRequiredHeaderKeys...), benchBreakdownHeaderKeys...)
+	for _, k := range keys {
+		if !withQueries && in(k, benchQueriesHeaderKeys) {
+			continue
+		}
+		if !withBreakdown && in(k, benchBreakdownHeaderKeys) {
+			continue
 		}
 		if guestKey(k) && h["guest"] != "csharp" {
 			continue
@@ -443,7 +440,7 @@ func TestBenchHeaderCarriesTheProvenance(t *testing.T) {
 	for _, k := range dlHeaderKeysWrittenOut {
 		full[k] = "x"
 	}
-	if missing := benchHeaderMissing(full, true); len(missing) != 0 {
+	if missing := benchHeaderMissing(full, true, false); len(missing) != 0 {
 		t.Fatalf("a header carrying every required key reports %v missing", missing)
 	}
 	// A cell whose rows exclude `queries` has no counter to name: its header omits the five queries keys and must pass with withQueries false,
@@ -455,17 +452,17 @@ func TestBenchHeaderCarriesTheProvenance(t *testing.T) {
 	for _, qk := range benchQueriesHeaderKeys {
 		delete(withoutQueries, qk)
 	}
-	if missing := benchHeaderMissing(withoutQueries, false); len(missing) != 0 {
+	if missing := benchHeaderMissing(withoutQueries, false, false); len(missing) != 0 {
 		t.Errorf("a header without the queries keys reported %v missing with withQueries=false, want none", missing)
 	}
-	if missing := benchHeaderMissing(withoutQueries, true); len(missing) != len(benchQueriesHeaderKeys) {
+	if missing := benchHeaderMissing(withoutQueries, true, false); len(missing) != len(benchQueriesHeaderKeys) {
 		t.Errorf("a header without the queries keys reported %v missing with withQueries=true, want the five queries keys", missing)
 	}
-	if missing := benchHeaderMissing(withoutQueries, false); len(missing) != 0 {
+	if missing := benchHeaderMissing(withoutQueries, false, false); len(missing) != 0 {
 		t.Errorf("the queries-key skip leaked into non-queries keys: %v", missing)
 	}
 	delete(withoutQueries, "db_role")
-	if missing := benchHeaderMissing(withoutQueries, false); len(missing) != 1 || missing[0] != "db_role" {
+	if missing := benchHeaderMissing(withoutQueries, false, false); len(missing) != 1 || missing[0] != "db_role" {
 		t.Errorf("with withQueries=false, dropping db_role reported %v, want [db_role]", missing)
 	}
 	for _, drop := range []string{"db_role", "image", "queries_counter"} {
@@ -474,7 +471,7 @@ func TestBenchHeaderCarriesTheProvenance(t *testing.T) {
 			h[k] = v
 		}
 		delete(h, drop)
-		if missing := benchHeaderMissing(h, true); len(missing) != 1 || missing[0] != drop {
+		if missing := benchHeaderMissing(h, true, false); len(missing) != 1 || missing[0] != drop {
 			t.Errorf("dropping %q reported %v, want [%q]", drop, missing, drop)
 		}
 	}
@@ -486,7 +483,7 @@ func TestBenchHeaderCarriesTheProvenance(t *testing.T) {
 			h[k] = v
 		}
 		h["server_version"] = empty
-		if missing := benchHeaderMissing(h, true); len(missing) != 1 || missing[0] != "server_version" {
+		if missing := benchHeaderMissing(h, true, false); len(missing) != 1 || missing[0] != "server_version" {
 			t.Errorf("server_version=%#v reported %v, want [server_version]", empty, missing)
 		}
 	}
@@ -500,7 +497,7 @@ func TestBenchHeaderCarriesTheProvenance(t *testing.T) {
 		}
 		h["guest"] = "csharp"
 		delete(h, drop)
-		if missing := benchHeaderMissing(h, true); len(missing) != 1 || missing[0] != drop {
+		if missing := benchHeaderMissing(h, true, false); len(missing) != 1 || missing[0] != drop {
 			t.Errorf("guest=csharp with %q dropped reported %v, want [%q]", drop, missing, drop)
 		}
 	}
@@ -513,7 +510,7 @@ func TestBenchHeaderCarriesTheProvenance(t *testing.T) {
 		for _, gk := range benchGuestHeaderKeys {
 			delete(h, gk)
 		}
-		if missing := benchHeaderMissing(h, true); len(missing) != 0 {
+		if missing := benchHeaderMissing(h, true, false); len(missing) != 0 {
 			t.Errorf("guest=%s without the guest-toolchain keys reported %v missing, want none: a Go or Python re-run has no toolchain of its own to name", guest, missing)
 		}
 	}
