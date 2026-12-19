@@ -906,7 +906,8 @@ func creditedPaths(c guard.Case, mode guard.Mode) map[string]bool {
 //   - an unsupported credited step for an identity the SDK does not declare in `expected_unsupported` fails the tuple;
 //   - a declared identity with any tuple of its call that is not `unsupported` is stale.
 //
-// The fourth rule, that a declared identity is `listed pending` with the same issue, is the guard's and is not copied: the leg calls guard.CheckTree.
+// The fourth rule, that a declared identity is `listed` with the same issue, or is a `permanent:` record under its SDK's allowlist, is the
+// guard's and is not copied: the leg calls guard.CheckTree.
 // It returns the tuples with their final status (a tuple it fails says why in its Reason) and the leg-level violations, which are the stale
 // declarations.
 func ApplyUnsupported(tree guard.Tree, sdk string, results []guard.TupleResult) ([]guard.TupleResult, []string) {
