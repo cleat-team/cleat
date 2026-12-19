@@ -95,7 +95,7 @@ jobs:
           # but a red gate check holds the PR un-CLEAN until the next push.
           #
           # The required names come from the checked-out inventory, inside this step's own `run:` block: a separate
-          # step could only hand them over as `${{ steps.x.outputs.y }}` interpolated into script text, which is
+          # step could only hand them over as a step-output expression interpolated into script text, which is
           # exactly what tier2-gate.yml:189-196 forbids. An unreadable inventory fails closed (`skip=false`), as a
           # `gh` failure does.
           rc=0
