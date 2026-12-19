@@ -616,6 +616,91 @@ func TestWritePromotionNamesAPromotableLeg(t *testing.T) {
 	}
 }
 
+// A required leg whose job did not conclude success earns no credit whatever its artifact says, and the promotion
+// verdict must not read that artifact either: the same cleared tree reads PROMOTABLE when the job succeeded and
+// UNMEASURED when it was skipped, even though the artifact itself is complete and reconciled.
+func TestAggregatePromotionIgnoresANonQualifyingLegsArtifact(t *testing.T) {
+	f := newFixture(t)
+	clearPromotionBar(t, &f.tree, "go")
+	f.rebuild("go")
+	f.rebuild("python")
+	out, _, _ := f.runAggregate()
+	if !strings.Contains(out, "promotion: go: PROMOTABLE") {
+		t.Fatalf("control: a cleared, qualifying leg does not read PROMOTABLE:\n%s", out)
+	}
+	f.jobs[legJobName("go")] = "skipped"
+	out, _, _ = f.runAggregate()
+	if strings.Contains(out, "promotion: go: PROMOTABLE") {
+		t.Fatalf("a skipped leg's full artifact still reads PROMOTABLE:\n%s", out)
+	}
+	if !strings.Contains(out, "promotion: go: UNMEASURED") {
+		t.Errorf("a skipped leg's promotion line does not read UNMEASURED:\n%s", out)
+	}
+}
+
+// An artifact outside the tier-1 required legs that failed a gate -- guard.Fresh (partial, or a missing tuple) or
+// reconcileArtifact (a status the aggregate refuses) -- is never evidence for a promotion verdict: the tier-2 SDK it
+// names is not named promotable, while the clean control is.
+func TestAggregatePromotionIgnoresAnUntrustedTier2Artifact(t *testing.T) {
+	clean := func(t *testing.T) (*fixture, string) {
+		t.Helper()
+		f := newFixture(t)
+		clearPromotionBar(t, &f.tree, "rust")
+		f.rebuild("go")
+		f.rebuild("python")
+		f.results["rust"] = f.artifact("rust")
+		out, _, _ := f.runAggregate()
+		return f, out
+	}
+	_, out := clean(t)
+	if !strings.Contains(out, "promotable: rust") {
+		t.Fatalf("control: a cleared tier-2 SDK with a clean artifact is not named promotable:\n%s", out)
+	}
+
+	t.Run("partial header", func(t *testing.T) {
+		f, _ := clean(t)
+		r := f.results["rust"]
+		r.Header.Partial = true
+		f.results["rust"] = r
+		out, findings, _ := f.runAggregate()
+		if strings.Contains(out, "promotable: rust") {
+			t.Fatalf("a partial tier-2 artifact still names rust promotable:\n%s", out)
+		}
+		if !strings.Contains(texts(findings), "partial results") {
+			t.Errorf("a partial artifact did not fail guard.Fresh:\n%s", texts(findings))
+		}
+	})
+
+	t.Run("missing tuple", func(t *testing.T) {
+		f, _ := clean(t)
+		r := f.results["rust"]
+		r.Tuples = r.Tuples[1:]
+		f.results["rust"] = r
+		out, findings, _ := f.runAggregate()
+		if strings.Contains(out, "promotable: rust") {
+			t.Fatalf("a stale (incomplete) tier-2 artifact still names rust promotable:\n%s", out)
+		}
+		if !strings.Contains(texts(findings), "missing from the artifact") {
+			t.Errorf("a missing tuple did not fail guard.Fresh:\n%s", texts(findings))
+		}
+	})
+
+	t.Run("refused status", func(t *testing.T) {
+		f, _ := clean(t)
+		r := f.results["rust"]
+		r.Tuples = slices.Clone(r.Tuples)
+		r.Tuples[0].Status = guard.Status("skipped")
+		f.results["rust"] = r
+		out, findings, _ := f.runAggregate()
+		if strings.Contains(out, "promotable: rust") {
+			t.Fatalf("a tier-2 artifact with a refused status still names rust promotable:\n%s", out)
+		}
+		if !strings.Contains(texts(findings), "status skipped") {
+			t.Errorf("a refused status was not named by reconcileArtifact:\n%s", texts(findings))
+		}
+	})
+}
+
 // The fixture that catches the regression this slice is most likely to cause: the real tree is BLOCKED for both required
 // legs and the run still exits 0, because the promotion line is a print and not a finding.
 func TestWritePromotionIsNotAFinding(t *testing.T) {

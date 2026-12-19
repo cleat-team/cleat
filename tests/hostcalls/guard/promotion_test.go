@@ -312,6 +312,58 @@ func TestPromotionBarUnclassifiableExpectedGapIsUnmeasured(t *testing.T) {
 	}
 }
 
+// A partial artifact -- the run was filtered with -run, so tuples are missing by construction -- is UNMEASURED: it is
+// not evidence that a cleared bar is clear, and a predicate handed one directly must say so rather than read the
+// tuples it happens to hold.
+func TestPromotionBarPartialArtifactIsUnmeasured(t *testing.T) {
+	tree := promotionTree(t)
+	clearBar(t, &tree, "go")
+	o := artifact("go")
+	o.Header.Partial = true
+	bar := PromotionBar(tree, "go", o)
+	if bar.Promotable {
+		t.Fatalf("a partial artifact reads as promotable: %+v", bar)
+	}
+	if len(bar.Unmeasured) == 0 {
+		t.Fatalf("a partial artifact is not reported as UNMEASURED: %+v", bar)
+	}
+}
+
+// An artifact whose header names another SDK is not this SDK's result, and the predicate must not read its empty
+// tuple list as "no known failures".
+func TestPromotionBarArtifactForAnotherSDKIsUnmeasured(t *testing.T) {
+	tree := promotionTree(t)
+	clearBar(t, &tree, "go")
+	bar := PromotionBar(tree, "go", artifact("python"))
+	if bar.Promotable {
+		t.Fatalf("another SDK's artifact reads as promotable: %+v", bar)
+	}
+	if len(bar.Unmeasured) == 0 {
+		t.Fatalf("another SDK's artifact is not reported as UNMEASURED: %+v", bar)
+	}
+}
+
+// A listing status other than covered or listed (an empty or misspelled status) is UNMEASURED, not silently skipped:
+// skipping it is the same "cannot classify reads as does not block" failure as an unclassifiable reason.
+func TestPromotionBarUnknownListingStatusIsUnmeasured(t *testing.T) {
+	tree := promotionTree(t)
+	clearBar(t, &tree, "go")
+	entry := tree.Inventory.SDKs["go"]
+	const id = "core:cleat_call"
+	entry.Identities[id] = Listing{Status: "partially-covered", Reason: "pending: fixture status #4193"}
+	tree.Inventory.SDKs["go"] = entry
+	bar := PromotionBar(tree, "go", artifact("go"))
+	if bar.Promotable {
+		t.Fatalf("an unknown listing status reads as promotable: %+v", bar)
+	}
+	if len(bar.Unmeasured) == 0 {
+		t.Fatalf("an unknown listing status is not reported as UNMEASURED: %+v", bar)
+	}
+	if _, ok := unmetClause(bar, ClausePending); ok {
+		t.Error("an unknown listing status is counted as a pending entry")
+	}
+}
+
 // The absence of an artifact is UNMEASURED, not clean: a run that recorded nothing cannot support a verdict, and the
 // ledger alone is not evidence about this run.
 func TestPromotionBarWithoutAnArtifactIsUnmeasured(t *testing.T) {

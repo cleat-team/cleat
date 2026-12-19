@@ -93,6 +93,9 @@ func aggregate(root, invocation string, tree guard.Tree, results map[string]guar
 	// leg ran; a problem it reports is a finding, never filtered out of the comparison.
 	expected := make(map[string][]guard.Tuple)
 	want := make(map[string]guard.Header)
+	// expectedClean marks a tree-side precondition for trusting an artifact: the expected set had no problem and this
+	// tree's header was computed. Fresh and reconcileArtifact below add the artifact-side half.
+	expectedClean := make(map[string]bool)
 	for _, sdk := range sdks {
 		if _, ok := tree.Inventory.SDKs[sdk]; !ok {
 			fail("results for SDK %s, which is not in the inventory", sdk)
@@ -112,6 +115,7 @@ func aggregate(root, invocation string, tree guard.Tree, results map[string]guar
 		if r, ok := results[sdk]; ok && r.Header.CasesDigest != header.CasesDigest {
 			fail("results cases_digest %s for %s does not match this tree's %s", r.Header.CasesDigest, sdk, header.CasesDigest)
 		}
+		expectedClean[sdk] = len(problems) == 0
 	}
 
 	// Step 5.3: every artifact, reconciled tuple by tuple. guard.Fresh already applies the header checks and the
@@ -119,6 +123,12 @@ func aggregate(root, invocation string, tree guard.Tree, results map[string]guar
 	// rule and the expected_unsupported rules, re-derived from the recorded outcome kinds, for EVERY parsed artifact
 	// -- including a non-qualifying leg's, which CheckResults below never sees.
 	var accepted []guard.Results
+	// trusted is the only set the promotion verdict may read (step 5.1 and 5.3 gates): this tree's header, a
+	// complete artifact (guard.Fresh: no partial, stale invocation/head/digest, missing or extra tuple), reconciled
+	// statuses and expected gaps, and -- for a required leg -- a job that concluded success. Anything else is
+	// passed as absent; writePromotion is never handed the raw results map, so a partial, stale, failed-leg or
+	// otherwise rejected artifact cannot print PROMOTABLE.
+	trusted := make(map[string]guard.Results)
 	for _, sdk := range sdks {
 		r, ok := results[sdk]
 		if !ok {
@@ -127,17 +137,29 @@ func aggregate(root, invocation string, tree guard.Tree, results map[string]guar
 			}
 			continue
 		}
-		header, headerOK := want[sdk]
-		if headerOK {
-			for _, problem := range guard.Fresh(r, header, expected[sdk]) {
+		clean := expectedClean[sdk]
+		if header, headerOK := want[sdk]; headerOK {
+			if problems := guard.Fresh(r, header, expected[sdk]); len(problems) != 0 {
+				clean = false
+				for _, problem := range problems {
+					fail("%s", problem)
+				}
+			}
+		} else {
+			clean = false
+		}
+		if problems := reconcileArtifact(tree, sdk, r); len(problems) != 0 {
+			clean = false
+			for _, problem := range problems {
 				fail("%s", problem)
 			}
 		}
-		for _, problem := range reconcileArtifact(tree, sdk, r) {
-			fail("%s", problem)
-		}
 		if qualifying[sdk] {
 			accepted = append(accepted, r)
+		}
+		entry, inInventory := tree.Inventory.SDKs[sdk]
+		if inInventory && clean && (entry.Leg != "required" || qualifying[sdk]) {
+			trusted[sdk] = r
 		}
 	}
 
@@ -171,7 +193,7 @@ func aggregate(root, invocation string, tree guard.Tree, results map[string]guar
 		}
 	}
 
-	writePromotion(stdout, tree, results)
+	writePromotion(stdout, tree, trusted)
 	writeSummary(summary, tree, sdks, results)
 
 	findings = compactFindings(findings)
@@ -283,7 +305,11 @@ func coveredPairs(tree guard.Tree) []coveredPair {
 //
 // The last line carries the denominator and the promotable names, because "promotable: none" and "evaluated nothing"
 // print identically without it.
-func writePromotion(w io.Writer, tree guard.Tree, results map[string]guard.Results) {
+//
+// trusted is the artifact set that passed aggregate's gates (leg qualified, guard.Fresh, reconcileArtifact), keyed by
+// SDK; an SDK with no entry is handed to guard.PromotionBar as nil and reads Unmeasured, never clean. It is never the
+// raw results map: a partial, stale or failed-leg artifact must not contribute to a promotion verdict.
+func writePromotion(w io.Writer, tree guard.Tree, trusted map[string]guard.Results) {
 	sdks := make([]string, 0, len(tree.Inventory.SDKs))
 	for sdk := range tree.Inventory.SDKs {
 		sdks = append(sdks, sdk)
@@ -293,7 +319,7 @@ func writePromotion(w io.Writer, tree guard.Tree, results map[string]guard.Resul
 	var promotable []string
 	for _, sdk := range sdks {
 		var artifact *guard.Results
-		if r, ok := results[sdk]; ok {
+		if r, ok := trusted[sdk]; ok {
 			artifact = &r
 		}
 		bar := guard.PromotionBar(tree, sdk, artifact)

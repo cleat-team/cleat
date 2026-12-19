@@ -26,9 +26,12 @@ var clauseOrder = []Clause{ClausePending, ClauseKnownFailure, ClauseFailureGaps,
 const exampleCap = 3
 
 // barPrefixes are the outcome-ID families #4185's bar names for a known failure: D0-D2, R and L. `D3.` is deliberately
-// absent -- "answered in a defer segment" is a different dimension, and every K3 case has a D3 sibling that credits it
-// and nothing else. The prefix is read from the case's own `credits`, never from its mode: `modeTable` maps
-// `D0.refused`, `D0.suspends` and `D3.answers` to the same mode, and `R.*` to the same modes as `S.*` and `F.*`.
+// absent: D3 ("answered in a defer segment") is the outcome a call is FOR, not a refusal, a suspension, a failure or a
+// lost call, so a case that credits D3 records a call that worked. Fifteen of the seventeen K3 calls have a case whose
+// credit names D3 and nothing else; durable-poll-update and side-effect-recorded have no D3 case at all (their two
+// cases credit S.value + R.recorded and D0.refused). The prefix is read from the case's own `credits`, never from its
+// mode: `modeTable` maps `D0.refused`, `D0.suspends` and `D3.answers` to the same mode, and `R.*` to the same modes as
+// `S.*` and `F.*`.
 var barPrefixes = []string{"D0.", "D1.", "D2.", "R.", "L."}
 
 // Unmet is one clause of the bar an SDK does not meet: how many entries block it, and up to exampleCap of their names.
@@ -61,6 +64,12 @@ type Bar struct {
 // establish its precondition says so. K5 listings are excluded from clause 1 (the design's bar is "in K1-K4"), and a
 // `permanent:` reason never blocks, in either the inventory or `expected_unsupported` (design section 3.4, which says so
 // for both).
+//
+// A caller must pass only an artifact its leg qualified with and that passed guard.Fresh and reconcileArtifact, or nil
+// for anything else: the aggregate builds that set and hands PromotionBar nothing but it. The predicate cannot re-run
+// those gates on its own (Fresh needs the run header and the expected set), so it checks the two facts the artifact's
+// own header carries -- `partial` and a header SDK that names another SDK -- and treats either as no usable artifact;
+// an untrusted artifact is never evidence that a bar is clear.
 func PromotionBar(t Tree, sdk string, o *Results) Bar {
 	bar := Bar{SDK: sdk, Tier2: !slices.Contains(t.Tier1, sdk)}
 	entry, ok := t.Inventory.SDKs[sdk]
@@ -69,6 +78,16 @@ func PromotionBar(t Tree, sdk string, o *Results) Bar {
 		return bar
 	}
 	b := barBuilder{unmet: make(map[Clause]*clauseTally)}
+	if o != nil {
+		switch {
+		case o.Header.Partial:
+			b.unmeasuredf("the results for %s are partial (the run was filtered with -run), so they cannot support a verdict", sdk)
+			o = nil
+		case o.Header.SDK != sdk:
+			b.unmeasuredf("the results handed for %s are for sdk %q", sdk, o.Header.SDK)
+			o = nil
+		}
+	}
 	b.pendingEntries(t, sdk, entry)
 	b.knownFailures(t, sdk, o)
 	b.failureGaps(entry)
@@ -121,9 +140,10 @@ func (b *barBuilder) unmeasuredf(format string, args ...any) {
 // block -- those are departures the tree records and the engine deliberately has no binding for -- and neither does a
 // K5 row, which is not guest-reachable by construction.
 //
-// A listing whose reason is neither a parseable `pending:` nor a `permanent:` is Unmeasured rather than skipped.
-// CheckTree names the same row as a violation, but a predicate asked on its own must not read "I cannot classify this"
-// as "this does not block": that is the one direction in which a promotion verdict can be wrong in its own favour.
+// A listing whose reason is neither a parseable `pending:` nor a `permanent:` is Unmeasured rather than skipped, and
+// so is a status other than `covered` or `listed` (an empty or misspelled status is not a covered row). CheckTree names
+// the same row as a violation, but a predicate asked on its own must not read "I cannot classify this" as "this does
+// not block": that is the one direction in which a promotion verdict can be wrong in its own favour.
 func (b *barBuilder) pendingEntries(t Tree, sdk string, entry SDK) {
 	ids := make([]string, 0, len(entry.Identities))
 	for id := range entry.Identities {
@@ -133,7 +153,12 @@ func (b *barBuilder) pendingEntries(t Tree, sdk string, entry SDK) {
 	rows := identityRows(t, entry.ABI)
 	for _, id := range ids {
 		listing := entry.Identities[id]
-		if listing.Status != "listed" {
+		switch listing.Status {
+		case "covered":
+			continue
+		case "listed":
+		default:
+			b.unmeasuredf("%s (%s): status %q is neither covered nor listed, so it cannot be classified as pending or not", id, sdk, listing.Status)
 			continue
 		}
 		switch {
@@ -178,7 +203,7 @@ func (b *barBuilder) knownFailures(t Tree, sdk string, o *Results) {
 		seen[tuple] = issue
 	}
 	if o == nil {
-		b.unmeasuredf("no artifact for %s in this run: the ledger is the only evidence, and an observed known failure "+
+		b.unmeasuredf("no usable artifact for %s in this run: the ledger is the only evidence, and an observed known failure "+
 			"outside it would be invisible", sdk)
 	} else {
 		for _, tr := range o.Tuples {
