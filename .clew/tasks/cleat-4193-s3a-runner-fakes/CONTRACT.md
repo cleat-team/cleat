@@ -1,5 +1,8 @@
 **Parent:** cleat-4193-s3-k1-go-python
 
+
+This is the S3a decomposition child of cleat-4193-s3-k1-go-python, dispatched as a leaf task after the S3 decomposition's round-3 review impasse (1 BLOCKER, 2 SHOULD_FIX). The coordinator amended this child's CONTRACT.md on `clew/clew_state` (commit 3b572820): the WorkflowStore fake carries one panicking stub per interface method (an embedded nil interface's panic does not name the method in the recovered value), and the three new boundary names (`schedule_store.*`, `fetch.*`, `plugin.*`) must be registered in both `Boundaries` and `Recording` at runner/fakes.go:56,:59 so S3c's want.effects assertions are measured. S3b follows when this merges; then S3c. Review artifact: `task_state/cleat-4193-s3-k1-go-python/artifacts/review-decomp-round3-ec7a32ba-*.md`.
+
 ## Scope
 
 Make the runner able to serve the six K1 identities the engine refuses today for want of configuration — durable-schedule-cron, durable-delete-cron, durable-list-crons (workflow store: engine/schedules.go:165-168, :363), fetch (Fetcher: engine/lifecycle.go:648-657) and plugin-call / plugin-call-streaming (plugin registries: engine/plugins.go:686-692) — and file the three follow-up issues. No case file, no calls.json or inventory.json edit, no guard/ or schema change (guard/ is outside the parent CONTRACT's ## Files; the case schema does not change).
