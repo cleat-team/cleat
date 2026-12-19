@@ -98,21 +98,29 @@ func assertPromotable(t *testing.T, bar Bar) {
 	}
 }
 
-// The control the clean fixture is measured against: on the real tree neither required SDK is promotable and the reason
+// The control the clean fixture is measured against: on the real tree neither required SDK is promotable, and the reason
 // is their own pending coverage. Without this, "promotable after the mutation" would not say the mutation did anything.
+//
+// This asserts a property of TODAY's tree, so it is meant to be edited rather than deleted the day it stops holding: S3-S6
+// resolve the pending entries, and the SDK that gets there is promotable on the real tree, which is the outcome the bar
+// exists to report.
 func TestPromotionBarRealTreeIsBlocked(t *testing.T) {
 	tree := promotionTree(t)
 	for _, sdk := range tree.Tier1 {
 		bar := PromotionBar(tree, sdk, artifact(sdk))
-		if bar.Promotable {
-			t.Fatalf("%s is promotable on the unmutated tree: the bar reads nothing", sdk)
+		if _, ok := unmetClause(bar, ClausePending); !ok {
+			t.Fatalf("%s's real-tree bar has no unmet pending clause, so the fixtures that clear pending coverage and "+
+				"expect PROMOTABLE no longer prove anything: %+v\nIf %s has genuinely become promotable, this control has "+
+				"done its job -- update it to assert that, in the PR that made it so.", sdk, bar, sdk)
 		}
-		assertUnmet(t, bar, ClausePending, "")
+		if bar.Promotable {
+			t.Fatalf("%s is promotable on the unmutated tree with a pending clause unmet: the bar reads nothing", sdk)
+		}
 	}
 }
 
 // The clean fixture: a tier-1 SDK meets the bar once its pending coverage is resolved, and it is still tier 1.
-func TestPromotionBarTier1SDKMeetsTheBar(t *testing.T) {
+func TestPromotionBarCleanTier1SDKIsPromotable(t *testing.T) {
 	tree := promotionTree(t)
 	clearBar(t, &tree, "go")
 	bar := PromotionBar(tree, "go", artifact("go"))
@@ -124,7 +132,7 @@ func TestPromotionBarTier1SDKMeetsTheBar(t *testing.T) {
 
 // A tier-2 SDK meeting the bar is promotable, which is the field the aggregate's final line reads. Rust also carries
 // three K5 `pending:` rows the clean mutation cannot cover, so this fixture pins the K5 exclusion as well as the verdict.
-func TestPromotionBarTier2SDKMeetsTheBar(t *testing.T) {
+func TestPromotionBarCleanTier2SDKIsNamedPromotable(t *testing.T) {
 	tree := promotionTree(t)
 	clearBar(t, &tree, "rust")
 	entry := tree.Inventory.SDKs["rust"]
