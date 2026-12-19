@@ -6,7 +6,9 @@ For every step boundary of a scripted workflow: inject a fault, let the system r
 it can be pointed at a build from before a fix (`CLEAT_CHAOS_TREE`) and does not move when the replay logic is refactored.
 
 **Workflows are data.** `testdata/chaosscript` is one Go guest that interprets a JSON list of operations (`call`, `call_retry`, `side_effect`,
-`sleep`, `defer`). The scenario table in `chaos_test.go` is the list; seeds and a generator come later (step 4 of the plan).
+`sleep`, `defer`). `testdata/chaosscript_py` implements the same list as a Python component; `testdata/chaosscript_cs` (cleat#4187) is a C#
+component that implements the four ops the latency benchmark's rows drive and refuses the rest by name (see "The C# guest" below). The
+scenario table in `chaos_test.go` is the list; seeds and a generator come later (step 4 of the plan).
 
 **Boundaries.** Every request the fault-free run makes to the recording service, held `before` its effect (arrived, nothing performed) or `after`
 it (performed, reply withheld).
@@ -42,7 +44,7 @@ The full fixed sweep needs the [Rust fetch fixture prerequisites](#kill-after-a-
 
 **Residency.** `CLEAT_CHAOS_RESIDENT_MAX_RUNS=N` starts every worker with `--resident-max-runs N`, to run the whole fault suite at a value other than the product's default (cleat#4162, PR 3; an unset knob already runs it the way 0.6.0 ships); a `workflow_dispatch` of the Chaos workflow takes it as the `resident_max_runs` input. Unset, the harness passes nothing and a worker runs at the product's own default. A row that is *about* residency being off (the kill-while-held control, the held-vs-off `off` arm, the parked-run executor) says so with an explicit `--resident-max-runs 0` (`residencyOff`) and is never overridden by the knob; a caller's own flag always wins. `TestChaosTheResidencyKnobPassesOnlyWhatItWasGivenAndNeverOverridesACaller` and `TestChaosAWorkerIsStartedWithTheResidencyTheKnobAndTheCallerSay` pin that.
 
-**The guest is read from the bytes.** `CLEAT_CHAOS_GUEST=python` builds a component and every row that deploys `env.wasm` runs it (the kill-while-held row included: both its arms pass on the Python guest, the held arm reading `cleat_resident_runs=1`). `TestChaosTheDeployedScriptGuestIsTheLanguageThatWasAskedFor` checks the deployed binary's version word (core module `01 00 00 00`, component `0d 00 01 00`), and the nightly's Python step runs the held row and that check, each required to report a pass.
+**The guest is read from the bytes.** `CLEAT_CHAOS_GUEST=python` builds a component and every row that deploys `env.wasm` runs it (the kill-while-held row included: both its arms pass on the Python guest, the held arm reading `cleat_resident_runs=1`). `CLEAT_CHAOS_GUEST=csharp` builds the C# component the same way; for it the version word is necessary and not sufficient, because an UNSTAMPED C# component has the same component header and is detected as Python, so that arm also asserts `cleat.metadata` reads back `csharp` and holds a known-positive (the same bytes with the language stripped must NOT be detected as csharp). `TestChaosTheDeployedScriptGuestIsTheLanguageThatWasAskedFor` checks the deployed binary's version word (core module `01 00 00 00`, component `0d 00 01 00`), the C# stamp, and the negative control; the nightly's Python step runs the held row and that check, each required to report a pass. A name outside `go`, `python` and `csharp` is refused by name: it used to fall through to the Go build while the row said whatever was typed.
 
 One case: `-run 'Reclaim/retry/sigkill@before:R#1'` with `CLEAT_CHAOS_SCENARIO=retry`. A failure prints the scenario, the fault, the request order,
 and the worker log. Against another commit: `CLEAT_CHAOS_TREE=<checkout>` (copy `testdata/chaosscript` into it).
@@ -229,9 +231,12 @@ than the instance timeout), seeds, the CI sample/full split, MySQL and SQL Serve
 
 Three worker arms per rep: `on` (product defaults), `off` (`--resident-max-runs 0`), and `on2`, the same configuration as `on`. `on` against `on2` shows how far two runs of one configuration differ on this machine tonight; it is printed as a description and **is not a threshold**, because under no effect `off` and `on2` are exchangeable and a gap larger than the on/on2 one then occurs about half the time. What decides whether a difference is claimed is the **separation line**: with R reps per arm, do all R `off` rep medians lie on one side of all 2R `on`/`on2` rep medians? Under no effect that has probability 2/C(3R,R), 1/42 at R = 3 (it needs R >= 3 and says nothing otherwise). The arms rotate across reps, trial 0 of every cell is discarded, and in **every** row a trial that took a different path than the cell is about (held when it should be suspended, or the reverse) is excluded and counted; the per-trial path is read, never assumed. The load average is read before and after every cell and a cell above `CLEAT_BENCH_NOISY_LOAD` (default: the core count) is marked `NOISY`.
 
-    CLEAT_CRASH_DB='postgres://…' go test -tags 'chaos bench' ./tests/chaos -run TestBenchResidencyLatencyOnPostgres -count=1 -timeout 170m -v
+    CLEAT_CRASH_DB='postgres://…' CLEAT_BENCH_IMAGE='postgres@sha256:…' \
+      go test -tags 'chaos bench' ./tests/chaos -run TestBenchResidencyLatencyOnPostgres -count=1 -timeout 170m -v
 
-Knobs: `CLEAT_BENCH_TRIALS` (30), `CLEAT_BENCH_REPS` (3), `CLEAT_BENCH_POLL` (the workers' `--poll`, default `500ms`, the product default; the dispatch loop backs off up to six poll intervals when idle, so the suspended rows depend on it), `CLEAT_BENCH_ROWS` (`start,signal,timer,history,queries`), `CLEAT_BENCH_K` (`0,10,100,500`), `CLEAT_BENCH_OUT` (a JSON-lines file: a config header, then one object per cell and rep, with every sample). `CLEAT_CHAOS_GUEST=python` runs the Python guest (it needs `componentize-py` on PATH, the version `python-sdk/componentize-py-requirements.txt` pins; `scripts/install-componentize-py.sh` installs it). **A knob that is set and does not parse (a mistyped row, a poll with no unit) fails the run** instead of running a different benchmark from the one asked for. When fewer than 3 reps measured every arm the separation line says `CANNOT SAY` and claims neither a difference nor none. A p99 over fewer than 100 samples is the maximum, and the line says so. Read the results with the load beside them; run `uptime` first.
+`CLEAT_BENCH_IMAGE` is required on this cell too (it names the server and digest, and it is recorded in the header): a PostgreSQL row that does not name its server cannot be attributed.
+
+Knobs: `CLEAT_BENCH_TRIALS` (30), `CLEAT_BENCH_REPS` (3), `CLEAT_BENCH_POLL` (the workers' `--poll`, default `500ms`, the product default; the dispatch loop backs off up to six poll intervals when idle, so the suspended rows depend on it), `CLEAT_BENCH_ROWS` (`start,signal,timer,history,queries`), `CLEAT_BENCH_K` (`0,10,100,500`), `CLEAT_BENCH_OUT` (a JSON-lines file: a config header, then one object per cell and rep, with every sample). `CLEAT_CHAOS_GUEST=python` runs the Python guest (it needs `componentize-py` on PATH, the version `python-sdk/componentize-py-requirements.txt` pins; `scripts/install-componentize-py.sh` installs it), and `CLEAT_CHAOS_GUEST=csharp` the C# one (see the C# guest section below). **A knob that is set and does not parse (a mistyped row, a poll with no unit) fails the run** instead of running a different benchmark from the one asked for. When fewer than 3 reps measured every arm the separation line says `CANNOT SAY` and claims neither a difference nor none. A p99 over fewer than 100 samples is the maximum, and the line says so. Read the results with the load beside them; run `uptime` first.
 
 Not measured here: a loaded or multi-worker deployment, x86-64. MySQL and SQL Server are measured by the file below.
 
@@ -258,4 +263,24 @@ A Python cell builds its component the ordinary way when the host has the toolch
 
     CLEAT_CHAOS_GUEST=python CLEAT_CHAOS_GUEST_WASM=/absolute/path/chaos_script.wasm …
 
-Not measured here: a loaded or multi-worker deployment, x86-64, the C# and Rust guests, and any residency flag's *value* (the arms are the product defaults against `--resident-max-runs 0`; the flags' range is not swept).
+### The C# guest (cleat#4187)
+
+`testdata/chaosscript_cs/` is a C# component that interprets the same list of operations as the Go and Python guests, so a benchmark row is
+one script in three languages. `CLEAT_CHAOS_GUEST=csharp` builds it with `cleat build --target csharp` in the digest-pinned .NET SDK container
+the repo locks in `packages/cleat-csharp/toolchain.env` — natively `linux/arm64` on an arm64 host, `linux/amd64` under emulation elsewhere —
+and the cell's header records which: `guest_build_platform` and `guest_sdk_image` (the image and digest) are required keys for a C# row and
+`n/a` on a Go or Python one, so a C# row that does not name the toolchain that produced it is refused rather than published. The build needs
+docker and the image; the caller ASKED for this guest by name, so a missing toolchain or a failed build is a `Fatal`, never a skip. No CI job
+builds this arm (`-tags 'chaos bench'` is run by hand), which is why the raw rows' provenance is the only record of what built them.
+
+**It is a BENCHMARK guest, not an interchangeable sibling of the other two.** It implements the four ops its contract names — `call`,
+`side_effect`, `await_signal`, `sleep`. The five rows above drive three of them; `side_effect` is driven by no row on ANY guest, so
+`TestChaosEveryScriptGuestRunsTheBenchmarkOpsItClaims` runs each of the four once through a real worker, for whichever guest
+`CLEAT_CHAOS_GUEST` selects, and asserts the effects the recording service received, in order — an op that is documented, compiled and
+never run would otherwise go on being claimed through a rename or a broken host call with nothing noticing. Any other op is refused by
+name, so the seeded fault-injection suite (its retries, promises, cron, send, signal, set_scope, continue_as_new and defer ops) cannot
+run on this guest: `CLEAT_CHAOS_GUEST=csharp` is for the benchmark, and running the seeded suite on it fails naming the op instead of
+silently measuring a different workflow.
+
+Not measured here: a loaded or multi-worker deployment, x86-64, the Rust guest, and any residency flag's *value* (the arms are the product
+defaults against `--resident-max-runs 0`; the flags' range is not swept).

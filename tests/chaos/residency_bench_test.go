@@ -35,7 +35,8 @@ package chaos
 //
 // Knobs (environment): CLEAT_BENCH_TRIALS (default 30, per fast cell, after the discarded first), CLEAT_BENCH_REPS (default 3), CLEAT_BENCH_ROWS (default "start,signal,timer,history,queries"),
 // CLEAT_BENCH_K (default "0,10,100,500"), CLEAT_BENCH_OUT (a file; one JSON object per cell and rep, plus a header with the configuration), CLEAT_BENCH_NOISY_LOAD (default: the core count),
-// CLEAT_BENCH_IMAGE (the PostgreSQL image and digest, for the header). CLEAT_CHAOS_GUEST=python runs the same rows with the Python guest, as the rest of this harness does.
+// CLEAT_BENCH_IMAGE (the PostgreSQL image and digest, for the header; required — a row that does not name its server is refused). CLEAT_CHAOS_GUEST=python runs the same rows with the Python
+// guest and CLEAT_CHAOS_GUEST=csharp with the C# one (tests/chaos/README.md, "The C# guest"), as the rest of this harness does.
 
 import (
 	"database/sql"
@@ -244,12 +245,16 @@ func TestBenchResidencyLatencyOnPostgres(t *testing.T) {
 		gitSHA = strings.TrimSpace(string(out))
 	}
 	// idle_pass_period and claim_across_tenants are the product defaults (cmd/cleat-worker/config.go:94,657); the cells do not pass either flag.
+	// The guest's own toolchain is "n/a" for Go and Python and, for a C# row, the platform the pinned SDK container built for and the image and
+	// digest it is pinned to (tests/chaos/env_test.go reads them from the lock); the guard below requires both only for guest=csharp.
+	guestPlatform, guestImage := guestToolchainProvenance(tree(t))
 	header := map[string]any{"kind": "config", "tree_sha": gitSHA, "trials": cfg.Trials, "reps": cfg.Reps, "ks": cfg.Ks, "guest": guestLanguage(), "dialect": "postgres",
 		"sql_driver": "postgres", "poll": cfg.Poll, "concurrency": 1, "noisy_load_threshold": cfg.NoisyLoad, "hardware": benchHardware(), "load_at_start": benchLoad(),
 		"chaos_resident_max_runs_env": envOr("CLEAT_CHAOS_RESIDENT_MAX_RUNS", "unset"),
 		"db_role":                     "cleat_app (the worker's own role; the harness's reads are outside the counter)",
 		"rls_applied":                 true, "idle_pass_period": "30s", "claim_across_tenants": true,
-		"server_version": pgServerVersion(env.db), "image": os.Getenv("CLEAT_BENCH_IMAGE")}
+		"server_version": pgServerVersion(env.db), "image": os.Getenv("CLEAT_BENCH_IMAGE"),
+		"guest_build_platform": guestPlatform, "guest_sdk_image": guestImage}
 	if cfg.Rows["queries"] {
 		q, c := kp.Quantity, kp.Counter
 		if q == "" {
@@ -263,6 +268,12 @@ func TestBenchResidencyLatencyOnPostgres(t *testing.T) {
 		if kp.Why != "" {
 			header["known_positive_why"] = kp.Why
 		}
+	}
+	// The header guard, which until now only the dialect cell called: a PostgreSQL row is the FIRST cell in the campaign order and the one most
+	// likely to be published, so a pg row that omitted the platform and image its guest was built from had no guard at all. It is applied to
+	// the header this cell is about to write, not to a fixture, and it touches no SQL.
+	if missing := benchHeaderMissing(header, cfg.Rows["queries"]); len(missing) > 0 {
+		t.Fatalf("UNMEASURED: this cell's header is missing %v; a row published without it cannot be attributed", missing)
 	}
 	t.Logf("BENCH config: %v", header)
 

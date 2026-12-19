@@ -231,12 +231,12 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
-        "core:cleat_defer_phase": "pending: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete #5125",
-        "core:cleat_fetch": "pending: the Go SDK's Fetch* methods map to cleat_call (wasm/usage.go, \"Fetch / HTTP methods\") #5125",
-        "core:cleat_interrupt_requested": "pending: optional soft-kill poll; no Go SDK binding, so Go keeps the hard kill #5125",
-        "core:cleat_json_parse": "pending: Go uses encoding/json; the SDK exposes no JSONParse method #5125",
-        "core:cleat_json_stringify": "pending: Go uses encoding/json; the SDK exposes no JSONStringify method #5125",
-        "core:cleat_uuid": "pending: HostCallsImpl.UUID derives it in Go from workflowID+seed via SHA-256, deterministic without a host call #5125"
+        "core:cleat_defer_phase": "permanent: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete",
+        "core:cleat_fetch": "permanent: the Go SDK's Fetch* methods map to cleat_call (wasm/usage.go, \"Fetch / HTTP methods\")",
+        "core:cleat_interrupt_requested": "permanent: optional soft-kill poll; no Go SDK binding, so Go keeps the hard kill",
+        "core:cleat_json_parse": "permanent: Go uses encoding/json; the SDK exposes no JSONParse method",
+        "core:cleat_json_stringify": "permanent: Go uses encoding/json; the SDK exposes no JSONStringify method",
+        "core:cleat_uuid": "permanent: HostCallsImpl.UUID derives it in Go from workflowID+seed via SHA-256, deterministic without a host call"
       },
       "identities": {
         "core:cleat_acquire_lock": {
@@ -309,7 +309,7 @@
         },
         "core:cleat_defer_phase": {
           "status": "listed",
-          "reason": "pending: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete (wasm/hostfunctions_completeness_test.go) #5125"
+          "reason": "permanent: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete"
         },
         "core:cleat_delete_cron": {
           "status": "listed",
@@ -317,7 +317,7 @@
         },
         "core:cleat_fetch": {
           "status": "listed",
-          "reason": "pending: the Go SDK's Fetch* methods map to cleat_call (wasm/usage.go, \"Fetch / HTTP methods\") (wasm/hostfunctions_completeness_test.go) #5125"
+          "reason": "permanent: the Go SDK's Fetch* methods map to cleat_call (wasm/usage.go, \"Fetch / HTTP methods\")"
         },
         "core:cleat_get_scope": {
           "status": "listed",
@@ -325,15 +325,15 @@
         },
         "core:cleat_interrupt_requested": {
           "status": "listed",
-          "reason": "pending: optional soft-kill poll; no Go SDK binding, so Go keeps the hard kill (wasm/hostfunctions_completeness_test.go) #5125"
+          "reason": "permanent: optional soft-kill poll; no Go SDK binding, so Go keeps the hard kill"
         },
         "core:cleat_json_parse": {
           "status": "listed",
-          "reason": "pending: Go uses encoding/json; the SDK exposes no JSONParse method (wasm/hostfunctions_completeness_test.go) #5125"
+          "reason": "permanent: Go uses encoding/json; the SDK exposes no JSONParse method"
         },
         "core:cleat_json_stringify": {
           "status": "listed",
-          "reason": "pending: Go uses encoding/json; the SDK exposes no JSONStringify method (wasm/hostfunctions_completeness_test.go) #5125"
+          "reason": "permanent: Go uses encoding/json; the SDK exposes no JSONStringify method"
         },
         "core:cleat_list_crons": {
           "status": "listed",
@@ -441,7 +441,7 @@
         },
         "core:cleat_uuid": {
           "status": "listed",
-          "reason": "pending: HostCallsImpl.UUID derives it in Go from workflowID+seed via SHA-256, deterministic without a host call (wasm/hostfunctions_completeness_test.go) #5125"
+          "reason": "permanent: HostCallsImpl.UUID derives it in Go from workflowID+seed via SHA-256, deterministic without a host call"
         },
         "core:cleat_version": {
           "status": "listed",

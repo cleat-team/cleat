@@ -14,9 +14,10 @@
 // scripts/sdk-host-call-coverage.py computes for Go is the set of those field names and its call pattern is `\bh\.<Field>\s*\(`.
 //
 // There is deliberately NO arm for the ops whose Go binding does not dispatch the host call: uuid, json_parse, json_stringify and
-// interrupt_requested. An arm calling h.UUID would return a value with no dispatch inside its brackets, which is a fabricated `ok` and not a
-// conformance result. The step reports `unsupported`, which the leg accepts only for an identity Go declares in `expected_unsupported`.
-// `fetch` and `defer_phase` have ops in tests/hostcalls/calls.json, are not K3 rows, and have no arm either.
+// interrupt_requested. An arm calling h.UUID would dispatch `core:cleat_workflow_id` (through the host-backed WorkflowID closure), not
+// `core:cleat_uuid`, inside its brackets: a dispatch of the wrong identity, not a conformance result. The step reports `unsupported`, which the
+// leg accepts only for an identity Go declares in `expected_unsupported` — since cleat#5125, as a `permanent:` record under the guard's
+// `permanentFor` allowlist. `fetch` and `defer_phase` have ops in tests/hostcalls/calls.json, are not K3 rows, and have no arm either.
 //
 // The guest never catches the SDK's stop signal: a step that stops the run unwinds through the entry wrapper and no outcome list is written.
 package hostcallsscript
