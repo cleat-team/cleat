@@ -1,0 +1,1 @@
+Runner groundwork for K1, no case files: engine fakes so the six store-serviced K1 identities can have a success case, selected per case through the existing host.stores field (no guard/schema change), with their accesses observable at named effect boundaries; plus the three follow-up issues the case files' na reasons and the fetch decision cite.

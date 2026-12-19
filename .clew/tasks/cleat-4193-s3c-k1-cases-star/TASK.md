@@ -1,0 +1,1 @@
+The six K1 identities that need S3a's fakes — durable-schedule-cron, -delete-cron, -list-crons, plugin-call, plugin-call-streaming — plus the fetch decision executed (row stays pending on S3a's issue), and the final S3 state of calls.json and inventory.json with the aggregate green.
