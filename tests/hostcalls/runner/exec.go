@@ -42,6 +42,11 @@ type Input struct {
 	// Signals and Updates are selected by the case's host block; nil means the engine has no such store, as the worker without one does.
 	Signals *SignalStore
 	Updates *UpdateStore
+	// WorkflowStore, Fetcher and Plugins are selected the same way, by host.stores. Nil means the engine has no such store, which is the
+	// observation a case makes when it asserts the engine's no-store refusal for a cron, fetch or plugin call.
+	WorkflowStore *WorkflowStore
+	Fetcher       *Fetcher
+	Plugins       *Plugins
 	// Log is the one access log the fakes and the `log` handler write to; a nil one is replaced by a fresh log.
 	Log *AccessLog
 	// Extra options (WithDeferPhase, WithStopAtLastStoppable) come last.
@@ -57,7 +62,7 @@ type Observed struct {
 	Err string
 	// Raw is every trace event in entry order, as the result file records it.
 	Raw []guard.Dispatch
-	// Accesses is every access to an effect boundary (service, log, child, promise, signal_store, update), in order.
+	// Accesses is every access to an effect boundary (service, log, child, promise, signal_store, update, schedule_store, fetch, plugin), in order.
 	Accesses []Access
 }
 
@@ -92,6 +97,17 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 	if in.Updates != nil && in.Updates.Log == nil {
 		in.Updates.Log = in.Log
 	}
+	// The three K1 fakes are nil unless the case selected them, so they are wired one by one rather than through the slot loop above: adding a
+	// nil pointer to that loop would nil-deref on every run that selects nothing, which is every existing K3 tuple and both legs.
+	if in.WorkflowStore != nil && in.WorkflowStore.Log == nil {
+		in.WorkflowStore.Log = in.Log
+	}
+	if in.Fetcher != nil && in.Fetcher.Log == nil {
+		in.Fetcher.Log = in.Log
+	}
+	if in.Plugins != nil && in.Plugins.Log == nil {
+		in.Plugins.Log = in.Log
+	}
 	if in.Entry == "" {
 		in.Entry = "run"
 	}
@@ -124,6 +140,15 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 	}
 	if in.Updates != nil {
 		opts = append(opts, engine.WithUpdateStore(in.Updates))
+	}
+	if in.WorkflowStore != nil {
+		opts = append(opts, engine.WithWorkflowStore(in.WorkflowStore))
+	}
+	if in.Fetcher != nil {
+		opts = append(opts, engine.WithFetcher(in.Fetcher))
+	}
+	if in.Plugins != nil {
+		opts = append(opts, engine.WithPluginRegistry(in.Plugins.Registry), engine.WithPluginStreamRegistry(in.Plugins.Streams))
 	}
 	opts = append(opts, in.Extra...)
 	opts = append(opts, trace.AsEngineOption())

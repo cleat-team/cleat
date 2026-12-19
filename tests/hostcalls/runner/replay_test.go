@@ -226,13 +226,25 @@ func assertViolations(t *testing.T, got []string, want ...string) {
 	}
 }
 
+// TestUnrecordedBoundariesAreNamed: `clock` is the only boundary in Boundaries without a recorder, so it is the one a case naming it gets
+// UNMEASURED for. Every other boundary is in Recording, which is what makes an effect assertion on it measured rather than UNMEASURED; the loop
+// below checks the other direction (every recorder is a boundary a case may name).
 func TestUnrecordedBoundariesAreNamed(t *testing.T) {
 	for _, b := range Recording {
 		if !slices.Contains(Boundaries, b) {
 			t.Errorf("recording boundary %s is not in Boundaries", b)
 		}
 	}
-	assertViolations(t, Unrecorded(guard.Effects{"service": {"x"}, "log": {}, "child.started": {"y"}, "promise": {}, "update.pending": {"w"}, "signal_store.poll": {}}))
-	assertViolations(t, Unrecorded(guard.Effects{"clock": {}, "plugin.call": {}, "service": {}}),
-		"boundary clock is named in want.effects and the runner records no accesses to it: UNMEASURED", "boundary plugin is named")
+	assertViolations(t, Unrecorded(guard.Effects{"service": {"x"}, "log": {}, "child.started": {"y"}, "promise": {}, "update.pending": {"w"}, "signal_store.poll": {}, "schedule_store.list": {}, "fetch.get": {}, "plugin.call": {}}))
+	assertViolations(t, Unrecorded(guard.Effects{"clock": {}, "service": {}}),
+		"boundary clock is named in want.effects and the runner records no accesses to it: UNMEASURED")
+}
+
+// TestPluginBoundaryIsRecorded is the positive half the fixture above no longer asserts: `plugin` was UNMEASURED before the plugin fakes landed,
+// and a case that names it now has a recorder to be measured against.
+func TestPluginBoundaryIsRecorded(t *testing.T) {
+	if !slices.Contains(Recording, "plugin") {
+		t.Fatalf("Recording %v does not name plugin: every plugin.call effect is UNMEASURED", Recording)
+	}
+	assertViolations(t, Unrecorded(guard.Effects{"plugin.call": {"conformance/echo"}}))
 }
