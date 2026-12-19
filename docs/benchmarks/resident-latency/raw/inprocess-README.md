@@ -24,8 +24,10 @@ the Python arm (`:145`) because that was the fixture it was written for, but the
 dispatches on the component's own single `run` export and ignores the entry label
 (`engine/component_cgo.go:1805`). Passing the chaosscript component through `IDLESCALE_PY_WASM`
 therefore runs the benchmark's task, and the row still says `idle_updates`. The two contrast rows
-are the check: the `idle_updates` fixture and the benchmark guest give the same intercept to within
-0.1 ms, which is what says the **component build** sets Python's floor and not the guest.
+are the check: their p50 medians are 8.967 ms (`idle_updates` fixture) and 9.104 ms (the benchmark
+guest), a gap of **0.137 ms** — inside one run's own spread, which is what says the **component
+build** sets Python's floor and not the guest. `resident-latency.md` §5.3 states the same comparison
+as "within 0.4 ms", one run's spread; the two documents agree.
 
 **The two control runs per cell are folded into the K = 0 and K = 500 files.** The series was run
 K = 0, 10, 100, 500 twice each, then K = 500 twice and K = 0 twice again as controls; the control
@@ -39,6 +41,8 @@ K+3 events, the same count the per-wait breakdown's store proxy gates on. Reprod
 in `docs/benchmarks/resident-latency.md` §10.
 
 **No load field.** The test does not record the host load; `sysctl -n vm.loadavg` was read before and
-after every run and the set was taken at **1.64–2.97** on 10 cores. That range is in
-`docs/benchmarks/resident-latency.md` (its "The baseline at the benchmark's own wait task"), not in a row: the row format has no key for it and
+after every run and the set was taken at **1.64–2.97** on 10 cores. That reading is in the session's
+own log, not in any file here, and cannot be re-derived from the rows — re-check it by re-running.
+The range is stated in `docs/benchmarks/resident-latency.md` (its "The baseline at the benchmark's
+own wait task"), not in a row: the row format has no key for it and
 adding one would mean editing the test, which this child does not do.

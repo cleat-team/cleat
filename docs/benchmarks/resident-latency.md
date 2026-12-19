@@ -17,9 +17,11 @@
 > unless the note says to.
 >
 > **Machine:** Apple M4, 10 cores, 24 GiB, macOS 27.2.1, Go 1.27.5. The machine was shared and the
-> load moved while the campaign ran: 1.1 to 4.5 on the four clean latency files, 1.5 to 3.7 on the
-> baseline, and 5.6 to 30.4 on the three Go files (which is why those files carry no separated claim,
-> §2.2 and §3). The load at each row is in the raw rows.
+> load moved while the campaign ran: **1.12 to 4.53** on the four clean latency files and **5.58 to
+> 32.23** on the three Go files (which is why those files carry no separated claim, §2.2 and §3). The
+> load at each latency row is in that row. The in-process baseline's rows carry **no** load field
+> (`idle_wake_cost_test.go` records none), so its load is given as one reading in §5.2 and cannot be
+> re-derived per row.
 >
 > **The campaign crosses connection roles, and that matters to the cross-dialect comparison.** The
 > PostgreSQL rows ran as the worker's own role, `cleat_app`, with RLS enforced (`db_role:
@@ -46,11 +48,12 @@
    PostgreSQL 24.8–46.5 ms at K = 0 … 500), and its history load is **per-event** (§7) — but the
    worker-side per-event slope is **indicative, not measured to the digit** (interval −31.8 to
    +99.5 µs/event), so the breakdown does not settle `--resident-replay-per-event` (§7).
-4. **In-process, replay to the wait costs 0.71 ms (Go) and 9.07 ms (Python)** at K = 0 — three
-   events — and grows **16.0** and **7.9 µs/event** (§5). This is a **different quantity** from every
-   worker row: it is instantiate + replay to the wait point, with in-memory stores, and it excludes
-   the claim, the history load, the finalize and the component compilation — but **not** the
-   instantiation, which is inside it and inside the worker's replay metric too (§5.4).
+4. **In-process, replay to the wait costs 0.78 ms (Go) and 9.10 ms (Python)** at the K = 0 cell —
+   three events — and grows **16.0** and **7.9 µs/event** (§5). (The fits' intercepts at zero events
+   are 0.705 and 9.070 ms; the cell has three events, and §5.2 gives both.) This is a **different
+   quantity** from every worker row: it is instantiate + replay to the wait point, with in-memory
+   stores, and it excludes the claim, the history load, the finalize and the component compilation —
+   but **not** the instantiation, which is inside it and inside the worker's replay metric too (§5.4).
 5. **The realised wait-length distribution is UNMEASURED.** No such distribution exists in this
    tree, and the three window constants cannot be tuned without it (§6). The benchmark's fixed
    waits (8 s, 20 s, 2 s, 12 s) are a workload the harness chose, and no hit rate is derived from
@@ -82,7 +85,7 @@ container harness. That is a campaign run, not a note.
 
 `noisy` is `load_before > 10 || load_after > 10` (the core count,
 `tests/chaos/residency_bench_common_test.go:383`); a noisy rep is "not evidence of anything and is
-excluded from any published claim" (`raw/README.md:24-26`). Separation is the harness's own rank
+excluded from any published claim" (`raw/README.md:47-49`). Separation is the harness's own rank
 test over **rep medians**: do all three `off` rep medians lie on one side of all six `on`/`on2` rep
 medians (`residency_bench_units_test.go:178-197`), `p = 2/C(9,3) = 0.0238` under no effect.
 
@@ -97,7 +100,7 @@ medians (`residency_bench_units_test.go:178-197`), `p = 2/C(9,3) = 0.0238` under
 | `latency-mysql-go.jsonl` | 34.76 | 69 | **no** |
 
 (`load_at_start` is the file header's own figure; the per-row `load_before`/`load_after` on the four
-clean files range 1.13–4.53, and on the three Go files 5.58–32.23. A file is "clean" when no rep is
+clean files range 1.12–4.53, and on the three Go files 5.58–32.23. A file is "clean" when no rep is
 marked `noisy` at all, which is the only reading that lets a whole cell be published.)
 
 All seven `breakdown-*.jsonl` are clean (**0 noisy** of 6 or 12 rows), and §7 uses them.
@@ -121,8 +124,9 @@ run it before quoting any number here.
 
 **The known-positive first, because it is what makes the comparison about the hold at all: every
 in-window row took its intended path.** Each row carries a `paths` map, and in all four clean files
-**18 of 18** 8 s-signal rows and **18 of 18** 2 s-timer rows show `held` on the `on`/`on2` arms and
-`suspended` on `off`. The harness excludes a trial on the wrong path from the cell it belongs to
+**18 of 18** 8 s-signal *trials* and **18 of 18** 2 s-timer *trials* show `held` on the `on`/`on2`
+arms and `suspended` on `off` (nine rows of two samples each per cell per file, so 18 trials across
+9 rows). The harness excludes a trial on the wrong path from the cell it belongs to
 (`excluded_wrong_path`, 0 in every published row here), so this is a check the design already makes
 — stated here because a `on` arm that happened to suspend would still print a number, and the
 number would be the same quantity as `off`.
@@ -164,9 +168,9 @@ works as a control: that is the direction the in-window cells do not show, so no
 always faster" story survives it. But the honest wording is **"not separated, and where it leans it
 leans the other way"**, not "the arms agree". No cause is claimed for the lean: it is not measured
 here, and `resident-suspended-runs.md` §10 (stage 5) is where a hold's value past the window would be decided. The **20 s
-signal** cells lean far less and almost entirely against the held arms too (off minus the larger
-held arm: PostgreSQL C# 10.3, SQL Server C# 3.8, Python × PostgreSQL 2.4, MySQL C# **−0.9**, the one
-cell that leans the other way) — so the lean is real in the timer column and faint but mostly
+signal** cells lean far less and almost entirely the same way (the larger of the two held arms minus
+off: PostgreSQL C# **3.9**, SQL Server C# **10.3**, Python × PostgreSQL **2.4**, MySQL C# **−0.9**,
+the one cell that leans the other way) — so the lean is real in the timer column and faint but mostly
 one-directional in the signal column.
 
 ### 3.4 The history rows (a signal wait with K calls before it)
@@ -201,12 +205,19 @@ is the same in every arm, and is not explained by these rows.
 - **Nothing from a `queries` row as a per-wait wake cost.** The counter is read across the wake
   window only, so a held run's own `--poll` rechecks *between* waits are outside it (§9). PostgreSQL
   reports role-filtered statements, MySQL instance-wide statements and SQL Server instance-wide
-  batches: **three different quantities**, never comparable (`raw/README.md:28-40`). The rows are
+  batches: **three different quantities**, never comparable (`raw/README.md:51-63`). The rows are
   quoted only with that label, and no cost is derived from them.
 - **No p99 from six samples.** It is the maximum, and the harness says so
   (`residency_bench_common_test.go:859`). Every figure above is a median.
 - **No comparison of the in-process baseline with any worker row.** §5 says what each counts and
   why they are different quantities.
+- **Nothing from `benchmarks/wasm_bench_test.go` as evidence about the worker.** That suite runs on
+  `engine.NewRuntime` (`benchmarks/wasm_bench_test.go:40,72,164,193,231,252`), which is the **wazero
+  dev runtime** (`engine/runtime.go:97`), the path `cleatctl`, `cleat run` and `cleat-bench` take —
+  not the wasmtime backend a worker dispatches to. It is a legitimate measure of the dev tooling and
+  is not a measurement of a worker wake, so this note cites none of it. The one in-process number
+  here (§5) comes from a test that **fails** unless the backend is wasmtime (`:66-90`), which is
+  exactly the guard this suite does not carry.
 
 ---
 
@@ -240,7 +251,9 @@ Python's ~9 ms floor.
 ### 5.2 The baseline at the benchmark's own wait task
 
 **MEASURED 2026-12-19**, `CGO_ENABLED=1`, wasmtime 51.0.2, loads **1.64–2.97** on 10 cores
-(`sysctl -n vm.loadavg` around every run; the test records no load field). The op list
+(`sysctl -n vm.loadavg` around every run; the test records no load field, so this reading lives in
+the session's own log and **not** in the committed rows — re-check it by re-running, not by reading
+the files). The op list
 is the harness's own (`residency_bench_common_test.go:472-476`) minus its trailing `call B`
 (`:476`): `call A`, K × `call H`, `call Z`, `await_signal go` 8 s. `B` never executes — the run
 suspends at the await — so the history is K+3 events, the same count the breakdown's store proxy
@@ -351,9 +364,18 @@ support an analogous statement, and it is not made.
   are a common wait shape (`resident-suspended-runs.md` §4.4) and they leave no row at either end — so no query over
   `event_history` can see them.
 - **A promise or child answer overwrites its await row and rewrites `created_at`.**
-  `engine/flush.go:420-428`, `engine/store_event_write.go:174-181`, `engine/children.go:352-359`;
-  a still-pending child wait re-records the empty await on every wake (`:633-637`). The start time is
-  destroyed by the answer.
+  `engine/flush.go:420-428` and `engine/store_event_write.go:174-181` are the same
+  `ON CONFLICT … DO UPDATE SET … created_at = EXCLUDED.created_at` over an empty
+  `await_child`/`await_promise`/`await_all_children` row — so the row that held the wait's start
+  time is rewritten to the answer's time. An `await_child` that a wake finds still pending is
+  **re-recorded on that same step**: `OverPending` leaves replay with `stepCount` ON the pending
+  record (`engine/step_dispatcher.go:680`), and `Fresh` then records there again
+  (`engine/children.go:358-359`), which is exactly what the comment at `:329-330` describes ("a wake
+  that found its own pending record"). So its `created_at` is rewritten on every wake, and the start
+  time is destroyed rather than re-recorded. (`await_any_child` is the exception and does **not**
+  re-record a later wake — `:631-637`, "a call that has already recorded its suspend does not record
+  another one", cleat#3391 — but its first record carries the same `created_at`-rewriting upsert, so
+  the conclusion holds for it too.)
 - **A timeout records no event.** `engine/signaller.go:109-115`; `engine/promises.go:304-305`. A
   timed-out wait is therefore invisible at its end.
 - **A successful run loses its history.** `finalize_workflow_status` with `'done'` runs
@@ -494,11 +516,11 @@ hit rate exists.
 
 | flag | default | what these numbers say | the missing input |
 |---|---|---|---|
-| `--resident-replay-per-event` | 0 | **The one flag the evidence moves.** The in-process slopes (**Go 16.0 µs/event, SE 0.06; Python 7.9, SE 0.12**) both lie inside the worker replay fit's 95% interval (**−31.8 to +99.5 µs/event**), which is the only agreement the two measurements can claim. That interval still contains 0, so the worker fit does not settle the flag — say so rather than quoting its 33.9 as the value. A defensible **starting value is 16 µs/event**: the larger of the two measured slopes, so the larger window of the two, and still inside the worker interval. DERIVED: at the measured 503-event history it makes the per-event term 8 ms, so the whole window (10× that) is 81 ms — still **124×** under the 10 s floor, which is why even a set per-event cost barely moves the window until histories are two orders of magnitude longer than any measured here. **Do not add the 3.7 µs/event store proxy to either slope** — it is a different component of the wake, taken outside every wake window and before the replay, not a term missing from the replay. | more K points on the gate cell (5+ event counts), so the worker-side interval excludes 0; and a real workload's history lengths, because 16 µs/event only matters where histories are long. |
+| `--resident-replay-per-event` | 0 | **The one flag the evidence moves.** The in-process slopes (**Go 16.0 µs/event, SE 0.06; Python 7.9, SE 0.12**) both lie inside the worker replay fit's 95% interval (**−31.8 to +99.5 µs/event**), which is the only agreement the two measurements can claim. That interval still contains 0, so the worker fit does not settle the flag — say so rather than quoting its 33.9 as the value. A defensible **starting value is 16 µs/event**: the larger of the two measured slopes, so the larger window of the two, and still inside the worker interval. DERIVED: the window is `multiplier × (fixed + events × per-event)` (`engine/resident.go:194-208`), so the 500 ms `--resident-replay-fixed` default is carried too — at the measured 503-event history the per-event term is 8.05 ms, the pre-clamp window is `10 × (500 + 8.05)` = **5.08 s**, and the 10 s floor clamps it back to 10 s. **The window does not move at all at 503 events**; the floor is first exceeded at about **31,250 events** (62× the measured history), so a set per-event cost changes nothing until histories are far longer than any measured here. **Do not add the 3.7 µs/event store proxy to either slope** — it is a different component of the wake, taken outside every wake window and before the replay, not a term missing from the replay. | more K points on the gate cell (5+ event counts), so the worker-side interval excludes 0; and a real workload's history lengths, because 16 µs/event only matters where histories are long. |
 | `--resident-replay-fixed` | 500 ms | **The default's "0.44 to 0.67 s per claim" is a different quantity from the measured replay.** The measured replay of a suspended wake is 24.8–51.8 ms warm across the clean breakdown cells; the 0.44–0.67 s is a whole claim (poll lateness + claim + load + replay). **Do not "correct" the default from this note** — and note the flag is inert at the defaults, because it is multiplied by 10 and then swallowed by the floor. | a measured per-claim total on the same cells as the replay, which the breakdown does not publish as one number. |
 | `--resident-window-floor` | 10 s | **It is the only thing setting the window today.** With `--resident-replay-per-event = 0`, `10 × (500 ms + 0)` = 5 s, clamped up to 10 s, so every run's window is exactly the floor (`engine/resident.go:194-208`, the `window()` clamp). The in-window cells that separate are **8 s** signal waits and **2 s** timers; the 20 s / 12 s cells are the control. So the measurement distinguishes only "≤ 10 s works" from "20 s is not held" — it does **not** locate the floor. | the hit rate at 10 s (§6): without it, no value in (0 s, 20 s) is distinguishable from another. |
 | `--resident-window-cap` | 5 min | **Unconstrained by any evidence here: no measured cell has a wait between 20 s and 5 min.** The one relevant reading is the adverse one: past the window, where nothing should be held, off reads *below* the held arms in every timer cell and 3 of 4 signal cells (§3.3) — the held arms are slower. That says the cost of holding a wait you should not have held is real on this workload, without saying why; it is a reason to want the cap justified by measurement, not a value to pick now. | the hit rate's tail at 5 min, and a measured cost of a hold that ends far from its wake (which the §3.3 lean suggests exists but does not locate). |
-| `--resident-replay-multiplier` | 10 | **Inert at the defaults, and it would remain inert at every measured wake length.** 10 × the largest measured suspended replay (51.8 ms) is **0.52 s** — under the 10 s floor with **19×** to spare. It only starts to matter once the per-event term is set and histories are very long: at 16 µs/event a 10 000-event history makes the per-event term 160 ms, 10× of which is **1.6 s** — still under the floor. | the hit rate, and a workload whose histories are long enough for the product to exceed the floor. |
+| `--resident-replay-multiplier` | 10 | **Inert at the defaults, and it would remain inert at every measured wake length.** 10 × the largest measured suspended replay (51.8 ms) is **0.52 s** — under the 10 s floor with **19×** to spare. It only starts to matter once the per-event term is set and histories are very long: at 16 µs/event a 10 000-event history makes the per-event term 160 ms, so the whole window is `10 × (500 + 160)` = **6.6 s** — still under the floor, and it first exceeds 10 s at about **31,250 events**. | the hit rate, and a workload whose histories are long enough for the product to exceed the floor. |
 | `--resident-max-runs` | 1024 | **Not a residency tuning question in this note: it is a ceiling, and memory bounds the count first** (`--resident-memory-percent` 20%). The per-language **table** charges are Go **24 MiB**, Python **11 MiB**, C# **34 MiB** (`engine/resident.go:43,52,60`); Go's ~4.75 MiB is a different thing — a **core module's read-at-the-wait charge** (linear memory at the wait plus the 1 MiB `residentStoreAllowance`, `engine/resident.go:37`; `--resident-memory-budget-mb` help, `cmd/cleat-worker/config.go:186`). Nothing here argues for moving it. | a worker at scale; out of this note's scope. |
 | `--resident-memory-percent` / `--resident-memory-budget-mb` | 20 / 0 | **The charges are measured for MINIMAL guests and are floors for a guest that allocates before it blocks.** `engine/resident.go:23-28` says the table figures are for MINIMAL guests and that what a guest allocates before it blocks adds on top roughly **one for one** (measured: a guest that touched 64 MiB cost 64 MiB more), so a table entry "is a floor for a guest that does real work, never a ceiling". So 20% is a **derived** bound, not a cap on real guests: a guest's own allocation lands **on top** of its charge, and it is `--memory-soft-limit` that catches that, not this budget. | a real-workflow allocation distribution. |
 | timer wake-up without polling; the MySQL / SQL Server wake path | — | **Already checked, and both closed:** cleat#4491 gave a due suspended timer a `timerWakeCh` + `wakeIdleDispatch`, and cleat#4507 made an API-accepted signal use the same channel (`cmd/cleat-worker/dispatch_nudge.go`, `setup.go:4021-4033`, `server.go:1766,1798`) — both **CLOSED 2026-12-09**. **What the measurement adds:** the timer 2 s cells separate on all three dialects and the 12 s cells do not, consistent with a hold that keeps the run off the idle ladder. **The MySQL / SQL Server wake path:** the 8 s signal cells there do separate (C# 70.7 vs 56.7/52.4 ms on MySQL, 109.3 vs 75.5/68.0 on SQL Server, `p = 0.0238`) — a hold already wins on those dialects at `--poll 500 ms`, and those cells ran as **owner** (preamble). The **cost** side — a held store-driven wait rechecking every `--poll` — is *not* in the `queries` row (§4), so the honest statement is **the benefit is measured and the cost is not**. | the recheck traffic of a held store-driven wait on MySQL and SQL Server, measured as `queries`-shaped counters **inside** the hold (`resident-suspended-runs.md` §9 item 5). |
@@ -523,8 +545,8 @@ the defect this whole series of notes exists to avoid.
 | C# in-process baseline | **UNMEASURED** | no `wakecost` twin exists for the C# guest, and the contract forbids building one here. |
 | instantiation, per guest × dialect | **UNMEASURED** (inherited) | no campaign guest reaches the timing print (`resident-latency-breakdown.md:128-131`). |
 | the worker-path history load | **UNMEASURED** (inherited) | no duration instrument on `execStore.LoadEventHistory` (`:132-133`); only the store-side proxy exists. |
-| the cost of a held store-driven wait's `--poll` rechecks | **UNMEASURED** | the `queries` counter is read over the wake window only, so a held run's between-wait rechecks are outside it (`raw/README.md:42-43`). |
-| a loaded or multi-worker deployment | **UNMEASURED** | every row is one worker at `--concurrency 1`; the machine's own load was 1.1–4.5 on the clean files, not a load-test. |
+| the cost of a held store-driven wait's `--poll` rechecks | **UNMEASURED** | the `queries` counter is read over the wake window only, so a held run's between-wait rechecks are outside it (`raw/README.md:65-66`). |
+| a loaded or multi-worker deployment | **UNMEASURED** | every row is one worker at `--concurrency 1`; the machine's own load was 1.12–4.53 on the clean files, not a load-test. |
 | x86-64 | **UNMEASURED** | one machine, Apple M4 (arm64), at every row. |
 | any cell marked noisy | **excluded** | the three Go latency files: 0 of their 8 non-`queries` cells has the clean reps a claim needs (§2.2). |
 
