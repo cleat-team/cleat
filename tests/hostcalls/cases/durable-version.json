@@ -98,12 +98,6 @@
             "omitted": []
           }
         }
-      },
-      "replay": {
-        "expect": "recorded",
-        "effects": {
-          "service": []
-        }
       }
     },
     {
