@@ -308,7 +308,9 @@ func (b *wasmtimeBackend) dispatchPollCancellation(
 	packed := b.handler.PollCancellation(respCtx, nil, 0, hostCallResponseLimit())
 	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response, b.traceDispatch())
+	trace := b.traceDispatch()
+	trace.recordWordCode(uint64(packed))
+	setResultString(results, nresults, response, trace)
 	return nil
 }
 
@@ -1027,7 +1029,9 @@ func (b *wasmtimeBackend) dispatchPollUpdate(
 	packed := b.handler.DurablePollUpdate(respCtx, nil, 0, hostCallResponseLimit())
 	// found=false packs as 0, and extractStringFromSimplePacked then yields "".
 	envelope := extractStringFromSimplePacked(packed, resp.bytes())
-	setResultString(results, nresults, envelope, b.traceDispatch())
+	trace := b.traceDispatch()
+	trace.recordWordCode(uint64(packed))
+	setResultString(results, nresults, envelope, trace)
 	return nil
 }
 
@@ -1444,8 +1448,9 @@ func (b *wasmtimeBackend) dispatchSideEffectRecorded(
 	}
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.SideEffectRecorded(respCtx, nil, 0, hostCallResponseLimit())
+	trace := b.traceDispatch()
 	if uint64(packed)&uint64(callSuspendSentinel) != 0 {
-		setResultCallOutcome(results, nresults, callOutcome{suspended: true}, b.traceDispatch())
+		setResultCallOutcome(results, nresults, callOutcome{suspended: true}, trace)
 		return nil
 	}
 	switch status := byte(uint64(packed) & 0xFF); status {
@@ -1454,8 +1459,14 @@ func (b *wasmtimeBackend) dispatchSideEffectRecorded(
 	case sideEffectNotRecorded:
 		setResultSideEffectLookup(results, nresults, false, "")
 	default:
-		setResultCallOutcome(results, nresults, callOutcome{failed: true, code: 0, payload: extractStringFromSimplePacked(packed, resp.bytes())}, b.traceDispatch())
+		setResultCallOutcome(results, nresults, callOutcome{failed: true, code: 0, payload: extractStringFromSimplePacked(packed, resp.bytes())}, trace)
 	}
+	// The status byte is this callback's code, and the two successful variants above unpack the word and dropped it, so the
+	// component leg used to see a bare token where the core leg saw `code=2` (cleat#5145). Recorded AFTER the result is
+	// written, because the failure branch above sets its own code (0, unclassified) through setResultCallOutcome and
+	// would otherwise overwrite this one; the core leg reports the status byte on that branch too, so this restores the
+	// parity the comment used to claim.
+	trace.recordWordCode(uint64(packed))
 	return nil
 }
 

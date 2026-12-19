@@ -1313,6 +1313,112 @@ def guard_wasmtime_prepare_follows_setup_go(errors: list[str]) -> None:
         errors.extend(find_unprepared_go_jobs(path, doc))
 
 
+# `scripts/fetch-wasm-tools.sh` refuses to fetch without BOTH halves of its pin: it exits on
+# `: "${WASM_TOOLS_VERSION:?…}"` before any network call. That is the right behaviour for a pin,
+# and it is exactly why a step that forgets one half is a red required check rather than a skip --
+# the hostcalls.yml Python leg failed its first CI run on this (cleat#4193 S7a, cleat#5154's fix
+# range), because the copied step brought wasm-tools' download without the two env lines above it.
+#
+# The halves count from anywhere a step can see them: the step's own `env:`, its job's `env:`, or
+# the workflow's top-level `env:`. tier1-gate.yml sets them once at the top level for two steps;
+# chaos.yml sets them per job; hostcalls.yml, engine-stack-move.yml and e2e-cross-language.yml set
+# them on the step. All four are correct, so the guard asks the effective question rather than
+# demanding one shape.
+#
+# ANCHORED AT A COMMAND POSITION, over comment-stripped lines, for the reason CLAUDE.md gives for
+# every question about a shell command in a workflow: a text search cannot tell a command from a
+# sentence about one. Measured on this tree, 2026-12-19: ci.yml's actionlint step has a comment
+# reading "scripts/fetch-wasm-tools.sh exists because exactly that happened", and a bare substring
+# search reports it as an unpinned fetch. The first version of this guard did exactly that.
+FETCH_WASM_TOOLS_INVOCATION_RE = re.compile(
+    r"(?:^|&&|\|\||[;|(])\s*"
+    r"(?:(?:sudo|env|nohup|exec|bash|sh)\s+|-[A-Za-z]\S*\s+|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+    # `./`-spelled is a real command form, not prose: it is what a step copied by hand often
+    # carries, and the first version of this pattern missed it (measured 2026-12-19).
+    r"(?:\./)?scripts/fetch-wasm-tools\.sh(?:\s|$)"
+)
+# `--self-test` needs no pin: it serves itself a synthetic release over file://, and ci.yml's Lint
+# job runs exactly that with no env at all.
+WASM_TOOLS_SELF_TEST_RE = re.compile(r"scripts/fetch-wasm-tools\.sh\s+--self-test\b")
+WASM_TOOLS_PIN_VARS = ("WASM_TOOLS_VERSION", "WASM_TOOLS_SHA256")
+
+
+def shell_command_lines(run: str) -> list[str]:
+    """The run body's lines with shell comments dropped and `\\`-continuations joined.
+
+    Not a shell parser: it is the two narrow readings CLAUDE.md names, so a command is not
+    confused with prose about one. A line whose first non-space character is `#` is dropped
+    whole; anything after an unquoted ` #` is dropped from the line. A trailing `\\` joins the
+    next line to this one, so a command split across lines is still one command.
+    """
+    joined: list[str] = []
+    pending = ""
+    for raw in run.split("\n"):
+        line = raw
+        if line.lstrip().startswith("#"):
+            continue
+        if " #" in line:
+            line = line.split(" #", 1)[0]
+        stripped = line.rstrip()
+        if stripped.endswith("\\"):
+            pending += stripped[:-1] + " "
+            continue
+        joined.append(pending + line)
+        pending = ""
+    if pending:
+        joined.append(pending)
+    return joined
+
+
+def find_unpinned_wasm_tools_fetches(path: str, doc: dict) -> list[str]:
+    """Every step that fetches wasm-tools must be able to see both halves of its pin.
+
+    Measured on this tree, 2026-12-19: fetch invocations in tier1-gate.yml (twice), chaos.yml,
+    engine-stack-move.yml, e2e-cross-language.yml and hostcalls.yml, and one `--self-test` in
+    ci.yml. Nothing checked any of them before this, which is how hostcalls.yml's first version
+    reached CI without the pin and failed the required Python leg.
+    """
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    workflow_env = doc.get("env") if isinstance(doc.get("env"), dict) else {}
+    violations: list[str] = []
+    for job_key, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        job_env = job.get("env") if isinstance(job.get("env"), dict) else {}
+        for i, step in enumerate(job.get("steps") or []):
+            run = step.get("run") if isinstance(step, dict) else None
+            if not isinstance(run, str):
+                continue
+            invocations = [
+                line for line in shell_command_lines(run)
+                if FETCH_WASM_TOOLS_INVOCATION_RE.search(line) and not WASM_TOOLS_SELF_TEST_RE.search(line)
+            ]
+            if not invocations:
+                continue
+            step_env = step.get("env") if isinstance(step.get("env"), dict) else {}
+            visible = {**workflow_env, **job_env, **step_env}
+            missing = [name for name in WASM_TOOLS_PIN_VARS if name not in visible]
+            if missing:
+                violations.append(
+                    f"{path}: job '{job_key}' step {i} runs `scripts/fetch-wasm-tools.sh` without "
+                    f"{' and '.join(missing)} in scope (step, job or workflow env). The script refuses to "
+                    f"fetch without both halves, so this step fails rather than skipping -- the shape that "
+                    f"failed hostcalls.yml's first Python leg"
+                )
+    return violations
+
+
+def guard_fetch_wasm_tools_is_pinned(errors: list[str]) -> None:
+    for path in workflow_files():
+        try:
+            doc = load(path)
+        except (Unexpandable, yaml.YAMLError):
+            continue  # already reported by collect_jobs
+        errors.extend(find_unpinned_wasm_tools_fetches(path, doc))
+
+
 def self_test() -> int:
     """Known-positive/known-negative pairs for guard 6 -- see CLAUDE.md's
     known-positive discipline: a check that has never been shown capable of
@@ -2062,6 +2168,129 @@ def self_test() -> int:
     unprep("KNOWN LIMIT (cleat#4598): a time wrapper hides the command; listed in the comment above GO_BUILD_LINE_RE, flip this to 1 when it is modelled", [{"run": "time go build ./..."}], 0)
     unprep("KNOWN-POSITIVE (cleat#4598): env GOWORK=off exempts only its own command, not a later build", [{"run": "env GOWORK=off go list ./a && env FOO=1 go build ./b"}], 1)
 
+    # --- the PR-edit gate's job shapes (cleat#4193 S7a) ---------------------
+    # A NON-required job that must not report `skipped` (the host-call
+    # aggregate) carries the required jobs' step-guarded shape. Three cases,
+    # because the shape can be right, half-applied, or absent, and the middle
+    # one is the one a later edit produces by deleting a single `if:`.
+    def edit_gate(label: str, jobs_yaml: str, want: int):
+        nonlocal cases
+        cases += 1
+        doc = yaml.safe_load("jobs:\n  edit-gate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo gate\n" + jobs_yaml)
+        got = find_edit_gate_violations("workflow.yml", doc, required=["Some Required Context"])
+        if len(got) != want:
+            failures.append(f"{label}: got {len(got)} problems, want {want}; got {got}")
+
+    edit_gate(
+        "KNOWN-NEGATIVE: a non-required job with the sentinel + guarded-step shape",
+        """
+  aggregate:
+    name: aggregate
+    needs: [edit-gate]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Nothing to do -- this head already passed
+        if: ${{ needs.edit-gate.outputs.skip == 'true' }}
+        run: echo done
+      - name: Aggregate
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: echo aggregate
+        """,
+        0,
+    )
+    edit_gate(
+        "KNOWN-POSITIVE: the same shape with the last step's `if:` removed",
+        """
+  aggregate:
+    name: aggregate
+    needs: [edit-gate]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Nothing to do -- this head already passed
+        if: ${{ needs.edit-gate.outputs.skip == 'true' }}
+        run: echo done
+      - name: Aggregate
+        run: echo aggregate
+        """,
+        1,
+    )
+    edit_gate(
+        "KNOWN-POSITIVE: neither shape -- no skip output anywhere",
+        """
+  aggregate:
+    name: aggregate
+    needs: [edit-gate]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo aggregate
+        """,
+        1,
+    )
+
+    # --- wasm-tools fetch pin (cleat#4193 S7a; the class cleat#5154's fix range hit) ---------
+    # Every invocation on this tree supplies both halves, from one of three scopes: the step's env
+    # (hostcalls.yml, engine-stack-move.yml, e2e-cross-language.yml), the job's env (chaos.yml) and
+    # the workflow's top-level env (tier1-gate.yml). Each shape is a negative control below, and the
+    # positive is the shape hostcalls.yml shipped first: the script's body copied without the two env
+    # lines above it. Deliberately no count here: the population grows, and a census in a comment is
+    # wrong the next time a workflow is added (CLAUDE.md, "a count of a growing population is
+    # guaranteed to be wrong"). Re-derive the population with
+    # `grep -rn 'fetch-wasm-tools\.sh' .github/workflows/`.
+    def wasmfetch(label: str, steps: list, want: int, job_env: dict | None = None, top_env: dict | None = None):
+        nonlocal cases
+        cases += 1
+        job = {"runs-on": "ubuntu-latest", "steps": steps}
+        if job_env is not None:
+            job["env"] = job_env
+        doc: dict = {"jobs": {"j": job}}
+        if top_env is not None:
+            doc["env"] = top_env
+        got = find_unpinned_wasm_tools_fetches("w.yml", doc)
+        if len(got) != want:
+            failures.append(f"wasm-tools pin / {label}: want {want}, got {got}")
+
+    pin = {"WASM_TOOLS_VERSION": "1.255.0", "WASM_TOOLS_SHA256": "a" * 64}
+    fetch = "bash scripts/fetch-wasm-tools.sh \"${RUNNER_TEMP}/wasm-tools.tar.gz\""
+    wasmfetch("KNOWN-POSITIVE: the fetch with no pin anywhere (hostcalls.yml's first shape)", [{"run": fetch}], 1)
+    wasmfetch("KNOWN-POSITIVE: only the version half", [{"run": fetch, "env": {"WASM_TOOLS_VERSION": "1.255.0"}}], 1)
+    wasmfetch("KNOWN-POSITIVE: only the digest half", [{"run": fetch, "env": {"WASM_TOOLS_SHA256": "a" * 64}}], 1)
+    wasmfetch("KNOWN-NEGATIVE: both halves on the step (hostcalls.yml today)", [{"run": fetch, "env": pin}], 0)
+    wasmfetch("KNOWN-NEGATIVE: both halves on the job (chaos.yml today)", [{"run": fetch}], 0, job_env=pin)
+    wasmfetch("KNOWN-NEGATIVE: both halves at the workflow top level (tier1-gate.yml today)", [{"run": fetch}], 0, top_env=pin)
+    wasmfetch("KNOWN-NEGATIVE: `--self-test` needs no pin (ci.yml's Lint step)", [{"run": "scripts/fetch-wasm-tools.sh --self-test"}], 0)
+    wasmfetch("KNOWN-NEGATIVE: a step that only mentions the script in prose", [{"run": "echo scripts/fetch-wasm-tools.sh"}], 0)
+    # The real false positive this guard produced on its first run: ci.yml's actionlint step names
+    # the script in a shell comment. Measured 2026-12-19 -- the unanchored version flagged it.
+    wasmfetch("KNOWN-NEGATIVE: a shell comment naming the script (ci.yml's actionlint step)",
+              [{"run": "# scripts/fetch-wasm-tools.sh exists because exactly that happened\necho hi"}], 0)
+    wasmfetch("KNOWN-NEGATIVE: a trailing comment after a real command",
+              [{"run": "echo hi  # scripts/fetch-wasm-tools.sh is elsewhere"}], 0)
+    wasmfetch("KNOWN-POSITIVE: the fetch is a line in a multi-line run, as the real ones are",
+              [{"run": "set -euo pipefail\n" + fetch + "\nwasm-tools --version"}], 1)
+    wasmfetch("KNOWN-POSITIVE: the fetch after a && on the same line",
+              [{"run": "mkdir -p x && " + fetch}], 1)
+    wasmfetch("KNOWN-POSITIVE: a backslash-continued fetch", [{"run": "bash scripts/fetch-wasm-tools.sh \\\n  \"${RUNNER_TEMP}/w.tar.gz\""}], 1)
+    wasmfetch("KNOWN-POSITIVE: behind sudo", [{"run": "sudo bash scripts/fetch-wasm-tools.sh /tmp/w.tgz"}], 1)
+    wasmfetch("KNOWN-POSITIVE: behind env with assignments", [{"run": "env FOO=1 bash scripts/fetch-wasm-tools.sh /tmp/w.tgz"}], 1)
+    # `./`-spelled. Measured 2026-12-19 on the pattern as first shipped: it matched none of these,
+    # so a step copied by hand with a `./` prefix would have fetched unpinned with the guard green.
+    wasmfetch("KNOWN-POSITIVE: `./`-spelled with no pin", [{"run": "./scripts/fetch-wasm-tools.sh /tmp/w.tgz"}], 1)
+    wasmfetch("KNOWN-POSITIVE: `bash ./`-spelled with only the version half",
+              [{"run": "bash ./scripts/fetch-wasm-tools.sh /tmp/w.tgz", "env": {"WASM_TOOLS_VERSION": "1.255.0"}}], 1)
+    wasmfetch("KNOWN-NEGATIVE: `bash ./`-spelled with both halves",
+              [{"run": "bash ./scripts/fetch-wasm-tools.sh /tmp/w.tgz", "env": pin}], 0)
+    wasmfetch("KNOWN-NEGATIVE: `./`-spelled `--self-test` needs no pin",
+              [{"run": "./scripts/fetch-wasm-tools.sh --self-test"}], 0)
+    wasmfetch("KNOWN-NEGATIVE: prose naming the `./`-spelled script",
+              [{"run": "echo 'see ./scripts/fetch-wasm-tools.sh'"}], 0)
+    # KNOWN LIMIT, listed rather than left to be discovered: a command behind a shell keyword (`if`,
+    # `then`, `while`) is not seen. Nothing on the tree invokes the script that way, and the miss errs
+    # toward a violation NOT reported, never toward a false one. Flip this to 1 when it is modelled.
+    wasmfetch("KNOWN LIMIT: behind an `if` keyword", [{"run": "if bash scripts/fetch-wasm-tools.sh /tmp/w.tgz; then echo ok; fi"}], 0)
+
     # WIRING. Every case above calls the finder helpers directly, so deleting a
     # guard's call from main() leaves this self-test green AND the real-tree run
     # clean with a violation planted -- "a mechanism wired to nothing reads as
@@ -2128,6 +2357,118 @@ def verify_against_api() -> int:
     return 0
 
 
+def find_edit_gate_violations(path: str, doc: dict, required: list[str]) -> list[str]:
+    """The PR-edit gate shapes one workflow's jobs must have.
+
+    Split out of guard_edit_gate_dependents so the self-test can feed it
+    synthetic YAML rather than the tree, the same way the other guards here are
+    testable. `required` is injected for the same reason.
+    """
+    status_functions = ("!cancelled()", "cancelled()", "always()", "success()", "failure()")
+    sentinel = "ZZMATRIXZZ"
+    errors: list[str] = []
+
+    def name_regex(name):
+        s = re.sub(r"\$\{\{[^}]*\}\}", sentinel, str(name))
+        return re.compile("^" + re.escape(s).replace(sentinel, ".+") + "$")
+
+    def is_required(name):
+        rx = name_regex(name)
+        return any(rx.fullmatch(r) for r in required)
+
+    jobs = doc.get("jobs") or {}
+    if "edit-gate" not in jobs:
+        return errors
+    for job_id, job in jobs.items():
+        if job_id == "edit-gate" or not isinstance(job, dict):
+            continue
+        needs = job.get("needs") or []
+        if isinstance(needs, str):
+            needs = [needs]
+        # A push-only job can never be woken by a pull_request edit, so the
+        # gate has nothing to say about it: tier1-gate.yml's canary and
+        # ci.yml's benchmarks are both exempt for that reason.
+        if "github.event_name == 'push'" in str(job.get("if") or "") and "pull_request" not in str(job.get("if") or ""):
+            continue
+        if "edit-gate" not in needs:
+            errors.append(
+                f"{path}: job {job_id!r} does not depend on `edit-gate`, so it "
+                f"re-runs in full on every PR body edit (cleat#3958)."
+            )
+            continue
+        cond = str(job.get("if") or "")
+        if not any(fn in cond for fn in status_functions):
+            errors.append(
+                f"{path}: job {job_id!r} has no status function in its `if:`. A "
+                f"job whose `needs` dependency was skipped is skipped too unless "
+                f"its `if` uses one, so this job silently skips on every event "
+                f"(cleat#3958)."
+            )
+        if "always()" not in cond:
+            for need in needs:
+                if need == "edit-gate":
+                    continue
+                if f"needs.{need}.result == 'success'" not in cond:
+                    errors.append(
+                        f"{path}: job {job_id!r} depends on {need!r} and its "
+                        f"`if:` uses a status function that is not `always()`, "
+                        f"so it now runs when {need!r} FAILS -- where it used "
+                        f"to be skipped. Add `needs.{need}.result == 'success'` "
+                        f"or use `always()` deliberately (cleat#3958)."
+                    )
+        required_name = is_required(job.get("name", job_id))
+        gated_at_job = "needs.edit-gate.outputs.skip" in cond
+        steps = job.get("steps") or []
+        sentinel_first = bool(
+            steps
+            and isinstance(steps[0], dict)
+            and "needs.edit-gate.outputs.skip == 'true'" in str(steps[0].get("if") or "")
+        )
+        guarded_rest = bool(steps) and all(
+            isinstance(step, dict)
+            and "needs.edit-gate.outputs.skip != 'true'" in str(step.get("if") or "")
+            for step in steps[1:]
+        )
+        if required_name:
+            if gated_at_job:
+                errors.append(
+                    f"{path}: job {job_id!r} carries a REQUIRED context and gates "
+                    f"at job level. A `skipped` required context beside its "
+                    f"`success` twin leaves the PR un-mergeable (measured on "
+                    f"#3960). Guard its steps instead (cleat#3958)."
+                )
+            if not sentinel_first:
+                errors.append(
+                    f"{path}: required job {job_id!r} has no first step that runs "
+                    f"only when the gate says skip, so an edited run reads as a "
+                    f"job that mysteriously did nothing (cleat#3958)."
+                )
+            for n, step in enumerate(steps[1:], 1):
+                if not isinstance(step, dict):
+                    continue
+                if "needs.edit-gate.outputs.skip != 'true'" not in str(step.get("if") or ""):
+                    errors.append(
+                        f"{path}: job {job_id!r} is a required context but step "
+                        f"{n} is not guarded on `needs.edit-gate.outputs.skip != "
+                        f"'true'`, so a body edit would run it (cleat#3958)."
+                    )
+        else:
+            # THREE shapes now, and the third was added by cleat#4193's S7a. A
+            # non-required job may also carry the REQUIRED jobs' step-guarded
+            # shape, with a first step that says so. That is what an aggregate
+            # needs when it is not yet a required context but must not report
+            # `skipped` either -- and it stays safe for the same reason: the
+            # sentinel runs only when the gate said skip, and every other step
+            # is guarded on the same value.
+            if not gated_at_job and not (sentinel_first and guarded_rest):
+                errors.append(
+                    f"{path}: job {job_id!r} is not a required context and does "
+                    f"not skip at job level, so it re-runs in full on every body "
+                    f"edit (cleat#3958)."
+                )
+    return errors
+
+
 def guard_edit_gate_dependents(errors) -> None:
     """A workflow's jobs must implement the PR-edit gate the same way twice.
 
@@ -2145,102 +2486,25 @@ def guard_edit_gate_dependents(errors) -> None:
       guarded instead, with one step that runs only when the gate says skip, to
       say so out loud.
 
+    cleat#4193's S7a added a THIRD shape, for a non-required job that must not
+    report `skipped` (the host-call aggregate, which section 8 asks to make a
+    required context but which no PR can put in branch protection): the same
+    step-guarded shape, sentinel first. It is accepted only when EVERY later
+    step is guarded, so a half-applied edit is still refused.
+
     Both shapes need a status function in the job's `if:`: a job whose `needs`
     dependency was SKIPPED is itself skipped unless its `if` uses one --
     measured on cleat#3959, and the bug that made Tier 1 red on #3960's first
     run. A job using one other than `always()` must also check every non-gate
     dependency for success, or it starts when that dependency failed.
     """
-    status_functions = ("!cancelled()", "cancelled()", "always()", "success()", "failure()")
     required = read_required()
-    sentinel = "ZZMATRIXZZ"
-
-    def name_regex(name):
-        s = re.sub(r"\$\{\{[^}]*\}\}", sentinel, str(name))
-        return re.compile("^" + re.escape(s).replace(sentinel, ".+") + "$")
-
-    def is_required(name):
-        rx = name_regex(name)
-        return any(rx.fullmatch(r) for r in required)
-
     for path in workflow_files():
         try:
             doc = load(path)
         except (Unexpandable, yaml.YAMLError):
             continue  # already reported by another guard
-        jobs = doc.get("jobs") or {}
-        if "edit-gate" not in jobs:
-            continue
-        for job_id, job in jobs.items():
-            if job_id == "edit-gate" or not isinstance(job, dict):
-                continue
-            needs = job.get("needs") or []
-            if isinstance(needs, str):
-                needs = [needs]
-            # A push-only job can never be woken by a pull_request edit, so the
-            # gate has nothing to say about it: tier1-gate.yml's canary and
-            # ci.yml's benchmarks are both exempt for that reason.
-            if "github.event_name == 'push'" in str(job.get("if") or "") and "pull_request" not in str(job.get("if") or ""):
-                continue
-            if "edit-gate" not in needs:
-                errors.append(
-                    f"{path}: job {job_id!r} does not depend on `edit-gate`, so it "
-                    f"re-runs in full on every PR body edit (cleat#3958)."
-                )
-                continue
-            cond = str(job.get("if") or "")
-            if not any(fn in cond for fn in status_functions):
-                errors.append(
-                    f"{path}: job {job_id!r} has no status function in its `if:`. A "
-                    f"job whose `needs` dependency was skipped is skipped too unless "
-                    f"its `if` uses one, so this job silently skips on every event "
-                    f"(cleat#3958)."
-                )
-            if "always()" not in cond:
-                for need in needs:
-                    if need == "edit-gate":
-                        continue
-                    if f"needs.{need}.result == 'success'" not in cond:
-                        errors.append(
-                            f"{path}: job {job_id!r} depends on {need!r} and its "
-                            f"`if:` uses a status function that is not `always()`, "
-                            f"so it now runs when {need!r} FAILS -- where it used "
-                            f"to be skipped. Add `needs.{need}.result == 'success'` "
-                            f"or use `always()` deliberately (cleat#3958)."
-                        )
-            required_name = is_required(job.get("name", job_id))
-            gated_at_job = "needs.edit-gate.outputs.skip" in cond
-            if required_name:
-                if gated_at_job:
-                    errors.append(
-                        f"{path}: job {job_id!r} carries a REQUIRED context and gates "
-                        f"at job level. A `skipped` required context beside its "
-                        f"`success` twin leaves the PR un-mergeable (measured on "
-                        f"#3960). Guard its steps instead (cleat#3958)."
-                    )
-                steps = job.get("steps") or []
-                if not steps or "needs.edit-gate.outputs.skip == 'true'" not in str(steps[0].get("if") if isinstance(steps[0], dict) else ""):
-                    errors.append(
-                        f"{path}: required job {job_id!r} has no first step that runs "
-                        f"only when the gate says skip, so an edited run reads as a "
-                        f"job that mysteriously did nothing (cleat#3958)."
-                    )
-                for n, step in enumerate(steps[1:], 1):
-                    if not isinstance(step, dict):
-                        continue
-                    if "needs.edit-gate.outputs.skip != 'true'" not in str(step.get("if") or ""):
-                        errors.append(
-                            f"{path}: job {job_id!r} is a required context but step "
-                            f"{n} is not guarded on `needs.edit-gate.outputs.skip != "
-                            f"'true'`, so a body edit would run it (cleat#3958)."
-                        )
-            else:
-                if not gated_at_job:
-                    errors.append(
-                        f"{path}: job {job_id!r} is not a required context and does "
-                        f"not skip at job level, so it re-runs in full on every body "
-                        f"edit (cleat#3958)."
-                    )
+        errors.extend(find_edit_gate_violations(path, doc, required))
 
 
 def main() -> int:
@@ -2293,6 +2557,7 @@ def main() -> int:
     guard_mysql_health_start_period(errors)
     guard_edit_gate_dependents(errors)
     guard_wasmtime_prepare_follows_setup_go(errors)
+    guard_fetch_wasm_tools_is_pinned(errors)
 
     for error in errors:
         print(f"::error title=Workflow integrity::{error}")

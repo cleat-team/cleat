@@ -1257,21 +1257,37 @@ a missing one.
 
 #### 2.26c A component guest cannot observe a status code on a string or variant callback, and `durable-poll-update`'s refusal does not stop it
 
-This is an **open departure produced by the engine**, tracked by #5145. On a component ABI the
-dispatch trace records a status code only for a failed `call-failure` outcome; a callback that
-succeeds through a string or a variant answer records none. A component guest therefore cannot see
-the code a core module reports for the same call: `cleat_poll_cancellation`'s cancelled bit,
-`cleat_poll_update`'s update-found bit, and `cleat_side_effect_recorded`'s "nothing recorded" status.
+This is a **partly closed departure produced by the engine**, tracked by #5145. The conformance
+trace now records the packed status word a component's string and variant callbacks return
+(`engine/hostcalltrace_wasmtime.go`, `recordWordCode`), so it reports the same `abi_code` the core
+ABI decodes for exactly three identities: `cleat_poll_cancellation`'s cancelled bit (`code=1`),
+`cleat_poll_update`'s update-found bit (`code=256`) and `cleat_side_effect_recorded`'s "nothing
+recorded" status (`code=2`). Those three are the string- and variant-returning callbacks with a
+conformance case that answer a nonzero low word on success. **Two further identities still report no
+`abi_code` on the component leg, and this is recorded rather than measured**: a timed-out
+`cleat_await_promise` packs its timed-out flag at bit 16 (the core leg's `layoutSimple` reports
+`code=65536`), and an acquired `cleat_acquire_lock` packs its acquired flag at bit 8 (reported as
+`code=256` — that callback returns `s64`, so it would be a different fix from the three above, through
+`setResultS64` rather than `recordWordCode`). Neither has a tuple on this tree, and the derivation is
+written out on `recordWordCode`. `cleat_poll_signal` is not a gap in this sense: it builds its found
+bit inline with no step spec, so the core leg has no code to be equal to. What the guest is handed is
+unchanged — a string or a variant with no code field — and the information those bits carry is
+available to it in another form (an empty reason, an empty envelope, the `not-recorded` variant). The
+departure itself, and the guest-facing half, were
+measured on the Python conformance leg (cleat#4193 slice S2) on 2026-12-18, base `4ba058fb`. The
+trace half was measured on 2026-12-19 by running the Python leg on the branch carrying the change
+(componentize-py 0.25.1 installed from `python-sdk/componentize-py-requirements.txt`, wasm-tools on
+PATH, `CLEAT_HOSTCALLS_SDK=python CLEAT_REQUIRE_TOOLCHAINS=python go test -count=1 ./tests/hostcalls/...`):
+exit 0, the five affected tuples green; with the three `recordWordCode` calls reverted on the same
+tree, those five tuples are red and the leg exits 1. **The design's own definition has not been
+corrected**: `docs/design/cross-sdk-conformance.md`'s trace table (its section 5.4) still says a component's `abi_code` is "the
+`code` of the returned `call-failure`", which a successful string or variant callback now exceeds.
+That correction belongs with #5145 or a design-doc PR, not with the slice that added the trace.
 Separately, when `cleat_poll_update` is refused in a defer segment, a component is answered with the
 empty string, which a guest reads as "nothing pending": it runs on instead of unwinding, so the
-refusal never reaches it. Both are engine behaviour, not an SDK's — an SDK cannot observe what the
-ABI does not deliver. Measured on the Python conformance leg (cleat#4193 slice S2) on 2026-12-18,
-base `4ba058fb`. The conformance ledger records **one** affected tuple as a recorded departure under
-#5145 — `durable-poll-update`'s `poll-update/refused-in-a-defer-segment` d0 — until the engine change
-lands. The other five tuples this produces are measured red and unrecorded: `durable-poll-cancellation`
-fresh and replay, `durable-poll-update`'s `delivers-a-pending-request` fresh and replay, and
-`side-effect-recorded` fresh. The Python K3 leg does not pass until the engine change lands or an owner
-extends the design's tier-1 carve-out to those three identities.
+refusal never reaches it. That is still engine behaviour, not an SDK's. The conformance ledger
+records **one** affected tuple as a recorded departure under #5145 — `durable-poll-update`'s
+`poll-update/refused-in-a-defer-segment` d0 — until the refusal half of the engine change lands.
 
 #### 2.27 `set_query_state`
 

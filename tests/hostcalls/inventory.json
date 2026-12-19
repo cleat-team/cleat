@@ -223,7 +223,7 @@
     },
     "go": {
       "abi": "core",
-      "leg": "pending: S1b-2, S3 and S4 supply the go conformance guest and required leg #4193",
+      "leg": "required",
       "failure_surface": [
         "code",
         "retryable",
@@ -747,7 +747,7 @@
     },
     "python": {
       "abi": "component",
-      "leg": "pending: S2 supplied the python script guest and measured K3; S3 and S4 add K1 and K2, S7a makes the leg required #4193",
+      "leg": "required",
       "failure_surface": [
         "code",
         "retryable",

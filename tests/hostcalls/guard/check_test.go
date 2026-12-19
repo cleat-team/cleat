@@ -5,16 +5,34 @@ import (
 	"testing"
 )
 
-// The inventory milestone is the one the tree is at: no workflow. Since S1b-2b the K3 rows are `required` and each has its whole case file; every other
-// class is still pending (K1, K2, K4) or permanently unreachable (K5). The guard passes the tree, CheckResults has nothing to read, and the expected set
-// of every SDK holds K3 tuples and nothing else: a core-only row is the Go-and-core-SDK's and no component SDK's.
-func TestInventoryMilestoneRealTree(t *testing.T) {
+// The gated milestone is the one the tree is at: `.github/workflows/hostcalls.yml` is tracked, which is the switch
+// (design section 6.4). S7a sets Go's and Python's legs `required`; every identity is still `listed` because nothing
+// is `covered` until S3 measures results, and every K3 row is `required` with its whole case file. Every other class
+// is still pending (K1, K2, K4) or permanently unreachable (K5). The guard passes the tree, CheckResults has no
+// `covered` row to read, and the expected set of every SDK holds K3 tuples and nothing else: a core-only row is the
+// Go-and-core-SDKs' and no component SDK's.
+//
+// This was TestInventoryMilestoneRealTree until S7a: the name described the milestone the tree had left, and a test
+// named for one milestone while asserting the other is a stale name waiting to mislead.
+func TestGatedMilestoneRealTree(t *testing.T) {
 	tree, err := LoadTree(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tree.Milestone != InventoryMilestone {
-		t.Fatalf("milestone %s: this slice's done-when is the inventory milestone", tree.Milestone)
+	if tree.Milestone != GatedMilestone {
+		t.Fatalf("milestone %s: .github/workflows/hostcalls.yml is tracked, so the tree is at the gated milestone", tree.Milestone)
+	}
+	for _, name := range []string{"go", "python"} {
+		if leg := tree.Inventory.SDKs[name].Leg; leg != "required" {
+			t.Errorf("S7a's two legs are required and %s's is %q", name, leg)
+		}
+	}
+	for name, sdk := range tree.Inventory.SDKs {
+		for id, listing := range sdk.Identities {
+			if listing.Status != "listed" {
+				t.Errorf("%s (%s) is %q: nothing is covered until a slice measures results (S3)", id, name, listing.Status)
+			}
+		}
 	}
 	k3 := 0
 	for _, row := range tree.Calls.Calls {

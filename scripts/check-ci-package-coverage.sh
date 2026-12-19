@@ -143,10 +143,9 @@ echo "OK: all $count top-level Go package dirs are covered or exempt."
 # why here.
 # Adding a name here requires saying why, immediately below this line.
 #
-# hostcalls: the cross-SDK conformance suite's guard and case table (cleat#4193 S0);
-# its CI wiring is slice S7a of docs/design/cross-sdk-conformance.md, so no workflow
-# runs it yet. Drop this entry when S7a adds the hostcalls workflow.
-UNWIRED_SUITES="hostcalls"
+# (empty) hostcalls was the last entry: S7a (docs/design/cross-sdk-conformance.md) added
+# .github/workflows/hostcalls.yml, which runs `go test ./tests/hostcalls/...` in both legs and in the aggregate.
+UNWIRED_SUITES=""
 
 unreferenced=""
 regressed=""
