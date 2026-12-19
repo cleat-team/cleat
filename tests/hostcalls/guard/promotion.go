@@ -120,6 +120,10 @@ func (b *barBuilder) unmeasuredf(format string, args ...any) {
 // pendingEntries is clause 1: a `listed` identity with a `pending:` reason in class K1-K4. A `permanent:` reason does not
 // block -- those are departures the tree records and the engine deliberately has no binding for -- and neither does a
 // K5 row, which is not guest-reachable by construction.
+//
+// A listing whose reason is neither a parseable `pending:` nor a `permanent:` is Unmeasured rather than skipped.
+// CheckTree names the same row as a violation, but a predicate asked on its own must not read "I cannot classify this"
+// as "this does not block": that is the one direction in which a promotion verdict can be wrong in its own favour.
 func (b *barBuilder) pendingEntries(t Tree, sdk string, entry SDK) {
 	ids := make([]string, 0, len(entry.Identities))
 	for id := range entry.Identities {
@@ -129,7 +133,14 @@ func (b *barBuilder) pendingEntries(t Tree, sdk string, entry SDK) {
 	rows := identityRows(t, entry.ABI)
 	for _, id := range ids {
 		listing := entry.Identities[id]
-		if listing.Status != "listed" || pendingIssue(listing.Reason) == "" {
+		if listing.Status != "listed" {
+			continue
+		}
+		switch {
+		case pendingIssue(listing.Reason) == "":
+			if !strings.HasPrefix(strings.TrimSpace(listing.Reason), "permanent:") {
+				b.unmeasuredf("%s (%s): its listed reason is neither a parseable pending: nor a permanent: record", id, sdk)
+			}
 			continue
 		}
 		row, ok := rows[id]

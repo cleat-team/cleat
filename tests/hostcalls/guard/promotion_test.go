@@ -266,6 +266,28 @@ func TestPromotionBarMissesPendingExpectedGap(t *testing.T) {
 	assertUnmet(t, bar, ClauseExpectedGap, id)
 }
 
+// A `listed` reason the predicate cannot classify -- neither a parseable `pending:` nor a `permanent:` record -- is
+// UNMEASURED, not skipped. CheckTree names the same row as a violation; this asserts the predicate does not
+// independently read "cannot classify" as "does not block", which is the direction that flatters a verdict.
+func TestPromotionBarUnclassifiableListingIsUnmeasured(t *testing.T) {
+	tree := promotionTree(t)
+	clearBar(t, &tree, "go")
+	entry := tree.Inventory.SDKs["go"]
+	const id = "core:cleat_call"
+	entry.Identities[id] = Listing{Status: "listed", Reason: "blocked for now"} // below pendingIssue's 16-character bar
+	tree.Inventory.SDKs["go"] = entry
+	bar := PromotionBar(tree, "go", artifact("go"))
+	if bar.Promotable {
+		t.Fatalf("an unclassifiable listed reason reads as promotable: %+v", bar)
+	}
+	if len(bar.Unmeasured) == 0 {
+		t.Fatalf("an unclassifiable listed reason is not reported as UNMEASURED: %+v", bar)
+	}
+	if _, ok := unmetClause(bar, ClausePending); ok {
+		t.Error("an unclassifiable listed reason is counted as a pending entry")
+	}
+}
+
 // The absence of an artifact is UNMEASURED, not clean: a run that recorded nothing cannot support a verdict, and the
 // ledger alone is not evidence about this run.
 func TestPromotionBarWithoutAnArtifactIsUnmeasured(t *testing.T) {
