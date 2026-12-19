@@ -39,8 +39,10 @@ package chaos
 // guest and CLEAT_CHAOS_GUEST=csharp with the C# one (tests/chaos/README.md, "The C# guest"), as the rest of this harness does.
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -48,6 +50,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cleat-team/cleat/engine"
 )
 
 func benchAPIKey(t *testing.T, bin string) string {
@@ -76,11 +80,19 @@ func benchAPIKey(t *testing.T, bin string) string {
 // pgBenchStore answers the common rows' questions on PostgreSQL. Its SQL literals are the ones this file ran before the extraction, byte-identical,
 // so the published 2026-11-26 rows stay comparable with the ones it produces.
 type pgBenchStore struct {
+	t      *testing.T
 	db     *sql.DB
 	app    *sql.DB // the worker's own role, for the known-positive: the counter is role-filtered
 	role   string
 	ssWhy  string
 	appWhy string
+	// The store-side history proxy (the `breakdown` row). It is opened lazily, once, through the factory the worker itself would use, and
+	// its lease is held for the whole cell: a caller that holds a store for an unbounded time must hold the lease for exactly as long or
+	// EvictIdle closes the pool underneath it (engine/mysql_store.go:1308-1327). PostgreSQL's closer is a no-op, but the shape is the same on
+	// all three dialects so the row does not have to know which it is talking to.
+	hist       engine.WorkflowStore
+	histWhy    string
+	histCloser io.Closer
 }
 
 func newPGBenchStore(t *testing.T, db *sql.DB) *pgBenchStore {
@@ -89,7 +101,7 @@ func newPGBenchStore(t *testing.T, db *sql.DB) *pgBenchStore {
 	if err != nil || u.User == nil {
 		t.Fatalf("UNMEASURED: cannot tell the worker's database role from the DSN")
 	}
-	s := &pgBenchStore{db: db, role: u.User.Username()}
+	s := &pgBenchStore{t: t, db: db, role: u.User.Username()}
 	if why := benchPGSS(db); why != "" {
 		s.ssWhy = "pg_stat_statements not available: " + why
 	}
@@ -181,6 +193,62 @@ func (s *pgBenchStore) probe(n int) string {
 	return ""
 }
 
+// historyStore opens the store the worker itself would use — cleat_app, schema public (cmd/cleat-worker/config.go:393) — once per cell, so the
+// proxy's reads run through the RLS path (engine/db.go:356-385) rather than as the owner. Its lease is held for the cell.
+func (s *pgBenchStore) historyStore() (engine.WorkflowStore, string) {
+	if s.hist != nil {
+		return s.hist, ""
+	}
+	if s.histWhy != "" {
+		return nil, s.histWhy
+	}
+	if s.app == nil {
+		s.histWhy = "the cleat_app handle is not open: " + s.appWhy
+		return nil, s.histWhy
+	}
+	st, closer, err := engine.NewPostgresStoreFactory(s.app, "public").OpenStore(context.Background(), defaultTenant)
+	if err != nil {
+		s.histWhy = "opening a store as cleat_app: " + err.Error()
+		return nil, s.histWhy
+	}
+	s.hist, s.histCloser = st, closer
+	s.t.Cleanup(func() { _ = closer.Close() })
+	return st, ""
+}
+
+// loadHistory is the store-side proxy: the real WorkflowStore.LoadEventHistory against the run's own rows, reps times, while the run is parked.
+// It is NOT the worker's read (which has no instrument at all) and it is not the run's cold-path cost: it is a median from the harness's
+// connection. The event count is returned so the caller can gate it against K+3 independently — a read through a mis-pointed connection
+// returns zero rows with no error.
+func (s *pgBenchStore) loadHistory(id string, k, reps int) (time.Duration, []float64, int, string) {
+	st, why := s.historyStore()
+	if why != "" {
+		return 0, nil, 0, why
+	}
+	var durs []time.Duration
+	var vals []float64
+	events := -1
+	for i := 0; i < reps; i++ {
+		start := time.Now()
+		hs, err := st.LoadEventHistory(context.Background(), id)
+		d := time.Since(start)
+		if err != nil {
+			return 0, vals, max(events, 0), fmt.Sprintf("the store proxy's LoadEventHistory (postgres): %v", err)
+		}
+		if events < 0 {
+			events = len(hs)
+		} else if len(hs) != events {
+			return 0, vals, events, fmt.Sprintf("the store proxy's own reads disagree on the history length: %d then %d", events, len(hs))
+		}
+		durs = append(durs, d)
+		vals = append(vals, float64(d.Microseconds())/1000)
+	}
+	if len(durs) == 0 {
+		return 0, nil, 0, "the store proxy took no readings"
+	}
+	return benchMedian(durs), vals, events, ""
+}
+
 // predecessor keeps the numbers this row published before the extraction, which are a different quantity over a different window: statements per
 // whole RUN CYCLE (start, park, signal, resume and finish), not per wake window. They are kept because rows published against them exist; they are
 // never comparable with the per-wake figure beside them, and the text says so. The per-cycle figures are total/waits, which is what this file
@@ -269,15 +337,21 @@ func TestBenchResidencyLatencyOnPostgres(t *testing.T) {
 			header["known_positive_why"] = kp.Why
 		}
 	}
+	if cfg.Rows["breakdown"] {
+		addBenchBreakdownHeader(header, "postgres", cfg)
+	}
 	// The header guard, which until now only the dialect cell called: a PostgreSQL row is the FIRST cell in the campaign order and the one most
 	// likely to be published, so a pg row that omitted the platform and image its guest was built from had no guard at all. It is applied to
 	// the header this cell is about to write, not to a fixture, and it touches no SQL.
-	if missing := benchHeaderMissing(header, cfg.Rows["queries"]); len(missing) > 0 {
+	if missing := benchHeaderMissing(header, cfg.Rows["queries"], cfg.Rows["breakdown"]); len(missing) > 0 {
 		t.Fatalf("UNMEASURED: this cell's header is missing %v; a row published without it cannot be attributed", missing)
 	}
 	t.Logf("BENCH config: %v", header)
 
 	var results []*benchSample
+	// The breakdown row's live-scrape known-positive, measured once on the first arm and carried into every later context: a scrape that cannot
+	// see a fresh run's claims, WASM load, replay and finalize cannot measure a wake's either.
+	breakdownWhy, breakdownDone := "", false
 	for rep := 0; rep < cfg.Reps; rep++ {
 		// Rotate the arm order each rep so drift in load lands on every arm.
 		for i := range benchArms {
@@ -288,7 +362,13 @@ func TestBenchResidencyLatencyOnPostgres(t *testing.T) {
 			w := startWorker(t, env.bin, queue, env.svc.srv.URL, append([]string{"--api-addr", addr, "--poll", cfg.Poll}, arm.flags...)...)
 			benchAwaitAPI(t, addr, w)
 			c := &benchCtx{t: t, svc: env.svc, store: store, addr: addr, key: benchAPIKey(t, env.bin), arm: arm, rep: rep, cfg: cfg, tag: tag,
-				client: &http.Client{Timeout: 30 * time.Second}, dialect: "postgres", kp: kp}
+				client: &http.Client{Timeout: 30 * time.Second}, dialect: "postgres", kp: kp, w: w}
+			if cfg.Rows["breakdown"] {
+				if !breakdownDone {
+					breakdownWhy, breakdownDone = c.breakdownKnownPositive(), true
+				}
+				c.breakdownWhy = breakdownWhy
+			}
 			results = append(results, c.rows()...)
 			w.kill()
 		}

@@ -68,6 +68,11 @@ type benchStore interface {
 	// predecessor returns what this dialect's earlier row published, as extra keys and a line of text; nil and "" where there is no earlier
 	// row. Those numbers are a different quantity over a different window and are never comparable with the per-wake figure beside them.
 	predecessor(q benchQueries) (extra map[string]any, text string)
+	// loadHistory times the REAL WorkflowStore.LoadEventHistory(ctx, id) through this dialect's own store factory, reps times, and returns the
+	// median, the individual readings, the number of events the history holds, and why it could not answer. It is the store-side proxy for the
+	// worker-path history load, which has no duration instrument at all (cmd/cleat-worker/setup.go:4653). The caller gates the event count
+	// independently (it must be K+3), because a read through a mis-pointed connection returns 0 rows with NO error.
+	loadHistory(id string, k, reps int) (median time.Duration, values []float64, events int, why string)
 }
 
 // benchCycle is one wake window: the counter read immediately before the signal and again at the guest's next step, with the window's own length.
@@ -215,6 +220,14 @@ type benchCtx struct {
 	client  *http.Client
 	dialect string
 	kp      benchKP // the cell's known-positive, measured once before the arms
+	// w is the worker this context drives. The breakdown row needs its own JSON log: the `claimed workflow` and `workflow completed` lines
+	// carry the per-run attribution the metrics cannot (the claim histogram counts idle polls too), and the completed line is the only
+	// ordering point after the finalize's own observation.
+	w *worker
+	// breakdownWhy is the cell's live-scrape known-positive result, measured once on the first arm and carried into every later context.
+	// A non-empty value makes every breakdown row UNMEASURED with that reason: a scrape that cannot see a fresh run's wasm load, replay and
+	// finalize cannot measure a wake's either.
+	breakdownWhy string
 }
 
 // envOr records an environment knob in a header, with unset standing in for a knob that is not set. An empty string is not usable here: it is
@@ -409,6 +422,15 @@ func (c *benchCtx) rows() []*benchSample {
 	}
 	if c.cfg.Rows["queries"] {
 		out = append(out, c.rowQueries(min(fast, 10)))
+	}
+	if c.cfg.Rows["breakdown"] {
+		// One cell per K, as the history row does, because the breakdown's tuning input is replay against the history it replayed. Five
+		// measured trials after the discarded first is the cap: this row takes three scrapes and a store-proxy series per trial, so it is
+		// the most expensive row here per run.
+		for _, k := range c.cfg.Ks {
+			out = append(out, c.rowBreakdown(fmt.Sprintf("per-wait breakdown at K=%d prior calls", k), k, want(true), min(fast, 5)))
+		}
+		attachBreakdownFit(out)
 	}
 	return out
 }
@@ -805,16 +827,20 @@ func reportBench(t *testing.T, cfg benchConfig, header map[string]any, results [
 					unmeasured++
 				}
 			}
-			if k.row == "queries" {
-				// The row has no durations to pool: its quantity is the store's counter, and each rep's line is the store's own summary. A
-				// printer hard-coded to PostgreSQL's per-cycle keys would print nothing for a dialect's row.
-				for _, r := range reps {
-					if r.Unmeasured != "" {
-						continue
-					}
-					t.Logf("BENCH   %-4s rep %d  %s  load %.2f→%.2f%s", k.arm, r.Rep, r.Summary, r.LoadBefore, r.LoadAfter,
-						map[bool]string{true: "  NOISY", false: ""}[r.Noisy])
+			// A row whose reps carry a Summary and no durations pools nothing: the `queries` row's quantity is the store's counter, and the
+			// `breakdown` row's numbers are per-component figures taken over windows of their own. Each rep's line is the row body's own
+			// summary, printed whether or not the rep is also partly UNMEASURED (a breakdown rep can publish three components and say why the
+			// fourth is unavailable, and hiding the three would be the opposite of what the note beside it is for).
+			summarised := false
+			for _, r := range reps {
+				if r.Summary == "" {
+					continue
 				}
+				summarised = true
+				t.Logf("BENCH   %-4s rep %d  %s  load %.2f→%.2f%s", k.arm, r.Rep, r.Summary, r.LoadBefore, r.LoadAfter,
+					map[bool]string{true: "  NOISY", false: ""}[r.Noisy])
+			}
+			if summarised {
 				for _, w := range why {
 					t.Logf("BENCH   %-4s UNMEASURED %s", k.arm, w)
 				}
@@ -854,7 +880,9 @@ func reportBench(t *testing.T, cfg benchConfig, header map[string]any, results [
 				t.Logf("BENCH   off minus on: %s ms (off is %.2fx on)", ms(off-on), float64(off)/float64(max(on, 1)))
 			}
 		}
-		if k0 := cells[ck][0]; k0.row != "queries" {
+		// The separation line compares rep MEDIANS of pooled samples. A row that pooled nothing (the `queries` and `breakdown` rows, and any
+		// row that came back UNMEASURED) has nothing to separate, and printing a claim about an empty set is worse than printing none.
+		if k0 := cells[ck][0]; k0.row != "queries" && len(repMeds["off"])+len(repMeds["on"])+len(repMeds["on2"]) > 0 {
 			if line, ok := separation(repMeds["off"], append(append([]time.Duration(nil), repMeds["on"]...), repMeds["on2"]...)); ok {
 				t.Logf("BENCH   %s", line)
 			} else {

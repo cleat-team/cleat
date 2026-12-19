@@ -3,7 +3,12 @@
 The raw JSON-lines rows behind the resident-run latency rows of cleat#4187, written by
 `tests/chaos/residency_bench_test.go` (PostgreSQL) and `tests/chaos/residency_bench_dialects_test.go` (MySQL, SQL Server). One file per
 dialect × guest cell, named `latency-<dialect>-<guest>.jsonl` — so a file's name says which cell it is and a missing one says which cell was not
-measured. Which cells are present, and which are UNMEASURED with the reason, is stated in the issue's result comment and the note, not here: a
+measured.
+
+The `breakdown` row (the per-wait split into claim, WASM load, replay and finalize, plus the store-side history-load proxy) is written by the
+same two files into `breakdown-<dialect>-<guest>.jsonl`, with the same header discipline plus the eight breakdown keys
+(`breakdown_windows`, `metrics_source`, `history_proxy`, `history_proxy_events`, `replay_includes`, `instantiation_status`, `debug_timing`,
+`replay_fit`). Read those rows with `docs/benchmarks/resident-latency-breakdown.md`; this file describes the format they share. Which cells are present, and which are UNMEASURED with the reason, is stated in the issue's result comment and the note, not here: a
 list in this file would go stale the moment a cell is re-run.
 
 **Format.** Line 1 is the cell's configuration header (`"kind":"config"`): tree SHA, dialect, guest, the knobs, the server's own version string,

@@ -54,6 +54,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cleat-team/cleat/engine"
+
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/microsoft/go-mssqldb"
 )
@@ -91,7 +93,7 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 	owner := swPin(t, d.swDialect, db)
 	svc := newService(t)
 	tag := fmt.Sprintf("%d", time.Now().Unix())
-	store := &dlBenchStore{d: d, conn: owner, client: &http.Client{Timeout: 30 * time.Second}}
+	store := &dlBenchStore{t: t, d: d, conn: owner, client: &http.Client{Timeout: 30 * time.Second}, workerDSN: workerDSN}
 	// The known-positive runs BEFORE any worker exists, and only when the queries row is selected. Both counters are instance-wide, so every
 	// statement on the server is in them: with a worker up, its migrations and its poll would sit beside the known statements and the control
 	// would measure the machine, not the counter. A known-positive that fails does not kill the cell: rowQueries records the row UNMEASURED
@@ -137,9 +139,12 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 			header["known_positive_why"] = kp.Why
 		}
 	}
+	if cfg.Rows["breakdown"] {
+		addBenchBreakdownHeader(header, d.name, cfg)
+	}
 	// The guard is applied to the header this cell is about to write, not to a fixture: a key dropped here is a row nobody can attribute, and a
 	// unit test over a hand-built header would still pass. The five queries keys are required only when the queries row is selected.
-	if missing := benchHeaderMissing(header, cfg.Rows["queries"]); len(missing) > 0 {
+	if missing := benchHeaderMissing(header, cfg.Rows["queries"], cfg.Rows["breakdown"]); len(missing) > 0 {
 		t.Fatalf("UNMEASURED: this cell's header is missing %v; a row published without it cannot be attributed", missing)
 	}
 	t.Logf("BENCH config: %v", header)
@@ -148,6 +153,7 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 	var prev *worker
 	key := ""
 	launched := false
+	breakdownWhy, breakdownDone := "", false
 	for rep := 0; rep < cfg.Reps; rep++ {
 		// Rotate the arm order each rep so drift in load lands on every arm.
 		for i := range benchArms {
@@ -171,7 +177,7 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 			launched = true
 			benchAwaitAPI(t, addr, w)
 			c := &benchCtx{t: t, svc: svc, store: store, addr: addr, key: key, arm: arm, rep: rep, cfg: cfg, tag: tag,
-				client: &http.Client{Timeout: 30 * time.Second}, dialect: d.name, kp: kp}
+				client: &http.Client{Timeout: 30 * time.Second}, dialect: d.name, kp: kp, w: w}
 			if key == "" {
 				// The key is minted after the first start, because the mint needs the migrated schema and the default tenant row; the definition is
 				// posted once too, since the database (and so the definition row) outlives every arm of the cell.
@@ -180,6 +186,14 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 				dlDeploy(c, wasm)
 			}
 			store.apiAddr, store.apiKey = addr, key
+			// The breakdown row's live-scrape known-positive runs after the definition exists, once, on the first arm; later contexts carry its
+			// answer because each arm gets a fresh context.
+			if cfg.Rows["breakdown"] {
+				if !breakdownDone {
+					breakdownWhy, breakdownDone = c.breakdownKnownPositive(), true
+				}
+				c.breakdownWhy = breakdownWhy
+			}
 			results = append(results, c.rows()...)
 		}
 	}
@@ -283,12 +297,117 @@ func dlDeploy(c *benchCtx, wasm []byte) {
 // dlBenchStore answers the common rows' questions on MySQL and SQL Server. Every statement runs on ONE pinned connection (see swPin): on SQL Server
 // the tables are RLS-filtered and a connection without SESSION_CONTEXT('tenant_id') sees zero rows even as sa, which would read as "not parked".
 type dlBenchStore struct {
+	t      *testing.T
 	d      dlDialect
 	conn   *sql.Conn
 	client *http.Client
 	// apiAddr and apiKey are set once the cell's worker is up: `done` asks the worker's own API, because awaitStatus joins workflow_leases and
 	// workflow_payloads, which these dialects do not have.
 	apiAddr, apiKey string
+	// workerDSN names the CELL's database. The SQL Server store factory opens its per-tenant pool from this string
+	// (engine/mssql_store.go:492-514), so a base server DSN naming master would read zero rows with no error.
+	workerDSN string
+	// The store-side history proxy (`breakdown` row), opened lazily through the factory the worker itself would use and held for the cell: the
+	// closer is a LEASE, and EvictIdle closes the pool under a caller that does not hold it (engine/mysql_store.go:1308-1327).
+	hist       engine.WorkflowStore
+	histWhy    string
+	histCloser io.Closer
+	histMaster *sql.DB
+}
+
+// historyStore opens the store the worker itself would use, once, and keeps its lease for the cell.
+//
+//   - MySQL: the factory appends a per-tenant DATABASE name to the base DSN (engine/mysql_store.go:1049-1057), and the tenant's tables live in
+//     cleat_00000000_… (dlTenantDatabase), not in the cell's own database. The pinned *sql.Conn this store probes with is on the cell's
+//     database and cannot reach them, so a master handle plus the database-less DSN is required.
+//   - SQL Server: the connStr selects the database, so this is the cell's own worker DSN, not the base server DSN whose default is master.
+func (s *dlBenchStore) historyStore() (engine.WorkflowStore, string) {
+	if s.hist != nil {
+		return s.hist, ""
+	}
+	if s.histWhy != "" {
+		return nil, s.histWhy
+	}
+	ctx := context.Background()
+	var factory engine.StoreFactory
+	switch s.d.name {
+	case "mysql":
+		base := os.Getenv(s.d.envVar)
+		if strings.TrimSpace(base) == "" {
+			s.histWhy = s.d.envVar + " is not set, so there is no store to open"
+			return nil, s.histWhy
+		}
+		master, err := sql.Open(s.d.sqlDriver, base)
+		if err != nil {
+			s.histWhy = "opening the MySQL master handle: " + err.Error()
+			return nil, s.histWhy
+		}
+		if err := master.Ping(); err != nil {
+			_ = master.Close()
+			s.histWhy = "connecting the MySQL master handle: " + err.Error()
+			return nil, s.histWhy
+		}
+		s.histMaster = master
+		factory = engine.NewMySQLStoreFactory(master, benchMySQLBaseDSN(base))
+	case "mssql":
+		if strings.TrimSpace(s.workerDSN) == "" {
+			s.histWhy = "no worker DSN was recorded for this cell, and the SQL Server factory opens its pool from it"
+			return nil, s.histWhy
+		}
+		factory = engine.NewMSSQLStoreFactory(s.workerDSN)
+	default:
+		s.histWhy = "no history proxy for dialect " + s.d.name
+		return nil, s.histWhy
+	}
+	st, closer, err := factory.OpenStore(ctx, defaultTenant)
+	if err != nil {
+		if s.histMaster != nil {
+			_ = s.histMaster.Close()
+		}
+		s.histWhy = "opening the " + s.d.name + " store for the history proxy: " + err.Error()
+		return nil, s.histWhy
+	}
+	s.hist, s.histCloser = st, closer
+	s.t.Cleanup(func() {
+		_ = closer.Close()
+		if s.histMaster != nil {
+			_ = s.histMaster.Close()
+		}
+	})
+	return st, ""
+}
+
+// loadHistory is the store-side proxy: the real WorkflowStore.LoadEventHistory against the run's own rows, reps times, while the run is parked.
+// It is NOT the worker's read (which has no instrument anywhere) and not the run's cold-path cost: it is a median from the harness's own
+// connection. The event count comes back so the caller gates it against K+3 independently — a mis-pointed connection returns 0 rows with no
+// error on both of these dialects.
+func (s *dlBenchStore) loadHistory(id string, k, reps int) (time.Duration, []float64, int, string) {
+	st, why := s.historyStore()
+	if why != "" {
+		return 0, nil, 0, why
+	}
+	var durs []time.Duration
+	var vals []float64
+	events := -1
+	for i := 0; i < reps; i++ {
+		start := time.Now()
+		hs, err := st.LoadEventHistory(context.Background(), id)
+		d := time.Since(start)
+		if err != nil {
+			return 0, vals, max(events, 0), fmt.Sprintf("the store proxy's LoadEventHistory (%s): %v", s.d.name, err)
+		}
+		if events < 0 {
+			events = len(hs)
+		} else if len(hs) != events {
+			return 0, vals, events, fmt.Sprintf("the store proxy's own reads disagree on the history length: %d then %d", events, len(hs))
+		}
+		durs = append(durs, d)
+		vals = append(vals, float64(d.Microseconds())/1000)
+	}
+	if len(durs) == 0 {
+		return 0, nil, 0, "the store proxy took no readings"
+	}
+	return benchMedian(durs), vals, events, ""
 }
 
 func (s *dlBenchStore) suspendedNow(id string) (bool, string) {
