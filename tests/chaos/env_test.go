@@ -341,9 +341,17 @@ func csharpSDKImage(root string) string {
 
 // guestToolchainProvenance is what a raw row records about the guest's TOOLCHAIN: the keys the header guard requires for guest=csharp
 // only, because Go and Python rows are built by the checkout's own toolchain and have nothing of their own to name.
+//
+// A guest passed in with CLEAT_CHAOS_GUEST_WASM is NOT built by this run, so neither key can be filled from anything this process knows:
+// claiming the host's platform for bytes somebody else compiled is the false label the pair-check in checkGuestOverride exists to
+// prevent, one key further out. Both keys say so instead, and stay non-empty so the header guard still sees them carried.
 func guestToolchainProvenance(root string) (platform, image string) {
 	if guestLanguage() != "csharp" {
 		return "n/a", "n/a"
+	}
+	if os.Getenv("CLEAT_CHAOS_GUEST_WASM") != "" {
+		const prebuilt = "n/a (prebuilt guest: CLEAT_CHAOS_GUEST_WASM, not built by this run)"
+		return prebuilt, prebuilt
 	}
 	return guestBuildPlatform(), csharpSDKImage(root)
 }
