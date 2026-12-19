@@ -101,7 +101,7 @@ func summaryWriter() io.Writer {
 	if path == "" {
 		return io.Discard
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644) //nolint:gosec // G703: path is GITHUB_STEP_SUMMARY, a path the runner sets for this step's own summary file. Nothing a request or a workflow input carries reaches it, and it is the only channel the aggregate has to write the matrix.
 	if err != nil {
 		return io.Discard
 	}
