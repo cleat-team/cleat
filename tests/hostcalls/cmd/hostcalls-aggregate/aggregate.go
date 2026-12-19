@@ -276,10 +276,10 @@ func coveredPairs(tree guard.Tree) []coveredPair {
 	return out
 }
 
-// writePromotion prints #4185's bar for every SDK whose leg is required (design section 8, row S8), and names any SDK
-// outside tier 1 that meets it. It is stdout and NOT a finding, on purpose: both required legs are blocked today by
-// their own pending coverage, so a finding would make this command permanently red on a wholly correct tree. #4185 owns
-// the decision to gate on it.
+// writePromotion evaluates #4185's bar for every SDK in the inventory (design section 8, row S8), prints a line for each
+// SDK whose leg is `required`, and names every SDK outside tier 1 that meets the bar. It is stdout and NOT a finding, on
+// purpose: both required legs are blocked today by their own pending coverage, so a finding would make this command
+// permanently red on a wholly correct tree. #4185 owns the decision to gate on it.
 //
 // The last line carries the denominator and the promotable names, because "promotable: none" and "evaluated nothing"
 // print identically without it.
