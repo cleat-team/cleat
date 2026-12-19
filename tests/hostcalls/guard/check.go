@@ -20,6 +20,27 @@ var permanent = map[string]bool{
 	"core:cleat_register_query_handler":  true,
 }
 
+// permanentFor records, per SDK, the identities that SDK deliberately never dispatches, each cited to
+// the tracked tree line that says why. The cite is not decoration: it is what keeps this record and
+// the guard that owns the reason (`notDeclaredForGo`, wasm/hostfunctions_completeness_test.go) from
+// drifting apart, and a cite that stops carrying the export name is a named violation rather than a
+// silent pass. Per SDK because the answer is per SDK: Rust, Java, TypeScript and C# bind most of the
+// identities Go reaches another way.
+//
+// The map is checked in both directions, as `notDeclaredForGo`'s own test checks it. A `permanent:`
+// listing for an SDK with no entry here is a departure nobody recorded; an entry here that its SDK's
+// inventory no longer lists as a permanent departure is a grant covering nothing.
+var permanentFor = map[string]map[string]string{
+	"go": {
+		"core:cleat_uuid":                "wasm/hostfunctions_completeness_test.go:44",
+		"core:cleat_json_parse":          "wasm/hostfunctions_completeness_test.go:45",
+		"core:cleat_json_stringify":      "wasm/hostfunctions_completeness_test.go:46",
+		"core:cleat_interrupt_requested": "wasm/hostfunctions_completeness_test.go:40",
+		"core:cleat_fetch":               "wasm/hostfunctions_completeness_test.go:49",
+		"core:cleat_defer_phase":         "wasm/hostfunctions_completeness_test.go:33",
+	},
+}
+
 var pending = regexp.MustCompile(`^pending:\s+(.+?)\s+#([1-9][0-9]*)$`)
 
 func pendingIssue(reason string) string {
@@ -32,6 +53,21 @@ func pendingIssue(reason string) string {
 
 func substantive(reason string) bool {
 	return utf8.RuneCountInString(strings.TrimSpace(reason)) >= 16
+}
+
+// permanentCite resolves an allowlist cite and requires the cited line to carry the export name the
+// identity is built from (`core:` plus the export, as tree.go builds the universe keys), so a cite
+// that moves to an unrelated line is refused by name instead of vouching for nothing.
+func (t Tree) permanentCite(id, cite string) error {
+	line, err := t.citationLine(cite)
+	if err != nil {
+		return err
+	}
+	name := strings.TrimPrefix(id, "core:")
+	if !strings.Contains(line, name) {
+		return fmt.Errorf("%s does not carry %s", cite, name)
+	}
+	return nil
 }
 
 type violations []string
@@ -53,11 +89,30 @@ func CheckTree(t Tree) []string {
 		if sdk.ABI != abi {
 			v.add("SDK %s ABI %q, want %q", name, sdk.ABI, abi)
 		}
-		v.checkSDK(t.Milestone, t.Universe[abi], name, sdk)
+		v.checkSDK(t, t.Milestone, t.Universe[abi], name, sdk)
 	}
 	for name := range t.Inventory.SDKs {
 		if _, ok := sdkABIs[name]; !ok {
 			v.add("SDK %s not in the universe", name)
+		}
+	}
+	// The allowlist's reverse direction: an entry no inventory row carries is a grant covering
+	// nothing, and it would survive the day the recorded departure is fixed.
+	for name, ids := range permanentFor {
+		sdk, ok := t.Inventory.SDKs[name]
+		if !ok {
+			continue // reported above as an SDK outside the universe
+		}
+		for id := range ids {
+			label := fmt.Sprintf("%s (%s)", id, name)
+			if _, ok := t.Universe[sdk.ABI][id]; !ok {
+				v.add("%s: permanentFor names an identity not in the universe", label)
+			}
+			_, listed := strings.CutPrefix(strings.TrimSpace(sdk.Identities[id].Reason), "permanent:")
+			_, declared := strings.CutPrefix(strings.TrimSpace(sdk.ExpectedUnsupported[id]), "permanent:")
+			if !listed || !declared {
+				v.add("%s: permanentFor records a departure the inventory does not list permanently; delete the entry", label)
+			}
 		}
 	}
 	if t.Milestone == GatedMilestone {
@@ -97,7 +152,7 @@ func CheckTree(t Tree) []string {
 	return v
 }
 
-func (v *violations) checkSDK(m Milestone, universe map[string][]string, name string, sdk SDK) {
+func (v *violations) checkSDK(t Tree, m Milestone, universe map[string][]string, name string, sdk SDK) {
 	if sdk.Leg != "required" && pendingIssue(sdk.Leg) == "" {
 		v.add("SDK %s leg needs required or a pending reason and issue", name)
 	}
@@ -118,13 +173,22 @@ func (v *violations) checkSDK(m Milestone, universe map[string][]string, name st
 			}
 		case "listed":
 			rest, isPermanent := strings.CutPrefix(row.Reason, "permanent:")
+			cite, allowlisted := permanentFor[name][id]
 			switch {
 			case strings.TrimSpace(row.Reason) == "":
 				v.add("%s: listed without reason", label)
-			case isPermanent:
-				if !permanent[id] || !substantive(rest) {
-					v.add("%s: permanent requires a K5 identity and a substantive reason", label)
+			case isPermanent && !allowlisted && !permanent[id]:
+				v.add("%s: permanent is not a recorded departure for this SDK", label)
+			case isPermanent && !substantive(rest):
+				v.add("%s: permanent reason is under 16 characters", label)
+			case isPermanent && allowlisted && !strings.HasPrefix(id, "core:"):
+				v.add("%s: permanentFor requires a core identity", label)
+			case isPermanent && allowlisted:
+				if err := t.permanentCite(id, cite); err != nil {
+					v.add("%s: permanent cite %v", label, err)
 				}
+			case isPermanent:
+				// A K5 name: the existing rule, unchanged, with no cite.
 			case pendingIssue(row.Reason) == "":
 				v.add("%s: listed reason needs a pending or permanent prefix, a substantive reason and an issue for pending", label)
 			}
@@ -133,15 +197,26 @@ func (v *violations) checkSDK(m Milestone, universe map[string][]string, name st
 		}
 	}
 	for id, reason := range sdk.ExpectedUnsupported {
-		issue := pendingIssue(reason)
-		row := sdk.Identities[id]
-		rowIssue := pendingIssue(row.Reason)
 		if _, ok := universe[id]; !ok {
 			v.add("%s (%s): expected gap not in the universe", id, name)
 		}
+		row := sdk.Identities[id]
+		gap, gapPermanent := strings.CutPrefix(strings.TrimSpace(reason), "permanent:")
+		listed, listedPermanent := strings.CutPrefix(strings.TrimSpace(row.Reason), "permanent:")
+		issue, rowIssue := pendingIssue(reason), pendingIssue(row.Reason)
 		switch {
 		case row.Status == "covered":
 			v.add("%s (%s): expected gap for a covered identity", id, name)
+		case gapPermanent != listedPermanent || (gapPermanent && row.Status != "listed"):
+			v.add("expected gap does not match the inventory: %s (%s), one half is a permanent record and the other is not", id, name)
+		case gapPermanent:
+			_, allowlisted := permanentFor[name][id]
+			if !allowlisted && !permanent[id] {
+				v.add("expected gap does not match the inventory: %s (%s), a permanent record with no allowlist entry", id, name)
+			}
+			if strings.TrimSpace(gap) != strings.TrimSpace(listed) {
+				v.add("expected gap does not match the inventory: %s (%s), the permanent reasons differ (%q and %q)", id, name, gap, listed)
+			}
 		case issue == "" || row.Status != "listed" || issue != rowIssue:
 			v.add("expected gap does not match the inventory: %s (%s), issues #%s and #%s", id, name, issue, rowIssue)
 		}
