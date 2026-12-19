@@ -8,10 +8,33 @@ measured.
 The `breakdown` row (the per-wait split into claim, WASM load, replay and finalize, plus the store-side history-load proxy) is written by the
 same two files into `breakdown-<dialect>-<guest>.jsonl`, with the same header discipline plus the eight breakdown keys
 (`breakdown_windows`, `metrics_source`, `history_proxy`, `history_proxy_events`, `replay_includes`, `instantiation_status`, `debug_timing`,
-`replay_fit`). Read those rows with `docs/benchmarks/resident-latency-breakdown.md`; this file describes the format they share. Which cells are present, and which are UNMEASURED with the reason, is stated in the issue's result comment and the note, not here: a
+`replay_fit`). Read those rows with `docs/benchmarks/resident-latency-breakdown.md`; this file describes the format they share. Which cells are present, and which are UNMEASURED with the reason, is stated in `docs/benchmarks/resident-latency.md` and the breakdown note, not here: a
 list in this file would go stale the moment a cell is re-run.
 
-**Format.** Line 1 is the cell's configuration header (`"kind":"config"`): tree SHA, dialect, guest, the knobs, the server's own version string,
+## The `inprocess-*.jsonl` family is a different quantity
+
+`inprocess-<guest>-k<K>.jsonl` holds the **in-process baseline** from `cleat/wasmtest/idle_wake_cost_test.go` (`-tags wakecost`): module
+instantiate and replay **to the wait point**, compiled module cached, in-memory stores, on wasmtime, 101 samples per row. It **excludes**
+component compilation, the claim, the history load and finalize — all of which every `latency-*.jsonl` and `breakdown-*.jsonl` row
+includes. It is therefore **never compared with a worker row as if it were the same quantity**; the note that reads it says which worker
+rows it may be put beside, and why. Its rows do not record their own K, guest or input, so there is one file per K and the guest is in
+the name: `inprocess-README.md` is the manifest, and the Python arm's `entry` field reads `idle_updates` whatever component ran.
+
+    # one cell: 2 runs per K, then 2 controls. $I is a scratch build dir, $OUT this directory.
+    IDLESCALE_GO_GUEST=testdata/chaosscript IDLESCALE_GO_ENTRY=script \
+    IDLESCALE_INPUT="$(cat "$I/ops-100.json")" IDLESCALE_RAW="$OUT/inprocess-go-k100.jsonl" \
+      go test ./cleat/wasmtest/ -tags wakecost -run 'TestIdleWakeCost/go' -count=1 -timeout 10m
+
+    # the Python arm runs whichever component IDLESCALE_PY_WASM names; the row's `entry` is hardcoded
+    IDLESCALE_PY_WASM="$I/py-chaos/chaos_script.wasm" IDLESCALE_INPUT="$(cat "$I/ops-100.json")" \
+    IDLESCALE_RAW="$OUT/inprocess-python-k100.jsonl" \
+      go test ./cleat/wasmtest/ -tags wakecost -run 'TestIdleWakeCost/python' -count=1 -timeout 10m
+
+Each row carries `lang`, `entry`, `backend`, `n`, `samples`, `p50_ms`, `p99_ms`, `min_ms`, `max_ms`, `wasm_bytes`, `compiled`, `db`, `utc`
+and `samples_ms` — no load field, no K and no input, which is why the manifest exists. The full command block, the op lists and the fit
+are in `docs/benchmarks/resident-latency.md` §5 and §10.
+
+**Format of the campaign rows.** Line 1 is the cell's configuration header (`"kind":"config"`): tree SHA, dialect, guest, the knobs, the server's own version string,
 the container image and digest, the role the rows ran as, whether RLS was applied, the `queries` counter and **the quantity it counts**, and the
 known-positive that validated it. A C# cell also carries `guest_build_platform` and `guest_sdk_image` — the platform the pinned SDK container
 built for and the image and digest it is pinned to — and those two keys are **required** on a C# row (a Go or Python row records `n/a`: its
@@ -84,4 +107,4 @@ header, and it now enforces it, so a PostgreSQL row that does not name its serve
 
 The knobs, the arms, the rows and what each row means are in `tests/chaos/README.md` (section "Residency latency benchmark" and the subsection
 after it). The benchmark changes no residency constant and tests none: every number here is an observation, and the tuning recommendation that
-reads them lives with the note, not here.
+reads them lives with the note, `docs/benchmarks/resident-latency.md`, not here.
