@@ -1,6 +1,6 @@
 # Per-wait cost breakdown: claim, WASM load, replay, finalize, history load (cleat#4187)
 
-> **MEASURED** on one Mac (Apple M4, 10 cores, macOS 27.2.1) on 2026-12-19, from tree `4abc29a4` — the harness commit the campaign was run
+> **MEASURED** on one Mac (Apple M4, 10 cores, macOS 27.2.1) on 2026-12-19, from tree `8419aa8e` — the harness commit the campaign was run
 > from, which every raw header's `tree_sha` names. The rows and this note are committed by the commit after it, which changes no measurement
 > code. For [cleat#4187](https://github.com/cleat-team/cleat/issues/4187). Not a public performance claim: these observations describe this
 > workload, these guests and this machine. **DERIVED** marks arithmetic on measured inputs; **READ** marks a behaviour or a default taken from
@@ -142,61 +142,61 @@ and runs the guest to the segment's return. **Replay therefore contains compile+
 All numbers are milliseconds, each the **median of the trials that passed that component's own gate** (up to 5, after the discarded first run
 of each cell), `CLEAT_BENCH_REPS=1`, `CLEAT_BENCH_POLL=500ms`, `--concurrency 1`; the raw rows carry every trial's per-component window count
 beside its mean, and `claim_attribution` states how many trials contributed. **A component whose gate refused some trials is a median of the
-rest, not of the whole rep:** the claim column on Go × PostgreSQL at K=500 and Go × SQL Server at K=100 is a median of 4 trials, because one
-trial in each saw two `cleat_claim_latency_seconds` observations in its window (the idle poll and the real claim) and the gate refused it
-rather than averaging the two. Those rows say so in `claim_attribution` and `claim_unmeasured`. "store" is the history-load proxy; "events" is
-what it read (the K+3 gate).
+rest, not of the whole rep:** a trial whose claim window saw two `cleat_claim_latency_seconds` observations (the idle poll and the real
+claim) is refused rather than averaged, and the row's `claim_attribution` then reads "measured on 4 of 5 trials" and its `claim_unmeasured`
+names the refusal. In the run published here every measured-arm claim trial passed its gate, so each claim column is a median of 5 and each
+`claim_attribution` says so. "store" is the history-load proxy; "events" is what it read (the K+3 gate).
 
 | guest | dialect | K | arm | claim | WASM load | replay | finalize | store history | events |
 |---|---|---:|---|---:|---:|---:|---:|---:|---:|
-| Go | PostgreSQL | 0 | on | 0.0 | 0.0 | — | 30.8 | 0.7 | 3 |
-| Go | PostgreSQL | 0 | off | 4.9 | 1.1 | 29.1 | 20.2 | 0.7 | 3 |
-| Go | PostgreSQL | 0 | on2 | 0.0 | 0.0 | — | 34.5 | 0.7 | 3 |
-| Go | PostgreSQL | 10 | on | 0.0 | 0.0 | — | 34.6 | 0.8 | 13 |
-| Go | PostgreSQL | 10 | off | 3.8 | 1.0 | 25.7 | 19.6 | 0.8 | 13 |
-| Go | PostgreSQL | 10 | on2 | 0.0 | 0.0 | — | 33.9 | 0.8 | 13 |
-| Go | PostgreSQL | 100 | on | 0.0 | 0.0 | — | 59.6 | 1.6 | 103 |
-| Go | PostgreSQL | 100 | off | 4.7 | 1.1 | 44.8 | 22.7 | 1.1 | 103 |
-| Go | PostgreSQL | 100 | on2 | 0.0 | 0.0 | — | 61.0 | 1.1 | 103 |
-| Go | PostgreSQL | 500 | on | 0.0 | 0.0 | — | 163.6 | 5.0 | 503 |
-| Go | PostgreSQL | 500 | off | 4.6 | 1.1 | 60.4 | 25.5 | 2.5 | 503 |
-| Go | PostgreSQL | 500 | on2 | 0.0 | 0.0 | — | 162.3 | 4.8 | 503 |
+| Go | PostgreSQL | 0 | on | 0.0 | 0.0 | — | 30.2 | 0.7 | 3 |
+| Go | PostgreSQL | 0 | off | 4.7 | 1.1 | 31.9 | 20.3 | 0.7 | 3 |
+| Go | PostgreSQL | 0 | on2 | 0.0 | 0.0 | — | 32.9 | 0.7 | 3 |
+| Go | PostgreSQL | 10 | on | 0.0 | 0.0 | — | 35.3 | 0.8 | 13 |
+| Go | PostgreSQL | 10 | off | 4.6 | 0.9 | 24.8 | 19.1 | 0.9 | 13 |
+| Go | PostgreSQL | 10 | on2 | 0.0 | 0.0 | — | 28.5 | 0.8 | 13 |
+| Go | PostgreSQL | 100 | on | 0.0 | 0.0 | — | 55.7 | 1.1 | 103 |
+| Go | PostgreSQL | 100 | off | 4.1 | 1.0 | 40.1 | 21.0 | 1.1 | 103 |
+| Go | PostgreSQL | 100 | on2 | 0.0 | 0.0 | — | 48.1 | 1.1 | 103 |
+| Go | PostgreSQL | 500 | on | 0.0 | 0.0 | — | 154.5 | 2.6 | 503 |
+| Go | PostgreSQL | 500 | off | 3.7 | 1.1 | 46.5 | 20.9 | 2.6 | 503 |
+| Go | PostgreSQL | 500 | on2 | 0.0 | 0.0 | — | 160.4 | 2.7 | 503 |
 | Go | MySQL | 0 | on | 0.0 | 0.0 | — | 13.4 | 0.7 | 3 |
-| Go | MySQL | 0 | off | 10.4 | 2.1 | 51.2 | 13.2 | 0.5 | 3 |
-| Go | MySQL | 0 | on2 | 0.0 | 0.0 | — | 12.2 | 0.7 | 3 |
-| Go | MySQL | 100 | on | 0.0 | 0.0 | — | 26.3 | 1.3 | 103 |
-| Go | MySQL | 100 | off | 8.0 | 1.4 | 50.0 | 13.0 | 1.0 | 103 |
-| Go | MySQL | 100 | on2 | 0.0 | 0.0 | — | 19.7 | 1.7 | 103 |
-| Go | SQL Server | 0 | on | 0.0 | 0.0 | — | 21.3 | 1.6 | 3 |
-| Go | SQL Server | 0 | off | 11.3 | 8.3 | 33.4 | 14.5 | 1.6 | 3 |
-| Go | SQL Server | 0 | on2 | 0.0 | 0.0 | — | 25.1 | 1.6 | 3 |
-| Go | SQL Server | 100 | on | 0.0 | 0.0 | — | 54.8 | 2.0 | 103 |
-| Go | SQL Server | 100 | off | 10.8 | 7.9 | 41.1 | 14.4 | 2.5 | 103 |
-| Go | SQL Server | 100 | on2 | 0.0 | 0.0 | — | 57.1 | 2.3 | 103 |
-| Python | PostgreSQL | 0 | on | 0.0 | 0.0 | — | 29.4 | 0.8 | 3 |
-| Python | PostgreSQL | 0 | off | 4.5 | 1.1 | 38.5 | 18.4 | 0.7 | 3 |
-| Python | PostgreSQL | 0 | on2 | 0.0 | 0.0 | — | 30.4 | 0.7 | 3 |
-| Python | PostgreSQL | 100 | on | 0.0 | 0.0 | — | 57.1 | 1.7 | 103 |
-| Python | PostgreSQL | 100 | off | 4.4 | 1.2 | 41.5 | 18.8 | 1.1 | 103 |
-| Python | PostgreSQL | 100 | on2 | 0.0 | 0.0 | — | 58.9 | 1.2 | 103 |
-| C# | PostgreSQL | 0 | on | 0.0 | 0.0 | — | 36.1 | 0.7 | 3 |
-| C# | PostgreSQL | 0 | off | 4.5 | 1.1 | 33.1 | 24.6 | 0.7 | 3 |
-| C# | PostgreSQL | 0 | on2 | 0.0 | 0.0 | — | 31.4 | 0.7 | 3 |
-| C# | PostgreSQL | 100 | on | 0.0 | 0.0 | — | 60.7 | 1.6 | 103 |
-| C# | PostgreSQL | 100 | off | 4.8 | 1.2 | 45.9 | 23.4 | 1.2 | 103 |
-| C# | PostgreSQL | 100 | on2 | 0.0 | 0.0 | — | 61.8 | 1.4 | 103 |
-| C# | MySQL | 0 | on | 0.0 | 0.0 | — | 12.6 | 0.7 | 3 |
-| C# | MySQL | 0 | off | 10.1 | 1.3 | 52.7 | 13.4 | 0.6 | 3 |
-| C# | MySQL | 0 | on2 | 0.0 | 0.0 | — | 13.7 | 0.6 | 3 |
-| C# | MySQL | 100 | on | 0.0 | 0.0 | — | 27.1 | 1.0 | 103 |
-| C# | MySQL | 100 | off | 4.8 | 0.6 | 35.0 | 7.8 | 0.7 | 103 |
-| C# | MySQL | 100 | on2 | 0.0 | 0.0 | — | 17.6 | 1.1 | 103 |
-| C# | SQL Server | 0 | on | 0.0 | 0.0 | — | 19.8 | 1.8 | 3 |
-| C# | SQL Server | 0 | off | 10.4 | 4.9 | 43.2 | 17.8 | 1.5 | 3 |
-| C# | SQL Server | 0 | on2 | 0.0 | 0.0 | — | 22.4 | 1.9 | 3 |
-| C# | SQL Server | 100 | on | 0.0 | 0.0 | — | 55.7 | 2.2 | 103 |
-| C# | SQL Server | 100 | off | 9.1 | 4.6 | 48.2 | 16.2 | 2.0 | 103 |
-| C# | SQL Server | 100 | on2 | 0.0 | 0.0 | — | 53.9 | 2.1 | 103 |
+| Go | MySQL | 0 | off | 9.1 | 1.2 | 45.8 | 10.7 | 0.7 | 3 |
+| Go | MySQL | 0 | on2 | 0.0 | 0.0 | — | 14.1 | 0.5 | 3 |
+| Go | MySQL | 100 | on | 0.0 | 0.0 | — | 24.7 | 1.1 | 103 |
+| Go | MySQL | 100 | off | 5.3 | 1.0 | 38.1 | 7.5 | 0.7 | 103 |
+| Go | MySQL | 100 | on2 | 0.0 | 0.0 | — | 20.0 | 1.2 | 103 |
+| Go | SQL Server | 0 | on | 0.0 | 0.0 | — | 23.1 | 1.7 | 3 |
+| Go | SQL Server | 0 | off | 12.0 | 8.5 | 32.5 | 13.6 | 1.4 | 3 |
+| Go | SQL Server | 0 | on2 | 0.0 | 0.0 | — | 20.1 | 1.6 | 3 |
+| Go | SQL Server | 100 | on | 0.0 | 0.0 | — | 54.9 | 2.1 | 103 |
+| Go | SQL Server | 100 | off | 9.7 | 6.9 | 43.3 | 14.1 | 2.5 | 103 |
+| Go | SQL Server | 100 | on2 | 0.0 | 0.0 | — | 53.2 | 2.0 | 103 |
+| Python | PostgreSQL | 0 | on | 0.0 | 0.0 | — | 30.1 | 0.8 | 3 |
+| Python | PostgreSQL | 0 | off | 4.9 | 1.1 | 37.7 | 17.8 | 0.8 | 3 |
+| Python | PostgreSQL | 0 | on2 | 0.0 | 0.0 | — | 32.0 | 0.7 | 3 |
+| Python | PostgreSQL | 100 | on | 0.0 | 0.0 | — | 65.0 | 1.2 | 103 |
+| Python | PostgreSQL | 100 | off | 5.2 | 1.0 | 36.9 | 17.5 | 1.1 | 103 |
+| Python | PostgreSQL | 100 | on2 | 0.0 | 0.0 | — | 57.0 | 1.2 | 103 |
+| C# | PostgreSQL | 0 | on | 0.0 | 0.0 | — | 33.9 | 0.7 | 3 |
+| C# | PostgreSQL | 0 | off | 5.3 | 1.2 | 41.0 | 24.9 | 0.7 | 3 |
+| C# | PostgreSQL | 0 | on2 | 0.0 | 0.0 | — | 31.8 | 0.8 | 3 |
+| C# | PostgreSQL | 100 | on | 0.0 | 0.0 | — | 56.8 | 1.1 | 103 |
+| C# | PostgreSQL | 100 | off | 5.4 | 1.1 | 41.1 | 23.2 | 1.1 | 103 |
+| C# | PostgreSQL | 100 | on2 | 0.0 | 0.0 | — | 58.3 | 1.4 | 103 |
+| C# | MySQL | 0 | on | 0.0 | 0.0 | — | 8.2 | 0.6 | 3 |
+| C# | MySQL | 0 | off | 9.7 | 1.1 | 51.8 | 10.9 | 0.6 | 3 |
+| C# | MySQL | 0 | on2 | 0.0 | 0.0 | — | 14.5 | 0.6 | 3 |
+| C# | MySQL | 100 | on | 0.0 | 0.0 | — | 23.9 | 1.2 | 103 |
+| C# | MySQL | 100 | off | 7.2 | 0.7 | 48.4 | 11.4 | 0.6 | 103 |
+| C# | MySQL | 100 | on2 | 0.0 | 0.0 | — | 21.9 | 0.6 | 103 |
+| C# | SQL Server | 0 | on | 0.0 | 0.0 | — | 17.7 | 1.4 | 3 |
+| C# | SQL Server | 0 | off | 12.7 | 4.9 | 46.9 | 19.1 | 1.6 | 3 |
+| C# | SQL Server | 0 | on2 | 0.0 | 0.0 | — | 18.4 | 2.0 | 3 |
+| C# | SQL Server | 100 | on | 0.0 | 0.0 | — | 56.3 | 2.2 | 103 |
+| C# | SQL Server | 100 | off | 8.0 | 4.4 | 45.9 | 14.6 | 2.2 | 103 |
+| C# | SQL Server | 100 | on2 | 0.0 | 0.0 | — | 50.8 | 2.3 | 103 |
 
 A `—` in replay on an `on`/`on2` row is the held wake's **UNMEASURED by absence** described above, not a failed trial. Every replay figure in
 an `off` row is a measured wake replay.
@@ -208,12 +208,12 @@ The gate cell runs K = 0, 10, 100, 500 so the replay fit has four event counts (
 
 | K (prior calls) | events in history | replay ms | replay_ms from the run's own line |
 |---:|---:|---:|---:|
-| 0 | 3 | 29.06 | 29 |
-| 10 | 13 | 25.72 | 25 |
-| 100 | 103 | 44.77 | 44 |
-| 500 | 503 | 60.45 | 60 |
+| 0 | 3 | 31.91 | 31 |
+| 10 | 13 | 24.81 | 24 |
+| 100 | 103 | 40.11 | 40 |
+| 500 | 503 | 46.53 | 46 |
 
-Fit: slope **63.2 µs per event**, intercept **30.17 ms**, over 4 points; residuals (ms, in K order) -1.30, -5.27, 8.09, -1.51.
+Fit: slope **33.9 µs per event**, intercept **30.57 ms**, over 4 points; residuals (ms, in K order) 1.24, -6.20, 6.05, -1.09.
 
 
 **DERIVED**: the slope is the marginal replay cost per event in the run's history and the intercept is what replay costs at an empty
