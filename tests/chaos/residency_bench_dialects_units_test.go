@@ -217,6 +217,7 @@ var dlHeaderKeysWrittenOut = []string{
 	"db_role", "rls_applied", "idle_pass_period", "claim_across_tenants", "chaos_resident_max_runs_env",
 	"server_version", "image", "queries_quantity", "queries_counter",
 	"known_positive_delta", "known_positive_want", "read_overhead",
+	"guest_build_platform", "guest_sdk_image",
 }
 
 // benchRequiredHeaderKeys are the provenance keys every dialect cell's header must carry before the cell runs: which tree, which guest and
@@ -229,7 +230,17 @@ var benchRequiredHeaderKeys = []string{
 	"db_role", "rls_applied", "idle_pass_period", "claim_across_tenants", "chaos_resident_max_runs_env",
 	"server_version", "image", "queries_quantity", "queries_counter",
 	"known_positive_delta", "known_positive_want", "read_overhead",
+	// The guest's own toolchain. Required only when the guest was built from a language toolchain rather than the checkout's Go one
+	// (see benchGuestHeaderKeys): a C# row that does not name the platform that compiled it and the SDK image it was compiled in cannot
+	// be attributed, which is the whole point of committing raw rows.
+	"guest_build_platform", "guest_sdk_image",
 }
+
+// benchGuestHeaderKeys are required only for guest=csharp. Go and Python rows are built by the checkout's own toolchain, whose identity
+// the tree_sha already names; a C# row's is a digest-pinned container image and the platform it ran for, neither of which is in the tree.
+// The condition is on the guest rather than on a second list of required keys, so a Go re-run does not have to invent two "n/a" values
+// to pass a guard about a toolchain it does not use.
+var benchGuestHeaderKeys = []string{"guest_build_platform", "guest_sdk_image"}
 
 // benchQueriesHeaderKeys are the provenance keys that describe the `queries` counter. They are required only when the queries row is selected:
 // a cell run with CLEAT_BENCH_ROWS excluding queries has no counter to name, and a failed known-positive on a cell that does select the row lets
@@ -239,8 +250,17 @@ var benchQueriesHeaderKeys = []string{"queries_quantity", "queries_counter", "kn
 
 // benchHeaderMissing returns the required keys the header does not carry, an empty value counting as absent: a key set to "" is a key someone
 // meant to fill in. It answers with the LIST rather than a count, so a reader is told which provenance is missing. With withQueries false the
-// five keys that describe the `queries` counter are not required.
+// five keys that describe the `queries` counter are not required; with guest != csharp the two keys that describe the guest's own toolchain
+// are not required either.
 func benchHeaderMissing(h map[string]any, withQueries bool) []string {
+	guestKey := func(k string) bool {
+		for _, gk := range benchGuestHeaderKeys {
+			if k == gk {
+				return true
+			}
+		}
+		return false
+	}
 	var missing []string
 	for _, k := range benchRequiredHeaderKeys {
 		if !withQueries {
@@ -254,6 +274,9 @@ func benchHeaderMissing(h map[string]any, withQueries bool) []string {
 			if isQueriesKey {
 				continue
 			}
+		}
+		if guestKey(k) && h["guest"] != "csharp" {
+			continue
 		}
 		v, ok := h[k]
 		if !ok || v == nil {
@@ -465,6 +488,33 @@ func TestBenchHeaderCarriesTheProvenance(t *testing.T) {
 		h["server_version"] = empty
 		if missing := benchHeaderMissing(h, true); len(missing) != 1 || missing[0] != "server_version" {
 			t.Errorf("server_version=%#v reported %v, want [server_version]", empty, missing)
+		}
+	}
+	// The guest's toolchain keys are required for a C# row and NOT for a Go or Python one. Both halves are asserted: a condition that could
+	// only be seen one way would pass whether or not it existed, and the fixture built from dlHeaderKeysWrittenOut carries guest "x", which
+	// is neither csharp nor a guest this harness builds.
+	for _, drop := range benchGuestHeaderKeys {
+		h := map[string]any{}
+		for k, v := range full {
+			h[k] = v
+		}
+		h["guest"] = "csharp"
+		delete(h, drop)
+		if missing := benchHeaderMissing(h, true); len(missing) != 1 || missing[0] != drop {
+			t.Errorf("guest=csharp with %q dropped reported %v, want [%q]", drop, missing, drop)
+		}
+	}
+	for _, guest := range []string{"go", "python"} {
+		h := map[string]any{}
+		for k, v := range full {
+			h[k] = v
+		}
+		h["guest"] = guest
+		for _, gk := range benchGuestHeaderKeys {
+			delete(h, gk)
+		}
+		if missing := benchHeaderMissing(h, true); len(missing) != 0 {
+			t.Errorf("guest=%s without the guest-toolchain keys reported %v missing, want none: a Go or Python re-run has no toolchain of its own to name", guest, missing)
 		}
 	}
 }

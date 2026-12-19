@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -219,6 +220,10 @@ func build(t *testing.T) (string, []byte) {
 			guestWasm, buildErr = buildPythonGuest(root, dir)
 			return
 		}
+		if guestLanguage() == "csharp" {
+			guestWasm, buildErr = buildCSharpGuest(root, dir)
+			return
+		}
 		guestWasm, buildErr = os.ReadFile(filepath.Join(guestDir, "workflow.wasm"))
 	})
 	if buildErr != nil {
@@ -239,6 +244,15 @@ func build(t *testing.T) (string, []byte) {
 // artefact this override exists to produce.
 func checkGuestOverride(t *testing.T) {
 	t.Helper()
+	// An unknown name used to fall through every branch below and build the GO guest while every raw row it produced said
+	// `guest: <whatever was typed>` — a false provenance label on exactly the artefact this harness publishes. The set is the
+	// languages this file can build, not a list of every language cleat runs.
+	switch g := os.Getenv("CLEAT_CHAOS_GUEST"); g {
+	case "", "go", "python", "csharp":
+	default:
+		t.Fatalf("CLEAT_CHAOS_GUEST=%q is not a guest this harness builds (go, python, csharp): a name it does not know would run the Go guest "+
+			"under a row that says %q, which is a false provenance label rather than a smaller matrix.", g, g)
+	}
 	if os.Getenv("CLEAT_CHAOS_GUEST_WASM") != "" && os.Getenv("CLEAT_CHAOS_GUEST") == "" {
 		t.Fatalf("CLEAT_CHAOS_GUEST_WASM is set but CLEAT_CHAOS_GUEST is not: the prebuilt guest says nothing about which language it was built from, " +
 			"and a raw row recording the default `guest: go` over a Python component is a false label. Set both (for example " +
@@ -246,8 +260,9 @@ func checkGuestOverride(t *testing.T) {
 	}
 }
 
-// guestLanguage is the language of the script guest under test: "go" (the default, a core module) or "python" (a component), chosen with
-// CLEAT_CHAOS_GUEST. The scenarios and the oracles are the same for both: that is the point of a guest that interprets a list.
+// guestLanguage is the language of the script guest under test: "go" (the default, a core module), "python" (a component) or "csharp"
+// (a component), chosen with CLEAT_CHAOS_GUEST. The scenarios and the oracles are the same for all: that is the point of a guest that
+// interprets a list.
 func guestLanguage() string {
 	if g := os.Getenv("CLEAT_CHAOS_GUEST"); g != "" {
 		return g
@@ -271,10 +286,66 @@ func buildPythonGuest(root, dir string) ([]byte, error) {
 }
 
 func entryPoints() string {
-	if guestLanguage() == "python" {
+	if guestLanguage() == "python" || guestLanguage() == "csharp" {
 		return "chaos_script"
 	}
 	return "script"
+}
+
+// guestBuildPlatform is the platform the C# guest is built for: CLEAT_CS_PLATFORM when the caller named one, else the host's. The pinned
+// SDK image is a multi-arch manifest and packages/cleat-csharp/build.sh makes the same choice itself, so asking for it explicitly changes
+// nothing about the build — it is named here so the raw row records the platform that produced its bytes rather than one inferred after
+// the fact. A caller who asked for linux/amd64 on an arm64 host gets that recorded, because it is what build.sh built.
+func guestBuildPlatform() string {
+	if p := strings.TrimSpace(os.Getenv("CLEAT_CS_PLATFORM")); p != "" {
+		return p
+	}
+	if runtime.GOARCH == "arm64" {
+		return "linux/arm64"
+	}
+	return "linux/amd64"
+}
+
+// buildCSharpGuest compiles testdata/chaosscript_cs to a component with the pinned .NET SDK in its container (`cleat build --target
+// csharp`). docker, the image and the toolchain are environmental preconditions, and the caller ASKED for this guest by name: a
+// failure is a Fatal, never a skip (this package has no skip path at all).
+func buildCSharpGuest(root, dir string) ([]byte, error) {
+	out := filepath.Join(dir, "guest-cs")
+	_ = os.MkdirAll(out, 0o755)
+	cmd := exec.Command("go", "run", "./cmd/cleat", "build", "--target", "csharp", "-o", out, "./testdata/chaosscript_cs")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "CLEAT_CS_PLATFORM="+guestBuildPlatform())
+	if b, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("building the C# script guest (CLEAT_CHAOS_GUEST=csharp needs docker and the pinned .NET SDK image, platform %s): %v\n%s",
+			guestBuildPlatform(), err, b)
+	}
+	return os.ReadFile(filepath.Join(out, "chaos_script.wasm"))
+}
+
+// csharpSDKImage is the image and digest the C# toolchain is pinned to, read from packages/cleat-csharp/toolchain.env — the same
+// lock the build runs under. An empty answer is UNMEASURED, and the header guard refuses the row: a C# row nobody can attribute to a
+// toolchain is a number without a provenance. Parsed here rather than written down so a re-pin cannot leave a raw row naming the
+// previous image.
+func csharpSDKImage(root string) string {
+	b, err := os.ReadFile(filepath.Join(root, "packages", "cleat-csharp", "toolchain.env"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "CLEAT_CS_SDK_IMAGE="); ok {
+			return strings.Trim(v, `"'`)
+		}
+	}
+	return ""
+}
+
+// guestToolchainProvenance is what a raw row records about the guest's TOOLCHAIN: the keys the header guard requires for guest=csharp
+// only, because Go and Python rows are built by the checkout's own toolchain and have nothing of their own to name.
+func guestToolchainProvenance(root string) (platform, image string) {
+	if guestLanguage() != "csharp" {
+		return "n/a", "n/a"
+	}
+	return guestBuildPlatform(), csharpSDKImage(root)
 }
 
 func deploy(t *testing.T, db *sql.DB, wasm []byte, taskQueue string) {

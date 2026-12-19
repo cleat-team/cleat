@@ -111,6 +111,9 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 	// idle_pass_period and claim_across_tenants are the product defaults (cmd/cleat-worker/config.go:94,657): the cells do not pass either flag
 	// on the command line. If a default changes, these two header values must be re-read from that file (or read from the worker) — the header
 	// records what was in force, and a stale hardcoded copy would say a cell pinned something it did not.
+	// The guest's own toolchain: "n/a" for Go and Python, and for a C# row the platform the pinned SDK container built for plus the image and
+	// digest it is pinned to (tests/chaos/env_test.go reads the pin from the lock). Required by the guard below only for guest=csharp.
+	guestPlatform, guestImage := guestToolchainProvenance(tree(t))
 	header := map[string]any{"kind": "config", "tree_sha": sha, "trials": cfg.Trials, "reps": cfg.Reps, "ks": cfg.Ks,
 		"guest": guestLanguage(), "dialect": d.name, "sql_driver": d.sqlDriver, "poll": cfg.Poll, "concurrency": 1,
 		"noisy_load_threshold": cfg.NoisyLoad, "hardware": benchHardware(), "load_at_start": benchLoad(),
@@ -118,7 +121,8 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 		"idle_pass_period": "30s", "claim_across_tenants": true,
 		"chaos_resident_max_runs_env": envOr("CLEAT_CHAOS_RESIDENT_MAX_RUNS", "unset"),
 		"resident_knob_applied_as":    "the arm's own flags only; CLEAT_CHAOS_RESIDENT_MAX_RUNS is never applied here",
-		"server_version":              dlServerVersion(t, d, owner), "image": image}
+		"server_version":              dlServerVersion(t, d, owner), "image": image,
+		"guest_build_platform": guestPlatform, "guest_sdk_image": guestImage}
 	if cfg.Rows["queries"] {
 		q, c := kp.Quantity, kp.Counter
 		if q == "" {
