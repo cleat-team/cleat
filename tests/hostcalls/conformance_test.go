@@ -4,19 +4,17 @@ package hostcalls
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"
+	"github.com/cleat-team/cleat/tests/hostcalls/legmeta"
 	"github.com/cleat-team/cleat/tests/hostcalls/runner"
 )
 
@@ -25,7 +23,7 @@ import (
 const (
 	envSDK        = "CLEAT_HOSTCALLS_SDK"
 	envResults    = "CLEAT_HOSTCALLS_RESULTS"
-	envInvocation = "CLEAT_HOSTCALLS_INVOCATION"
+	envInvocation = legmeta.EnvInvocation
 	envToolchains = "CLEAT_REQUIRE_TOOLCHAINS"
 )
 
@@ -140,26 +138,7 @@ func missingPythonTools() string {
 }
 
 func header(root string, tree guard.Tree, sdk string, partial bool) (guard.Header, error) {
-	sha, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
-	if err != nil {
-		return guard.Header{}, fmt.Errorf("git rev-parse HEAD: %w", err)
-	}
-	files := make(map[string][]byte)
-	for path := range tree.Cases {
-		data, err := os.ReadFile(filepath.Join(root, path))
-		if err != nil {
-			return guard.Header{}, err
-		}
-		files[path] = data
-	}
-	for _, name := range []string{"calls.json", "inventory.json", "known-failures.json"} {
-		data, err := os.ReadFile(filepath.Join(root, "tests/hostcalls", name))
-		if err != nil {
-			return guard.Header{}, err
-		}
-		files["tests/hostcalls/"+name] = data
-	}
-	return guard.Header{Invocation: invocation(), HeadSHA: strings.TrimSpace(string(sha)), SDK: sdk, Schema: guard.ResultsSchema, CasesDigest: guard.CasesDigest(files), Partial: partial}, nil
+	return legmeta.Header(root, tree, sdk, invocation(), partial)
 }
 
 var (
@@ -167,27 +146,15 @@ var (
 	invocationID   string
 )
 
-// runIdentity is the invocation id section 7.4 step 4 asks for, in the order the design gives it: an explicit CLEAT_HOSTCALLS_INVOCATION, then the CI
-// run identity, then a random nonce this process prints at start. The CI form is `<GITHUB_RUN_ID>.<GITHUB_RUN_ATTEMPT>`, so two attempts of one run
-// are two invocations; the aggregate (S7a) composes the same string from the same variables.
+// runIdentity is the invocation id section 7.4 step 4 asks for; legmeta owns the derivation because the aggregate
+// composes the same string from the same variables.
 func runIdentity(getenv func(string) string) string {
-	if v := getenv(envInvocation); v != "" {
-		return v
-	}
-	if run := getenv("GITHUB_RUN_ID"); run != "" {
-		if attempt := getenv("GITHUB_RUN_ATTEMPT"); attempt != "" {
-			return run + "." + attempt
-		}
-		return run
-	}
-	b := make([]byte, 8)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+	return legmeta.RunIdentity(getenv)
 }
 
 func invocation() string {
 	invocationOnce.Do(func() {
-		invocationID = runIdentity(os.Getenv)
+		invocationID = legmeta.RunIdentity(os.Getenv)
 	})
 	return invocationID
 }

@@ -2062,6 +2062,68 @@ def self_test() -> int:
     unprep("KNOWN LIMIT (cleat#4598): a time wrapper hides the command; listed in the comment above GO_BUILD_LINE_RE, flip this to 1 when it is modelled", [{"run": "time go build ./..."}], 0)
     unprep("KNOWN-POSITIVE (cleat#4598): env GOWORK=off exempts only its own command, not a later build", [{"run": "env GOWORK=off go list ./a && env FOO=1 go build ./b"}], 1)
 
+    # --- the PR-edit gate's job shapes (cleat#4193 S7a) ---------------------
+    # A NON-required job that must not report `skipped` (the host-call
+    # aggregate) carries the required jobs' step-guarded shape. Three cases,
+    # because the shape can be right, half-applied, or absent, and the middle
+    # one is the one a later edit produces by deleting a single `if:`.
+    def edit_gate(label: str, jobs_yaml: str, want: int):
+        nonlocal cases
+        cases += 1
+        doc = yaml.safe_load("jobs:\n  edit-gate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo gate\n" + jobs_yaml)
+        got = find_edit_gate_violations("workflow.yml", doc, required=["Some Required Context"])
+        if len(got) != want:
+            failures.append(f"{label}: got {len(got)} problems, want {want}; got {got}")
+
+    edit_gate(
+        "KNOWN-NEGATIVE: a non-required job with the sentinel + guarded-step shape",
+        """
+  aggregate:
+    name: aggregate
+    needs: [edit-gate]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Nothing to do -- this head already passed
+        if: ${{ needs.edit-gate.outputs.skip == 'true' }}
+        run: echo done
+      - name: Aggregate
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: echo aggregate
+        """,
+        0,
+    )
+    edit_gate(
+        "KNOWN-POSITIVE: the same shape with the last step's `if:` removed",
+        """
+  aggregate:
+    name: aggregate
+    needs: [edit-gate]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Nothing to do -- this head already passed
+        if: ${{ needs.edit-gate.outputs.skip == 'true' }}
+        run: echo done
+      - name: Aggregate
+        run: echo aggregate
+        """,
+        1,
+    )
+    edit_gate(
+        "KNOWN-POSITIVE: neither shape -- no skip output anywhere",
+        """
+  aggregate:
+    name: aggregate
+    needs: [edit-gate]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo aggregate
+        """,
+        1,
+    )
+
     # WIRING. Every case above calls the finder helpers directly, so deleting a
     # guard's call from main() leaves this self-test green AND the real-tree run
     # clean with a violation planted -- "a mechanism wired to nothing reads as
@@ -2128,6 +2190,118 @@ def verify_against_api() -> int:
     return 0
 
 
+def find_edit_gate_violations(path: str, doc: dict, required: list[str]) -> list[str]:
+    """The PR-edit gate shapes one workflow's jobs must have.
+
+    Split out of guard_edit_gate_dependents so the self-test can feed it
+    synthetic YAML rather than the tree, the same way the other guards here are
+    testable. `required` is injected for the same reason.
+    """
+    status_functions = ("!cancelled()", "cancelled()", "always()", "success()", "failure()")
+    sentinel = "ZZMATRIXZZ"
+    errors: list[str] = []
+
+    def name_regex(name):
+        s = re.sub(r"\$\{\{[^}]*\}\}", sentinel, str(name))
+        return re.compile("^" + re.escape(s).replace(sentinel, ".+") + "$")
+
+    def is_required(name):
+        rx = name_regex(name)
+        return any(rx.fullmatch(r) for r in required)
+
+    jobs = doc.get("jobs") or {}
+    if "edit-gate" not in jobs:
+        return errors
+    for job_id, job in jobs.items():
+        if job_id == "edit-gate" or not isinstance(job, dict):
+            continue
+        needs = job.get("needs") or []
+        if isinstance(needs, str):
+            needs = [needs]
+        # A push-only job can never be woken by a pull_request edit, so the
+        # gate has nothing to say about it: tier1-gate.yml's canary and
+        # ci.yml's benchmarks are both exempt for that reason.
+        if "github.event_name == 'push'" in str(job.get("if") or "") and "pull_request" not in str(job.get("if") or ""):
+            continue
+        if "edit-gate" not in needs:
+            errors.append(
+                f"{path}: job {job_id!r} does not depend on `edit-gate`, so it "
+                f"re-runs in full on every PR body edit (cleat#3958)."
+            )
+            continue
+        cond = str(job.get("if") or "")
+        if not any(fn in cond for fn in status_functions):
+            errors.append(
+                f"{path}: job {job_id!r} has no status function in its `if:`. A "
+                f"job whose `needs` dependency was skipped is skipped too unless "
+                f"its `if` uses one, so this job silently skips on every event "
+                f"(cleat#3958)."
+            )
+        if "always()" not in cond:
+            for need in needs:
+                if need == "edit-gate":
+                    continue
+                if f"needs.{need}.result == 'success'" not in cond:
+                    errors.append(
+                        f"{path}: job {job_id!r} depends on {need!r} and its "
+                        f"`if:` uses a status function that is not `always()`, "
+                        f"so it now runs when {need!r} FAILS -- where it used "
+                        f"to be skipped. Add `needs.{need}.result == 'success'` "
+                        f"or use `always()` deliberately (cleat#3958)."
+                    )
+        required_name = is_required(job.get("name", job_id))
+        gated_at_job = "needs.edit-gate.outputs.skip" in cond
+        steps = job.get("steps") or []
+        sentinel_first = bool(
+            steps
+            and isinstance(steps[0], dict)
+            and "needs.edit-gate.outputs.skip == 'true'" in str(steps[0].get("if") or "")
+        )
+        guarded_rest = bool(steps) and all(
+            isinstance(step, dict)
+            and "needs.edit-gate.outputs.skip != 'true'" in str(step.get("if") or "")
+            for step in steps[1:]
+        )
+        if required_name:
+            if gated_at_job:
+                errors.append(
+                    f"{path}: job {job_id!r} carries a REQUIRED context and gates "
+                    f"at job level. A `skipped` required context beside its "
+                    f"`success` twin leaves the PR un-mergeable (measured on "
+                    f"#3960). Guard its steps instead (cleat#3958)."
+                )
+            if not sentinel_first:
+                errors.append(
+                    f"{path}: required job {job_id!r} has no first step that runs "
+                    f"only when the gate says skip, so an edited run reads as a "
+                    f"job that mysteriously did nothing (cleat#3958)."
+                )
+            for n, step in enumerate(steps[1:], 1):
+                if not isinstance(step, dict):
+                    continue
+                if "needs.edit-gate.outputs.skip != 'true'" not in str(step.get("if") or ""):
+                    errors.append(
+                        f"{path}: job {job_id!r} is a required context but step "
+                        f"{n} is not guarded on `needs.edit-gate.outputs.skip != "
+                        f"'true'`, so a body edit would run it (cleat#3958)."
+                    )
+        else:
+            # THREE shapes now, and the third was added by cleat#4193's S7a. A
+            # non-required job may also carry the REQUIRED jobs' step-guarded
+            # shape, with a first step that says so. That is what an aggregate
+            # needs when it is not yet a required context but must not report
+            # `skipped` either -- and it stays safe for the same reason: the
+            # sentinel runs only when the gate said skip, and every other step
+            # is guarded on the same value.
+            if not gated_at_job and not (sentinel_first and guarded_rest):
+                errors.append(
+                    f"{path}: job {job_id!r} is not a required context and does "
+                    f"not skip at job level, so it re-runs in full on every body "
+                    f"edit (cleat#3958)."
+                )
+    return errors
+
+
 def guard_edit_gate_dependents(errors) -> None:
     """A workflow's jobs must implement the PR-edit gate the same way twice.
 
@@ -2145,102 +2319,25 @@ def guard_edit_gate_dependents(errors) -> None:
       guarded instead, with one step that runs only when the gate says skip, to
       say so out loud.
 
+    cleat#4193's S7a added a THIRD shape, for a non-required job that must not
+    report `skipped` (the host-call aggregate, which section 8 asks to make a
+    required context but which no PR can put in branch protection): the same
+    step-guarded shape, sentinel first. It is accepted only when EVERY later
+    step is guarded, so a half-applied edit is still refused.
+
     Both shapes need a status function in the job's `if:`: a job whose `needs`
     dependency was SKIPPED is itself skipped unless its `if` uses one --
     measured on cleat#3959, and the bug that made Tier 1 red on #3960's first
     run. A job using one other than `always()` must also check every non-gate
     dependency for success, or it starts when that dependency failed.
     """
-    status_functions = ("!cancelled()", "cancelled()", "always()", "success()", "failure()")
     required = read_required()
-    sentinel = "ZZMATRIXZZ"
-
-    def name_regex(name):
-        s = re.sub(r"\$\{\{[^}]*\}\}", sentinel, str(name))
-        return re.compile("^" + re.escape(s).replace(sentinel, ".+") + "$")
-
-    def is_required(name):
-        rx = name_regex(name)
-        return any(rx.fullmatch(r) for r in required)
-
     for path in workflow_files():
         try:
             doc = load(path)
         except (Unexpandable, yaml.YAMLError):
             continue  # already reported by another guard
-        jobs = doc.get("jobs") or {}
-        if "edit-gate" not in jobs:
-            continue
-        for job_id, job in jobs.items():
-            if job_id == "edit-gate" or not isinstance(job, dict):
-                continue
-            needs = job.get("needs") or []
-            if isinstance(needs, str):
-                needs = [needs]
-            # A push-only job can never be woken by a pull_request edit, so the
-            # gate has nothing to say about it: tier1-gate.yml's canary and
-            # ci.yml's benchmarks are both exempt for that reason.
-            if "github.event_name == 'push'" in str(job.get("if") or "") and "pull_request" not in str(job.get("if") or ""):
-                continue
-            if "edit-gate" not in needs:
-                errors.append(
-                    f"{path}: job {job_id!r} does not depend on `edit-gate`, so it "
-                    f"re-runs in full on every PR body edit (cleat#3958)."
-                )
-                continue
-            cond = str(job.get("if") or "")
-            if not any(fn in cond for fn in status_functions):
-                errors.append(
-                    f"{path}: job {job_id!r} has no status function in its `if:`. A "
-                    f"job whose `needs` dependency was skipped is skipped too unless "
-                    f"its `if` uses one, so this job silently skips on every event "
-                    f"(cleat#3958)."
-                )
-            if "always()" not in cond:
-                for need in needs:
-                    if need == "edit-gate":
-                        continue
-                    if f"needs.{need}.result == 'success'" not in cond:
-                        errors.append(
-                            f"{path}: job {job_id!r} depends on {need!r} and its "
-                            f"`if:` uses a status function that is not `always()`, "
-                            f"so it now runs when {need!r} FAILS -- where it used "
-                            f"to be skipped. Add `needs.{need}.result == 'success'` "
-                            f"or use `always()` deliberately (cleat#3958)."
-                        )
-            required_name = is_required(job.get("name", job_id))
-            gated_at_job = "needs.edit-gate.outputs.skip" in cond
-            if required_name:
-                if gated_at_job:
-                    errors.append(
-                        f"{path}: job {job_id!r} carries a REQUIRED context and gates "
-                        f"at job level. A `skipped` required context beside its "
-                        f"`success` twin leaves the PR un-mergeable (measured on "
-                        f"#3960). Guard its steps instead (cleat#3958)."
-                    )
-                steps = job.get("steps") or []
-                if not steps or "needs.edit-gate.outputs.skip == 'true'" not in str(steps[0].get("if") if isinstance(steps[0], dict) else ""):
-                    errors.append(
-                        f"{path}: required job {job_id!r} has no first step that runs "
-                        f"only when the gate says skip, so an edited run reads as a "
-                        f"job that mysteriously did nothing (cleat#3958)."
-                    )
-                for n, step in enumerate(steps[1:], 1):
-                    if not isinstance(step, dict):
-                        continue
-                    if "needs.edit-gate.outputs.skip != 'true'" not in str(step.get("if") or ""):
-                        errors.append(
-                            f"{path}: job {job_id!r} is a required context but step "
-                            f"{n} is not guarded on `needs.edit-gate.outputs.skip != "
-                            f"'true'`, so a body edit would run it (cleat#3958)."
-                        )
-            else:
-                if not gated_at_job:
-                    errors.append(
-                        f"{path}: job {job_id!r} is not a required context and does "
-                        f"not skip at job level, so it re-runs in full on every body "
-                        f"edit (cleat#3958)."
-                    )
+        errors.extend(find_edit_gate_violations(path, doc, required))
 
 
 def main() -> int:

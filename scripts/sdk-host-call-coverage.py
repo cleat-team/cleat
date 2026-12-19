@@ -109,12 +109,14 @@ SDKS = {
     # name: (surface fn, fixture globs, call pattern builder)
     "go": (
         go_surface,
-        ["testdata/allhostcalls/*.go", "examples/*/*.go", "tests/plugin-harness/testdata/goworkflow/*.go"],
+        ["testdata/allhostcalls/*.go", "examples/*/*.go", "tests/plugin-harness/testdata/goworkflow/*.go",
+         "tests/hostcalls/testdata/guests/go/*.go"],
         lambda n: rf"\bh\.{n}\s*\(",
     ),
     "python": (
         python_surface,
-        ["python-sdk/examples/*.py", "tests/plugin-harness/testdata/pythonworkflow/*.py"],
+        ["python-sdk/examples/*.py", "tests/plugin-harness/testdata/pythonworkflow/*.py",
+         "tests/hostcalls/testdata/guests/python/*.py"],
         lambda n: rf"\bh\.{n}\s*\(",
     ),
     "rust": (
@@ -505,6 +507,14 @@ EXECUTED = {
             "test": "TestHostCallsGo",
             "why": "the host-call execution harness (A1); 24 wave-1 calls, one invocation each",
         },
+        {
+            # The conformance suite's own Go script guest (design section 5.2, cleat#4193). The leg builds it with
+            # runner.BuildGoGuest and TestHostCallConformance runs every tuple through it, so a method its arms call
+            # is both compiled and executed by a test CI runs (the hostcalls workflow from cleat#4193's S7a).
+            "globs": ["tests/hostcalls/testdata/guests/go/*.go"],
+            "test": "TestHostCallConformance",
+            "why": "the conformance suite's Go script guest, built by runner.BuildGoGuest and run tuple by tuple",
+        },
     ],
     "python": [
         {
@@ -530,6 +540,13 @@ EXECUTED = {
             ],
             "test": "TestPythonWasmEndToEnd",
             "why": "engine/python_wasm_e2e_test.go:426 builds from python-sdk/examples and executes it",
+        },
+        {
+            # The conformance suite's own Python script guest (design section 5.2, cleat#4193), added in S2 and run
+            # by the hostcalls workflow's python leg from S7a.
+            "globs": ["tests/hostcalls/testdata/guests/python/*.py"],
+            "test": "TestHostCallConformance",
+            "why": "the conformance suite's Python script guest, built by runner.BuildPythonGuest and run tuple by tuple",
         },
     ],
     "rust": [

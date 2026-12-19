@@ -2,12 +2,12 @@
   "go": {
     "covered": 49,
     "surface": 49,
-    "executed": 29
+    "executed": 36
   },
   "python": {
     "covered": 69,
     "surface": 69,
-    "executed": 10
+    "executed": 21
   },
   "rust": {
     "covered": 60,

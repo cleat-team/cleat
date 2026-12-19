@@ -1,0 +1,690 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/cleat-team/cleat/tests/hostcalls/guard"
+	"github.com/cleat-team/cleat/tests/hostcalls/legmeta"
+)
+
+// The fixtures of design section 6.2 whose Written-in column names S7a, plus the workflow-coupling fixture that pins
+// the job display names the jobs API and the edit gate both use. Every one asserts TEXT, not just the exit: a test
+// that checks only "fails" is satisfied by a run that fails for another reason.
+//
+// The fixtures edit the TREE IN MEMORY (guard.Tree's exported fields) and synthesise the artifacts. No case file on
+// disk is rewritten, and no Wasm runs: the aggregate reads JSON and the tree, which is what lets these run inside
+// each leg's `go test ./tests/hostcalls/...` with no guest.
+const fixtureInvocation = "fixture-invocation"
+
+type fixture struct {
+	t       *testing.T
+	root    string
+	tree    guard.Tree
+	results map[string]guard.Results
+	jobs    map[string]string
+}
+
+func testRepoRoot(t *testing.T) string {
+	t.Helper()
+	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		t.Fatalf("git rev-parse --show-toplevel: %v", err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// newFixture is the real tree at the gated milestone with Go's and Python's legs required -- the S7a state -- with
+// every required leg's job `success` and a green artifact. A row that targets one SDK changes only what it is about;
+// leaving the other green keeps the rest of the run clean, so a finding in the output is the row's own.
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{t: t, root: testRepoRoot(t), results: make(map[string]guard.Results), jobs: make(map[string]string)}
+	tree, err := guard.LoadTree(f.root)
+	if err != nil {
+		t.Fatalf("loading the tree: %v", err)
+	}
+	tree.Milestone = guard.GatedMilestone
+	f.tree = tree
+	for sdk, entry := range f.tree.Inventory.SDKs {
+		if entry.Leg != "required" {
+			continue
+		}
+		if _, problems := guard.ExpectedSet(f.tree, sdk); len(problems) != 0 {
+			t.Fatalf("the base tree's expected set for %s has problems: %v", sdk, problems)
+		}
+		f.jobs[legJobName(sdk)] = "success"
+		f.results[sdk] = f.artifact(sdk)
+	}
+	return f
+}
+
+// artifact builds what a green leg writes: one terminal result per tuple of E, `unsupported` for an identity the SDK
+// declares in expected_unsupported, `known` for a tuple the ledger lists with exactly its departures, `pass`
+// otherwise. This is the only way the base fixture is clean: a blanket `pass` would make every declared gap stale, and
+// a blanket `unsupported` would be undeclared. E's own problems are NOT fatal here -- they are the finding a row
+// about a missing case file asserts.
+func (f *fixture) artifact(sdk string) guard.Results {
+	f.t.Helper()
+	expected, _ := guard.ExpectedSet(f.tree, sdk)
+	header, err := legmeta.Header(f.root, f.tree, sdk, fixtureInvocation, false)
+	if err != nil {
+		f.t.Fatalf("header for %s: %v", sdk, err)
+	}
+	entry := f.tree.Inventory.SDKs[sdk]
+	ledger := make(map[guard.Tuple]guard.LedgerEntry, len(f.tree.Ledger.Entries))
+	for _, e := range f.tree.Ledger.Entries {
+		ledger[e.Tuple()] = e
+	}
+	tuples := make([]guard.TupleResult, 0, len(expected))
+	for _, tuple := range expected {
+		tr := guard.TupleResult{Tuple: tuple, Status: guard.StatusPass}
+		row, _ := f.tree.RowForCall(tuple.Call)
+		if id := identityOf(row, entry.ABI); id != "" {
+			if _, declared := entry.ExpectedUnsupported[id]; declared {
+				// A recorded `unsupported` names the step's op, as a real leg's does; the identity is derived from
+				// it, so an empty op would read as "no binding for " and every declared gap would look unexpected.
+				tr.Status = guard.StatusUnsupported
+				tr.Steps = []guard.StepResult{{Path: f.creditedPath(tuple), Op: opOf(f.tree, tuple.Call), Outcome: guard.Unsupported}}
+			}
+		}
+		if known, ok := ledger[tuple]; ok && tr.Status == guard.StatusPass {
+			tr.Status = guard.StatusKnown
+			tr.Failed = known.Departures
+		}
+		tuples = append(tuples, tr)
+	}
+	return guard.Results{Header: header, Tuples: tuples}
+}
+
+// creditedPath is a step path the tuple's case credits, under its mode's scaffold: `x` in a `defer` case is the
+// template's step 1, a literal path elsewhere. The op is recorded with it so the artifact names the identity a real
+// leg's step would.
+func (f *fixture) creditedPath(tuple guard.Tuple) string {
+	f.t.Helper()
+	file, ok := f.tree.CaseFile(tuple.Call)
+	if !ok {
+		f.t.Fatalf("%s has no case file", tuple.Call)
+	}
+	for _, c := range file.Cases {
+		if c.ID != tuple.Case || len(c.Credits) == 0 {
+			continue
+		}
+		return guard.CreditPath(tuple.Mode, c.Credits[0].Step)
+	}
+	f.t.Fatalf("%s has no credits", tuple)
+	return ""
+}
+
+func identityOf(row guard.CallRow, abi guard.ABI) string {
+	switch abi {
+	case guard.Core:
+		if row.Identities.Core != "" {
+			return "core:" + row.Identities.Core
+		}
+	case guard.Component:
+		if row.Identities.WIT != "" {
+			return "wit:" + row.Identities.WIT
+		}
+	}
+	return ""
+}
+
+// rebuild replaces an SDK's artifact after the tree changed, so its header's cases_digest is the tree's.
+func (f *fixture) rebuild(sdk string) { f.results[sdk] = f.artifact(sdk) }
+
+func (f *fixture) runAggregate() (string, []finding, int) {
+	f.t.Helper()
+	var stdout, summary bytes.Buffer
+	findings, exit := aggregate(f.root, fixtureInvocation, f.tree, f.results, f.jobs, &stdout, &summary)
+	return stdout.String(), findings, exit
+}
+
+func texts(findings []finding) string {
+	var b strings.Builder
+	for _, f := range findings {
+		b.WriteString(f.Text)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func (f *fixture) expect(exit int, wants ...string) []finding {
+	f.t.Helper()
+	out, findings, got := f.runAggregate()
+	if got != exit {
+		f.t.Errorf("exit = %d, want %d; findings:\n%s", got, exit, texts(findings))
+	}
+	joined := texts(findings) + out
+	for _, want := range wants {
+		if !strings.Contains(joined, want) {
+			f.t.Errorf("missing %q in:\n%s", want, joined)
+		}
+	}
+	return findings
+}
+
+func (f *fixture) expectClean(wants ...string) {
+	f.t.Helper()
+	out, findings, exit := f.runAggregate()
+	if exit != 0 {
+		f.t.Errorf("exit = %d, want 0; findings:\n%s", exit, texts(findings))
+	}
+	if len(findings) != 0 {
+		f.t.Errorf("findings on a clean run:\n%s", texts(findings))
+	}
+	for _, want := range wants {
+		if !strings.Contains(out, want) {
+			f.t.Errorf("missing %q in stdout:\n%s", want, out)
+		}
+	}
+}
+
+// tupleWithMode returns the first tuple of sdk in mode, which every row naming a mode needs and none may hardcode: the
+// case files are the tree's.
+func (f *fixture) tupleWithMode(sdk string, mode guard.Mode) guard.Tuple {
+	f.t.Helper()
+	for _, tr := range f.results[sdk].Tuples {
+		if tr.Tuple.Mode == mode {
+			return tr.Tuple
+		}
+	}
+	f.t.Fatalf("no %s tuple for %s", mode, sdk)
+	return guard.Tuple{}
+}
+
+func (f *fixture) dropTuple(sdk string, tuple guard.Tuple) {
+	f.t.Helper()
+	r := f.results[sdk]
+	r.Tuples = slices.DeleteFunc(slices.Clone(r.Tuples), func(tr guard.TupleResult) bool { return tr.Tuple == tuple })
+	f.results[sdk] = r
+}
+
+func (f *fixture) replaceTuple(sdk string, tr guard.TupleResult) {
+	f.t.Helper()
+	r := f.results[sdk]
+	out := slices.Clone(r.Tuples)
+	found := false
+	for i := range out {
+		if out[i].Tuple == tr.Tuple {
+			out[i] = tr
+			found = true
+		}
+	}
+	if !found {
+		f.t.Fatalf("tuple %s is not in %s's artifact", tr.Tuple, sdk)
+	}
+	r.Tuples = out
+	f.results[sdk] = r
+}
+
+// brackets builds the raw dispatch trace of a tuple whose step's own target was dispatched inside the step's
+// brackets: the evidence a `host`-layer credit needs.
+func brackets(path, identity string) []guard.Dispatch {
+	return []guard.Dispatch{
+		{Seq: 1, Bracket: "open " + path},
+		{Seq: 2, Kind: "dispatch", Identity: identity},
+		{Seq: 3, Bracket: "close " + path},
+		{Seq: 4, Kind: "end", Status: "completed"},
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Section 6.2's S7a rows.
+// ---------------------------------------------------------------------------------------------
+
+// A replay tuple is missing: the artifact is current (its header matches) and the case is intact, so the only thing
+// wrong is the tuple set, which guard.Fresh names.
+func TestAggregateMissingReplayTuple(t *testing.T) {
+	f := newFixture(t)
+	tuple := f.tupleWithMode("go", guard.Mode("replay"))
+	f.dropTuple("go", tuple)
+	f.expect(1, "tuple "+tuple.String()+" missing from the artifact")
+}
+
+// A failed leg that still uploaded a CURRENT artifact with a tuple missing: both facts are reported, and the leg's
+// conclusion alone fails the run even though its artifact exists.
+func TestAggregateFailedLegWithCurrentArtifactMissingATuple(t *testing.T) {
+	f := newFixture(t)
+	tuple := f.tupleWithMode("go", guard.Mode("replay"))
+	f.dropTuple("go", tuple)
+	f.jobs[legJobName("go")] = "failure"
+	f.expect(1, "leg go concluded failure", "tuple "+tuple.String()+" missing from the artifact")
+}
+
+// A leg cancelled with no artifact is UNMEASURED, not a failure: nothing measured it, so the aggregate must not
+// report either a pass or a finding about what it saw.
+func TestAggregateCancelledLegWithoutAnArtifact(t *testing.T) {
+	f := newFixture(t)
+	delete(f.results, "go")
+	f.jobs[legJobName("go")] = "cancelled"
+	findings := f.expect(2, "leg go is UNMEASURED (cancelled)")
+	if strings.Contains(texts(findings), "uploaded no artifact") {
+		t.Errorf("a non-qualifying leg's absent artifact is already UNMEASURED by the leg rule, and must not also be "+
+			"reported as a missing upload:\n%s", texts(findings))
+	}
+}
+
+// A required leg that concluded success but uploaded nothing is UNMEASURED: the leg may have been killed before
+// TestMain wrote its file, and proceeding would credit a run nobody can see.
+func TestAggregateQualifyingLegWithoutAnArtifact(t *testing.T) {
+	f := newFixture(t)
+	delete(f.results, "go")
+	f.expect(2, "required SDK go concluded success but uploaded no artifact")
+}
+
+// no -results is UNMEASURED (exit 2), never 0: an aggregate that measured nothing agrees with every tree. This is a
+// property of run(), not of the core, because the core is handed the results directly.
+func TestRunWithoutResultsIsUnmeasured(t *testing.T) {
+	for _, args := range [][]string{{}, {"-jobs", "jobs.json"}} {
+		var stdout, stderr bytes.Buffer
+		code := run(args, func(string) string { return "" }, &stdout, &stderr, io.Discard)
+		if code != 2 {
+			t.Errorf("run(%v) = %d, want 2 (UNMEASURED)", args, code)
+		}
+		if !strings.Contains(stdout.String(), "-results not given") {
+			t.Errorf("run(%v) stdout does not name the missing flag: %q", args, stdout.String())
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-results", t.TempDir()}, func(string) string { return "" }, &stdout, &stderr, io.Discard); code != 2 {
+		t.Errorf("run without -jobs = %d, want 2", code)
+	}
+	if !strings.Contains(stdout.String(), "-jobs not given") {
+		t.Errorf("stdout does not name the missing -jobs: %q", stdout.String())
+	}
+}
+
+// Two covered rows passing in O: the checked line's text is the assertion, because an aggregate that skipped the loop
+// prints a smaller fraction, and "none failed" would read the same as "nothing was checked".
+func TestAggregateTwoCoveredRowsPassing(t *testing.T) {
+	f := newFixture(t)
+	for sdk, id := range map[string]string{"go": "core:cleat_version", "python": "wit:durable-version"} {
+		entry := f.tree.Inventory.SDKs[sdk]
+		entry.Identities[id] = guard.Listing{Status: "covered"}
+		f.tree.Inventory.SDKs[sdk] = entry
+		f.results[sdk] = versionEvidence(f.results[sdk], id)
+	}
+	f.expectClean("checked 2 of 2 covered (identity, SDK) pairs against O")
+
+	// The negative control the line exists for: with one leg's artifact dropped, the loop cannot check its pair, and
+	// the line says so instead of agreeing with itself.
+	gapped := newFixture(t)
+	entry := gapped.tree.Inventory.SDKs["go"]
+	entry.Identities["core:cleat_version"] = guard.Listing{Status: "covered"}
+	gapped.tree.Inventory.SDKs["go"] = entry
+	gapped.results["go"] = versionEvidence(gapped.results["go"], "core:cleat_version")
+	delete(gapped.results, "python")
+	gapped.expect(2, "checked 1 of 1 covered (identity, SDK) pairs against O")
+}
+
+// versionEvidence turns durable-version's tuples into the evidence a `covered` row demands. The case file requires
+// S.value and R.recorded (credits at step 0 of version/value, modes fresh and replay) and D3.answers (the defer
+// case's credit at the scaffold's step 1, mode d0), so each tuple's step must hold the op's target inside its
+// brackets -- which is the `host` layer's rule, re-derived by the guard from the recorded raw trace.
+func versionEvidence(r guard.Results, target string) guard.Results {
+	out := slices.Clone(r.Tuples)
+	for i, tr := range out {
+		if tr.Tuple.Call != "durable-version" {
+			continue
+		}
+		path := "0"
+		if tr.Tuple.Mode == guard.Mode("d0") {
+			path = "1"
+		}
+		out[i] = guard.TupleResult{
+			Tuple:  tr.Tuple,
+			Status: guard.StatusPass,
+			Steps:  []guard.StepResult{{Path: path, Op: "version", Outcome: guard.OK}},
+			Raw:    brackets(path, target),
+		}
+	}
+	return guard.Results{Header: r.Header, Tuples: out}
+}
+
+// A working binding removed, its case file kept: the tuples report unsupported and Go declares no such gap. The
+// clean twin declares the gap (and the matching inventory listing) and passes -- which proves the finding is about
+// the declaration, not about `unsupported` in general.
+func TestAggregateUnexpectedUnsupported(t *testing.T) {
+	f := newFixture(t)
+	unsupportedCall(f, "go", "durable-version")
+	f.expect(1, "unexpected unsupported: go has no binding for core:cleat_version")
+
+	clean := newFixture(t)
+	declareGap(clean, "go", "core:cleat_version", "the fixture declares the version gap", 4193)
+	unsupportedCall(clean, "go", "durable-version")
+	clean.expectClean()
+}
+
+// unsupportedCall makes every tuple of call report `unsupported` at its case's own credited step, which is what a
+// removed guest arm produces.
+func unsupportedCall(f *fixture, sdk, call string) {
+	f.t.Helper()
+	r := f.results[sdk]
+	out := slices.Clone(r.Tuples)
+	for i, tr := range out {
+		if tr.Tuple.Call != call {
+			continue
+		}
+		out[i] = guard.TupleResult{
+			Tuple:  tr.Tuple,
+			Status: guard.StatusUnsupported,
+			Steps:  []guard.StepResult{{Path: f.creditedPath(tr.Tuple), Op: opOf(f.tree, call), Outcome: guard.Unsupported}},
+		}
+	}
+	f.results[sdk] = guard.Results{Header: r.Header, Tuples: out}
+}
+
+// declareGap adds an expected_unsupported entry and the matching `listed pending` inventory entry, which CheckTree
+// requires to carry the same issue number.
+func declareGap(f *fixture, sdk, id, why string, issue int) {
+	f.t.Helper()
+	entry := f.tree.Inventory.SDKs[sdk]
+	reason := fmt.Sprintf("pending: %s #%d", why, issue)
+	entry.ExpectedUnsupported[id] = reason
+	entry.Identities[id] = guard.Listing{Status: "listed", Reason: reason}
+	f.tree.Inventory.SDKs[sdk] = entry
+	f.rebuild(sdk)
+}
+
+// One core-only row, two ABIs: the deleted file is a finding for Go's E and nothing for Python's, because the row has
+// no component identity and Python's E never held it.
+func TestAggregateCoreOnlyRowHasNoComponentEquivalent(t *testing.T) {
+	f := newFixture(t)
+	delete(f.tree.Cases, guard.CasePath("cleat_json_parse"))
+	for sdk := range f.results {
+		f.rebuild(sdk)
+	}
+	f.expect(1, "required call cleat_json_parse contributes no tuple to E on core")
+	if _, problems := guard.ExpectedSet(f.tree, "python"); len(problems) != 0 {
+		t.Errorf("python's expected set reports %v; the row has no component identity, so it must say nothing", problems)
+	}
+}
+
+// A helper loses its target while another case of the same required call still runs: R.recorded's only credit moves
+// into a case whose helper op has no core target, and the case declares `only_abi: component` -- the honest form, so
+// the guard's complaint is about the missing core credit and the leg's is that R.recorded contributes no core tuple,
+// while version/value still runs.
+func TestAggregateHelperLosesItsTarget(t *testing.T) {
+	f := newFixture(t)
+	addHelperRow(f)
+	moveRecordedCreditToHelperCase(f)
+	f.rebuild("go")
+	f.rebuild("python")
+	f.expect(1,
+		"required outcome R.recorded of durable-version contributes no tuple to E on core",
+		"durable-version: required outcome R.recorded has no credit in a case that applies on core",
+	)
+	// version/value still contributes its own tuples on core -- the other case of the same call still runs, which is
+	// what makes this a fixture about one helper rather than about the call disappearing.
+	set, problems := guard.ExpectedSet(f.tree, "go")
+	for _, problem := range problems {
+		if !strings.Contains(problem, "R.recorded") {
+			t.Errorf("unexpected expected-set problem: %s", problem)
+		}
+	}
+	if !slices.ContainsFunc(set, func(tuple guard.Tuple) bool { return tuple.Case == "version/value" }) {
+		t.Errorf("version/value stopped running on go: %v", set)
+	}
+}
+
+// opOf is the op a call's row declares. A call names one op in this tree, which is what a recorded step's Op field
+// carries; the aggregate derives the identity from it (tree.OpIdentity), so a fixture must set it or every
+// `unsupported` reads as an undeclared gap on an empty identity.
+func opOf(tree guard.Tree, call string) string {
+	row, ok := tree.RowForCall(call)
+	if !ok || len(row.Ops) == 0 {
+		return ""
+	}
+	return row.Ops[0]
+}
+
+// addHelperRow adds the fixture call table's `x-helper` row: a call with a component identity only, so an op `x` of
+// it has no core target. This is the one way to make a helper lose its target on one ABI, because every real row has
+// both identities.
+func addHelperRow(f *fixture) {
+	f.t.Helper()
+	tree := &f.tree
+	if tree.Universe[guard.Component] == nil {
+		tree.Universe[guard.Component] = make(map[string][]string)
+	}
+	tree.Universe[guard.Component]["wit:x-helper"] = nil
+	tree.Calls.Calls = append(tree.Calls.Calls, guard.CallRow{
+		Call:       "x-helper",
+		Class:      "K3",
+		Identities: guard.CallIdentities{WIT: "x-helper"},
+		Ops:        []string{"x"},
+		Step:       json.RawMessage("null"),
+		DSlot:      &guard.DeferSlot{ID: "D3.answers", By: "no-refusal", Cite: "engine/lifecycle.go:697"},
+		Cases:      "pending: fixture helper, no case file #4193",
+	})
+	for name, entry := range tree.Inventory.SDKs {
+		if entry.ABI != guard.Component {
+			continue
+		}
+		entry.Identities["wit:x-helper"] = guard.Listing{Status: "listed", Reason: "pending: fixture helper #4193"}
+		tree.Inventory.SDKs[name] = entry
+	}
+}
+
+// moveRecordedCreditToHelperCase moves durable-version's R.recorded credit out of version/value and into a helper
+// case whose step 1 is the fixture op `x`, declaring `only_abi: component` so the case is honestly component-only.
+func moveRecordedCreditToHelperCase(f *fixture) {
+	f.t.Helper()
+	path := guard.CasePath("durable-version")
+	file := f.tree.Cases[path]
+	for i := range file.Cases {
+		if file.Cases[i].ID != "version/value" {
+			continue
+		}
+		file.Cases[i].Credits = slices.DeleteFunc(slices.Clone(file.Cases[i].Credits),
+			func(c guard.Credit) bool { return c.Outcome == "R.recorded" })
+	}
+	sequence := []string{"open 0", "0 version", "close 0", "open 1", "1 x", "close 1", "end completed"}
+	file.Cases = append(file.Cases, guard.Case{
+		ID:      "version/replay-helper",
+		Why:     "fixture: a helper op with no core target credits R.recorded",
+		Steps:   []guard.Step{{Op: "version"}, {Op: "x"}},
+		Credits: []guard.Credit{{Outcome: "R.recorded", Step: "0"}},
+		Replay:  &guard.Replay{Expect: "recorded", Steps: []guard.Step{{Op: "version"}, {Op: "x"}}},
+		OnlyABI: &guard.OnlyABI{ABIs: []guard.ABI{guard.Component}, Why: "fixture: op x has no core target"},
+		Want: guard.Want{Trace: map[guard.Mode]guard.Trace{
+			"fresh":  {Sequence: sequence, Omitted: []string{}},
+			"replay": {Sequence: slices.Clone(sequence), Omitted: []string{}},
+		}},
+	})
+	f.tree.Cases[path] = file
+}
+
+// A declared gap in a helper: an `unsupported` at a step no credit names fails the tuple instead of reading as
+// unsupported, and the wording is guard.CheckResults' (guard/check.go), not the runner's ApplyUnsupported.
+func TestAggregateDeclaredGapInAHelper(t *testing.T) {
+	f := newFixture(t)
+	addHelperCase(f)
+	f.rebuild("go")
+	tuple := guard.Tuple{SDK: "go", Call: "durable-version", Case: "version/replay-helper", Mode: guard.Mode("fresh")}
+	f.replaceTuple("go", guard.TupleResult{
+		Tuple:  tuple,
+		Status: guard.StatusFail,
+		Steps: []guard.StepResult{
+			{Path: "0", Op: "version", Outcome: guard.OK},
+			{Path: "1", Op: "json_parse", Outcome: guard.Unsupported},
+		},
+	})
+	f.expect(1, "unsupported at step 1 of "+tuple.String()+", which no credit names (op json_parse)")
+}
+
+// addHelperCase adds a case of durable-version that credits R.recorded at step 0 and uses json_parse at step 1. The
+// real version/value case keeps its own R.recorded credit, so E is unchanged on both ABIs; json_parse has no
+// component target, so the case declares `only_abi: core`.
+func addHelperCase(f *fixture) {
+	f.t.Helper()
+	path := guard.CasePath("durable-version")
+	file := f.tree.Cases[path]
+	sequence := []string{"open 0", "0 version", "close 0", "open 1", "1 json_parse", "close 1", "end completed"}
+	file.Cases = append(file.Cases, guard.Case{
+		ID:      "version/replay-helper",
+		Why:     "fixture: a helper op at a step no credit names",
+		Steps:   []guard.Step{{Op: "version"}, {Op: "json_parse"}},
+		Credits: []guard.Credit{{Outcome: "R.recorded", Step: "0"}},
+		Replay:  &guard.Replay{Expect: "recorded", Steps: []guard.Step{{Op: "version"}, {Op: "json_parse"}}},
+		OnlyABI: &guard.OnlyABI{ABIs: []guard.ABI{guard.Core}, Why: "fixture: json_parse has no component target"},
+		Want: guard.Want{Trace: map[guard.Mode]guard.Trace{
+			"fresh":  {Sequence: sequence, Omitted: []string{}},
+			"replay": {Sequence: slices.Clone(sequence), Omitted: []string{}},
+		}},
+	})
+	f.tree.Cases[path] = file
+}
+
+// A required case file deleted while the others run: the call table still says required, so the missing file is named
+// by call and path even though every identity is still `listed pending`.
+func TestAggregateRequiredCaseFileDeleted(t *testing.T) {
+	f := newFixture(t)
+	delete(f.tree.Cases, guard.CasePath("durable-log"))
+	for sdk := range f.results {
+		f.rebuild(sdk)
+	}
+	f.expect(1, "required call durable-log contributes no tuple to E on core: case file tests/hostcalls/cases/durable-log.json is missing")
+}
+
+// ---------------------------------------------------------------------------------------------
+// The command's own plumbing.
+// ---------------------------------------------------------------------------------------------
+
+// readResults reads only `results-*.json`: the `go test -json` stream the leg uploads beside it is not an artifact,
+// and feeding it to guard.ParseResults would exit 2 on a parse error on every run.
+func TestRunReadsOnlyResultFiles(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	for sdk, r := range f.results {
+		data, err := r.Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "results-"+sdk+".json"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stream := `{"Action":"pass","Package":"github.com/cleat-team/cleat/tests/hostcalls","Test":"TestHostCallConformance"}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "hostcalls-"+sdk+".json"), []byte(stream), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobsData, err := json.Marshal([]map[string]any{{"jobs": []map[string]string{
+		{"name": legJobName("go"), "conclusion": "success"},
+		{"name": legJobName("python"), "conclusion": "success"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobsPath := filepath.Join(t.TempDir(), "jobs.json")
+	if err := os.WriteFile(jobsPath, jobsData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"-results", dir, "-jobs", jobsPath, "-root", f.root, "-invocation", fixtureInvocation},
+		func(string) string { return "" }, &stdout, &stderr, io.Discard)
+	if code != 0 {
+		t.Fatalf("run = %d, want 0; stdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "checked 0 of 0 covered (identity, SDK) pairs against O") {
+		t.Errorf("missing the checked line in:\n%s", stdout.String())
+	}
+}
+
+// The jobs file is SOFT: a missing or unparseable one leaves every required leg reading "no such job in this run
+// attempt" (UNMEASURED by the leg rule), never a crash. The file is written under `|| true` upstream.
+func TestReadJobsIsSoft(t *testing.T) {
+	if got := readJobs(filepath.Join(t.TempDir(), "absent.json")); len(got) != 0 {
+		t.Errorf("an absent file gave %v, want an empty map", got)
+	}
+	garbage := filepath.Join(t.TempDir(), "garbage.json")
+	if err := os.WriteFile(garbage, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := readJobs(garbage); len(got) != 0 {
+		t.Errorf("garbage gave %v, want an empty map", got)
+	}
+	// Both shapes the API produces: `--slurp` wraps the pages in one array, and plain `--paginate` streams documents.
+	slurped := filepath.Join(t.TempDir(), "slurped.json")
+	if err := os.WriteFile(slurped, []byte(`[{"jobs":[{"name":"hostcalls (go)","conclusion":"success"}]}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := readJobs(slurped); got["hostcalls (go)"] != "success" {
+		t.Errorf("slurped: %v", got)
+	}
+	streamed := filepath.Join(t.TempDir(), "streamed.json")
+	stream := "{\"jobs\":[{\"name\":\"hostcalls (go)\",\"conclusion\":\"failure\"}]}\n" +
+		"{\"jobs\":[{\"name\":\"hostcalls (python)\",\"conclusion\":\"success\"}]}\n"
+	if err := os.WriteFile(streamed, []byte(stream), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := readJobs(streamed)
+	if got["hostcalls (go)"] != "failure" || got["hostcalls (python)"] != "success" {
+		t.Errorf("streamed: %v", got)
+	}
+}
+
+// The job display names the aggregate reads from the jobs API are the ones the WORKFLOW declares. Renaming a leg's
+// `name:` in the YAML now fails here, rather than only as "no such job in this run attempt" on the first live run --
+// which stays the behavioural detector, but arrives a CI round-trip later.
+//
+// The assertion is a SUBSET, not set equality: S5/S6 add the other four legs to this one workflow, and a leg whose
+// SDK is not yet `required` is legitimately present without being required here.
+func TestWorkflowJobNamesMatchTheAggregate(t *testing.T) {
+	root := testRepoRoot(t)
+	data, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "hostcalls.yml"))
+	if err != nil {
+		t.Fatalf("reading the workflow: %v", err)
+	}
+	var doc struct {
+		Jobs map[string]struct {
+			Name string `yaml:"name"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("parsing the workflow: %v", err)
+	}
+	names := make(map[string]bool, len(doc.Jobs))
+	for _, job := range doc.Jobs {
+		if job.Name != "" {
+			names[job.Name] = true
+		}
+	}
+	tree, err := guard.LoadTree(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sdk, entry := range tree.Inventory.SDKs {
+		if entry.Leg != "required" {
+			continue
+		}
+		if !names[legJobName(sdk)] {
+			t.Errorf("SDK %s's leg is required, and no job in the workflow is named %q: %v", sdk, legJobName(sdk), sortedNames(names))
+		}
+	}
+	for _, want := range []string{"hostcalls aggregate", "PR edit gate"} {
+		if !names[want] {
+			t.Errorf("the workflow has no job named %q: %v", want, sortedNames(names))
+		}
+	}
+}
+
+func sortedNames(names map[string]bool) []string {
+	out := make([]string, 0, len(names))
+	for name := range names {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
