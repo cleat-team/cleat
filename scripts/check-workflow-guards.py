@@ -1313,6 +1313,110 @@ def guard_wasmtime_prepare_follows_setup_go(errors: list[str]) -> None:
         errors.extend(find_unprepared_go_jobs(path, doc))
 
 
+# `scripts/fetch-wasm-tools.sh` refuses to fetch without BOTH halves of its pin: it exits on
+# `: "${WASM_TOOLS_VERSION:?…}"` before any network call. That is the right behaviour for a pin,
+# and it is exactly why a step that forgets one half is a red required check rather than a skip --
+# the hostcalls.yml Python leg failed its first CI run on this (cleat#4193 S7a, cleat#5154's fix
+# range), because the copied step brought wasm-tools' download without the two env lines above it.
+#
+# The halves count from anywhere a step can see them: the step's own `env:`, its job's `env:`, or
+# the workflow's top-level `env:`. tier1-gate.yml sets them once at the top level for two steps;
+# chaos.yml sets them per job; hostcalls.yml, engine-stack-move.yml and e2e-cross-language.yml set
+# them on the step. All four are correct, so the guard asks the effective question rather than
+# demanding one shape.
+#
+# ANCHORED AT A COMMAND POSITION, over comment-stripped lines, for the reason CLAUDE.md gives for
+# every question about a shell command in a workflow: a text search cannot tell a command from a
+# sentence about one. Measured on this tree, 2026-12-19: ci.yml's actionlint step has a comment
+# reading "scripts/fetch-wasm-tools.sh exists because exactly that happened", and a bare substring
+# search reports it as an unpinned fetch. The first version of this guard did exactly that.
+FETCH_WASM_TOOLS_INVOCATION_RE = re.compile(
+    r"(?:^|&&|\|\||[;|(])\s*"
+    r"(?:(?:sudo|env|nohup|exec|bash|sh)\s+|-[A-Za-z]\S*\s+|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+    r"scripts/fetch-wasm-tools\.sh(?:\s|$)"
+)
+# `--self-test` needs no pin: it serves itself a synthetic release over file://, and ci.yml's Lint
+# job runs exactly that with no env at all.
+WASM_TOOLS_SELF_TEST_RE = re.compile(r"scripts/fetch-wasm-tools\.sh\s+--self-test\b")
+WASM_TOOLS_PIN_VARS = ("WASM_TOOLS_VERSION", "WASM_TOOLS_SHA256")
+
+
+def shell_command_lines(run: str) -> list[str]:
+    """The run body's lines with shell comments dropped and `\\`-continuations joined.
+
+    Not a shell parser: it is the two narrow readings CLAUDE.md names, so a command is not
+    confused with prose about one. A line whose first non-space character is `#` is dropped
+    whole; anything after an unquoted ` #` is dropped from the line. A trailing `\\` joins the
+    next line to this one, so a command split across lines is still one command.
+    """
+    joined: list[str] = []
+    pending = ""
+    for raw in run.split("\n"):
+        line = raw
+        if line.lstrip().startswith("#"):
+            continue
+        if " #" in line:
+            line = line.split(" #", 1)[0]
+        stripped = line.rstrip()
+        if stripped.endswith("\\"):
+            pending += stripped[:-1] + " "
+            continue
+        joined.append(pending + line)
+        pending = ""
+    if pending:
+        joined.append(pending)
+    return joined
+
+
+def find_unpinned_wasm_tools_fetches(path: str, doc: dict) -> list[str]:
+    """Every step that fetches wasm-tools must be able to see both halves of its pin.
+
+    Measured on this tree, 2026-12-19: five fetch invocations (tier1-gate.yml twice, chaos.yml,
+    engine-stack-move.yml, e2e-cross-language.yml, hostcalls.yml) and one `--self-test` in
+    ci.yml. Nothing checked any of them before this, which is how hostcalls.yml's first version
+    reached CI without the pin and failed the required Python leg.
+    """
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    workflow_env = doc.get("env") if isinstance(doc.get("env"), dict) else {}
+    violations: list[str] = []
+    for job_key, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        job_env = job.get("env") if isinstance(job.get("env"), dict) else {}
+        for i, step in enumerate(job.get("steps") or []):
+            run = step.get("run") if isinstance(step, dict) else None
+            if not isinstance(run, str):
+                continue
+            invocations = [
+                line for line in shell_command_lines(run)
+                if FETCH_WASM_TOOLS_INVOCATION_RE.search(line) and not WASM_TOOLS_SELF_TEST_RE.search(line)
+            ]
+            if not invocations:
+                continue
+            step_env = step.get("env") if isinstance(step.get("env"), dict) else {}
+            visible = {**workflow_env, **job_env, **step_env}
+            missing = [name for name in WASM_TOOLS_PIN_VARS if name not in visible]
+            if missing:
+                violations.append(
+                    f"{path}: job '{job_key}' step {i} runs `scripts/fetch-wasm-tools.sh` without "
+                    f"{' and '.join(missing)} in scope (step, job or workflow env). The script refuses to "
+                    f"fetch without both halves, so this step fails rather than skipping -- the shape that "
+                    f"failed hostcalls.yml's first Python leg"
+                )
+    return violations
+
+
+def guard_fetch_wasm_tools_is_pinned(errors: list[str]) -> None:
+    for path in workflow_files():
+        try:
+            doc = load(path)
+        except (Unexpandable, yaml.YAMLError):
+            continue  # already reported by collect_jobs
+        errors.extend(find_unpinned_wasm_tools_fetches(path, doc))
+
+
 def self_test() -> int:
     """Known-positive/known-negative pairs for guard 6 -- see CLAUDE.md's
     known-positive discipline: a check that has never been shown capable of
@@ -2124,6 +2228,53 @@ def self_test() -> int:
         1,
     )
 
+    # --- wasm-tools fetch pin (cleat#4193 S7a; the class cleat#5154's fix range hit) ---------
+    # Five invocations exist on this tree and every one supplies both halves, from one of three
+    # scopes: the step's env (hostcalls.yml, engine-stack-move.yml, e2e-cross-language.yml), the
+    # job's env (chaos.yml) and the workflow's top-level env (tier1-gate.yml). Each shape is a
+    # negative control below, and the positive is the shape hostcalls.yml shipped first: the
+    # script's body copied without the two env lines above it.
+    def wasmfetch(label: str, steps: list, want: int, job_env: dict | None = None, top_env: dict | None = None):
+        nonlocal cases
+        cases += 1
+        job = {"runs-on": "ubuntu-latest", "steps": steps}
+        if job_env is not None:
+            job["env"] = job_env
+        doc: dict = {"jobs": {"j": job}}
+        if top_env is not None:
+            doc["env"] = top_env
+        got = find_unpinned_wasm_tools_fetches("w.yml", doc)
+        if len(got) != want:
+            failures.append(f"wasm-tools pin / {label}: want {want}, got {got}")
+
+    pin = {"WASM_TOOLS_VERSION": "1.255.0", "WASM_TOOLS_SHA256": "a" * 64}
+    fetch = "bash scripts/fetch-wasm-tools.sh \"${RUNNER_TEMP}/wasm-tools.tar.gz\""
+    wasmfetch("KNOWN-POSITIVE: the fetch with no pin anywhere (hostcalls.yml's first shape)", [{"run": fetch}], 1)
+    wasmfetch("KNOWN-POSITIVE: only the version half", [{"run": fetch, "env": {"WASM_TOOLS_VERSION": "1.255.0"}}], 1)
+    wasmfetch("KNOWN-POSITIVE: only the digest half", [{"run": fetch, "env": {"WASM_TOOLS_SHA256": "a" * 64}}], 1)
+    wasmfetch("KNOWN-NEGATIVE: both halves on the step (hostcalls.yml today)", [{"run": fetch, "env": pin}], 0)
+    wasmfetch("KNOWN-NEGATIVE: both halves on the job (chaos.yml today)", [{"run": fetch}], 0, job_env=pin)
+    wasmfetch("KNOWN-NEGATIVE: both halves at the workflow top level (tier1-gate.yml today)", [{"run": fetch}], 0, top_env=pin)
+    wasmfetch("KNOWN-NEGATIVE: `--self-test` needs no pin (ci.yml's Lint step)", [{"run": "scripts/fetch-wasm-tools.sh --self-test"}], 0)
+    wasmfetch("KNOWN-NEGATIVE: a step that only mentions the script in prose", [{"run": "echo scripts/fetch-wasm-tools.sh"}], 0)
+    # The real false positive this guard produced on its first run: ci.yml's actionlint step names
+    # the script in a shell comment. Measured 2026-12-19 -- the unanchored version flagged it.
+    wasmfetch("KNOWN-NEGATIVE: a shell comment naming the script (ci.yml's actionlint step)",
+              [{"run": "# scripts/fetch-wasm-tools.sh exists because exactly that happened\necho hi"}], 0)
+    wasmfetch("KNOWN-NEGATIVE: a trailing comment after a real command",
+              [{"run": "echo hi  # scripts/fetch-wasm-tools.sh is elsewhere"}], 0)
+    wasmfetch("KNOWN-POSITIVE: the fetch is a line in a multi-line run, as all five real ones are",
+              [{"run": "set -euo pipefail\n" + fetch + "\nwasm-tools --version"}], 1)
+    wasmfetch("KNOWN-POSITIVE: the fetch after a && on the same line",
+              [{"run": "mkdir -p x && " + fetch}], 1)
+    wasmfetch("KNOWN-POSITIVE: a backslash-continued fetch", [{"run": "bash scripts/fetch-wasm-tools.sh \\\n  \"${RUNNER_TEMP}/w.tar.gz\""}], 1)
+    wasmfetch("KNOWN-POSITIVE: behind sudo", [{"run": "sudo bash scripts/fetch-wasm-tools.sh /tmp/w.tgz"}], 1)
+    wasmfetch("KNOWN-POSITIVE: behind env with assignments", [{"run": "env FOO=1 bash scripts/fetch-wasm-tools.sh /tmp/w.tgz"}], 1)
+    # KNOWN LIMIT, listed rather than left to be discovered: a command behind a shell keyword (`if`,
+    # `then`, `while`) is not seen. Nothing on the tree invokes the script that way, and the miss errs
+    # toward a violation NOT reported, never toward a false one. Flip this to 1 when it is modelled.
+    wasmfetch("KNOWN LIMIT: behind an `if` keyword", [{"run": "if bash scripts/fetch-wasm-tools.sh /tmp/w.tgz; then echo ok; fi"}], 0)
+
     # WIRING. Every case above calls the finder helpers directly, so deleting a
     # guard's call from main() leaves this self-test green AND the real-tree run
     # clean with a violation planted -- "a mechanism wired to nothing reads as
@@ -2390,6 +2541,7 @@ def main() -> int:
     guard_mysql_health_start_period(errors)
     guard_edit_gate_dependents(errors)
     guard_wasmtime_prepare_follows_setup_go(errors)
+    guard_fetch_wasm_tools_is_pinned(errors)
 
     for error in errors:
         print(f"::error title=Workflow integrity::{error}")

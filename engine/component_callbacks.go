@@ -1448,14 +1448,11 @@ func (b *wasmtimeBackend) dispatchSideEffectRecorded(
 	}
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.SideEffectRecorded(respCtx, nil, 0, hostCallResponseLimit())
+	trace := b.traceDispatch()
 	if uint64(packed)&uint64(callSuspendSentinel) != 0 {
-		setResultCallOutcome(results, nresults, callOutcome{suspended: true}, b.traceDispatch())
+		setResultCallOutcome(results, nresults, callOutcome{suspended: true}, trace)
 		return nil
 	}
-	// The status byte is this callback's code, and the two successful variants below unpack the word and drop it, so
-	// the component leg used to see a bare token where the core leg saw `code=2` (cleat#5145).
-	trace := b.traceDispatch()
-	trace.recordWordCode(uint64(packed))
 	switch status := byte(uint64(packed) & 0xFF); status {
 	case 0:
 		setResultSideEffectLookup(results, nresults, true, extractStringFromSimplePacked(packed, resp.bytes()))
@@ -1464,6 +1461,12 @@ func (b *wasmtimeBackend) dispatchSideEffectRecorded(
 	default:
 		setResultCallOutcome(results, nresults, callOutcome{failed: true, code: 0, payload: extractStringFromSimplePacked(packed, resp.bytes())}, trace)
 	}
+	// The status byte is this callback's code, and the two successful variants above unpack the word and dropped it, so the
+	// component leg used to see a bare token where the core leg saw `code=2` (cleat#5145). Recorded AFTER the result is
+	// written, because the failure branch above sets its own code (0, unclassified) through setResultCallOutcome and
+	// would otherwise overwrite this one; the core leg reports the status byte on that branch too, so this restores the
+	// parity the comment used to claim.
+	trace.recordWordCode(uint64(packed))
 	return nil
 }
 
