@@ -40,5 +40,5 @@ in `docs/benchmarks/resident-latency.md` §10.
 
 **No load field.** The test does not record the host load; `sysctl -n vm.loadavg` was read before and
 after every run and the set was taken at **1.64–2.97** on 10 cores. That range is in
-`docs/benchmarks/resident-latency.md` §5.2, not in a row: the row format has no key for it and
+`docs/benchmarks/resident-latency.md` (its "The baseline at the benchmark's own wait task"), not in a row: the row format has no key for it and
 adding one would mean editing the test, which this child does not do.
