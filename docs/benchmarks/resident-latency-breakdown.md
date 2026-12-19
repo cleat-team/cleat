@@ -98,6 +98,16 @@ the reason below.
 | C# | MySQL | M | M | M | M | M | U | U |
 | C# | SQL Server | M | M | M | M | M | U | U |
 
+**The results gate, stated so a thin campaign cannot ship as this note.** These rows are published only because both halves hold: at least
+one full breakdown cell exists (Go × PostgreSQL: claim, WASM load, replay and finalize each from its named instrument) **and** the store-side
+history load was measured on all three dialects. An invocation whose live-scrape control fails, or whose store proxy cannot establish K+3 on a
+dialect, is UNMEASURED and its results are not published. All seven cells here cleared both halves.
+
+The two Python cells on MySQL and SQL Server are **UNMEASURED by scope**, not by failure: the sibling resident-latency campaign published no
+Python row on either dialect either (`resident-latency/raw/` holds `latency-pg-python.jsonl` only), and the pre-registered sacrifice order
+(Go, then Python, then C#) put the C# cells first once Python × PostgreSQL was in hand. Their names are here so the matrix says what was not
+measured rather than leaving a reader to infer it from a missing file.
+
 On the held arm (`on`, `on2`) three of the components mean something different, and the raw rows say which:
 
 - **claim** is a **DERIVED zero**: no `claimed workflow` line for this run on a held path. The claim histogram's delta is printed raw and is
@@ -132,13 +142,74 @@ All numbers are milliseconds at the **median of 5 measured trials** (after the d
 `CLEAT_BENCH_POLL=500ms`, `--concurrency 1`; the raw rows carry every trial's per-component window count beside its mean. "store" is the
 history-load proxy; "events" is what it read (the K+3 gate).
 
-<!--ROWS-->
+| guest | dialect | K | arm | claim | WASM load | replay | finalize | store history | events |
+|---|---|---:|---|---:|---:|---:|---:|---:|---:|
+| Go | PostgreSQL | 0 | on | 0.0 | 0.0 | — | 30.8 | 0.7 | 3 |
+| Go | PostgreSQL | 0 | off | 4.9 | 1.1 | 29.1 | 20.2 | 0.7 | 3 |
+| Go | PostgreSQL | 0 | on2 | 0.0 | 0.0 | — | 34.5 | 0.7 | 3 |
+| Go | PostgreSQL | 10 | on | 0.0 | 0.0 | — | 34.6 | 0.8 | 13 |
+| Go | PostgreSQL | 10 | off | 3.8 | 1.0 | 25.7 | 19.6 | 0.8 | 13 |
+| Go | PostgreSQL | 10 | on2 | 0.0 | 0.0 | — | 33.9 | 0.8 | 13 |
+| Go | PostgreSQL | 100 | on | 0.0 | 0.0 | — | 59.6 | 1.6 | 103 |
+| Go | PostgreSQL | 100 | off | 4.7 | 1.1 | 44.8 | 22.7 | 1.1 | 103 |
+| Go | PostgreSQL | 100 | on2 | 0.0 | 0.0 | — | 61.0 | 1.1 | 103 |
+| Go | PostgreSQL | 500 | on | 0.0 | 0.0 | — | 163.6 | 5.0 | 503 |
+| Go | PostgreSQL | 500 | off | 4.6 | 1.1 | 60.4 | 25.5 | 2.5 | 503 |
+| Go | PostgreSQL | 500 | on2 | 0.0 | 0.0 | — | 162.3 | 4.8 | 503 |
+| Go | MySQL | 0 | on | 0.0 | 0.0 | — | 13.4 | 0.7 | 3 |
+| Go | MySQL | 0 | off | 10.4 | 2.1 | 51.2 | 13.2 | 0.5 | 3 |
+| Go | MySQL | 0 | on2 | 0.0 | 0.0 | — | 12.2 | 0.7 | 3 |
+| Go | MySQL | 100 | on | 0.0 | 0.0 | — | 26.3 | 1.3 | 103 |
+| Go | MySQL | 100 | off | 8.0 | 1.4 | 50.0 | 13.0 | 1.0 | 103 |
+| Go | MySQL | 100 | on2 | 0.0 | 0.0 | — | 19.7 | 1.7 | 103 |
+| Go | SQL Server | 0 | on | 0.0 | 0.0 | — | 21.3 | 1.6 | 3 |
+| Go | SQL Server | 0 | off | 11.3 | 8.3 | 33.4 | 14.5 | 1.6 | 3 |
+| Go | SQL Server | 0 | on2 | 0.0 | 0.0 | — | 25.1 | 1.6 | 3 |
+| Go | SQL Server | 100 | on | 0.0 | 0.0 | — | 54.8 | 2.0 | 103 |
+| Go | SQL Server | 100 | off | 10.8 | 7.9 | 41.1 | 14.4 | 2.5 | 103 |
+| Go | SQL Server | 100 | on2 | 0.0 | 0.0 | — | 57.1 | 2.3 | 103 |
+| Python | PostgreSQL | 0 | on | 0.0 | 0.0 | — | 29.4 | 0.8 | 3 |
+| Python | PostgreSQL | 0 | off | 4.5 | 1.1 | 38.5 | 18.4 | 0.7 | 3 |
+| Python | PostgreSQL | 0 | on2 | 0.0 | 0.0 | — | 30.4 | 0.7 | 3 |
+| Python | PostgreSQL | 100 | on | 0.0 | 0.0 | — | 57.1 | 1.7 | 103 |
+| Python | PostgreSQL | 100 | off | 4.4 | 1.2 | 41.5 | 18.8 | 1.1 | 103 |
+| Python | PostgreSQL | 100 | on2 | 0.0 | 0.0 | — | 58.9 | 1.2 | 103 |
+| C# | PostgreSQL | 0 | on | 0.0 | 0.0 | — | 36.1 | 0.7 | 3 |
+| C# | PostgreSQL | 0 | off | 4.5 | 1.1 | 33.1 | 24.6 | 0.7 | 3 |
+| C# | PostgreSQL | 0 | on2 | 0.0 | 0.0 | — | 31.4 | 0.7 | 3 |
+| C# | PostgreSQL | 100 | on | 0.0 | 0.0 | — | 60.7 | 1.6 | 103 |
+| C# | PostgreSQL | 100 | off | 4.8 | 1.2 | 45.9 | 23.4 | 1.2 | 103 |
+| C# | PostgreSQL | 100 | on2 | 0.0 | 0.0 | — | 61.8 | 1.4 | 103 |
+| C# | MySQL | 0 | on | 0.0 | 0.0 | — | 12.6 | 0.7 | 3 |
+| C# | MySQL | 0 | off | 10.1 | 1.3 | 52.7 | 13.4 | 0.6 | 3 |
+| C# | MySQL | 0 | on2 | 0.0 | 0.0 | — | 13.7 | 0.6 | 3 |
+| C# | MySQL | 100 | on | 0.0 | 0.0 | — | 27.1 | 1.0 | 103 |
+| C# | MySQL | 100 | off | 4.8 | 0.6 | 35.0 | 7.8 | 0.7 | 103 |
+| C# | MySQL | 100 | on2 | 0.0 | 0.0 | — | 17.6 | 1.1 | 103 |
+| C# | SQL Server | 0 | on | 0.0 | 0.0 | — | 19.8 | 1.8 | 3 |
+| C# | SQL Server | 0 | off | 10.4 | 4.9 | 43.2 | 17.8 | 1.5 | 3 |
+| C# | SQL Server | 0 | on2 | 0.0 | 0.0 | — | 22.4 | 1.9 | 3 |
+| C# | SQL Server | 100 | on | 0.0 | 0.0 | — | 55.7 | 2.2 | 103 |
+| C# | SQL Server | 100 | off | 9.1 | 4.6 | 48.2 | 16.2 | 2.0 | 103 |
+| C# | SQL Server | 100 | on2 | 0.0 | 0.0 | — | 53.9 | 2.1 | 103 |
+
+A `—` in replay on an `on`/`on2` row is the held wake's **UNMEASURED by absence** described above, not a failed trial. Every replay figure in
+an `off` row is a measured wake replay.
+
 
 ### Go × PostgreSQL, the gate cell
 
 The gate cell runs K = 0, 10, 100, 500 so the replay fit has four event counts (3, 13, 103, 503). On the **suspended arm**:
 
-<!--FIT-->
+| K (prior calls) | events in history | replay ms | replay_ms from the run's own line |
+|---:|---:|---:|---:|
+| 0 | 3 | 29.06 | 29 |
+| 10 | 13 | 25.72 | 25 |
+| 100 | 103 | 44.77 | 44 |
+| 500 | 503 | 60.45 | 60 |
+
+Fit: slope **63.2 µs per event**, intercept **30.17 ms**, over 4 points; residuals (ms, in K order) -1.30, -5.27, 8.09, -1.51.
+
 
 **DERIVED**: the slope is the marginal replay cost per event in the run's history and the intercept is what replay costs at an empty
 history — compile, link, instantiate and the wake's own guest step, which this child cannot separate (see the instantiation row). Compare the
