@@ -30,6 +30,10 @@ func (t Tree) OpIdentity(op string, abi ABI) string {
 	return callIndex(t).ops[op].Identities.name(abi)
 }
 
+// RowIdentity is the identity a call-table row carries on abi, or "" when the row has none on that ABI. It wraps
+// CallIdentities.name, the derivation the guard's own checks use, so the aggregate's row lookups cannot drift from it.
+func (r CallRow) RowIdentity(abi ABI) string { return r.Identities.name(abi) }
+
 // RowForCall returns the call-table row a call names.
 func (t Tree) RowForCall(call string) (CallRow, bool) {
 	row, ok := callIndex(t).names[call]

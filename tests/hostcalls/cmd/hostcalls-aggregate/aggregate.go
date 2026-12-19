@@ -238,27 +238,11 @@ func reconcileArtifact(tree guard.Tree, sdk string, r guard.Results) []string {
 // rowForIdentity returns the call-table row whose identity on abi is id.
 func rowForIdentity(tree guard.Tree, abi guard.ABI, id string) (guard.CallRow, bool) {
 	for _, row := range tree.Calls.Calls {
-		if identityOn(row, abi) == id {
+		if row.RowIdentity(abi) == id {
 			return row, true
 		}
 	}
 	return guard.CallRow{}, false
-}
-
-// identityOn is the row's identity on abi, or "". The exported seam covers an op; a row is needed here because an
-// expected_unsupported entry names an identity with no op.
-func identityOn(row guard.CallRow, abi guard.ABI) string {
-	switch abi {
-	case guard.Core:
-		if row.Identities.Core != "" {
-			return "core:" + row.Identities.Core
-		}
-	case guard.Component:
-		if row.Identities.WIT != "" {
-			return "wit:" + row.Identities.WIT
-		}
-	}
-	return ""
 }
 
 type coveredPair struct{ sdk, id string }

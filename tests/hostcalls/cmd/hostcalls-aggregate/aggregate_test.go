@@ -90,7 +90,7 @@ func (f *fixture) artifact(sdk string) guard.Results {
 	for _, tuple := range expected {
 		tr := guard.TupleResult{Tuple: tuple, Status: guard.StatusPass}
 		row, _ := f.tree.RowForCall(tuple.Call)
-		if id := identityOf(row, entry.ABI); id != "" {
+		if id := row.RowIdentity(entry.ABI); id != "" {
 			if _, declared := entry.ExpectedUnsupported[id]; declared {
 				// A recorded `unsupported` names the step's op, as a real leg's does; the identity is derived from
 				// it, so an empty op would read as "no binding for " and every declared gap would look unexpected.
@@ -123,20 +123,6 @@ func (f *fixture) creditedPath(tuple guard.Tuple) string {
 		return guard.CreditPath(tuple.Mode, c.Credits[0].Step)
 	}
 	f.t.Fatalf("%s has no credits", tuple)
-	return ""
-}
-
-func identityOf(row guard.CallRow, abi guard.ABI) string {
-	switch abi {
-	case guard.Core:
-		if row.Identities.Core != "" {
-			return "core:" + row.Identities.Core
-		}
-	case guard.Component:
-		if row.Identities.WIT != "" {
-			return "wit:" + row.Identities.WIT
-		}
-	}
 	return ""
 }
 
