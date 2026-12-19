@@ -308,7 +308,9 @@ func (b *wasmtimeBackend) dispatchPollCancellation(
 	packed := b.handler.PollCancellation(respCtx, nil, 0, hostCallResponseLimit())
 	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response, b.traceDispatch())
+	trace := b.traceDispatch()
+	trace.recordWordCode(uint64(packed))
+	setResultString(results, nresults, response, trace)
 	return nil
 }
 
@@ -1027,7 +1029,9 @@ func (b *wasmtimeBackend) dispatchPollUpdate(
 	packed := b.handler.DurablePollUpdate(respCtx, nil, 0, hostCallResponseLimit())
 	// found=false packs as 0, and extractStringFromSimplePacked then yields "".
 	envelope := extractStringFromSimplePacked(packed, resp.bytes())
-	setResultString(results, nresults, envelope, b.traceDispatch())
+	trace := b.traceDispatch()
+	trace.recordWordCode(uint64(packed))
+	setResultString(results, nresults, envelope, trace)
 	return nil
 }
 
@@ -1448,13 +1452,17 @@ func (b *wasmtimeBackend) dispatchSideEffectRecorded(
 		setResultCallOutcome(results, nresults, callOutcome{suspended: true}, b.traceDispatch())
 		return nil
 	}
+	// The status byte is this callback's code, and the two successful variants below unpack the word and drop it, so
+	// the component leg used to see a bare token where the core leg saw `code=2` (cleat#5145).
+	trace := b.traceDispatch()
+	trace.recordWordCode(uint64(packed))
 	switch status := byte(uint64(packed) & 0xFF); status {
 	case 0:
 		setResultSideEffectLookup(results, nresults, true, extractStringFromSimplePacked(packed, resp.bytes()))
 	case sideEffectNotRecorded:
 		setResultSideEffectLookup(results, nresults, false, "")
 	default:
-		setResultCallOutcome(results, nresults, callOutcome{failed: true, code: 0, payload: extractStringFromSimplePacked(packed, resp.bytes())}, b.traceDispatch())
+		setResultCallOutcome(results, nresults, callOutcome{failed: true, code: 0, payload: extractStringFromSimplePacked(packed, resp.bytes())}, trace)
 	}
 	return nil
 }

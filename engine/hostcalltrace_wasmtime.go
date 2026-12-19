@@ -27,6 +27,21 @@ func (d *hostCallDispatch) setCode(code uint32) {
 	d.ABICode = &code
 }
 
+// recordWordCode records the low 32 bits of a packed simple result as the dispatch's abi_code. On the core ABI the
+// step dispatcher decodes exactly this field out of the returned word (layoutSimple, engine/step_dispatcher.go), and
+// a component's string and variant callbacks unpack the same word to build their result and used to drop it, so a
+// component leg saw no code on a call that SUCCEEDED while the core leg did (cleat#5145).
+//
+// The stop sentinel is NOT a code: the core wrapper records `stop` and returns before its setCode for exactly that
+// word (engine/wasmtime_hostbudget.go), and a callback here would otherwise report code=2147483648 beside `refused`.
+// Nil is tracing off.
+func (d *hostCallDispatch) recordWordCode(word uint64) {
+	if d == nil || word == uint64(callSuspendSentinel) {
+		return
+	}
+	d.setCode(uint32(word))
+}
+
 func (d *hostCallDispatch) setPairOut(answer string) {
 	a, b, ok := strings.Cut(answer, ",")
 	if !ok {

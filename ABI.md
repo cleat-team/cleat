@@ -1257,21 +1257,20 @@ a missing one.
 
 #### 2.26c A component guest cannot observe a status code on a string or variant callback, and `durable-poll-update`'s refusal does not stop it
 
-This is an **open departure produced by the engine**, tracked by #5145. On a component ABI the
-dispatch trace records a status code only for a failed `call-failure` outcome; a callback that
-succeeds through a string or a variant answer records none. A component guest therefore cannot see
-the code a core module reports for the same call: `cleat_poll_cancellation`'s cancelled bit,
-`cleat_poll_update`'s update-found bit, and `cleat_side_effect_recorded`'s "nothing recorded" status.
-Separately, when `cleat_poll_update` is refused in a defer segment, a component is answered with the
-empty string, which a guest reads as "nothing pending": it runs on instead of unwinding, so the
-refusal never reaches it. Both are engine behaviour, not an SDK's — an SDK cannot observe what the
-ABI does not deliver. Measured on the Python conformance leg (cleat#4193 slice S2) on 2026-12-18,
-base `4ba058fb`. The conformance ledger records **one** affected tuple as a recorded departure under
-#5145 — `durable-poll-update`'s `poll-update/refused-in-a-defer-segment` d0 — until the engine change
-lands. The other five tuples this produces are measured red and unrecorded: `durable-poll-cancellation`
-fresh and replay, `durable-poll-update`'s `delivers-a-pending-request` fresh and replay, and
-`side-effect-recorded` fresh. The Python K3 leg does not pass until the engine change lands or an owner
-extends the design's tier-1 carve-out to those three identities.
+This is a **partly closed departure produced by the engine**, tracked by #5145. The conformance
+trace now records the packed status word a component's string and variant callbacks return
+(`engine/hostcalltrace_wasmtime.go`, `recordWordCode`), so it reports the same `abi_code` the core
+ABI decodes for `cleat_poll_cancellation`'s cancelled bit, `cleat_poll_update`'s update-found bit and
+`cleat_side_effect_recorded`'s "nothing recorded" status; the five conformance tuples that read it
+pass on the Python leg. What the guest is handed is unchanged — a string or a variant with no code
+field — and the information those bits carry is available to it in another form (an empty reason, an
+empty envelope, the `not-recorded` variant). Separately, when `cleat_poll_update` is refused in a
+defer segment, a component is answered with the empty string, which a guest reads as "nothing
+pending": it runs on instead of unwinding, so the refusal never reaches it. That is still engine
+behaviour, not an SDK's. Measured on the Python conformance leg (cleat#4193 slice S2) on
+2026-12-18, base `4ba058fb`. The conformance ledger records **one** affected tuple as a recorded
+departure under #5145 — `durable-poll-update`'s `poll-update/refused-in-a-defer-segment` d0 — until
+the refusal half of the engine change lands.
 
 #### 2.27 `set_query_state`
 

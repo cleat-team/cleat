@@ -82,7 +82,7 @@ func classifyHostCallTraceSources(goSources map[string][]byte, wit []byte, wordR
 		if goFlags.outcome != witOutcome || goFlags.word != witWord {
 			return nil, nil, fmt.Errorf("%s Go stop=%t (outcome=%t, word=%t), WIT stop=%t (layout=%q)", id, goStop, goFlags.outcome, goFlags.word, witStop, layout)
 		}
-		sources[id] = HostCallFlagSources{Refused: goFlags.step, Stop: goStop, Suspends: true, ABICode: goFlags.outcome}
+		sources[id] = HostCallFlagSources{Refused: goFlags.step, Stop: goStop, Suspends: true, ABICode: goFlags.outcome || goFlags.code}
 		if goFlags.word {
 			returnsWord[id] = true
 		}
@@ -265,7 +265,7 @@ func (src *hostCallSource) callTarget(f *ast.FuncDecl, expr ast.Expr) *ast.FuncD
 }
 
 type hostCallGoFlags struct {
-	outcome, word, step bool
+	outcome, word, step, code bool
 }
 
 func (src *hostCallSource) flags(f *ast.FuncDecl, visited map[*ast.FuncDecl]bool) (flags hostCallGoFlags) {
@@ -284,6 +284,10 @@ func (src *hostCallSource) flags(f *ast.FuncDecl, visited map[*ast.FuncDecl]bool
 		switch hostCallExprName(call.Fun) {
 		case "setResultCallOutcome":
 			flags.outcome = true
+		case "setCode", "recordWordCode":
+			// A code written on a callback that SUCCEEDED: the packed status word the string and variant callbacks
+			// unpack and used to drop (cleat#5145). It is an abi_code source but never a stop source.
+			flags.code = true
 		case "setResultU64", "setResultS64":
 			if len(call.Args) >= 3 {
 				flags.word = flags.word || src.hasStopBit(f, call.Args[2], 0, make(map[hostCallReturn]bool))
@@ -296,6 +300,7 @@ func (src *hostCallSource) flags(f *ast.FuncDecl, visited map[*ast.FuncDecl]bool
 				flags.outcome = flags.outcome || nested.outcome
 				flags.word = flags.word || nested.word
 				flags.step = flags.step || nested.step
+				flags.code = flags.code || nested.code
 			}
 		}
 		return true
