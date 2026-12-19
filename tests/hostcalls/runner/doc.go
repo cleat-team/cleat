@@ -1,10 +1,12 @@
 //go:build cgo
 
 // Package runner executes conformance scripts through the real engine and the real Wasmtime backend and turns what happened into the shapes the guard
-// reads: the raw dispatch trace, keyed fakes for the child, promise, signal and update boundaries with access logs, seeds read back through every
-// engine read the runner makes, the bracket probe, the replay modes, the D0 template comparison, and the leg that runs a case's tuples through an SDK's
-// script guest: build.go builds the Go guest, leg.go runs a tuple and applies the `unsupported` and credit rules, optable.go is the op table with its
-// surface check, loghandler.go is the `log` boundary's one recorder, and stores.go holds the signal and update fakes.
+// reads: the raw dispatch trace, keyed fakes for the child, promise, signal, update, schedule_store, fetch and plugin boundaries with access logs,
+// seeds read back through every engine read the runner makes, the bracket probe, the replay modes, the D0 template comparison, and the leg that runs
+// a case's tuples through an SDK's script guest: build.go builds the Go guest, leg.go runs a tuple and applies the `unsupported` and credit rules,
+// optable.go is the op table with its surface check, loghandler.go is the `log` boundary's one recorder, and stores.go holds the signal and update
+// fakes. The schedule_store, fetch and plugin fakes are in fakes.go with the child and promise stores; a case selects any of them with its
+// host.stores list, and none is present by default, which is how a case observes the engine's no-store refusal for those six K1 identities.
 //
 // Every file in this package is built only with cgo. Without it NewWasmtimeBackend is a stub that returns an error, so a runner that compiled there
 // would measure nothing. Measured 2026-12-17 with CGO_ENABLED=0: `./...` patterns (go build, vet, list, test) skip the package and exit 0, so the

@@ -207,6 +207,8 @@ type hostBlock struct {
 	Stores  []string
 	// Signal and Update say which stores the case selects, so a case that names a signal delivery gets the signal store.
 	Signal, Update bool
+	// WorkflowStore, Fetcher and Plugin are the K1 stores, selected by host.stores alone (the engine needs no host data to be built with one).
+	WorkflowStore, Fetcher, Plugin bool
 }
 
 func parseHost(h guard.Host) (hostBlock, error) {
@@ -234,8 +236,14 @@ func parseHost(h guard.Host) (hostBlock, error) {
 			out.Update = true
 		case "signal":
 			out.Signal = true
+		case "workflow-store":
+			out.WorkflowStore = true
+		case "fetcher":
+			out.Fetcher = true
+		case "plugin":
+			out.Plugin = true
 		default:
-			return out, fmt.Errorf("host.stores: %q is not a store the runner has (update, signal)", s)
+			return out, fmt.Errorf("host.stores: %q is not a store the runner has (update, signal, workflow-store, fetcher, plugin)", s)
 		}
 	}
 	return out, nil
@@ -271,6 +279,15 @@ func (e *Env) fixture(ctx context.Context, caseID string, h guard.Host, args jso
 		for _, u := range block.Script.Updates {
 			in.Updates.Enqueue(u.RequestID, u.Name, u.Payload)
 		}
+	}
+	if block.WorkflowStore {
+		in.WorkflowStore = NewWorkflowStore()
+	}
+	if block.Fetcher {
+		in.Fetcher = NewFetcher()
+	}
+	if block.Plugin {
+		in.Plugins = NewPlugins()
 	}
 	seeds, err := ParseSeeds(h.SeedValues)
 	if err != nil {
