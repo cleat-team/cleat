@@ -213,7 +213,9 @@ The gate cell runs K = 0, 10, 100, 500 so the replay fit has four event counts (
 | 100 | 103 | 40.11 | 40 |
 | 500 | 503 | 46.53 | 46 |
 
-Fit: slope **33.9 µs per event**, intercept **30.57 ms**, over 4 points; residuals (ms, in K order) 1.24, -6.20, 6.05, -1.09.
+Fit: slope **33.9 µs per event** (n = 4 points; standard error 15.3 µs/event; 95% interval with t(2) = 4.303: **−31.8 to +99.5 µs/event**; R² = 0.71), intercept **30.57 ms**; residuals (ms, in K order) 1.24, -6.20, 6.05, -1.09.
+
+The slope cannot be separated from zero on four points, and an earlier run of this same cell on this branch (`4885a3f8`, its `docs/benchmarks/resident-latency-breakdown.md:211`; same image digest and machine, and the same measurement code per `git diff 4abc29a4 8419aa8e`) gave **63.2 µs/event** (SE 17.1; interval −10.2 to +136.6) with the intercept agreeing closely (30.17 vs 30.57 ms). The fixed cost replicates; the per-event slope is **indicative, not measured to the digit**. Read it with its interval; the follow-up flag `--resident-replay-per-event` (`cmd/cleat-worker/config.go:193`, still UNMEASURED, 0) is not settled by this note.
 
 
 **DERIVED**: the slope is the marginal replay cost per event in the run's history and the intercept is what replay costs at an empty
