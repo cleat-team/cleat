@@ -180,8 +180,6 @@ func (g *guest) dispatch(s step, path string) outcome {
 		return okNumber(h.Now().UnixMilli())
 	case "random":
 		return okNumber(h.Random())
-	case "version":
-		return okNumber(int64(h.Version()))
 	case "min_version":
 		return okNumber(int64(h.MinVersion()))
 	case "workflow_id":
