@@ -1,5 +1,3 @@
-//go:build sweepwip
-
 package typescript
 
 // The per-block data of `fix-number-locale` in packages/cleat-ts/builtins.ts (cleat#4184): the en-US default shape that
@@ -85,8 +83,8 @@ func init() {
 	registerPresence("Number.prototype.toLocaleString", sweepPresencePin{Native: "function toLocaleString() {\n    [native code]\n}", Traps: nil})
 	// The loud rows, pinned with the outcome on each side. Node's side is measured on 26.4.0 and checked on 24 (see the PR body);
 	// the guest always throws the block's RangeError, except where Node throws TypeError first (null in either position), which is
-	// why those three pins record Node's kind rather than a value. Row is pending-finish: the finishing change writes the
-	// DIVERGENCES.md rows for the owner's decision.
+	// why those three pins record Node's kind rather than a value. Each pin's Row is its own case label, which
+	// packages/cleat-ts/DIVERGENCES.md carries in backticks in a row of Kind loud (the owner's decision of 2026-12-17).
 	for _, p := range []struct{ label, node string }{
 		{"intl/number/toLocaleString('de-DE') on 1234.5 {icu}", `v:"1.234,5"`},
 		{"intl/number/toLocaleString('de-DE') on 5 {icu}", `v:"5"`},
@@ -108,6 +106,6 @@ func init() {
 		{"intl/number/toLocaleString(undefined, null) on 1234.5 {icu}", "throws:TypeError/TypeError"},
 		{"intl/number/toLocaleString(['de-DE']) on 1234.5 {icu}", `v:"1.234,5"`},
 	} {
-		registerAccepted(p.label, sweepPair{Row: pendingFinish, Guest: "throws:RangeError/RangeError", Node: p.node})
+		registerAccepted(p.label, sweepPair{Row: p.label, Guest: "throws:RangeError/RangeError", Node: p.node})
 	}
 }

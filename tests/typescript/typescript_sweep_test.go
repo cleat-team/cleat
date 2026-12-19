@@ -1,9 +1,9 @@
-//go:build sweepwip
-
-// This file is compiled only with `-tags sweepwip`. The measured differences are escalated and undisposed (cleat#4184), so with
-// none of them pinned a registered sweep would turn the TypeScript job red for a reason no change in the tree can cure, and a
-// skip-gate is not available: the typescript-tier2 jobs carry a skip budget of zero. Remove the tag, and add the skip-ledger
-// accounting the sweep needs, when the dispositions land.
+// This file runs untagged in the TypeScript tier-2 jobs (cleat#4184): the differential sweep is part of the suite, not a
+// tag-gated experiment. Every difference it finds is disposed of in one place that this file checks -- a pin in the tables
+// below whose DIVERGENCES.md row has Kind loud, a block's sweepFixes/sweepWrappers entry, or a sweepVendorReported entry for
+// a conversion the guest cannot intercept -- so an area with an unlisted difference still fails the job, and a case that
+// starts to agree fails as a stale pin. Those jobs carry a skip budget of zero, and under their CLEAT_REQUIRE_TOOLCHAINS
+// declaration no test here can skip for a missing Node or npm: the sweep tests fail instead (needNodeAtLeast, sweepNPMInstall).
 
 package typescript
 
@@ -23,9 +23,10 @@ import (
 	"testing"
 )
 
-// The differential sweep (cleat#4184): one case list, run in the guest and in Node, compared line by line. WORK IN PROGRESS: this
-// is the harness and the Stage 1 corpus; a difference is disposed only by a pin below, and every area that still has an unpinned
-// one fails as "unlisted" by design. Nothing here is a claim that the surface agrees with Node.
+// The differential sweep (cleat#4184): one case list, run in the guest and in Node, compared line by line. A difference is
+// disposed only by a pin below (loud, with its DIVERGENCES.md row) or by a block that fixes or throws it, and every area that
+// still has an unpinned one fails as "unlisted" by design. The surface is not closed: what the corpus does not reach is listed
+// in DIVERGENCES.md's "What the sweep does not cover".
 
 const sweepCorpus = "tests/typescript/testdata/conformance/sweep_builtins.ts"
 
@@ -46,7 +47,8 @@ func sweepABI(area string) string    { return "sweep_" + area }
 // init() files (one per block, plus the native pins) no order can make a last writer win.
 
 // sweepPair pins a difference that is LOUD (the guest throws). Row is the case label as it appears in backticks in a
-// packages/cleat-ts/DIVERGENCES.md row, or "pending-finish" for a throw whose row the finishing change writes. NodeByMajor is for a
+// packages/cleat-ts/DIVERGENCES.md row. pendingFinish is the harness's "row not written yet" marker: checkPins reports such an
+// entry as an unfinished note instead of an error, and refuses one the moment a row names its label. NodeByMajor is for a
 // version-split case only: Node major -> its exact outcome, and Node is then empty.
 type sweepPair struct {
 	Row, Guest, Node string

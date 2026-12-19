@@ -8,8 +8,9 @@ names the test that holds it.
 A divergence is **silent** when the guest returns a plausible wrong value with no error, and **loud** when it throws. Silent
 ones are the dangerous kind and must be fixed or removed before any support claim; loud ones are documented with a workaround.
 
-Only what was looked at is listed. The first survey ran 27 cases over four npm packages (zod 4.6.7, date-fns 4.4.0,
-lodash-es 4.18.1, uuid 14.0.3) unmodified; there may be more.
+Only what was looked at is listed; there may be more. The differential sweep (cleat#4184) is the systematic version of the
+first 27-case survey, and it now runs in CI: see **The differential sweep (cleat#4184)** below for the areas, the npm
+packages (the same four, unmodified), what it does not cover, and how to re-derive it.
 
 | # | Divergence | Kind | Status | Held by |
 |---|---|---|---|---|
@@ -21,11 +22,19 @@ lodash-es 4.18.1, uuid 14.0.3) unmodified; there may be more.
 | 6 | Local time is UTC: the guest has no time zone. A workflow must not depend on the machine's zone anyway, since a replay may run elsewhere. | — | by design | the conformance tests run Node with `TZ=UTC` |
 | 7 | `TextDecoder` implements UTF-8 and nothing else. A valid WHATWG label for another encoding (`utf-16le`, `windows-1252`, the ISO-8859 family, the CJK encodings) throws `RangeError` naming cleat#3829; a label WHATWG does not define throws `RangeError` worded like Node's. Nothing is ever decoded as if it were UTF-8. | loud | by design | `TestTypeScriptTextCodecKeepsStreamsAbsentAndNamesItsRefusals` |
 | 8 | `TextDecoderStream` and `TextEncoderStream` are **undefined**, not throwing stubs: a library that feature-detects `typeof TextDecoderStream === "function"` must see the truth rather than discover it later. | loud (`ReferenceError` at the use) | by design | `TestTypeScriptTextCodecKeepsStreamsAbsentAndNamesItsRefusals` pins `typeof` as `"undefined"`, so defining them later fails the test and updates this row |
-| 9 | These web built-ins are not defined in the guest, so using them throws `TypeError`: `atob` and `btoa`, `structuredClone`, `AbortController` and `Event`/`EventTarget`. Node answers each case (and where Node itself throws, it throws a `DOMException`, not a `TypeError`). Cases: `web/atob padding`, `web/atob invalid throws`, `web/atob bad char throws`, `web/btoa non-latin1 throws`, `web/btoa latin1`, `web/structuredClone Date/Map`, `web/structuredClone cycle`, `web/structuredClone function throws`, `web/structuredClone Error`, `web/AbortController abort reason`, `web/Event / EventTarget`. | loud (`TypeError`) | **not implemented**; found by the differential sweep (cleat#4184), not changed | the differential sweep pins each case's exact guest and Node outcome in `sweepAccepted` (`typescript_sweep_pins_native_test.go`, behind the `sweepwip` tag, so not yet run in CI) |
-| 10 | `Atomics` is not defined in the guest: `Atomics.add` throws `ReferenceError` where Node returns the previous value. Case: `binary/Atomics add`. | loud (`ReferenceError`) | **not implemented**; found by the differential sweep (cleat#4184), not changed | `sweepAccepted` in `typescript_sweep_pins_native_test.go` (behind the `sweepwip` tag) |
-| 11 | `Intl` is not defined in the guest (`typeof Intl` is `"undefined"`, measured 2026-12-17), so `new Intl.NumberFormat(...)` throws `TypeError`, where Node formats the number. An Intl subset, or a real `Intl`, is the follow-up cleat#5131. Case: `intl/intl/Intl.NumberFormat use {icu}`. | loud (`TypeError`) | **not implemented**; the follow-up is cleat#5131 | `sweepAccepted` in `typescript_sweep_pins_native_test.go` (behind the `sweepwip` tag) |
-| 12 | A `v`-flag regular expression whose class uses a property escape with set subtraction (`[\p{L}--[a-z]]`) throws `SyntaxError` at construction in the guest, where Node matches. This row covers only that case; the `v`-flag intersection `[\w&&\d]` is a different case, and it is **silent**, not covered here. Case: `regex/v-flag class set {ucd}`. | loud (`SyntaxError`) | **not implemented**; found by the differential sweep (cleat#4184), not changed | `sweepAccepted` in `typescript_sweep_pins_native_test.go` (behind the `sweepwip` tag) |
-| 13 | A regular expression with the same group name in two alternatives (`(?<a>x)\|(?<a>y)`) throws `SyntaxError` at construction in the guest, where Node accepts it. Case: `regex/duplicate named groups across alternatives`. | loud (`SyntaxError`) | **not implemented**; found by the differential sweep (cleat#4184), not changed | `sweepAccepted` in `typescript_sweep_pins_native_test.go` (behind the `sweepwip` tag) |
+| 9 | These web built-ins are not defined in the guest, so using them throws `TypeError`: `atob` and `btoa`, `structuredClone`, `AbortController` and `Event`/`EventTarget`. Node answers each case (and where Node itself throws, it throws a `DOMException`, not a `TypeError`). Cases: `web/atob padding`, `web/atob invalid throws`, `web/atob bad char throws`, `web/btoa non-latin1 throws`, `web/btoa latin1`, `web/structuredClone Date/Map`, `web/structuredClone cycle`, `web/structuredClone function throws`, `web/structuredClone Error`, `web/AbortController abort reason`, `web/Event / EventTarget`. | loud (`TypeError`) | **not implemented**; found by the differential sweep (cleat#4184), not changed | the differential sweep pins each case's exact guest and Node outcome in `sweepAccepted` (`typescript_sweep_pins_native_test.go`, run untagged in the tier-2 jobs) |
+| 10 | `Atomics` is not defined in the guest: `Atomics.add` throws `ReferenceError` where Node returns the previous value. Case: `binary/Atomics add`. | loud (`ReferenceError`) | **not implemented**; found by the differential sweep (cleat#4184), not changed | `sweepAccepted` in `typescript_sweep_pins_native_test.go` |
+| 11 | `Intl` is not defined in the guest (`typeof Intl` is `"undefined"`, measured 2026-12-17), so `new Intl.NumberFormat(...)` throws `TypeError`, where Node formats the number. An Intl subset, or a real `Intl`, is the follow-up cleat#5131. Case: `intl/intl/Intl.NumberFormat use {icu}`. | loud (`TypeError`) | **not implemented**; the follow-up is cleat#5131 | `sweepAccepted` in `typescript_sweep_pins_native_test.go` |
+| 12 | A `v`-flag regular expression whose class uses a property escape with set subtraction (`[\p{L}--[a-z]]`) throws `SyntaxError` at construction in the guest, where Node matches. This row covers only that case; the `v`-flag set operations (`[\w&&\d]` and the rest) are different cases, and they are **loud** now, covered by row 20. Case: `regex/v-flag class set {ucd}`. | loud (`SyntaxError`) | **not implemented**; found by the differential sweep (cleat#4184), not changed | `sweepAccepted` in `typescript_sweep_pins_native_test.go` |
+| 13 | A regular expression with the same group name in two alternatives (`(?<a>x)\|(?<a>y)`) throws `SyntaxError` at construction in the guest, where Node accepts it. Case: `regex/duplicate named groups across alternatives`. | loud (`SyntaxError`) | **not implemented**; found by the differential sweep (cleat#4184), not changed | `sweepAccepted` in `typescript_sweep_pins_native_test.go` |
+| 14 | `Number#toLocaleString` owner-decision throws — loud `RangeError` for a non-`'en-US'` string locale, a `null` in either position, and a locale array or options object; a number, boolean, symbol or bigint locale is not refused, because Node ignores those too and the default-shape fix answers them (by design, owner decision 2026-12-17). Cases: `intl/number/toLocaleString('de-DE') on 1234.5 {icu}`, `intl/number/toLocaleString('de-DE') on 5 {icu}`, `intl/number/toLocaleString('en') on 1234.5 {icu}`, `intl/number/toLocaleString('en-us') on 1234.5 {icu}`, `intl/number/toLocaleString('fr-FR') on 1234.5 {icu}`, `intl/number/toLocaleString('tr') on 1234.5 {icu}`, `intl/number/toLocaleString(['de-DE']) on 1234.5 {icu}`, `intl/number/toLocaleString(['en-US']) on 1234.5 {icu}`, `intl/number/toLocaleString(en-US,{getter minFD}) on 1 {icu}`, `intl/number/toLocaleString(en-US,{minFD:0}) on 0 {icu}`, `intl/number/toLocaleString(en-US,{minFD:0}) on 5 {icu}`, `intl/number/toLocaleString(en-US,{minFD:2}) on 1 {icu}`, `intl/number/toLocaleString(en-US,{minFD:2}) on NaN {icu}`, `intl/number/toLocaleString(en-US,{nonenumerable maxFD:5}) on 1.23456 {icu}`, `intl/number/toLocaleString(null as locale) on 5 {icu}`, `intl/number/toLocaleString(undefined, null) on 1234.5 {icu}`, `intl/number/toLocaleString(undefined, null) on 5 {icu}`, `intl/number/toLocaleString({} as locale) on 1234.5 {icu}`, `intl/number/toLocaleString({} as locale) on 5 {icu}` | **loud** (`RangeError`) | **by design** (owner decision 2026-12-17) | `sweepAccepted` in `typescript_sweep_fix_fix-number-locale_test.go` (plus `TestTypeScriptSweepBuiltinsAgreeWithNode`) |
+| 15 | `Date#toLocaleString` owner-decision throws — a non-`'en-US'` string locale and a locale array or options object, plus a non-default time zone and a year of 0000 or below, which QuickJS prints as `0000`/`-0001` and Node folds by era. A `null` locale is left uncased here (Node throws `TypeError`, the guest ignores it), unlike row 14 (by design, owner decision 2026-12-17). Cases: `intl/date/toLocaleString('en-US',{timeZone:America/New_York}) at d1 {icu}`, `intl/date/toLocaleString('en-US',{timeZone:UTC}) at d1 {icu}`, `intl/date/toLocaleString() at year -0001 {icu}`, `intl/date/toLocaleString() at year -1200 {icu}`, `intl/date/toLocaleString() at year 0000 {icu}`, `intl/date/toLocaleString(empty locale array) at d1 {icu}`, `intl/date/toLocaleString(locale array ['en-US']) at d1 {icu}`, `intl/date/toLocaleString(non-default locale 'de-DE') at d1 {icu}`, `intl/date/toLocaleString(non-default locale 'de-DE') on Invalid Date {icu}`, `intl/date/toLocaleString(non-default locale 'en-GB') at d1 {icu}`, `intl/date/toLocaleString(non-default locale 'en-us') at d1 {icu}`, `intl/date/toLocaleString(non-default locale 'tr') at d1 {icu}`, `intl/date/toLocaleString(non-null object in locale position) at d1 {icu}`, `intl/date/toLocaleString(options object or locale array) at d1 {icu}`, `intl/date/toLocaleString(options object or locale array) on Invalid Date {icu}`, `intl/date/toLocaleString(options {hour12:false}) at d1 {icu}` | **loud** (`RangeError`) | **by design** (owner decision 2026-12-17) | `sweepAccepted` in `typescript_sweep_fix_fix-date-locale_test.go` |
+| 16 | `Date#toLocaleDateString` owner-decision throws — the same shapes as row 15, including the year bound and the uncased `null` locale (by design, owner decision 2026-12-17). Cases: `intl/date/toLocaleDateString('de-DE') at d1 {icu}`, `intl/date/toLocaleDateString() at year -0001 {icu}`, `intl/date/toLocaleDateString() at year -1200 {icu}`, `intl/date/toLocaleDateString() at year 0000 {icu}`, `intl/date/toLocaleDateString(empty locale array) at d1 {icu}`, `intl/date/toLocaleDateString(locale array ['en-US']) at d1 {icu}`, `intl/date/toLocaleDateString(non-default locale 'de-DE') at d1 {icu}`, `intl/date/toLocaleDateString(non-default locale 'de-DE') on Invalid Date {icu}`, `intl/date/toLocaleDateString(non-default locale 'en-GB') at d1 {icu}`, `intl/date/toLocaleDateString(non-default locale 'en-us') at d1 {icu}`, `intl/date/toLocaleDateString(non-default locale 'tr') at d1 {icu}`, `intl/date/toLocaleDateString(non-null object in locale position) at d1 {icu}`, `intl/date/toLocaleDateString(options object or locale array) at d1 {icu}`, `intl/date/toLocaleDateString(options object or locale array) on Invalid Date {icu}`, `intl/date/toLocaleDateString(options {hour12:false}) at d1 {icu}`, `intl/date/toLocaleDateString(options {timeZone:'America/New_York'}) at d1 {icu}`, `intl/date/toLocaleDateString(options {timeZone:'UTC'}) at d1 {icu}` | **loud** (`RangeError`) | **by design** (owner decision 2026-12-17) | `sweepAccepted` in `typescript_sweep_fix_fix-date-locale_test.go` |
+| 17 | `Date#toLocaleTimeString` owner-decision throws — the same shapes as row 15 except the year bound, which cannot fire because the output carries no year, and the uncased `null` locale carries over (by design, owner decision 2026-12-17). Cases: `intl/date/toLocaleTimeString(empty locale array) at d1 {icu}`, `intl/date/toLocaleTimeString(locale array ['en-US']) at d1 {icu}`, `intl/date/toLocaleTimeString(non-default locale 'de-DE') at d1 {icu}`, `intl/date/toLocaleTimeString(non-default locale 'de-DE') on Invalid Date {icu}`, `intl/date/toLocaleTimeString(non-default locale 'en-GB') at d1 {icu}`, `intl/date/toLocaleTimeString(non-default locale 'en-us') at d1 {icu}`, `intl/date/toLocaleTimeString(non-default locale 'tr') at d1 {icu}`, `intl/date/toLocaleTimeString(non-null object in locale position) at d1 {icu}`, `intl/date/toLocaleTimeString(options object or locale array) at d1 {icu}`, `intl/date/toLocaleTimeString(options object or locale array) on Invalid Date {icu}`, `intl/date/toLocaleTimeString(options {hour12:false}) at d1 {icu}`, `intl/date/toLocaleTimeString(options {timeZone:'America/New_York'}) at d1 {icu}`, `intl/date/toLocaleTimeString(options {timeZone:'UTC'}) at d1 {icu}` | **loud** (`RangeError`) | **by design** (owner decision 2026-12-17) | `sweepAccepted` in `typescript_sweep_fix_fix-date-locale_test.go` |
+| 18 | `String#localeCompare` owner-decision throws — any locale but the primitive `'en-US'`, a locale array, an options object, and any non-ASCII operand in either position, because the shipped order model is an ASCII model (by design, owner decision 2026-12-17). Cases: `intl/compare/boolean locale true on ASCII {icu}`, `intl/compare/defined options 'x' on ASCII {icu}`, `intl/compare/e-acute vs e-circ {icu}`, `intl/compare/e-acute vs f {icu}`, `intl/compare/locale array ['en-US'] on ASCII {icu}`, `intl/compare/non-ASCII argument 'e-acute' on 'a' {icu}`, `intl/compare/non-default locale 'de-DE' on ASCII {icu}`, `intl/compare/non-default locale 'en-us' on ASCII {icu}`, `intl/compare/null locale on ASCII {icu}`, `intl/compare/number locale 5 on ASCII {icu}`, `intl/compare/options object {numeric:true} on ASCII {icu}`, `intl/compare/sharp-s vs ss {icu}` | **loud** (`RangeError`) | **by design** (owner decision 2026-12-17) | `sweepAccepted` in `typescript_sweep_fix_fix-compare_test.go` |
+| 19 | `String#toLocaleUpperCase`/`String#toLocaleLowerCase` owner-decision throws — the same locale and options shapes (by design, owner decision 2026-12-17). Cases: `intl/string/toLocaleLowerCase('tr') on I {icu}`, `intl/string/toLocaleLowerCase(non-default locale 'de-DE') on I {icu}`, `intl/string/toLocaleUpperCase('tr') on i {icu}`, `intl/string/toLocaleUpperCase(locale array []) on i {icu}`, `intl/string/toLocaleUpperCase(non-default locale 'de-DE') on i {icu}`, `intl/string/toLocaleUpperCase(null locale) on i {icu}`, `intl/string/toLocaleUpperCase(number locale 5) on i {icu}`, `intl/string/toLocaleUpperCase(options object {}) on i {icu}` | **loud** (`RangeError`) | **by design** (owner decision 2026-12-17) | `sweepAccepted` in `typescript_sweep_fix_fix-compare_test.go` |
+| 20 | `v`-flag set operations (`&&` intersection, `--` subtraction, nested classes) through the global `RegExp` binding — loud `RangeError`; the guest's parser has no set operations and would read the class as a union. Reached through `new RegExp`, the call form, and a `v` literal that `build.sh`'s `--target=es2020` lowers into the call form. Cases: `regex/v-flag intersection`, `regex/v-flag intersection of nested classes`, `regex/v-flag intersection of single characters`, `regex/v-flag intersection via the call form`, `regex/v-flag subtraction`, `regex/v-flag subtraction of a nested class` | **loud** (`RangeError`) | **by design** (owner decision 2026-12-17) | `sweepAccepted` in `typescript_sweep_fix_loud-regex_test.go` |
+| 21 | L0 — the guest's locale is `en-US` and its time zone is `UTC`, and the oracle runs under the same pair; a workflow must not depend on the machine's zone anyway. | — | **by design** | the sweep runs both sides under `en-US`/`UTC` (row 6 is the UTC half) |
 
 ## What the URL shim does and does not do
 
@@ -185,6 +194,179 @@ fragment is accepted against a base with an opaque path (`new URL("x#y", "foo:ba
 "foo:bar")` throws). The specification makes every one of them a failure unless the input starts with `#`, and the guest follows
 the specification. Those pairs are excluded from the comparison in `urls.ts`.
 
+## The differential sweep (cleat#4184)
+
+`tests/typescript/typescript_sweep_test.go` runs one case list in both places — the guest, built by
+`packages/cleat-ts/build.sh`, and Node — and compares what each side prints, line by line. It runs untagged in the three
+TypeScript tier-2 jobs (PostgreSQL, MySQL and SQL Server) and their `full-matrix.yml` mirror, on Node 24. A difference is
+disposed of in one of three ways and nothing else is accepted: a pin in `sweepAccepted` for a difference that is **loud** (a
+row above, Kind loud, with the exact outcome on both sides); a `sweepFixes`/`sweepWrappers` entry for a difference a prelude
+block fixes or makes throw; or a `sweepVendorReported` entry for a conversion the guest cannot intercept. A case that starts to
+agree fails as a **stale pin**, and an area with an unpinned difference fails as **unlisted**. Re-derive the whole run with
+
+    go test ./tests/typescript/ -run TestTypeScriptSweep -count=1 -v | grep ' cases, '
+
+**No case or pin counts are quoted here on purpose:** they move with every case added, and this repository's rule is that a
+number carries the command that re-derives it. The registration data lives in the per-block files
+(`tests/typescript/typescript_sweep_fix_<block>_test.go`, `typescript_sweep_pins_native_test.go`).
+
+### The areas and the corpus
+
+One corpus file per area under `tests/typescript/testdata/conformance/sweep/`, all run through `sweep_builtins.ts`, plus
+`lib.ts` (the case runner, the seeded families, and the `show` renderer) and `prelude.ts` (the per-block tamper controls):
+
+| area | what it compares |
+|---|---|
+| `intl` | `Number#toLocaleString`, `Date#toLocale{,Date,Time}String`, `String#localeCompare` and the case methods, `Intl.NumberFormat`, and the seeded families |
+| `number` | `Number` and `BigInt` conversions, the numeric specials, `toString`/`toFixed`/`toPrecision`/`toExponential` |
+| `date` | `Date` construction, parsing, the getters and setters, `toString`/`toISOString`/`toJSON`, `Date + 1` and template interpolation |
+| `regex` | the `RegExp` constructor, the `v`-flag set-operation shapes, `exec`/`test`, the `d`/`s`/`u` flags |
+| `string` | `String` methods, normalisation, `at`/`codePointAt`, the locale case methods |
+| `json` | `JSON.parse`/`stringify` and the reviver/replacer contexts |
+| `binary` | `TypedArray`, `DataView`, `Atomics`, base64 and hex, `Float16Array` |
+| `web` | the web built-ins a workflow might reach for: `atob`/`btoa`, `structuredClone`, `AbortController`/`Event`, `TextEncoder`/`TextDecoder` |
+| `prelude` | one tamper control per prelude block (G9) |
+| `errors` | the *shape* of every patched method: a Proxy that logs its traps, `[native code]`, and one extra stack frame |
+
+The Stage 2 `more` arrays are empty in every area file: the expansion was cut, and the PR that recorded the dispositions
+names it under Not done.
+
+### The tests it sits beside
+
+The sweep is one of several differential tests over the same guest; each compares against Node and each holds its own rows:
+
+- `TestTypeScriptDateSettersAgreeWithNode` — row 1;
+- `TestTypeScriptURLAgreesWithNode`, `TestTypeScriptURLSearchParamsAgreeWithNode`, `TestTypeScriptURLSettersAgreeWithNode`,
+  `TestTypeScriptURLOpaquePathSpaceAgreesWithNode`, `TestTypeScriptURLContextualRules`,
+  `TestTypeScriptURLJoinerContextSweep`, `TestTypeScriptURLRefusesWhatItCannotAnswer`,
+  `TestTypeScriptURLFileURLsAgreeWithNode`, `TestTypeScriptURLFileSpecShortening`,
+  `TestTypeScriptURLHostCodePointSweep`, `TestTypeScriptURLIDNAContextRules`,
+  `TestTypeScriptURLIDNASpecRefusesMalformedLabels` — row 2 and the URL sections above;
+- `TestTypeScriptTextCodecAgreesWithNode`, `TestTypeScriptTextCodecKeepsStreamsAbsentAndNamesItsRefusals` — rows 3, 7, 8.
+
+### The npm packages
+
+`tests/typescript/testdata/sweep_npm/` is a **test-only** dependency directory: `private`, exact versions in
+`devDependencies`, one `<package>.ts` per package exporting `sweepNpm`, and a `package-lock.json` that `npm ci
+--ignore-scripts` installs. The lockfile is **audited before every install** (`auditSweepLockfile`): every entry resolves
+under `https://registry.npmjs.org/`, carries an `integrity`, and has no `hasInstallScript`; the root's `devDependencies`
+equal the package list; every version is exact. A lockfile that fails the audit is a refusal, not an install.
+`.github/dependabot.yml` does not cover this directory, by intent: changing a pinned version changes the oracle's subject and
+is a deliberate re-measurement.
+
+| package | version | why it is swept |
+|---|---|---|
+| `zod` | 4.6.7 | validates workflow input and output; row 2 was found through `z.url()` |
+| `date-fns` | 4.4.0 | deadline arithmetic on top of row 1's setters |
+| `lodash-es` | 4.18.1 | general glue (`cloneDeep`, `isEqual`, `sortBy`, `camelCase`) |
+| `uuid` | 14.0.3 | idempotency keys (`v4`/`v7` with the SDK's replay-safe random) |
+
+No core package is a load failure: `sweepNPMLoadFailures` is empty. A package the guest cannot load is pinned there with its
+exact guest error and Node evidence, and gets a loud row; there is none today.
+
+Not swept, with reasons: `nanoid` and `luxon` (named as out of scope by the plan), `dayjs` and `semver` (the first Stage 2
+expansion, cut), and `decimal.js`, `yaml`, `ajv` (the stretch packages, cut). Each is a deliberate omission, not a claim that
+it agrees.
+
+### The prelude
+
+`packages/cleat-ts/builtins.ts` is imported **first** into every guest build, before the SDK and any workflow code, and has no
+imports and no exports. Five blocks, one per method family or binding; `CLEAT_TS_BUILTINS_OFF=<block>[,<block>]` (a
+`build.sh` switch, empty in a shipped build) compiles a block out, which is the control build every red-before run uses.
+
+| block | kind | what it does |
+|---|---|---|
+| `fix-date-suffix` | post | appends ` (Coordinated Universal Time)` to `Date#toString`/`toTimeString`, and so to `Date + 1`, template interpolation, `String(date)` and `Symbol.toPrimitive("default")`, which resolve through the patched property |
+| `fix-number-locale` | post+throw | the en-US default shape for `Number#toLocaleString`, plus loud `RangeError`s for a non-`'en-US'` string locale, a `null` in either position, and a locale array or options object (a primitive locale Node ignores is not refused) |
+| `fix-date-locale` | post+throw | the unpadded en-US default shape for `Date#toLocale{,Date,Time}String`, plus loud `RangeError`s for a non-`'en-US'` string locale and a locale array or options object, a non-default time zone, and a year of 0000 or below on the two methods that print a year (`toLocaleString`, `toLocaleDateString`); a `null` locale is not refused |
+| `fix-compare` | post+throw | ASCII ICU-root ordering for `String#localeCompare`, plus loud `RangeError`s for every non-default locale/options shape on all three methods, and for any non-ASCII operand on `String#localeCompare` in either position (the case methods' non-ASCII operands are not guarded: their default shapes agree) |
+| `loud-regex` | loud | refuses a `v`-flag pattern with an unescaped `&&`/`--` inside a character class through the global `RegExp` binding |
+
+Each F-post block carries its predicate (P2), its equivalence argument (P3) and its seeded family (P4) as comments in
+`builtins.ts`. A family is at least 2,000 generated inputs over the predicate's whole class and boundary, produced in both
+engines from the same LCG and the same `DataView` bits, one line per member, and it must agree in full. The six families are
+`date/suffix`, `intl/number/seeded`, `intl/date/locale`, `intl/date/locale-date`, `intl/date/locale-time` and
+`intl/compare/ascii`. The controls (P5/G6) are agreeing inputs **inside** the method's broad class that the guard must not
+match — every explicit-default spelling, the non-finite receivers, and the shapes the contract names — and they are listed in
+each `sweepFixes`/`sweepWrappers` entry, where a missing or failing control is an error.
+
+Every patched method is a `Proxy` of the original, not a wrapper function: `name`, `length`, the descriptive flags and
+`[native code]` are what they were, and an error thrown through one carries one more stack frame (the `errors` area holds
+that shape, which is why `TestTypeScriptBuiltinErrorStacksMatchTheUnpatchedQuickJS` compares against the **unpatched**
+QuickJS). Nothing per-call reads an object argument (G4: `typeof`, `===`, `args.length`, and `args[i]` only below
+`args.length`), and nothing is looked up after load (G8: the intrinsics a block calls are captured at load, and each block's
+`tamper set:` comment lists them; the `prelude/tamper/<block>` case replaces every one of them and must still agree).
+`loud-regex`'s guard is purely syntactic — a v-flag pattern with an unescaped `&&`/`--` at class depth 1 or more is refused,
+whether or not a particular subject would have exposed the difference — and a call outside that guard runs the original
+unchanged.
+
+### Guest feature presence
+
+`sweepGuestPresence` (`tests/typescript/typescript_sweep_test.go`) is keyed by **patched method**, never by block, and
+`TestTypeScriptSweepGuestFeaturePresence` compares it with what `sweepPresence()` reports from the guest in both directions:
+a key the guest does not report, a key it reports that has no pin, a `toString` without `[native code]`, and a changed trap
+log are each a failure. A Proxy of the original keeps the target's own text, so presence proves the reported binding is a
+`Proxy` of the original rather than a shadowing JavaScript wrapper — not that a block ran: with a block compiled out
+(`CLEAT_TS_BUILTINS_OFF=<block>`) the untouched native methods report the same text and the same log, and this test stays
+green. What proves installation is mutant M2, whose un-listed fixed/seeded rows appear when a block is compiled out. The
+eleven keys:
+
+| pinned key | `Native` (the patched binding's `toString`) | trap log |
+|---|---|---|
+| `Number.prototype.toLocaleString` | `function toLocaleString() { [native code] }` | none |
+| `Date.prototype.toLocaleString` | `function toLocaleString() { [native code] }` | none |
+| `Date.prototype.toLocaleDateString` | `function toLocaleDateString() { [native code] }` | none |
+| `Date.prototype.toLocaleTimeString` | `function toLocaleTimeString() { [native code] }` | none |
+| `String.prototype.localeCompare` | `function localeCompare() { [native code] }` | none |
+| `String.prototype.toLocaleUpperCase` | `function toLocaleUpperCase() { [native code] }` | none |
+| `String.prototype.toLocaleLowerCase` | `function toLocaleLowerCase() { [native code] }` | none |
+| `Date.prototype.toString` | `function toString() { [native code] }` | none |
+| `Date.prototype.toTimeString` | `function toTimeString() { [native code] }` | none |
+| `Date.prototype[Symbol.toPrimitive]` | `function [Symbol.toPrimitive]() { [native code] }` | `get:toString` |
+| `RegExp` | `function RegExp() { [native code] }` | `get:Symbol(Symbol.match)`, `get:Symbol(Symbol.toPrimitive)`, `get:toString`, `get:Symbol(Symbol.toStringTag)` |
+
+The trap log is the **unpatched** method's log: it is produced with a logging Proxy in the position each reporter passes
+it — the locale argument for `Number.prototype.toLocaleString`, the three `Date.prototype.toLocale*String` methods,
+`String.prototype.toLocaleUpperCase`, `String.prototype.toLocaleLowerCase` and `String.prototype.localeCompare`; an argument
+the method ignores for `Date.prototype.toString` and `Date.prototype.toTimeString`; the **receiver** for
+`Date.prototype[Symbol.toPrimitive]`; and the pattern for `RegExp`.
+It is what the same call logs with the block off — every block forwards a non-primitive it
+does not own to the original untouched (G4). That is deliberate and measured: turning each of the five blocks off in turn
+leaves this table unchanged, so presence catches a *rewritten* binding and the trap-log pin catches a block that starts
+reading an argument it used to forward; a *removed* block is caught by M2, whose rows the sweep reports as unlisted.
+
+### Node versions
+
+Measured 2026-12-18 on **Node 26.4.0** and **Node 24.24.0** (`npx -y node@24`); the tier-2 jobs pin Node 24. The two agree
+on every pin and every case, so there is no `NodeByMajor` entry and no version-split row. The `[needs ...]` cases are
+compared locally on Node 26 and pinned guest-side in CI (`sweepNeedsGuestPins`), because Node 24 lacks some of the globals
+they use.
+
+### Reported (vendored QuickJS)
+
+**None.** A V case is one whose difference is produced inside `crates/cleat-js-plugin/vendor/rquickjs-sys/quickjs/`, in an
+operation the guest **cannot intercept from JavaScript**, with no compliant guard possible and no throw already. The `v`-flag
+set operations look like the candidate, and the measurement rules it out: `build.sh` bundles every guest with
+`--target=es2020`, and esbuild lowers a `v`-flag literal (`/[\w&&\d]/v`) to `new RegExp("[\\w&&\\d]", "v")`, so there is a
+JavaScript-level call site — the global `RegExp` binding — and `loud-regex` already makes it loud. No case qualifies.
+
+### What the sweep does not cover
+
+- error messages and stack text (the `errors` area compares the *shape*, not the text);
+- async ordering, generators, and Proxy/Reflect edge cases beyond the shapes listed;
+- syntax that `--target=es2020` lowers, which runs as the lowered form;
+- `[needs ...]` behaviour against Node in CI (the guest pins are compared; the Node side only locally);
+- buffer state outside the projections a case prints;
+- performance and recursion depth;
+- Unicode beyond the listed inputs;
+- **the side effects of option reads**: Node reads its options and calls getters and Proxy traps; the guest's locale methods
+  read none. Only result values are compared;
+- members of a patched method's class outside its seeded family's distribution;
+- the packages not swept above, Node-only APIs, and modules not built by `build.sh`;
+- the Stage 2 coverage that was cut.
+
+The surface is **not** closed.
+
 ## What fixing one costs
 
 Row 1 is a patch over the setters in the plugin's initialisation script. Measured on macOS arm64, `hello.ts`: the plugin
@@ -201,6 +383,12 @@ with `origin/develop`'s `shims.js` and once with this change's: the plugin goes 
 deployed `hello.ts` module **1,946,600 to 2,045,873 bytes (+99,273, about 5.1%)**. (The first figures here, +82,374 and +104,194, were taken
 before the `URL_JOINING` table was removed; the base figures are unchanged.) The base figures are higher than the 2026-11-14
 ones above because the plugin and the shim grew in between; only the delta is this change's.
+
+The prelude (cleat#4184), measured on macOS arm64 on 2026-12-18 with
+`OUT_DIR=<dir> packages/cleat-ts/build.sh tests/typescript/testdata/workflows/hello.ts hello` and `ls -l`, once with an empty
+`builtins.ts` and once with the shipped one: a deployed `hello.ts` module goes **2,071,836 to 2,103,137 bytes (+31,301, about
+1.5%)** with all five blocks compiled in. The plugin is **unchanged** at 1,817,350 bytes, because the prelude is guest-side
+code and not plugin code. `CLEAT_TS_BUILTINS_OFF` compiles a block out for a control build; it is not a size switch.
 
 ## How a row is held
 
