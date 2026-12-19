@@ -6,8 +6,9 @@ For every step boundary of a scripted workflow: inject a fault, let the system r
 it can be pointed at a build from before a fix (`CLEAT_CHAOS_TREE`) and does not move when the replay logic is refactored.
 
 **Workflows are data.** `testdata/chaosscript` is one Go guest that interprets a JSON list of operations (`call`, `call_retry`, `side_effect`,
-`sleep`, `defer`). `testdata/chaosscript_py` and `testdata/chaosscript_cs` (cleat#4187) implement the same list as a Python component and a C#
-component; the scenario table in `chaos_test.go` is the list; seeds and a generator come later (step 4 of the plan).
+`sleep`, `defer`). `testdata/chaosscript_py` implements the same list as a Python component; `testdata/chaosscript_cs` (cleat#4187) is a C#
+component that implements the four ops the latency benchmark's rows drive and refuses the rest by name (see "The C# guest" below). The
+scenario table in `chaos_test.go` is the list; seeds and a generator come later (step 4 of the plan).
 
 **Boundaries.** Every request the fault-free run makes to the recording service, held `before` its effect (arrived, nothing performed) or `after`
 it (performed, reply withheld).
