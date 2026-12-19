@@ -63,7 +63,8 @@ type Bar struct {
 //
 // An identity or case the predicate cannot look up is Unmeasured, never counted as absent: a check that cannot
 // establish its precondition says so. K5 listings are excluded from clause 1 (the design's bar is "in K1-K4"), and a
-// `permanent:` reason never blocks, in either the inventory or `expected_unsupported` (design sections 6.3 and 6.6).
+// `permanent:` reason never blocks, in either the inventory or `expected_unsupported` (design section 3.4, which says so
+// for both).
 func PromotionBar(t Tree, sdk string, o *Results) Bar {
 	bar := Bar{SDK: sdk, Tier2: !slices.Contains(t.Tier1, sdk)}
 	entry, ok := t.Inventory.SDKs[sdk]
@@ -149,7 +150,9 @@ func (b *barBuilder) pendingEntries(t Tree, sdk string, entry SDK) {
 
 // knownFailures is clause 2: a ledger entry for this SDK, or a tuple this run recorded `known`, whose case credits a bar
 // dimension. Case-level, not per tuple: a case that credits a bar dimension and another dimension blocks, and the ledger
-// cannot say which of the case's arcs failed.
+// cannot say which of the case's arcs failed. A STALE entry (its tuple passed) still blocks here, deliberately: the
+// ledger is a claim the tree carries until it is deleted, and CheckResults names the same entry as stale, so the run
+// reports both rather than having this predicate quietly discount an entry it cannot verify.
 func (b *barBuilder) knownFailures(t Tree, sdk string, o *Results) {
 	issued := make(map[string]int, len(t.Ledger.Entries))
 	for _, e := range t.Ledger.Entries {
