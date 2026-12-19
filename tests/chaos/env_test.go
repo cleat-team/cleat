@@ -190,9 +190,23 @@ func buildWorker(t *testing.T) string {
 
 func build(t *testing.T) (string, []byte) {
 	t.Helper()
+	checkGuestOverride(t)
 	bin := buildWorker(t)
 	buildOnce.Do(func() {
 		root, dir := tree(t), buildDir
+		// A PREBUILT guest, when one was passed in: see guestWasmOverride. It is read before anything is built, because the reason to pass one is
+		// usually that this host cannot build it.
+		if p := os.Getenv("CLEAT_CHAOS_GUEST_WASM"); p != "" {
+			guestWasm, buildErr = os.ReadFile(p)
+			if buildErr != nil {
+				buildErr = fmt.Errorf("CLEAT_CHAOS_GUEST_WASM=%s could not be read: %w", p, buildErr)
+				return
+			}
+			if len(guestWasm) == 0 {
+				buildErr = fmt.Errorf("CLEAT_CHAOS_GUEST_WASM=%s is empty: it is not a built guest, and an empty module would be deployed and fail at the first step rather than here", p)
+			}
+			return
+		}
 		guestDir := filepath.Join(dir, "guest")
 		_ = os.MkdirAll(guestDir, 0o755)
 		cmd := exec.Command("go", "run", "./cmd/cleat", "build", "--target", "go", "-o", guestDir, "./testdata/chaosscript")
@@ -211,6 +225,25 @@ func build(t *testing.T) (string, []byte) {
 		t.Fatal(buildErr)
 	}
 	return bin, guestWasm
+}
+
+// guestWasmOverride is CLEAT_CHAOS_GUEST_WASM: the path to an already built guest (a core module or a component) that build() uses instead of
+// building one. It exists because componentize-py is not on PATH by default here (system python3 is 3.9, and the pinned version is
+// componentize-py==0.25.1): the component can be built in a python3.12 venv with that version (measured working on macOS 2026-12-18) or in the
+// cleat-py-toolchain container (testdata/idle-scale/build.sh, WORKSTREAM.md) and passed in. A path that cannot be read, or an empty file, is a
+// Fatal: it is a failure of the invocation and never a reason to skip.
+//
+// It is a PAIR with CLEAT_CHAOS_GUEST, and checkGuestOverride says so: the override builds nothing, so it cannot say what it built, and everything
+// that records a language — the raw row's `guest` field, the deploy's entry point, the script guest's own dispatch — reads CLEAT_CHAOS_GUEST. A
+// run that sets only the path would write a raw row saying `guest: go` over a Python component, which is a false provenance label on exactly the
+// artefact this override exists to produce.
+func checkGuestOverride(t *testing.T) {
+	t.Helper()
+	if os.Getenv("CLEAT_CHAOS_GUEST_WASM") != "" && os.Getenv("CLEAT_CHAOS_GUEST") == "" {
+		t.Fatalf("CLEAT_CHAOS_GUEST_WASM is set but CLEAT_CHAOS_GUEST is not: the prebuilt guest says nothing about which language it was built from, " +
+			"and a raw row recording the default `guest: go` over a Python component is a false label. Set both (for example " +
+			"CLEAT_CHAOS_GUEST=python CLEAT_CHAOS_GUEST_WASM=/path/chaos_script.wasm).")
+	}
 }
 
 // guestLanguage is the language of the script guest under test: "go" (the default, a core module) or "python" (a component), chosen with
