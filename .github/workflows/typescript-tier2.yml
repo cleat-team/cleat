@@ -104,7 +104,7 @@ jobs:
   typescript-tier2:
     name: TypeScript Tier 2 (Linux x86_64)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     # A plain PostgreSQL service for the worker smoke tests (tests/typescript/typescript_worker_test.go), which run a real
     # cleat-worker as a host process against a scratch database each. Same image pin as the other jobs here.
@@ -198,7 +198,7 @@ jobs:
         if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -o pipefail
-          go test -count=1 -timeout 20m -json ./tests/typescript/... | tee typescript-tier2-report.json > /dev/null
+          go test -count=1 -timeout 25m -json ./tests/typescript/... | tee typescript-tier2-report.json > /dev/null
 
       # The harness's OWN test (cleat#3828), run under node rather than go test because the harness is TypeScript: it
       # builds an example's module, runs it through cleat-ts-run, and then runs a deliberately broken workflow that MUST
@@ -467,7 +467,7 @@ jobs:
         if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -o pipefail
-          go test -count=1 -timeout 25m -json ./tests/typescript/... | tee typescript-tier2-mysql-report.json > /dev/null
+          go test -count=1 -timeout 30m -json ./tests/typescript/... | tee typescript-tier2-mysql-report.json > /dev/null
 
       # No database is touched here. It runs on every dialect job so that "every TypeScript test file on every dialect" is literal, and
       # the guard (typescript_dialect_jobs_test.go) can say so without a list of exceptions. See the PostgreSQL job for what it does.
@@ -724,7 +724,7 @@ jobs:
         if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -o pipefail
-          go test -count=1 -timeout 25m -json ./tests/typescript/... | tee typescript-tier2-mssql-report.json > /dev/null
+          go test -count=1 -timeout 30m -json ./tests/typescript/... | tee typescript-tier2-mssql-report.json > /dev/null
 
       # No database is touched here. It runs on every dialect job so that "every TypeScript test file on every dialect" is literal, and
       # the guard (typescript_dialect_jobs_test.go) can say so without a list of exceptions. See the PostgreSQL job for what it does.

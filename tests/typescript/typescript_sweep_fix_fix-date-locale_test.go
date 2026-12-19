@@ -1,5 +1,3 @@
-//go:build sweepwip
-
 package typescript
 
 // The per-block data of `fix-date-locale` in packages/cleat-ts/builtins.ts (cleat#4184): the default-shape fix for
@@ -8,7 +6,7 @@ package typescript
 //
 // Every row a block makes THROW is pinned here, in sweepAccepted, with the guest's RangeError and the value Node 26.4.0 prints for
 // the same source, checked against Node 24.24.0 (the two agree on every outcome below; a Node-version split goes to the finishing
-// change, not here). A pin's Row is `pending-finish` because the DIVERGENCES.md rows land with the finishing change.
+// change, not here). Each pin's Row is its own case label, which packages/cleat-ts/DIVERGENCES.md carries in backticks in a row of Kind loud.
 //
 // A table entry is registered once and from this file only (a duplicate panics), so no order of init() files can make a last
 // writer win.
@@ -132,7 +130,7 @@ func init() {
 	threw := make([]string, len(throws))
 	for i, p := range throws {
 		threw[i] = p.label
-		registerAccepted(p.label, sweepPair{Row: pendingFinish, Guest: rangeErr, Node: p.node})
+		registerAccepted(p.label, sweepPair{Row: p.label, Guest: rangeErr, Node: p.node})
 	}
 
 	registerFix("fix-date-locale", fixSpec{

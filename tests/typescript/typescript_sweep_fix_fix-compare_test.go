@@ -1,5 +1,3 @@
-//go:build sweepwip
-
 package typescript
 
 // The per-block data of `fix-compare` in packages/cleat-ts/builtins.ts (cleat#4184): the ASCII localeCompare default shape, plus the
@@ -9,7 +7,7 @@ package typescript
 //
 // Every row the block makes THROW is pinned in sweepAccepted with the guest's RangeError and the value Node 26.4.0 answers for the
 // same source, checked against Node 24.24.0 (the two agree on every outcome below; a Node-version split goes to the finishing change,
-// not here). A pin's Row is `pending-finish` because the DIVERGENCES.md rows land with the finishing change.
+// not here). Each pin's Row is its own case label, which packages/cleat-ts/DIVERGENCES.md carries in backticks in a row of Kind loud.
 //
 // A table entry is registered once and from this file only (a duplicate panics), so no order of init() files can make a last writer
 // win. Every label is the full line label, ` {icu}` included, because checkRunSpecs matches the raw line label.
@@ -89,8 +87,8 @@ func init() {
 	registerPresence("String.prototype.toLocaleUpperCase", sweepPresencePin{Native: "function toLocaleUpperCase() {\n    [native code]\n}", Traps: nil})
 	registerPresence("String.prototype.toLocaleLowerCase", sweepPresencePin{Native: "function toLocaleLowerCase() {\n    [native code]\n}", Traps: nil})
 	// The loud rows, pinned with the outcome on each side (Node 26.4.0 measured, 24.24.0 checked). The guest throws the block's
-	// RangeError; where Node throws first (a null locale), the pin records Node's kind rather than a value. Row is pending-finish:
-	// the finishing change writes the DIVERGENCES.md rows for the owner's decision.
+	// RangeError; where Node throws first (a null locale), the pin records Node's kind rather than a value. Each pin's Row is its
+	// own case label, which packages/cleat-ts/DIVERGENCES.md carries in backticks in a row of Kind loud (owner decision 2026-12-17).
 	for _, p := range []struct{ label, node string }{
 		{"intl/compare/e-acute vs f {icu}", `v:-1`},
 		{"intl/compare/e-acute vs e-circ {icu}", `v:-1`},
@@ -113,6 +111,6 @@ func init() {
 		{"intl/string/toLocaleUpperCase(options object {}) on i {icu}", `v:"I"`},
 		{"intl/string/toLocaleUpperCase(null locale) on i {icu}", "throws:TypeError/TypeError"},
 	} {
-		registerAccepted(p.label, sweepPair{Row: pendingFinish, Guest: "throws:RangeError/RangeError", Node: p.node})
+		registerAccepted(p.label, sweepPair{Row: p.label, Guest: "throws:RangeError/RangeError", Node: p.node})
 	}
 }

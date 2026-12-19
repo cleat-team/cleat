@@ -1,5 +1,3 @@
-//go:build sweepwip
-
 package typescript
 
 // The per-block data of `fix-date-suffix` in packages/cleat-ts/builtins.ts (cleat#4184): the ` (Coordinated Universal Time)` suffix

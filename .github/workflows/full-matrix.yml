@@ -1615,7 +1615,7 @@ jobs:
   typescript-tier2:
     name: 'Full matrix: TypeScript Tier 2 (Linux x86_64)'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     services:
       postgres:
         image: mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
@@ -1681,7 +1681,7 @@ jobs:
       if: ${{ steps.ci_paths.outputs.run != 'false' }}
       run: |
         set -o pipefail
-        go test -count=1 -timeout 20m -json ./tests/typescript/... | tee typescript-tier2-report.json > /dev/null
+        go test -count=1 -timeout 25m -json ./tests/typescript/... | tee typescript-tier2-report.json > /dev/null
     - name: The test harness runs a built module and fails a broken one
       if: ${{ steps.ci_paths.outputs.run != 'false' }}
       run: |
@@ -1893,7 +1893,7 @@ jobs:
       if: ${{ steps.ci_paths.outputs.run != 'false' }}
       run: |
         set -o pipefail
-        go test -count=1 -timeout 25m -json ./tests/typescript/... | tee typescript-tier2-mysql-report.json > /dev/null
+        go test -count=1 -timeout 30m -json ./tests/typescript/... | tee typescript-tier2-mysql-report.json > /dev/null
     - name: The test harness runs a built module and fails a broken one
       if: ${{ steps.ci_paths.outputs.run != 'false' }}
       run: |
@@ -2080,7 +2080,7 @@ jobs:
       if: ${{ steps.ci_paths.outputs.run != 'false' }}
       run: |
         set -o pipefail
-        go test -count=1 -timeout 25m -json ./tests/typescript/... | tee typescript-tier2-mssql-report.json > /dev/null
+        go test -count=1 -timeout 30m -json ./tests/typescript/... | tee typescript-tier2-mssql-report.json > /dev/null
     - name: The test harness runs a built module and fails a broken one
       if: ${{ steps.ci_paths.outputs.run != 'false' }}
       run: |

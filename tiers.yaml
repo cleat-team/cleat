@@ -815,8 +815,11 @@ tier2:
            2026-11-17 in DIVERGENCES.md row 1). URL: FIXED and measured, row 2 (cleat#3898).
            The shim answers IPv6 hosts, file: URLs and internationalised hosts, and the IDNA
            claim is the code-point sweep by accept/refuse AND by host value (zero silent on
-           both) plus the pairs probes and the pinned version-split answers. The list covers
-           what was looked at (four npm packages, 27 cases); it is not closed"
+           both) plus the pairs probes and the pinned version-split answers. The whole
+           differential sweep (cleat#4184) is now part of the suite and runs in CI: its
+           areas, the four npm packages, the prelude's fixes and loud refusals and what it
+           does not cover are in packages/cleat-ts/DIVERGENCES.md, section 'The differential
+           sweep (cleat#4184)'. It is not closed"
         - "dialects, as of 2026-12-18 (re-derive from .github/workflows/typescript-tier2.yml):
            the WHOLE package (`go test ./tests/typescript/...`) and the node harness run on
            PostgreSQL, MySQL and SQL Server, one job each (cleat#3997, #4006; the whole suite on

@@ -1,5 +1,3 @@
-//go:build sweepwip
-
 package typescript
 
 // The sweep's pins for differences that need no fix: the guest has no such built-in, so the call THROWS where Node answers

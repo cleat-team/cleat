@@ -1,5 +1,3 @@
-//go:build sweepwip
-
 package typescript
 
 // The per-block data of `loud-regex` in packages/cleat-ts/builtins.ts (cleat#4184): a pure `loud-` wrapper with no default-shape
@@ -9,8 +7,8 @@ package typescript
 //
 // A wrapper's Divergent row is a case the wrapper makes throw: each is pinned here in sweepAccepted with the guest's RangeError and
 // Node 26.4.0's outcome for the same source (checked against Node 24.24.0; a Node-version split goes to the finishing change). The
-// Controls are the near misses the scan must not match, and they agree on both sides. A pin's Row is `pending-finish` because the
-// DIVERGENCES.md rows land with the finishing change.
+// Controls are the near misses the scan must not match, and they agree on both sides. Each pin's Row is its own case label, which
+// packages/cleat-ts/DIVERGENCES.md carries in backticks in a row of Kind loud.
 
 func init() {
 	registerWrapper("loud-regex", wrapperSpec{
@@ -57,6 +55,6 @@ func init() {
 		{"regex/v-flag intersection of single characters", "v:null"},
 		{"regex/v-flag intersection via the call form", `v:"12"`},
 	} {
-		registerAccepted(p.label, sweepPair{Row: pendingFinish, Guest: "throws:RangeError/RangeError", Node: p.node})
+		registerAccepted(p.label, sweepPair{Row: p.label, Guest: "throws:RangeError/RangeError", Node: p.node})
 	}
 }
