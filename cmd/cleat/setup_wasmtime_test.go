@@ -66,9 +66,16 @@ func swLib(t *testing.T, files map[string]string) *embeddedLib {
 	return l
 }
 
-// swProject makes a project whose go.mod requires the wasmtime-go module, resolved by a replace to a synthetic module
-// directory, so `go list -m` finds a Dir without a network or a module cache.
+// swProject makes a project whose go.mod requires the wasmtime-go module this cleat carries, resolved by a replace to a
+// synthetic module directory, so `go list -m` finds a Dir without a network or a module cache.
 func swProject(t *testing.T) (proj, mod string) {
+	t.Helper()
+	return swProjectFor(t, wasmtimeGoModule, "v51.0.0")
+}
+
+// swProjectFor makes a project on the given wasmtime-go module path and version, resolved by a replace to a synthetic
+// module directory. The module path's major is the caller's so a test can put the project on another major.
+func swProjectFor(t *testing.T, modPath, modVer string) (proj, mod string) {
 	t.Helper()
 	// Not t.TempDir: go leaves a read-only module cache here, and on macOS the removal of a tree can race with the system adding
 	// metadata files, which makes t.TempDir's own cleanup fail ("directory not empty") one run in three. A test of this command
@@ -106,7 +113,7 @@ func swProject(t *testing.T) (proj, mod string) {
 			t.Fatal(err)
 		}
 	}
-	w(filepath.Join(mod, "go.mod"), "module "+wasmtimeGoModule+"\n\ngo 1.21\n")
+	w(filepath.Join(mod, "go.mod"), "module "+modPath+"\n\ngo 1.21\n")
 	w(filepath.Join(mod, "ffi.go"), "package wasmtime\n")
 	w(filepath.Join(mod, "ffi_test.go"), "package wasmtime\n")
 	w(filepath.Join(mod, "build", "include", "empty.go"), "package include\n")
@@ -120,7 +127,7 @@ func swProject(t *testing.T) (proj, mod string) {
 	}
 	w(filepath.Join(mod, "build", wasmtimePlatform(), "empty.go"), "package x\n")
 	w(filepath.Join(mod, "build", wasmtimePlatform(), "libwasmtime.a"), "UNSTRIPPED OLD LIBRARY")
-	w(filepath.Join(proj, "go.mod"), "module example.com/p\n\ngo 1.21\n\nrequire "+wasmtimeGoModule+" v51.0.0\n\nreplace "+wasmtimeGoModule+" => "+mod+"\n")
+	w(filepath.Join(proj, "go.mod"), "module example.com/p\n\ngo 1.21\n\nrequire "+modPath+" "+modVer+"\n\nreplace "+modPath+" => "+mod+"\n")
 	return proj, mod
 }
 
@@ -418,6 +425,25 @@ func TestSetupWasmtimeSaysNothingToDoOnlyForAProjectWithoutTheDependency(t *test
 	}
 	if _, err := os.Stat(filepath.Join(proj, "go.work")); err == nil {
 		t.Error("wrote go.work for a project that does not use the module")
+	}
+}
+
+// cleat#4384. A project whose graph selects a different wasmtime-go major (the published SDK still resolves to /v48)
+// does link wasmtime-go. Asking go only about the carried /v51 path makes go say "not a known dependency", which must
+// not read as "nothing to set up": the check reports the project as not set up.
+func TestSetupWasmtimeCheckExitsOneForAProjectOnADifferentWasmtimeMajor(t *testing.T) {
+	swLib(t, swFiles())
+	const otherMajor = "github.com/bytecodealliance/wasmtime-go/v48"
+	proj, _ := swProjectFor(t, otherMajor, "v48.0.0")
+	rc, stdout, stderr := swRun("--dir", proj, "--check")
+	if rc != 1 || !strings.Contains(stdout, "not set up") || strings.Contains(stdout, "nothing to set up") {
+		t.Fatalf("rc=%d stdout=%q stderr=%q, want exit 1 and 'not set up'", rc, stdout, stderr)
+	}
+	if !strings.Contains(stdout, otherMajor) || !strings.Contains(stdout, wasmtimeGoModule) {
+		t.Errorf("stdout=%q, want it to name both the module the project depends on and the one this cleat carries", stdout)
+	}
+	if _, err := os.Stat(filepath.Join(proj, "go.work")); err == nil {
+		t.Error("--check wrote go.work for a project on another major")
 	}
 }
 

@@ -32,12 +32,18 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 )
 
+// wasmtimeGoModuleBase is the module path without a major-version suffix. wasmtime-go puts its major in the path, and a
+// project's graph can hold any major (the published SDK still resolves to v48). The check discovers which one the
+// project selects rather than asking only about the one this cleat carries.
+const wasmtimeGoModuleBase = "github.com/bytecodealliance/wasmtime-go"
+
 // wasmtimeGoModule is the Go module whose bundled library was refused by Go 1.27.4. The major is part of the path, and
 // the pinned release (scripts/wasmtime-archive.pins) is built for this one.
-const wasmtimeGoModule = "github.com/bytecodealliance/wasmtime-go/v51"
+const wasmtimeGoModule = wasmtimeGoModuleBase + "/v51"
 
 // embeddedLib is what a release cleat carries for its own platform: a gzipped tar holding build/<platform>/libwasmtime.a
 // and build/include/**/*.h, and the manifest scripts/wasmtime-archive.sh embed wrote beside it.
@@ -134,13 +140,19 @@ func runSetupWasmtime(args []string, stdout, stderr io.Writer) int {
 		return setupUnmeasured(stderr, "GOWORK=off is set in the environment, which disables go.work, the file this check reads (go env GOWORK reports off and go work edit -json cannot read it); unset it")
 	}
 
-	modVer, status := wasmtimeModuleOf(proj, stderr)
+	modPath, modVer, status := wasmtimeModuleOf(proj, stderr)
 	if status != 0 {
 		return status
 	}
-	if modVer == "" {
-		fmt.Fprintf(stdout, "%s does not depend on %s: nothing to set up.\n", proj, wasmtimeGoModule)
+	if modPath == "" {
+		fmt.Fprintf(stdout, "%s does not depend on wasmtime-go: nothing to set up.\n", proj)
 		return 0
+	}
+	if modPath != wasmtimeGoModule {
+		fmt.Fprintf(stdout, "not set up: %s depends on %s %s, and this cleat carries the wasmtime %s library for %s.\n"+
+			"  On Go 1.27.5 or newer no setup is needed: `go test` links the library the wasmtime-go module ships.\n",
+			proj, modPath, modVer, mf["release"], wasmtimeGoModule)
+		return 1
 	}
 
 	cache, err := os.UserCacheDir()
@@ -149,7 +161,7 @@ func runSetupWasmtime(args []string, stdout, stderr io.Writer) int {
 	}
 	dest := filepath.Join(cache, "cleat", "wasmtime", mf["release"], plat, modVer, "wasmtime-go")
 
-	cur, status := currentWasmtimeReplace(proj, stderr)
+	cur, status := currentWasmtimeReplace(proj, modPath, stderr)
 	if status != 0 {
 		return status
 	}
@@ -169,31 +181,52 @@ func goCmd(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// wasmtimeModuleOf returns the version of the wasmtime-go module the project selects. A project that does not depend on
-// the module gets ("", 0): that is the one error that means "nothing to do", recognised by go's own words, "not a known
-// dependency". Every other failure of go (a go.mod that does not parse, a go line newer than this toolchain, a module
-// that cannot be found) is exit 2 with go's stderr, never a quiet success: a command that reads "nothing to set up" off a
-// broken project would report it set up.
+// wasmtimeModuleOf returns the wasmtime-go module path and version the project's build list selects, or ("", "", 0) when
+// the project's graph holds no wasmtime-go module at all. It discovers the major from the graph instead of asking about
+// the one module path this cleat carries: asking only for /v51 makes go say "not a known dependency" for a project on
+// the published /v48 major, which would read as "nothing to do" for a project that does link wasmtime-go.
+// Every failure of go (a go.mod that does not parse, a go line newer than this toolchain, a module that cannot be
+// found) is exit 2 with go's stderr, never a quiet success: a command that reads "nothing to set up" off a broken
+// project would report it set up.
 // GOWORK=off: an existing go.work whose replace points at a directory that is not there would make `go list` fail.
 // -mod=readonly: a listing must not rewrite go.mod or go.sum.
-func wasmtimeModuleOf(proj string, stderr io.Writer) (ver string, status int) {
-	c := exec.Command("go", "list", "-m", "-f", "{{.Version}}", wasmtimeGoModule)
+func wasmtimeModuleOf(proj string, stderr io.Writer) (modPath, ver string, status int) {
+	c := exec.Command("go", "list", "-m", "-f", "{{.Path}} {{.Version}}", "all")
 	c.Dir = proj
 	c.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=readonly")
 	var se bytes.Buffer
 	c.Stderr = &se
 	out, err := c.Output()
-	v, serr := strings.TrimSpace(string(out)), strings.TrimSpace(se.String())
+	serr := strings.TrimSpace(se.String())
 	if err != nil {
-		if strings.Contains(serr, "not a known dependency") {
-			return "", 0
+		return "", "", setupUnmeasured(stderr, "go could not read this project's dependencies (go list -m all: %v):\n%s", err, serr)
+	}
+	var found [][2]string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
 		}
-		return "", setupUnmeasured(stderr, "go could not read this project's dependencies (go list -m %s: %v):\n%s", wasmtimeGoModule, err, serr)
+		if f[0] == wasmtimeGoModuleBase || strings.HasPrefix(f[0], wasmtimeGoModuleBase+"/") {
+			found = append(found, [2]string{f[0], f[1]})
+		}
 	}
-	if v == "" {
-		return "", setupUnmeasured(stderr, "go list -m %s printed no version", wasmtimeGoModule)
+	if len(found) == 0 {
+		return "", "", 0
 	}
-	return v, 0
+	sort.Slice(found, func(i, j int) bool { return found[i][0] < found[j][0] })
+	chosen := found[0]
+	// If a graph holds more than one major, the one this cleat carries is the one the check can speak for.
+	for _, f := range found {
+		if f[0] == wasmtimeGoModule {
+			chosen = f
+			break
+		}
+	}
+	if chosen[1] == "" {
+		return "", "", setupUnmeasured(stderr, "go list -m all printed no version for %s", chosen[0])
+	}
+	return chosen[0], chosen[1], 0
 }
 
 // goWorkFile returns the go.work that applies to the project, or "" if there is none.
@@ -205,8 +238,8 @@ func goWorkFile(proj string, stderr io.Writer) (string, int) {
 	return out, 0
 }
 
-// currentWasmtimeReplace returns the directory the project's go.work replaces the module with, or "".
-func currentWasmtimeReplace(proj string, stderr io.Writer) (string, int) {
+// currentWasmtimeReplace returns the directory the project's go.work replaces the given wasmtime-go module with, or "".
+func currentWasmtimeReplace(proj, module string, stderr io.Writer) (string, int) {
 	wf, status := goWorkFile(proj, stderr)
 	if status != 0 || wf == "" {
 		return "", status
@@ -225,7 +258,7 @@ func currentWasmtimeReplace(proj string, stderr io.Writer) (string, int) {
 		return "", setupUnmeasured(stderr, "could not read go.work (%v)", err)
 	}
 	for _, r := range w.Replace {
-		if r.Old.Path == wasmtimeGoModule {
+		if r.Old.Path == module {
 			return r.New.Path, 0
 		}
 	}

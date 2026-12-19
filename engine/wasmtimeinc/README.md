@@ -1,11 +1,13 @@
 # Vendored wasmtime C headers
 
-These are the C headers from `github.com/bytecodealliance/wasmtime-go/v51`'s
-`build/include` directory, copied verbatim. They are **not** maintained here:
-`wasmtime_headers_test.go` diffs this tree against the wasmtime-go module in the
-build's module cache and fails on any divergence, so a `go.mod` bump that is not
-accompanied by re-copying these files is a red test rather than a silent header/
-library skew.
+These are the C headers from the pinned wasmtime release archive (see
+`scripts/wasmtime-archive.pins`), copied verbatim. They are **not** maintained
+here: `scripts/wasmtime-archive.sh prepare` copies the archive's headers over
+the wasmtime-go module's `build/include` skeleton in `.wasmtime/wasmtime-go`,
+which `go.work` replaces the module with, and `wasmtime_headers_test.go` diffs
+this tree against that prepared copy and fails on any divergence. So a version
+bump in either place that is not accompanied by re-copying these files is a red
+test rather than a silent header/library skew.
 
 ## Why they are vendored
 
@@ -57,6 +59,12 @@ Apache-2.0 WITH LLVM-exception; each file carries its own upstream header. See
 https://github.com/bytecodealliance/wasmtime.
 
 ## Updating
+
+Run `make wasmtime-archive` first. Under `go.work`'s replace, `go list -m`
+resolves `github.com/bytecodealliance/wasmtime-go/v51` to the prepared copy in
+`.wasmtime/wasmtime-go`, whose `build/include` holds the pinned archive's
+headers (including its version defines, which differ from the Go module tag's).
+Copy from there, not from the module cache:
 
     WTDIR=$(go list -m -f '{{.Dir}}' github.com/bytecodealliance/wasmtime-go/v51)
     rm -rf engine/wasmtimeinc/*.h engine/wasmtimeinc/wasmtime

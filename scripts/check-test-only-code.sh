@@ -194,8 +194,8 @@ scan() {
       # The major is part of the module path, so take it from the PREPARED module's own go.mod rather than writing it here: that is the path the replace
       # target declares, and a replace naming any other path is refused by go ("module declares its path as ... but was required as ..."). A bump to /v51
       # (cleat#4384) is exactly the change that would leave a hardcoded /v48 pointing at a module nothing requires. Read from the target, not from "$m" --
-      # examples/fooddash/clients requires /v48 for the PUBLISHED root module in its graph while the prepared library is /v51, so the consumer's go.mod
-      # names both and its first match is the wrong one.
+      # examples/fooddash/clients names only the published root module's /v48 indirect, while the prepared library is /v51, so the consumer's go.mod's
+      # match is the stale major and not the one this workspace must replace.
       wmod="$(sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' "$REPO_ROOT/.wasmtime/wasmtime-go/go.mod" | head -1)"
       if [ -z "$wmod" ]; then
         echo "UNMEASURED: $REPO_ROOT/.wasmtime/wasmtime-go/go.mod names no module, so the workspace this pass needs cannot be written. This is a failure of the check, not a finding about the tree." >&2

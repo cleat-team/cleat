@@ -3,9 +3,9 @@
 // This file (plus component_callbacks.go and cgo_test_helpers.go) calls the
 // wasmtime Component Model C API directly via cgo, using types like
 // wasmtime_component_val_t that github.com/bytecodealliance/wasmtime-go/v51
-// does not expose through its Go bindings -- the module ships exactly one
-// component-related Go file, config_feat_component_model.go, and it is a
-// config flag.
+// does not expose through its Go bindings (the module's Component Model Go
+// bindings cover types and the linker, not runtime component_val_t values;
+// engine/wasmtimeinc/README.md records why the headers are still vendored).
 //
 // So these files need a `-I` to wasmtime's C headers, and cgo has no way to
 // point one at another module: `${SRCDIR}` in a #cgo directive expands to
