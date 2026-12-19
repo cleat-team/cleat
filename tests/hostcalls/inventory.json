@@ -747,7 +747,7 @@
     },
     "python": {
       "abi": "component",
-      "leg": "pending: S2, S3 and S4 supply the python conformance guest and required leg #4193",
+      "leg": "pending: S2 supplied the python script guest and measured K3; S3 and S4 add K1 and K2, S7a makes the leg required #4193",
       "failure_surface": [
         "code",
         "retryable",
@@ -755,6 +755,19 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {},
+      "ambient": {
+        "outside": {
+          "wit:durable-defer-phase": "the entry wrapper always calls run_deferred() before it returns (python-sdk/cleat_sdk/entry.py:659), and run_deferred tells the host the drain has begun and ended with durable-defer-phase(true) then (false) (python-sdk/cleat_sdk/defer.py:162,177); both land after the guest's own return bracket, outside every step"
+        },
+        "in_step": {
+          "side_effect_recorded": [
+            {
+              "op": "@side-effect",
+              "reason": "HostCalls.side_effect asks durable-side-effect-recorded first and, on a fresh run, then writes the value with durable-side-effect inside the same step (python-sdk/cleat_sdk/host_calls.py:3464-3517, cleat#4113)"
+            }
+          ]
+        }
+      },
       "identities": {
         "wit:continue-as-new-versioned": {
           "status": "listed",
@@ -834,35 +847,35 @@
         },
         "wit:durable-log": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-log through the python script guest #4193"
+          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
         },
         "wit:durable-min-version": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-min-version through the python script guest #4193"
+          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
         },
         "wit:durable-now": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-now through the python script guest #4193"
+          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
         },
         "wit:durable-poll-cancellation": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-poll-cancellation through the python script guest #4193"
+          "reason": "pending: a component cannot see the poll's cancelled status code (ABI.md:1260) #5145"
         },
         "wit:durable-poll-child": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-poll-child through the python script guest #4193"
+          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
         },
         "wit:durable-poll-signal": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-poll-signal through the python script guest #4193"
+          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
         },
         "wit:durable-poll-update": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-poll-update through the python script guest #4193"
+          "reason": "pending: a component cannot see the poll's update-found status code, and its frontier refusal does not stop a component guest (ABI.md:1260) #5145"
         },
         "wit:durable-random": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-random through the python script guest #4193"
+          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
         },
         "wit:durable-register-query-handler": {
           "status": "listed",
@@ -890,7 +903,7 @@
         },
         "wit:durable-run-id": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-run-id through the python script guest #4193"
+          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
         },
         "wit:durable-schedule-cron": {
           "status": "listed",
@@ -914,7 +927,7 @@
         },
         "wit:durable-version": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-version through the python script guest #4193"
+          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
         },
         "wit:durable-wait-for-event": {
           "status": "listed",
@@ -926,7 +939,7 @@
         },
         "wit:durable-workflow-id": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-workflow-id through the python script guest #4193"
+          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
         },
         "wit:fetch": {
           "status": "listed",
@@ -934,7 +947,7 @@
         },
         "wit:get-scope": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure get-scope through the python script guest #4193"
+          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
         },
         "wit:plugin-call": {
           "status": "listed",
@@ -958,11 +971,11 @@
         },
         "wit:side-effect-recorded": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure side-effect-recorded through the python script guest #4193"
+          "reason": "pending: a component cannot see the lookup's nothing-recorded status code (ABI.md:1260) #5145"
         },
         "wit:uuid": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure uuid through the python script guest #4193"
+          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
         }
       },
       "method_surface": {

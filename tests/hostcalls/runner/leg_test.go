@@ -451,20 +451,44 @@ func TestProbeRealGuestSteps(t *testing.T) {
 }
 
 // TestFromGuestSide: the guest resolves a `$from` from an `ok` producer, and a non-ok producer makes the step raise the design's text, which the leg
-// turns into UNMEASURED naming the path. The runner never resolves a value.
+// turns into UNMEASURED naming the path. The runner never resolves a value. It runs through every SDK's script guest this slice has: the case
+// edit is guest-agnostic, and the Python guest's `$from` path needs the same red-before as the Go guest's.
 func TestFromGuestSide(t *testing.T) {
+	for _, sdk := range []string{"go", "python"} {
+		t.Run(sdk, func(t *testing.T) { fromGuestSide(t, sdk) })
+	}
+}
+
+func fromGuestSide(t *testing.T, sdk string) {
+	t.Helper()
+	ctx := context.Background()
 	tree := loadTree(t)
 	withFrom := func(producer guard.Step) guard.Tree {
 		return editCase(t, tree, "durable-version", "version/value", func(c *guard.Case) {
 			c.Steps = []guard.Step{producer, {Op: "service", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"op"`), "request": json.RawMessage(`{"$from":"0"}`)}}}
 		})
 	}
-	wasm, err := BuildGoGuest(context.Background())
+	var (
+		wasm []byte
+		err  error
+	)
+	switch sdk {
+	case "go":
+		wasm, err = BuildGoGuest(ctx)
+	case "python":
+		if missing := missingPythonTools(); missing != "" {
+			if toolchainRequired("python") {
+				t.Fatalf("the Python guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+			}
+			t.Skip("the Python guest toolchain is not installed: " + missing)
+		}
+		wasm, err = BuildPythonGuest(ctx)
+	}
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("building the %s script guest: %v", sdk, err)
 	}
 	steps := withFrom(guard.Step{Op: "version"}).Cases["tests/hostcalls/cases/durable-version.json"].Cases[0].Steps
-	obs, err := Run(context.Background(), wasm, Input{Nonce: "n", Args: scriptInput("n", false, steps)})
+	obs, err := Run(ctx, wasm, Input{Nonce: "n", Args: scriptInput("n", false, steps)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,9 +501,68 @@ func TestFromGuestSide(t *testing.T) {
 	}
 	// A producer that is not ok (a poll that found nothing): the guest raises, and the tuple is UNMEASURED.
 	bad := withFrom(guard.Step{Op: "poll_signal", Args: map[string]json.RawMessage{"name": json.RawMessage(`"none"`)}})
-	got := runOne(t, bad, versionFresh)
+	got := (&Env{Tree: bad, SDK: sdk, Wasm: wasm}).RunTuple(ctx, guard.Tuple{SDK: sdk, Call: "durable-version", Case: "version/value", Mode: "fresh"})
 	if got.Status != guard.StatusUnmeasured || !strings.Contains(got.Reason, "`$from 0` is not ok: step 0 ended not_found") {
 		t.Errorf("%s %q", got.Status, got.Reason)
+	}
+}
+
+// TestRaisedStepIsBracketed: a step whose arm raises records a `raised` outcome and still emits both of its
+// brackets, with no dispatch between them (design section 5.4: an SDK-layer refusal dispatches nothing, and "in
+// the raw trace there is no dispatch of any kind between open p and close p"). It is the Go guest's behaviour,
+// and every SDK guest must match it: S4's refusal and timeout cases run the same shared expectations through
+// each guest. The raise here is a `$from` naming a step that ended `not_found`, which is resolved before the
+// step dispatches anything.
+func TestRaisedStepIsBracketed(t *testing.T) {
+	for _, sdk := range []string{"go", "python"} {
+		t.Run(sdk, func(t *testing.T) { raisedStepIsBracketed(t, sdk) })
+	}
+}
+
+func raisedStepIsBracketed(t *testing.T, sdk string) {
+	t.Helper()
+	ctx := context.Background()
+	tree := loadTree(t)
+	var (
+		wasm []byte
+		err  error
+	)
+	switch sdk {
+	case "go":
+		wasm, err = BuildGoGuest(ctx)
+	case "python":
+		if missing := missingPythonTools(); missing != "" {
+			if toolchainRequired("python") {
+				t.Fatalf("the Python guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+			}
+			t.Skip("the Python guest toolchain is not installed: " + missing)
+		}
+		wasm, err = BuildPythonGuest(ctx)
+	}
+	if err != nil {
+		t.Fatalf("building the %s script guest: %v", sdk, err)
+	}
+	steps := []guard.Step{
+		{Op: "poll_signal", Args: map[string]json.RawMessage{"name": json.RawMessage(`"none"`)}},
+		{Op: "service", Args: map[string]json.RawMessage{
+			"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"op"`), "request": json.RawMessage(`{"$from":"0"}`),
+		}},
+	}
+	obs, err := Run(ctx, wasm, Input{Nonce: "raised", Args: scriptInput("raised", false, steps)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcomes, err := ParseOutcomes(obs.Result)
+	if err != nil || len(outcomes) != 2 || outcomes[1].Kind != guard.Raised {
+		t.Fatalf("the raising step's outcome: %+v %v", outcomes, err)
+	}
+	if outcomes[1].Text == nil || !strings.Contains(*outcomes[1].Text, "$from 0 is not ok") {
+		t.Errorf("the raised text: %v", outcomes[1].Text)
+	}
+	tokens := guard.BuildTokens(tree, sdk, []guard.ScriptStep{{Path: "0", Op: "poll_signal"}, {Path: "1", Op: "service"}}, obs.Raw).Tokens
+	want := []string{"open 0", "0 poll_signal", "close 0", "open 1", "close 1", "return", "end completed"}
+	if !slices.Equal(tokens, want) {
+		t.Errorf("raised step tokens = %q, want %q: a raising arm still closes its bracket, with no dispatch in between", tokens, want)
 	}
 }
 

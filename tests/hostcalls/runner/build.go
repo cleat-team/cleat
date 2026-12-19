@@ -11,15 +11,24 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	cleatwasm "github.com/cleat-team/cleat/wasm"
 )
 
-// GoGuestPath is the Go script guest, relative to the repository root (section 5.2).
-const GoGuestPath = "tests/hostcalls/testdata/guests/go"
+// GoGuestPath and PythonGuestPath are the script guests, relative to the repository root (section 5.2).
+const (
+	GoGuestPath     = "tests/hostcalls/testdata/guests/go"
+	PythonGuestPath = "tests/hostcalls/testdata/guests/python"
+)
 
 var (
 	goGuestOnce sync.Once
 	goGuest     []byte
 	goGuestErr  error
+
+	pythonGuestOnce sync.Once
+	pythonGuest     []byte
+	pythonGuestErr  error
 )
 
 // RepoRoot is the root of the git worktree the runner is running in.
@@ -63,6 +72,70 @@ var (
 	CoreVersionWord      = []byte{0x01, 0, 0, 0}
 	ComponentVersionWord = []byte{0x0d, 0, 0x01, 0}
 )
+
+// BuildPythonGuest builds the Python script guest once per process with `cleat build --target python`, as tests/chaos/env_test.go does, and
+// returns the component. It runs the same toolchain Python's own workflow releases do (componentize-py ==0.25.1 and wasm-tools on PATH, a
+// python3 that can import cleat_sdk); the caller gates on that toolchain by name before calling, exactly as the engine's Python tests do.
+// A failure to build is the leg's UNMEASURED, never a pass.
+func BuildPythonGuest(ctx context.Context) ([]byte, error) {
+	pythonGuestOnce.Do(func() {
+		root, err := RepoRoot()
+		if err != nil {
+			pythonGuestErr = err
+			return
+		}
+		dir, err := os.MkdirTemp("", "hostcalls-python-guest-")
+		if err != nil {
+			pythonGuestErr = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		// The source is named relative to `root` and resolved by the child against cmd.Dir, exactly as BuildGoGuest names the Go guest: no
+		// value read from outside this package -- RepoRoot's `git rev-parse` output included -- reaches the command line, which is what
+		// gosec G204 flags; the only other variable argument is `dir`, a temp directory this function just created. `cleat build` makes
+		// the entry absolute against its own working directory (cmd/cleat/build_python.go), so the build sees the same file it did when
+		// this was passed as an absolute path.
+		src := "./" + PythonGuestPath + "/workflow.py"
+		cmd := exec.CommandContext(ctx, "go", "run", "./cmd/cleat", "build", "--target", "python", "--entry", src+":run", "-o", dir, src)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(root, "python-sdk"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			pythonGuestErr = fmt.Errorf("building the Python script guest in %s (componentize-py and wasm-tools must be on PATH): %v\n%s", root, err, out)
+			return
+		}
+		// The output file is named after the entry point (`build_python.go:334-346`), not after the target: `run.wasm`. Glob rather than
+		// assume the name, and refuse zero or several.
+		files, err := filepath.Glob(filepath.Join(dir, "*.wasm"))
+		if err != nil {
+			pythonGuestErr = err
+			return
+		}
+		if len(files) != 1 {
+			pythonGuestErr = fmt.Errorf("building the Python script guest in %s produced %d .wasm files, want exactly one", root, len(files))
+			return
+		}
+		pythonGuest, pythonGuestErr = os.ReadFile(files[0])
+	})
+	return pythonGuest, pythonGuestErr
+}
+
+// CheckDeclaredLanguage says whether the guest the leg built declared itself the SDK it names (section 5.2). CheckLanguage reads the ABI's
+// version word, which separates a core module from a component; this reads the build's own `cleat.metadata` language stamp, which separates two
+// component SDKs. Both are needed: a Python leg handed a C# component would pass CheckLanguage and measure C# twice, which is the failure
+// section 5.2 describes. An unreadable or absent stamp is UNMEASURED too: it is not evidence of the right language.
+func CheckDeclaredLanguage(wasm []byte, sdk string) *Unmeasured {
+	meta, err := cleatwasm.ReadMetadata(wasm)
+	if err != nil {
+		return &Unmeasured{fmt.Sprintf("the %s guest's cleat.metadata cannot be read, so the language it was built for is unknown: %v", sdk, err)}
+	}
+	if meta.Language == "" {
+		return &Unmeasured{fmt.Sprintf("the %s guest's cleat.metadata declares no language, so the leg cannot tell which SDK's guest it would run", sdk)}
+	}
+	if meta.Language != sdk {
+		return &Unmeasured{fmt.Sprintf("the %s leg's guest declares language %q, want %q: the leg would run another SDK's guest", sdk, meta.Language, sdk)}
+	}
+	return nil
+}
 
 // CheckLanguage says whether the deployed bytes are the ABI the leg names (section 5.2). A leg that silently ran another SDK's guest would measure
 // that SDK twice, so a mismatch is UNMEASURED by name.

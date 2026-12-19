@@ -1,0 +1,219 @@
+"""The Python script guest of the cross-SDK host-call conformance suite (cleat#4193,
+docs/design/cross-sdk-conformance.md sections 5.2 and 5.4). One entry, `run`, interprets a JSON step
+list; each step is looked up in a dispatch table of the SDK's real public bindings, run, and mapped
+onto the closed outcome vocabulary of section 3.4. The input is the step list and nothing else: no
+`want` crosses into the guest, so an outcome cannot be shaped to fit an expectation.
+
+    input:  {"nonce": "<run nonce>", "noBrackets": false, "steps": [{"op": "<name>", "args": {...}, "body": [...]}, ...]}
+    output: {"outcomes": [<outcome>, ...]}   one per top-level step, written only when the run completes
+
+Every step is bracketed through the SDK's log binding with `cleat-hostcalls/<nonce>/open/<path>` and
+`.../close/<path>`, and the script ends with `.../return`, so the runner can tell which host calls a
+step's own binding made (section 5.4). `noBrackets` suppresses every bracket and is the self-test's
+known-negative only: the runner never sets it for a real case.
+
+The arms call the SDK's public method names (`h.current_workflow_id()`, `h.side_effect(...)`, ...),
+because the method surface scripts/sdk-host-call-coverage.py computes for Python is the set of public
+methods of `HostCalls`; the op table records the same names and section 6.6 checks them. The helpers
+take `h` explicitly rather than being methods, because `cleat vet --lang python` (PY011) requires every
+function in the durable closure to carry a HostCalls parameter; a method's `self` does not count, and a
+build that fails the vet emits no artifact.
+
+There is deliberately NO arm for the three K3 ops whose call-table rows have no WIT identity
+(interrupt_requested, json_parse, json_stringify): they are outside Python's identity set, and an arm
+would be a fabricated `ok` rather than a conformance result. `uuid` does have an arm: Python binds it.
+
+The guest never catches the SDK's stop signal (`SuspendSentinel`, host_calls.py:328): the entry
+wrapper owns that exception (entry.py:664), and a step that stops the run unwinds through it, so no
+outcome list is written.
+"""
+
+import json as _json
+
+from cleat_sdk import HostCalls, SuspendSentinel, cleat_entry
+from cleat_sdk.host_calls import CleatCallError, CleatCallTransientError
+
+
+class _State:
+    """The run's loop state: the bracket nonce, whether brackets are on, and the outcomes written so far."""
+
+    def __init__(self, nonce, brackets):
+        self.nonce = nonce
+        self.brackets = brackets
+        self.outcomes = {}
+
+
+def _bracket(h, state, what):
+    if state.brackets:
+        h.log("cleat-hostcalls/" + state.nonce + "/" + what)
+
+
+def _run_body(h, state, steps, prefix):
+    for i, step in enumerate(steps):
+        _run_step(h, state, step, prefix + str(i))
+
+
+def _run_step(h, state, step, path):
+    """One step: the open bracket, the arm, the outcome, and the close bracket (section 5.4).
+
+    An exception from the arm is the step's `raised` outcome, not a failure of the run: an SDK-layer
+    refusal dispatches nothing, so the raw trace has `open p` and `close p` with no dispatch between
+    them. The stop is the one exception -- it belongs to the entry wrapper and must unwind, so no
+    outcome and no close is written for it (the Go guest's dispatch panics the same way).
+    """
+    _bracket(h, state, "open/" + path)
+    try:
+        outcome = _dispatch(h, state, step, path)
+    except SuspendSentinel:
+        # A stop belongs to the entry wrapper (entry.py:664), which reports the suspension; catching it
+        # here would report a workflow that is still running as one that finished.
+        raise
+    except Exception as err:  # noqa: BLE001 - the guest's own argument errors are outcomes
+        outcome = _raised(err)
+    outcome["path"] = path
+    outcome["op"] = step.get("op", "")
+    state.outcomes[path] = outcome
+    _bracket(h, state, "close/" + path)
+    return outcome
+
+
+def _arg(h, state, step, name):
+    """One argument: a literal, or the `value` of an earlier step's `ok` outcome for
+    {"$from": "<path>"}. A reference to anything but an `ok` raises the design's text; the runner
+    turns that text into UNMEASURED (section 3.3)."""
+    args = step.get("args") or {}
+    if name not in args:
+        return None
+    raw = args[name]
+    if isinstance(raw, dict) and "$from" in raw:
+        prior = state.outcomes.get(raw["$from"])
+        if prior is None or prior.get("kind") != "ok":
+            raise RuntimeError("cleat-hostcalls: $from %s is not ok" % raw["$from"])
+        return prior.get("value")
+    return raw
+
+
+def _string(h, state, step, name, default):
+    raw = _arg(h, state, step, name)
+    if raw is None:
+        return default
+    if isinstance(raw, str):
+        return raw
+    return _json.dumps(raw)
+
+
+def _dispatch(h, state, step, path):
+    op = step.get("op", "")
+    if op == "log":
+        h.log(_string(h, state, step, "message", ""))
+        return {"kind": "ok"}
+    if op == "now":
+        return _number(h.now())
+    if op == "random":
+        return _number(h.random())
+    if op == "version":
+        return _number(h.version())
+    if op == "min_version":
+        return _number(h.min_version())
+    if op == "workflow_id":
+        return _ok(h.current_workflow_id())
+    if op == "run_id":
+        return _ok(h.current_run_id())
+    if op == "get_scope":
+        object_type, instance_key = h.get_scope()
+        return {
+            "kind": "ok",
+            "value": {"object_type": object_type, "instance_key": instance_key},
+        }
+    if op == "uuid":
+        return _ok(h.uuid(_string(h, state, step, "seed", "")))
+    if op == "poll_cancellation":
+        # The host answers one string and "" means nothing is pending
+        # (engine/component_callbacks.go), so not-cancelled is `not_found` on both ABIs.
+        cancelled, reason = h.poll_cancellation()
+        if not cancelled:
+            return {"kind": "not_found"}
+        return _ok(reason)
+    if op == "poll_signal":
+        payload, found = h.poll_signal(_string(h, state, step, "name", ""))
+        if not found:
+            return {"kind": "not_found"}
+        return _ok_document(payload)
+    if op == "poll_update":
+        envelope = h.poll_update()
+        if envelope == "":
+            return {"kind": "not_found"}
+        return _ok_document(envelope)
+    if op == "poll_child":
+        # The SDK's ChildResult carries no status (host_calls.py:2575-2614), so the guest
+        # reconstructs it from what the SDK does expose: None is running, an error is failed.
+        result = h.poll_child(_string(h, state, step, "run_id", ""))
+        if result is None:
+            value = {"status": "running"}
+        elif result.error is not None:
+            value = {"status": "failed"}
+            if result.result:
+                value["result"] = result.result
+        else:
+            value = {"status": "completed"}
+            if result.result:
+                value["result"] = result.result
+        return {"kind": "ok", "value": value}
+    if op == "side_effect_recorded":
+        # The op under test is the lookup `side_effect` makes first (cleat#4113); the
+        # closure's value is only what a fresh run records.
+        value = _string(h, state, step, "value", "v")
+        return _ok(h.side_effect(lambda: value))
+    if op in ("call", "service"):
+        return _ok_document(
+            h.call(
+                _string(h, state, step, "svc", "svc"),
+                _string(h, state, step, "operation", "op"),
+                _string(h, state, step, "request", "{}"),
+            )
+        )
+    if op == "defer":
+        body = step.get("body") or []
+        return _ok(h.defer_func(lambda: _run_body(h, state, body, path + ".")))
+    if op.strip() == "":
+        raise RuntimeError("hostcallsscript: step has no op")
+    return {"kind": "unsupported"}
+
+
+def _ok(value):
+    return {"kind": "ok", "value": value, "empty": value == ""}
+
+
+def _number(value):
+    return {"kind": "ok", "value": value}
+
+
+def _ok_document(value):
+    """`ok` for a result that is a JSON document: it is decoded, and a string that is not JSON is
+    kept as a string (the Go guest's okDocument)."""
+    if value != "":
+        try:
+            return {"kind": "ok", "value": _json.loads(value)}
+        except ValueError:
+            pass
+    return _ok(value)
+
+
+def _raised(err):
+    """An SDK error as `raised`, with only the fields Python's public error exposes: `code` from
+    `CleatCallError.call_error_code`, `retryable` from the class hierarchy, and `text`."""
+    outcome = {"kind": "raised", "text": str(err)}
+    if isinstance(err, CleatCallError):
+        outcome["code"] = err.call_error_code
+        outcome["retryable"] = isinstance(err, CleatCallTransientError)
+    return outcome
+
+
+@cleat_entry("run")
+def run(h: HostCalls, nonce: str, steps: list, noBrackets: bool = False) -> dict:
+    state = _State(nonce, not noBrackets)
+    # _run_step settles every step's outcome and both of its brackets; a stop unwinds through this
+    # loop to the entry wrapper, which reports the suspension (section 5.4).
+    outcomes = [_run_step(h, state, step, str(i)) for i, step in enumerate(steps)]
+    _bracket(h, state, "return")
+    return {"outcomes": outcomes}
