@@ -372,10 +372,15 @@ support an analogous statement, and it is not made.
   record (`engine/step_dispatcher.go:680`), and `Fresh` then records there again
   (`engine/children.go:358-359`), which is exactly what the comment at `:329-330` describes ("a wake
   that found its own pending record"). So its `created_at` is rewritten on every wake, and the start
-  time is destroyed rather than re-recorded. (`await_any_child` is the exception and does **not**
-  re-record a later wake — `:631-637`, "a call that has already recorded its suspend does not record
-  another one", cleat#3391 — but its first record carries the same `created_at`-rewriting upsert, so
-  the conclusion holds for it too.)
+  time is destroyed rather than re-recorded. (`await_any_child` is the exception in the other
+  direction: a wake that finds it pending does **not** re-record — `:631-637`, "a call that has
+  already recorded its suspend does not record another one", cleat#3391 — and the
+  `created_at`-rewriting upsert does not apply to it either: `engine/flush.go:424`,
+  `engine/store_event_write.go:63` and `:180` list only `await_child`, `await_promise` and
+  `await_all_children` (`engine/children.go:633` says so itself), and a child's later answer is an
+  ordinary insert at a later step (`:624`), not a reopen. So an `await_any_child` row keeps its
+  original `created_at` — the wait's start — which makes Q1's `await_any_child` bucket the one wait
+  type whose start time survives.)
 - **A timeout records no event.** `engine/signaller.go:109-115`; `engine/promises.go:304-305`. A
   timed-out wait is therefore invisible at its end.
 - **A successful run loses its history.** `finalize_workflow_status` with `'done'` runs
@@ -406,6 +411,9 @@ SET cleat.tenant_id = '<tenant>';   -- RLS: cleat.assert_tenant_set()
 -- ended), length-biased (long waits linger; the short ones a hit rate counts have already left) and
 -- silent on durable sleeps. NOT a hit rate. status='ready' AND assigned_to IS NULL is how a
 -- suspension is written; no statement writes 'suspended' (engine/store_lifecycle.go:1330-1338).
+-- Only the await_any_child bucket has a start time that survives (see 6.1: the upsert does not
+-- touch it and its wake does not re-record); for the other await types created_at may be the
+-- answer's or a later wake's time, not the wait's start.
 WITH suspended AS (
     SELECT id, tenant_id, next_wake_at
     FROM workflow_leases
