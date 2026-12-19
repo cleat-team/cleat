@@ -120,10 +120,15 @@ var dbWriteHold = func() time.Duration {
 
 func scriptInput(run string, sc scenario) string {
 	// A Go module exports one function per entry point; a Python component exports exactly one, `run`, which dispatches inside the guest
-	// (cleat#2937), so the worker is told to call `run`.
+	// (cleat#2937), so the worker is told to call `run`. A C# component also exports one `run` function, but its entry table is resolved by
+	// NAME and `EntryHost.Resolve` throws for a name that matches no [CleatEntry] (packages/cleat-csharp/src/Runtime/EntryHost.cs), so the
+	// worker must name the C# entry itself: sending "run" fails every run with "no entry point named 'run'".
 	entry := "script"
-	if guestLanguage() == "python" {
+	switch guestLanguage() {
+	case "python":
 		entry = "run"
+	case "csharp":
+		entry = entryPoints()
 	}
 	b, _ := json.Marshal(map[string]any{"__entry_point": entry, "run": run, "ops": sc.Ops})
 	return string(b)
