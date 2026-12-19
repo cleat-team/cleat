@@ -2,8 +2,8 @@
 """CI path groups: the one table that says which per-PR heavy jobs a change can affect.
 
 WHAT THIS IS FOR. The heavy per-PR jobs (multi-db shards, crash, fuzz, the
-scenarios, documented examples, the setup-wasmtime e2e, the release dry run)
-used to run on every PR. They now each run a `Path classifier` step first and
+scenarios, documented examples, the setup-wasmtime e2e, the release dry run, and
+the TypeScript suite on three dialects) run only when a change can affect them. They now each run a `Path classifier` step first and
 gate every later step on its verdict. A gated job STILL RUNS AND REPORTS
 SUCCESS with its steps skipped -- a required context must report on every PR and
 merge_group, and a job-level skip reports `skipped`, which leaves a PR
@@ -57,7 +57,7 @@ SELF = "scripts/ci-path-groups.py"
 # The table. Everything a human edits is in this section.
 # ----------------------------------------------------------------------------
 
-GROUPS = ["multidb", "crash", "fuzz", "scenarios", "examples", "wasmtime_e2e", "release"]
+GROUPS = ["multidb", "crash", "fuzz", "scenarios", "examples", "wasmtime_e2e", "release", "typescript"]
 ALL: FrozenSet[str] = frozenset(GROUPS)
 NONE: FrozenSet[str] = frozenset()
 
@@ -96,6 +96,18 @@ GROUP_JOBS: Dict[str, List[Tuple[str, str]]] = {
     "examples": [("ci.yml", "build-documented-examples")],
     "wasmtime_e2e": [("ci.yml", "setup-wasmtime-e2e")],
     "release": [("ci.yml", "release-dryrun")],
+    # The TypeScript suite on all three dialects (cleat#4181). Its three jobs are
+    # DECLARED required contexts in tiers.yaml (declared 2026-12-18; the owner's
+    # branch-protection change that makes them live is outstanding), so they have to
+    # report on every pull request and merge-queue entry; a workflow-level `paths:`
+    # filter made that impossible (why csharp-tier2.yml, which keeps its filter, is
+    # still not required). The suite costs ~60 runner-min a PR, so relevance is
+    # decided here instead.
+    "typescript": [
+        ("typescript-tier2.yml", "typescript-tier2"),
+        ("typescript-tier2.yml", "typescript-tier2-mysql"),
+        ("typescript-tier2.yml", "typescript-tier2-mssql"),
+    ],
 }
 
 # summary (workflow, job) -> (shard job, marker kind). A summary does not
@@ -118,11 +130,10 @@ KEEP_ALWAYS: Dict[str, List[str]] = {
 }
 
 # Jobs mirrored into full-matrix.yml that are NOT gated per PR (their own
-# workflows are already path-filtered at workflow level).
+# workflows are still path-filtered at workflow level). typescript-tier2.yml's
+# three jobs left this set on 2026-12-18 (cleat#4181): their pull_request
+# `paths:` filter is gone and they are in GROUP_JOBS["typescript"] instead.
 MIRROR_ONLY: List[Tuple[str, str]] = [
-    ("typescript-tier2.yml", "typescript-tier2"),
-    ("typescript-tier2.yml", "typescript-tier2-mysql"),
-    ("typescript-tier2.yml", "typescript-tier2-mssql"),
     ("csharp-tier2.yml", "csharp-tier2"),
     ("csharp-tier2.yml", "csharp-tier2-arm64"),
 ]
@@ -155,8 +166,16 @@ RULES: List[Tuple[List[str], FrozenSet[str], str]] = [
      "these define the jobs"),
     ([".github/workflows/full-matrix.yml"], NONE,
      "generated; --check drift-checks it in Lint"),
-    ([".github/workflows/typescript-tier2.yml"], frozenset({"examples"}),
-     "build-documented-examples.sh asserts its wiring"),
+    ([".github/workflows/typescript-tier2.yml"], frozenset({"typescript", "examples"}),
+     "it is the TypeScript suite, and build-documented-examples.sh asserts its wiring"),
+    # The example is what the suite's harness builds and runs. It fed the
+    # `examples` group alone while the workflow was path-filtered; the other six
+    # groups had no consumer of it (grep, 2026-12-18: the TS jobs' node harness,
+    # build-documented-examples' wiring rows, the quick-start doc and
+    # typescript_dialect_jobs_test.go, which runs in the TS jobs), so they are
+    # pure cost on a change that only moves this example.
+    (["examples/ts-workflow/**"], frozenset({"typescript", "examples"}),
+     "the TypeScript suite's harness builds and runs this example; build-documented-examples asserts its wiring"),
     (["README.md", "LICENSE"], frozenset({"release"}),
      ".goreleaser.yml packages both; Release Dry Run is the only per-PR job that reads them"),
     ([".github/workflows/" + f for f in READ_WORKFLOWS], ALL,
@@ -1017,6 +1036,17 @@ def _self_test(tmp: str) -> int:
     one("ci.yml -> runs", "crash", [".github/workflows/ci.yml"], True)
     one("typescript-tier2.yml -> examples runs", "examples", [".github/workflows/typescript-tier2.yml"], True)
     one("typescript-tier2.yml -> multidb skips", "multidb", [".github/workflows/typescript-tier2.yml"], False)
+    one("typescript-tier2.yml -> typescript runs", "typescript", [".github/workflows/typescript-tier2.yml"], True)
+    one("docs/x.md -> typescript skips", "typescript", ["docs/x.md"], False)
+    one("engine/a.go -> typescript runs (catch-all)", "typescript", ["engine/a.go"], True)
+    one("examples/ts-workflow/workflow.test.ts -> typescript runs", "typescript",
+        ["examples/ts-workflow/workflow.test.ts"], True)
+    one("examples/ts-workflow/workflow.test.ts -> examples still runs", "examples",
+        ["examples/ts-workflow/workflow.test.ts"], True)
+    one("examples/ts-workflow/workflow.test.ts -> multidb skips", "multidb",
+        ["examples/ts-workflow/workflow.test.ts"], False)
+    one("examples/other/README.md is not narrowed -> typescript runs (catch-all)", "typescript",
+        ["examples/other/README.md"], True)
     one("tier1-gate.yml (read by a test) -> runs", "multidb", [".github/workflows/tier1-gate.yml"], True)
     for p in [".github/workflows/full-matrix.yml", "CHANGELOG.md", "changelog.d/1-x.md",
               ".github/workflows/stale.yml"]:

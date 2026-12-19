@@ -81,6 +81,15 @@ Test Rust
 Test SQL Server
 Tier 1 Gate
 Tier 2 Gate
+
+# Three TypeScript contexts declared in tiers.yaml pending the owner's protection change (cleat#4181).
+# The header's date above is NOT moved by this: it dates the last comparison with branch protection,
+# which still listed 35 contexts on 2026-12-18 and none of these. Until the owner adds them, the
+# other 35 names in this file are the ones GitHub actually enforces.
+TypeScript Tier 2 (Linux x86_64)
+TypeScript Tier 2 (Linux x86_64, MySQL)
+TypeScript Tier 2 (Linux x86_64, SQL Server)
+
 Validate branch name
 Vulnerability Check
 Web Dashboard

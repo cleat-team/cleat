@@ -33,12 +33,12 @@
 #   build-documented-examples <- ci.yml:jobs.build-documented-examples
 #   setup-wasmtime-e2e <- ci.yml:jobs.setup-wasmtime-e2e
 #   release-dryrun <- ci.yml:jobs.release-dryrun
-#   test-mysql-summary <- multi-db-ci.yml:jobs.test-mysql-summary
-#   test-mssql-summary <- multi-db-ci.yml:jobs.test-mssql-summary
-#   test-go-crash-summary <- ci.yml:jobs.test-go-crash-summary
 #   typescript-tier2 <- typescript-tier2.yml:jobs.typescript-tier2
 #   typescript-tier2-mysql <- typescript-tier2.yml:jobs.typescript-tier2-mysql
 #   typescript-tier2-mssql <- typescript-tier2.yml:jobs.typescript-tier2-mssql
+#   test-mysql-summary <- multi-db-ci.yml:jobs.test-mysql-summary
+#   test-mssql-summary <- multi-db-ci.yml:jobs.test-mssql-summary
+#   test-go-crash-summary <- ci.yml:jobs.test-go-crash-summary
 #   csharp-tier2 <- csharp-tier2.yml:jobs.csharp-tier2
 #   csharp-tier2-arm64 <- csharp-tier2.yml:jobs.csharp-tier2-arm64
 
@@ -1612,6 +1612,589 @@ jobs:
     - name: Stop the scratch OCI registry
       if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
       run: docker rm -f helm-dryrun-registry
+  typescript-tier2:
+    name: 'Full matrix: TypeScript Tier 2 (Linux x86_64)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
+        env:
+          POSTGRES_PASSWORD: sandbox
+        ports:
+        - 5432:5432
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+    - name: Path classifier
+      id: ci_paths
+      env:
+        CI_PATH_GROUP: typescript
+      run: |
+        # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+        # step below and the job still reports success; full-matrix.yml runs
+        # this job every 4 hours on develop. Nothing here can fail the job:
+        # any fault leaves run unset or true, and every step below compares
+        # with != 'false', so it RUNS (fail open).
+        d="$RUNNER_TEMP/ci-path-classifier"
+        git init -q "$d" \
+          && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+          && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+          && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+          && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+               --github-output "$GITHUB_OUTPUT" \
+          || echo "::warning::path classifier exited $? -- every step below runs"
+    - uses: actions/checkout@v7
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+    - name: Setup Go
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+    - name: Prepare the official wasmtime library
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+    - name: Setup Rust + wasm32-wasip1
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-wasip1
+    - name: Setup Node
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
+    - name: Prove the checksum verifier refuses a tampered file
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: packages/cleat-ts/bootstrap.sh --self-test
+    - name: Install the pinned toolchain
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: packages/cleat-ts/bootstrap.sh
+    - name: Setup Python
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+    - name: Install the pinned componentize-py
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: bash scripts/install-componentize-py.sh
+    - name: Tests (the TypeScript tests, toolchain declared)
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: |
+        set -o pipefail
+        go test -count=1 -timeout 20m -json ./tests/typescript/... | tee typescript-tier2-report.json > /dev/null
+    - name: The test harness runs a built module and fails a broken one
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: |
+        set -o pipefail
+        # examples/ts-workflow/workflow.test.ts is the one place the commands in docs/tutorials/typescript-quick-start.md run:
+        # it builds the example with `cleat build --target ts` and runs it through the harness. build-documented-examples.sh
+        # cannot, because that job has no TypeScript toolchain (its KNOWN_BROKEN entry for the example says so).
+        node --test packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts | tee node-harness-report.txt
+        # The COUNT, not the exit status. `node --test` exits 0 when nothing ran: measured, a file with no tests
+        # exits 0 and so does one whose tests all skip. Without this the step would pass on a harness whose tests had
+        # been deleted or disabled -- the same class as this job's Go floor below, and the same reason for it.
+        #
+        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827), as the Go floor below is. This was a hand-pinned 15
+        # ("the thirteen in testing.test.ts and the two in examples/ts-workflow/workflow.test.ts"), already one short of the
+        # sixteen that existed, and with ten groups each adding harness tests it was one line in ten PRs.
+        # `declared` counts the top-level `test(` / `test.skip(` / `test.todo(` declarations in the same two files the
+        # command above runs, so a test that is skipped or disabled is declared and NOT passed, and fails here.
+        # WHAT IT GIVES UP: a test registered in a loop or under a helper (not at column 0 as `test(`) is invisible to the
+        # count, which only weakens the floor and never fails the job; a deleted test leaves both numbers, and shows in
+        # the diff. The sanity constant is set once and is not raised when tests are added: a grep that matched nothing
+        # (a renamed helper, a moved file) would otherwise read 0 >= 0 and pass.
+        # `|| true`: grep exits 1 when NOTHING matched, and under `-e` plus pipefail that would end the step here, silently, before
+        # the sanity line below could say why.
+        declared=$({ grep -hcE '^test(\.[a-z]+)?\(' packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts || true; } | awk '{s += $1} END {print s + 0}')
+        [ "$declared" -ge 15 ] || { echo "found only $declared test declarations in the two harness test files (at least 15 exist); the grep is broken, so the count below would be 0 >= 0" >&2; exit 1; }
+        # `|| true` for the same reason as the grep above: a summary with no `pass` line made this pipeline exit 1 and end the step
+        # silently under -e and pipefail, before `${passed:-no}` below could say so.
+        passed=$(grep -E '^.{0,3}pass [0-9]+$' node-harness-report.txt | grep -oE '[0-9]+$' || true)
+        [ -n "$passed" ] && [ "$passed" -ge "$declared" ] || { echo "only ${passed:-no} of the $declared declared harness tests passed; every one must run" >&2; exit 1; }
+        echo "harness tests declared: $declared, passed: $passed"
+    - name: Upload the report
+      if: ${{ always() && steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: typescript-tier2-postgres-report-${{ github.sha }}
+        path: typescript-tier2-report.json
+        overwrite: true
+        if-no-files-found: warn
+        retention-days: 7
+    - name: Read the result (failures, package failures, tests that ran)
+      if: ${{ always() && steps.ci_paths.outputs.run != 'false' }}
+      run: |
+        f=typescript-tier2-report.json
+        fail=$(grep '"Action":"fail"' "$f" | grep -c '"Test":' || true)
+        pkgfail=$(grep '"Action":"fail"' "$f" | grep -vc '"Test":' || true)
+        passed=$(grep '"Action":"pass"' "$f" | grep -c '"Test":' || true)
+        # Top-level tests only: a subtest name carries a "/", and counting subtests let a floor of N be met while a top-level test
+        # had not run at all (cleat-review, on #3888).
+        top=$(grep '"Action":"pass"' "$f" | grep '"Test":' | grep -vc '"Test":"[^"]*/' || true)
+        echo "tests failed: $fail, package failures: $pkgfail, tests passed: $passed (top-level: $top)"
+        # A `go test -timeout` expiry is a PACKAGE failure with no failing test (cleat#4051), and the counts above cannot tell it from
+        # a build failure. Say so, and name what was running: the report is uploaded now, but the log is what gets read first.
+        if grep -q '"Output":"panic: test timed out' "$f"; then
+          echo "TIMED OUT (go test -timeout, not a test failure):" >&2
+          grep -oE '"Output":"panic: test timed out after [^\\]*' "$f" | head -1 | sed 's/"Output":"//' >&2
+          grep -A12 'running tests:' "$f" | grep -oE '"Output":"\\t\\t[^\\]+' | sed 's/"Output":"\\t\\t/  running: /' | sort -u >&2
+        fi
+        # NAME the failures. The counts above say something broke; without this line the reader still has to re-run
+        # the job to find out WHICH test, because the report itself is on a runner that is already gone and nothing
+        # uploads it (cleat#3826: "tests failed: 1" with no name, twice).
+        if [ "$fail" != 0 ]; then
+          grep '"Action":"fail"' "$f" | grep '"Test":' \
+            | sed -E 's/.*"Test":"([^"]+)".*/  FAILED: \1/' | sort -u | head -20 >&2
+          # AND WHAT IT SAID. A name with no message costs another full cycle to interpret -- measured here, three
+          # times: the name alone does not say whether the segment failed to stop, stopped at the wrong place, or
+          # never started. Shell only, no heredoc: a heredoc's terminator must sit at column 0 and a YAML block
+          # scalar requires every line to be indented, so the two cannot both be satisfied.
+          failed_tests=$(grep '"Action":"fail"' "$f" | grep -oE '"Test":"[^"]+"' | sed 's/"Test":"//; s/"$//' | sort -u)
+          for t in $failed_tests; do
+            echo "--- output for $t ---" >&2
+            # -F, AND A TWO-STEP SUBSTITUTION RATHER THAN ONE GREEDY ONE. Both fix defects this printer shipped with
+            # (cleat#3995), and both were measured on a fixture rather than reasoned about:
+            #   - without -F a Go subtest named TestX/case[1] matches nothing, because [1] is a character class, so a
+            #     correct heading printed over an empty body -- which reads as "the test said nothing";
+            #   - '(.*)' is greedy, so it captured to the LAST quote on the line and every output line ended with
+            #     '","OutputType":"frame'.
+            grep -F "\"Test\":\"$t\"" "$f" | grep '"Action":"output"' \
+              | sed -E 's/^.*"Output":"/  | /; s/(","OutputType":"[^"]*)?"\}$//' | head -30 >&2
+          done
+        fi
+        if [ "$pkgfail" != 0 ]; then
+          grep '"Action":"fail"' "$f" | grep -v '"Test":' | head -3 >&2
+        fi
+        [ "$fail" = 0 ] && [ "$pkgfail" = 0 ] || { echo "a failure or a package that did not build" >&2; exit 1; }
+        # TestTypeScriptLabelIsRoutedToWasmtime and the binding-inventory tests need no toolchain; the build tests,
+        # the `cleat build --target ts` test, the conformance tests, the host-call binding tests and the worker smoke
+        # tests do (the last also need a database, the job's dialect), and the numbers test needs componentize-py where declared.
+        #
+        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827). This line used to be a hand-pinned floor that had
+        # to be raised by whoever added a test: it was 14 while 15 tests existed, 30 while 36 existed, and 36 while 39
+        # existed, each caught by review and not by the job, and with ten groups adding tests in parallel it was one
+        # line in ten PRs, so every merge left the others conflicting. What the floor is FOR is "every test that exists
+        # ran and passed", and `go test -list` says what exists, so the step asks it.
+        #
+        # SAME PACKAGE PATTERN, SAME ENVIRONMENT as the test step above: `./tests/typescript/...`, no -tags, the
+        # workflow-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
+        # Re-derive by hand with: go test -list '^Test' ./tests/typescript/... | grep -c '^Test'  (NOT grep for
+        # '^func Test': a raw string in a test file can carry such a line, so it over-counts).
+        #
+        # WHAT THIS CATCHES: a test that stopped running. `top` counts passes, so a test that skips, does not build or is
+        # filtered out leaves `top` below `listed`.
+        # WHAT IT GIVES UP: a test file compiled out by a build tag, or deleted, disappears from BOTH counts, which the
+        # hand-pinned number would have flagged. A deletion is visible in the diff; a build tag added to a file is not
+        # caught here, so a reviewer of such a change has to ask.
+        # THE SECOND LINE IS NOT DECORATION: if `-list` printed nothing (a build failure, a bad pattern), `top >= listed`
+        # would read 0 >= 0 and pass. The sanity constant is set once and is not raised when tests are added.
+        listed=$(go test -list '^Test' ./tests/typescript/... | grep -c '^Test' || true)
+        [ "$listed" -ge 30 ] || { echo "go test -list found only $listed top-level tests (at least 30 exist); the listing is broken, so the count below would be 0 >= 0" >&2; exit 1; }
+        [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/typescript passed; every one that exists must run" >&2; exit 1; }
+        echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
+        [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
+    - name: Skip budget (zero, because the toolchain was declared)
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: scripts/check-skip-budget.sh typescript-tier2 typescript-tier2-report.json
+    - name: Record what was measured on this runner
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: |
+        {
+          echo "### TypeScript guest, Linux $(uname -m), measured on a shared GitHub runner"
+          echo
+          echo "- kernel: $(uname -sr); cpu: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)"
+          echo "- javy: $(packages/cleat-ts/.tools/javy --version) (archive pinned in toolchain.lock, verified before running)"
+          echo "- esbuild: $(packages/cleat-ts/node_modules/.bin/esbuild --version); rustc: $(rustc --version); go: $(go version | cut -d' ' -f3)"
+          echo "- plugin (initialised): $(stat -c %s packages/cleat-ts/.work/cleat-plugin.wasm) bytes"
+          for m in hello sleeper; do
+            [ -f "packages/cleat-ts/.work/$m.wasm" ] && echo "- module $m: $(stat -c %s "packages/cleat-ts/.work/$m.wasm") bytes"
+          done
+          echo
+          echo '### Startup and replay, TypeScript vs its Go and Python twins (in-process, wasmtime, compiled module cached)'
+          echo
+          echo 'Indicative only: one run on a shared runner. `best_round_ms`/`worst_round_ms` give the spread across three interleaved rounds.'
+          echo
+          echo '```json'
+          cat "$TS_NUMBERS_OUT"
+          echo '```'
+        } | tee -a "$GITHUB_STEP_SUMMARY"
+    env:
+      CLEAT_REQUIRE_TOOLCHAINS: typescript,postgres,python
+      CLEAT_TEST_POSTGRES: postgres://postgres:sandbox@127.0.0.1:5432/postgres?sslmode=disable
+      TS_NUMBERS_OUT: ${{ github.workspace }}/typescript-numbers.json
+  typescript-tier2-mysql:
+    name: 'Full matrix: TypeScript Tier 2 (Linux x86_64, MySQL)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CLEAT_REQUIRE_TOOLCHAINS: typescript,python,mysql
+      CLEAT_TEST_POSTGRES: postgres://postgres:sandbox@127.0.0.1:5432/postgres?sslmode=disable
+      TS_NUMBERS_OUT: ${{ github.workspace }}/typescript-numbers.json
+      CLEAT_TS_DIALECT: mysql
+      CLEAT_TEST_MYSQL: root:cleat@tcp(127.0.0.1:3306)/cleat?tls=false&parseTime=true
+    services:
+      mysql:
+        image: mirror.gcr.io/library/mysql:8.4.11@sha256:b3b90af2a6552ae30c266fdb7d5dd55f3afb72404bb78d37fe8a23eb857fd3fb
+        env:
+          MYSQL_ROOT_PASSWORD: cleat
+          MYSQL_DATABASE: cleat
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -u root -pcleat" --health-interval 10s --health-timeout 5s --health-retries 15 --health-start-period 60s --publish 3306:3306
+    steps:
+    - name: Path classifier
+      id: ci_paths
+      env:
+        CI_PATH_GROUP: typescript
+      run: |
+        # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+        # step below and the job still reports success; full-matrix.yml runs
+        # this job every 4 hours on develop. Nothing here can fail the job:
+        # any fault leaves run unset or true, and every step below compares
+        # with != 'false', so it RUNS (fail open).
+        d="$RUNNER_TEMP/ci-path-classifier"
+        git init -q "$d" \
+          && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+          && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+          && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+          && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+               --github-output "$GITHUB_OUTPUT" \
+          || echo "::warning::path classifier exited $? -- every step below runs"
+    - uses: actions/checkout@v7
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+    - name: Setup Go
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+    - name: Prepare the official wasmtime library
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+    - name: Setup Rust + wasm32-wasip1
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-wasip1
+    - name: Setup Node
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
+    - name: Install the pinned toolchain
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: packages/cleat-ts/bootstrap.sh
+    - name: Setup Python
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+    - name: Install the pinned componentize-py
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: bash scripts/install-componentize-py.sh
+    - name: Tests (the TypeScript tests, on mysql)
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: |
+        set -o pipefail
+        go test -count=1 -timeout 25m -json ./tests/typescript/... | tee typescript-tier2-mysql-report.json > /dev/null
+    - name: The test harness runs a built module and fails a broken one
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: |
+        set -o pipefail
+        # examples/ts-workflow/workflow.test.ts is the one place the commands in docs/tutorials/typescript-quick-start.md run:
+        # it builds the example with `cleat build --target ts` and runs it through the harness. build-documented-examples.sh
+        # cannot, because that job has no TypeScript toolchain (its KNOWN_BROKEN entry for the example says so).
+        node --test packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts | tee node-harness-report.txt
+        # The COUNT, not the exit status. `node --test` exits 0 when nothing ran: measured, a file with no tests
+        # exits 0 and so does one whose tests all skip. Without this the step would pass on a harness whose tests had
+        # been deleted or disabled -- the same class as this job's Go floor below, and the same reason for it.
+        #
+        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827), as the Go floor below is. This was a hand-pinned 15
+        # ("the thirteen in testing.test.ts and the two in examples/ts-workflow/workflow.test.ts"), already one short of the
+        # sixteen that existed, and with ten groups each adding harness tests it was one line in ten PRs.
+        # `declared` counts the top-level `test(` / `test.skip(` / `test.todo(` declarations in the same two files the
+        # command above runs, so a test that is skipped or disabled is declared and NOT passed, and fails here.
+        # WHAT IT GIVES UP: a test registered in a loop or under a helper (not at column 0 as `test(`) is invisible to the
+        # count, which only weakens the floor and never fails the job; a deleted test leaves both numbers, and shows in
+        # the diff. The sanity constant is set once and is not raised when tests are added: a grep that matched nothing
+        # (a renamed helper, a moved file) would otherwise read 0 >= 0 and pass.
+        # `|| true`: grep exits 1 when NOTHING matched, and under `-e` plus pipefail that would end the step here, silently, before
+        # the sanity line below could say why.
+        declared=$({ grep -hcE '^test(\.[a-z]+)?\(' packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts || true; } | awk '{s += $1} END {print s + 0}')
+        [ "$declared" -ge 15 ] || { echo "found only $declared test declarations in the two harness test files (at least 15 exist); the grep is broken, so the count below would be 0 >= 0" >&2; exit 1; }
+        # `|| true` for the same reason as the grep above: a summary with no `pass` line made this pipeline exit 1 and end the step
+        # silently under -e and pipefail, before `${passed:-no}` below could say so.
+        passed=$(grep -E '^.{0,3}pass [0-9]+$' node-harness-report.txt | grep -oE '[0-9]+$' || true)
+        [ -n "$passed" ] && [ "$passed" -ge "$declared" ] || { echo "only ${passed:-no} of the $declared declared harness tests passed; every one must run" >&2; exit 1; }
+        echo "harness tests declared: $declared, passed: $passed"
+    - name: Upload the report
+      if: ${{ always() && steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: typescript-tier2-mysql-report-${{ github.sha }}
+        path: typescript-tier2-mysql-report.json
+        overwrite: true
+        if-no-files-found: warn
+        retention-days: 7
+    - name: Read the result (failures, package failures, tests that ran)
+      if: ${{ always() && steps.ci_paths.outputs.run != 'false' }}
+      run: |
+        f=typescript-tier2-mysql-report.json
+        fail=$(grep '"Action":"fail"' "$f" | grep -c '"Test":' || true)
+        pkgfail=$(grep '"Action":"fail"' "$f" | grep -vc '"Test":' || true)
+        passed=$(grep '"Action":"pass"' "$f" | grep -c '"Test":' || true)
+        # Top-level tests only: a subtest name carries a "/", and counting subtests let a floor of N be met while a top-level test
+        # had not run at all (cleat-review, on #3888).
+        top=$(grep '"Action":"pass"' "$f" | grep '"Test":' | grep -vc '"Test":"[^"]*/' || true)
+        echo "tests failed: $fail, package failures: $pkgfail, tests passed: $passed (top-level: $top)"
+        # A `go test -timeout` expiry is a PACKAGE failure with no failing test (cleat#4051), and the counts above cannot tell it from
+        # a build failure. Say so, and name what was running: the report is uploaded now, but the log is what gets read first.
+        if grep -q '"Output":"panic: test timed out' "$f"; then
+          echo "TIMED OUT (go test -timeout, not a test failure):" >&2
+          grep -oE '"Output":"panic: test timed out after [^\\]*' "$f" | head -1 | sed 's/"Output":"//' >&2
+          grep -A12 'running tests:' "$f" | grep -oE '"Output":"\\t\\t[^\\]+' | sed 's/"Output":"\\t\\t/  running: /' | sort -u >&2
+        fi
+        # NAME the failures. The counts above say something broke; without this line the reader still has to re-run
+        # the job to find out WHICH test, because the report itself is on a runner that is already gone and nothing
+        # uploads it (cleat#3826: "tests failed: 1" with no name, twice).
+        if [ "$fail" != 0 ]; then
+          grep '"Action":"fail"' "$f" | grep '"Test":' \
+            | sed -E 's/.*"Test":"([^"]+)".*/  FAILED: \1/' | sort -u | head -20 >&2
+          # AND WHAT IT SAID. A name with no message costs another full cycle to interpret -- measured here, three
+          # times: the name alone does not say whether the segment failed to stop, stopped at the wrong place, or
+          # never started. Shell only, no heredoc: a heredoc's terminator must sit at column 0 and a YAML block
+          # scalar requires every line to be indented, so the two cannot both be satisfied.
+          failed_tests=$(grep '"Action":"fail"' "$f" | grep -oE '"Test":"[^"]+"' | sed 's/"Test":"//; s/"$//' | sort -u)
+          for t in $failed_tests; do
+            echo "--- output for $t ---" >&2
+            # -F, AND A TWO-STEP SUBSTITUTION RATHER THAN ONE GREEDY ONE. Both fix defects this printer shipped with
+            # (cleat#3995), and both were measured on a fixture rather than reasoned about:
+            #   - without -F a Go subtest named TestX/case[1] matches nothing, because [1] is a character class, so a
+            #     correct heading printed over an empty body -- which reads as "the test said nothing";
+            #   - '(.*)' is greedy, so it captured to the LAST quote on the line and every output line ended with
+            #     '","OutputType":"frame'.
+            grep -F "\"Test\":\"$t\"" "$f" | grep '"Action":"output"' \
+              | sed -E 's/^.*"Output":"/  | /; s/(","OutputType":"[^"]*)?"\}$//' | head -30 >&2
+          done
+        fi
+        if [ "$pkgfail" != 0 ]; then
+          grep '"Action":"fail"' "$f" | grep -v '"Test":' | head -3 >&2
+        fi
+        [ "$fail" = 0 ] && [ "$pkgfail" = 0 ] || { echo "a failure or a package that did not build" >&2; exit 1; }
+        # TestTypeScriptLabelIsRoutedToWasmtime and the binding-inventory tests need no toolchain; the build tests,
+        # the `cleat build --target ts` test, the conformance tests, the host-call binding tests and the worker smoke
+        # tests do (the last also need a database, the job's dialect), and the numbers test needs componentize-py where declared.
+        #
+        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827). This line used to be a hand-pinned floor that had
+        # to be raised by whoever added a test: it was 14 while 15 tests existed, 30 while 36 existed, and 36 while 39
+        # existed, each caught by review and not by the job, and with ten groups adding tests in parallel it was one
+        # line in ten PRs, so every merge left the others conflicting. What the floor is FOR is "every test that exists
+        # ran and passed", and `go test -list` says what exists, so the step asks it.
+        #
+        # SAME PACKAGE PATTERN, SAME ENVIRONMENT as the test step above: `./tests/typescript/...`, no -tags, the
+        # job-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
+        # Re-derive by hand with: go test -list '^Test' ./tests/typescript/... | grep -c '^Test'  (NOT grep for
+        # '^func Test': a raw string in a test file can carry such a line, so it over-counts).
+        #
+        # WHAT THIS CATCHES: a test that stopped running. `top` counts passes, so a test that skips, does not build or is
+        # filtered out leaves `top` below `listed`.
+        # WHAT IT GIVES UP: a test file compiled out by a build tag, or deleted, disappears from BOTH counts, which the
+        # hand-pinned number would have flagged. A deletion is visible in the diff; a build tag added to a file is not
+        # caught here, so a reviewer of such a change has to ask.
+        # THE SECOND LINE IS NOT DECORATION: if `-list` printed nothing (a build failure, a bad pattern), `top >= listed`
+        # would read 0 >= 0 and pass. The sanity constant is set once and is not raised when tests are added.
+        listed=$(go test -list '^Test' ./tests/typescript/... | grep -c '^Test' || true)
+        [ "$listed" -ge 30 ] || { echo "go test -list found only $listed top-level tests (at least 30 exist); the listing is broken, so the count below would be 0 >= 0" >&2; exit 1; }
+        [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/typescript passed; every one that exists must run" >&2; exit 1; }
+        echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
+        [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
+    - name: Skip budget (zero, because the toolchain and the database were declared)
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: scripts/check-skip-budget.sh typescript-tier2-mysql typescript-tier2-mysql-report.json
+  typescript-tier2-mssql:
+    name: 'Full matrix: TypeScript Tier 2 (Linux x86_64, SQL Server)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CLEAT_REQUIRE_TOOLCHAINS: typescript,python,mssql
+      CLEAT_TEST_POSTGRES: postgres://postgres:sandbox@127.0.0.1:5432/postgres?sslmode=disable
+      TS_NUMBERS_OUT: ${{ github.workspace }}/typescript-numbers.json
+      CLEAT_TS_DIALECT: mssql
+      CLEAT_TEST_MSSQL: sqlserver://sa:CleatTest123!@127.0.0.1:1433?database=master
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server@sha256:ba4c8329f48fb8f02e1416be6a930ebfd71268caee78aa985f3af4315e457c89
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: CleatTest123!
+          MSSQL_MEMORY_LIMIT_MB: '2048'
+        options: --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CleatTest123!' -Q 'SELECT 1' -C" --health-interval 10s --health-timeout 5s --health-retries 15 --health-start-period 30s --publish 1433:1433
+    steps:
+    - name: Path classifier
+      id: ci_paths
+      env:
+        CI_PATH_GROUP: typescript
+      run: |
+        # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+        # step below and the job still reports success; full-matrix.yml runs
+        # this job every 4 hours on develop. Nothing here can fail the job:
+        # any fault leaves run unset or true, and every step below compares
+        # with != 'false', so it RUNS (fail open).
+        d="$RUNNER_TEMP/ci-path-classifier"
+        git init -q "$d" \
+          && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+          && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+          && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+          && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+               --github-output "$GITHUB_OUTPUT" \
+          || echo "::warning::path classifier exited $? -- every step below runs"
+    - uses: actions/checkout@v7
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+    - name: Setup Go
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+    - name: Prepare the official wasmtime library
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+    - name: Setup Rust + wasm32-wasip1
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-wasip1
+    - name: Setup Node
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
+    - name: Install the pinned toolchain
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: packages/cleat-ts/bootstrap.sh
+    - name: Setup Python
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+    - name: Install the pinned componentize-py
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: bash scripts/install-componentize-py.sh
+    - name: Tests (the TypeScript tests, on mssql)
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: |
+        set -o pipefail
+        go test -count=1 -timeout 25m -json ./tests/typescript/... | tee typescript-tier2-mssql-report.json > /dev/null
+    - name: The test harness runs a built module and fails a broken one
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: |
+        set -o pipefail
+        # examples/ts-workflow/workflow.test.ts is the one place the commands in docs/tutorials/typescript-quick-start.md run:
+        # it builds the example with `cleat build --target ts` and runs it through the harness. build-documented-examples.sh
+        # cannot, because that job has no TypeScript toolchain (its KNOWN_BROKEN entry for the example says so).
+        node --test packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts | tee node-harness-report.txt
+        # The COUNT, not the exit status. `node --test` exits 0 when nothing ran: measured, a file with no tests
+        # exits 0 and so does one whose tests all skip. Without this the step would pass on a harness whose tests had
+        # been deleted or disabled -- the same class as this job's Go floor below, and the same reason for it.
+        #
+        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827), as the Go floor below is. This was a hand-pinned 15
+        # ("the thirteen in testing.test.ts and the two in examples/ts-workflow/workflow.test.ts"), already one short of the
+        # sixteen that existed, and with ten groups each adding harness tests it was one line in ten PRs.
+        # `declared` counts the top-level `test(` / `test.skip(` / `test.todo(` declarations in the same two files the
+        # command above runs, so a test that is skipped or disabled is declared and NOT passed, and fails here.
+        # WHAT IT GIVES UP: a test registered in a loop or under a helper (not at column 0 as `test(`) is invisible to the
+        # count, which only weakens the floor and never fails the job; a deleted test leaves both numbers, and shows in
+        # the diff. The sanity constant is set once and is not raised when tests are added: a grep that matched nothing
+        # (a renamed helper, a moved file) would otherwise read 0 >= 0 and pass.
+        # `|| true`: grep exits 1 when NOTHING matched, and under `-e` plus pipefail that would end the step here, silently, before
+        # the sanity line below could say why.
+        declared=$({ grep -hcE '^test(\.[a-z]+)?\(' packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts || true; } | awk '{s += $1} END {print s + 0}')
+        [ "$declared" -ge 15 ] || { echo "found only $declared test declarations in the two harness test files (at least 15 exist); the grep is broken, so the count below would be 0 >= 0" >&2; exit 1; }
+        # `|| true` for the same reason as the grep above: a summary with no `pass` line made this pipeline exit 1 and end the step
+        # silently under -e and pipefail, before `${passed:-no}` below could say so.
+        passed=$(grep -E '^.{0,3}pass [0-9]+$' node-harness-report.txt | grep -oE '[0-9]+$' || true)
+        [ -n "$passed" ] && [ "$passed" -ge "$declared" ] || { echo "only ${passed:-no} of the $declared declared harness tests passed; every one must run" >&2; exit 1; }
+        echo "harness tests declared: $declared, passed: $passed"
+    - name: Upload the report
+      if: ${{ always() && steps.ci_paths.outputs.run != 'false' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: typescript-tier2-mssql-report-${{ github.sha }}
+        path: typescript-tier2-mssql-report.json
+        overwrite: true
+        if-no-files-found: warn
+        retention-days: 7
+    - name: Read the result (failures, package failures, tests that ran)
+      if: ${{ always() && steps.ci_paths.outputs.run != 'false' }}
+      run: |
+        f=typescript-tier2-mssql-report.json
+        fail=$(grep '"Action":"fail"' "$f" | grep -c '"Test":' || true)
+        pkgfail=$(grep '"Action":"fail"' "$f" | grep -vc '"Test":' || true)
+        passed=$(grep '"Action":"pass"' "$f" | grep -c '"Test":' || true)
+        # Top-level tests only: a subtest name carries a "/", and counting subtests let a floor of N be met while a top-level test
+        # had not run at all (cleat-review, on #3888).
+        top=$(grep '"Action":"pass"' "$f" | grep '"Test":' | grep -vc '"Test":"[^"]*/' || true)
+        echo "tests failed: $fail, package failures: $pkgfail, tests passed: $passed (top-level: $top)"
+        # A `go test -timeout` expiry is a PACKAGE failure with no failing test (cleat#4051), and the counts above cannot tell it from
+        # a build failure. Say so, and name what was running: the report is uploaded now, but the log is what gets read first.
+        if grep -q '"Output":"panic: test timed out' "$f"; then
+          echo "TIMED OUT (go test -timeout, not a test failure):" >&2
+          grep -oE '"Output":"panic: test timed out after [^\\]*' "$f" | head -1 | sed 's/"Output":"//' >&2
+          grep -A12 'running tests:' "$f" | grep -oE '"Output":"\\t\\t[^\\]+' | sed 's/"Output":"\\t\\t/  running: /' | sort -u >&2
+        fi
+        # NAME the failures. The counts above say something broke; without this line the reader still has to re-run
+        # the job to find out WHICH test, because the report itself is on a runner that is already gone and nothing
+        # uploads it (cleat#3826: "tests failed: 1" with no name, twice).
+        if [ "$fail" != 0 ]; then
+          grep '"Action":"fail"' "$f" | grep '"Test":' \
+            | sed -E 's/.*"Test":"([^"]+)".*/  FAILED: \1/' | sort -u | head -20 >&2
+          # AND WHAT IT SAID. A name with no message costs another full cycle to interpret -- measured here, three
+          # times: the name alone does not say whether the segment failed to stop, stopped at the wrong place, or
+          # never started. Shell only, no heredoc: a heredoc's terminator must sit at column 0 and a YAML block
+          # scalar requires every line to be indented, so the two cannot both be satisfied.
+          failed_tests=$(grep '"Action":"fail"' "$f" | grep -oE '"Test":"[^"]+"' | sed 's/"Test":"//; s/"$//' | sort -u)
+          for t in $failed_tests; do
+            echo "--- output for $t ---" >&2
+            # -F, AND A TWO-STEP SUBSTITUTION RATHER THAN ONE GREEDY ONE. Both fix defects this printer shipped with
+            # (cleat#3995), and both were measured on a fixture rather than reasoned about:
+            #   - without -F a Go subtest named TestX/case[1] matches nothing, because [1] is a character class, so a
+            #     correct heading printed over an empty body -- which reads as "the test said nothing";
+            #   - '(.*)' is greedy, so it captured to the LAST quote on the line and every output line ended with
+            #     '","OutputType":"frame'.
+            grep -F "\"Test\":\"$t\"" "$f" | grep '"Action":"output"' \
+              | sed -E 's/^.*"Output":"/  | /; s/(","OutputType":"[^"]*)?"\}$//' | head -30 >&2
+          done
+        fi
+        if [ "$pkgfail" != 0 ]; then
+          grep '"Action":"fail"' "$f" | grep -v '"Test":' | head -3 >&2
+        fi
+        [ "$fail" = 0 ] && [ "$pkgfail" = 0 ] || { echo "a failure or a package that did not build" >&2; exit 1; }
+        # TestTypeScriptLabelIsRoutedToWasmtime and the binding-inventory tests need no toolchain; the build tests,
+        # the `cleat build --target ts` test, the conformance tests, the host-call binding tests and the worker smoke
+        # tests do (the last also need a database, the job's dialect), and the numbers test needs componentize-py where declared.
+        #
+        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827). This line used to be a hand-pinned floor that had
+        # to be raised by whoever added a test: it was 14 while 15 tests existed, 30 while 36 existed, and 36 while 39
+        # existed, each caught by review and not by the job, and with ten groups adding tests in parallel it was one
+        # line in ten PRs, so every merge left the others conflicting. What the floor is FOR is "every test that exists
+        # ran and passed", and `go test -list` says what exists, so the step asks it.
+        #
+        # SAME PACKAGE PATTERN, SAME ENVIRONMENT as the test step above: `./tests/typescript/...`, no -tags, the
+        # job-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
+        # Re-derive by hand with: go test -list '^Test' ./tests/typescript/... | grep -c '^Test'  (NOT grep for
+        # '^func Test': a raw string in a test file can carry such a line, so it over-counts).
+        #
+        # WHAT THIS CATCHES: a test that stopped running. `top` counts passes, so a test that skips, does not build or is
+        # filtered out leaves `top` below `listed`.
+        # WHAT IT GIVES UP: a test file compiled out by a build tag, or deleted, disappears from BOTH counts, which the
+        # hand-pinned number would have flagged. A deletion is visible in the diff; a build tag added to a file is not
+        # caught here, so a reviewer of such a change has to ask.
+        # THE SECOND LINE IS NOT DECORATION: if `-list` printed nothing (a build failure, a bad pattern), `top >= listed`
+        # would read 0 >= 0 and pass. The sanity constant is set once and is not raised when tests are added.
+        listed=$(go test -list '^Test' ./tests/typescript/... | grep -c '^Test' || true)
+        [ "$listed" -ge 30 ] || { echo "go test -list found only $listed top-level tests (at least 30 exist); the listing is broken, so the count below would be 0 >= 0" >&2; exit 1; }
+        [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/typescript passed; every one that exists must run" >&2; exit 1; }
+        echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
+        [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
+    - name: Skip budget (zero, because the toolchain and the database were declared)
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: scripts/check-skip-budget.sh typescript-tier2-mssql typescript-tier2-mssql-report.json
   test-mysql-summary:
     name: 'Full matrix: Test MySQL'
     needs:
@@ -1871,500 +2454,6 @@ jobs:
         fi
         find shards -name test-report.json -exec cat {} + > test-report.json
         scripts/check-skip-budget.sh test-go/crash test-report.json
-  typescript-tier2:
-    name: 'Full matrix: TypeScript Tier 2 (Linux x86_64)'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
-        env:
-          POSTGRES_PASSWORD: sandbox
-        ports:
-        - 5432:5432
-        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
-    steps:
-    - uses: actions/checkout@v7
-    - name: Setup Go
-      uses: actions/setup-go@v7
-      with:
-        go-version-file: go.mod
-    - name: Prepare the official wasmtime library
-      run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
-    - name: Setup Rust + wasm32-wasip1
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        targets: wasm32-wasip1
-    - name: Setup Node
-      uses: actions/setup-node@v7
-      with:
-        node-version: '24'
-    - name: Prove the checksum verifier refuses a tampered file
-      run: packages/cleat-ts/bootstrap.sh --self-test
-    - name: Install the pinned toolchain
-      run: packages/cleat-ts/bootstrap.sh
-    - name: Setup Python
-      uses: actions/setup-python@v7
-      with:
-        python-version: '3.12'
-    - name: Install the pinned componentize-py
-      run: bash scripts/install-componentize-py.sh
-    - name: Tests (the TypeScript tests, toolchain declared)
-      run: |
-        set -o pipefail
-        go test -count=1 -timeout 20m -json ./tests/typescript/... | tee typescript-tier2-report.json > /dev/null
-    - name: The test harness runs a built module and fails a broken one
-      run: |
-        set -o pipefail
-        # examples/ts-workflow/workflow.test.ts is the one place the commands in docs/tutorials/typescript-quick-start.md run:
-        # it builds the example with `cleat build --target ts` and runs it through the harness. build-documented-examples.sh
-        # cannot, because that job has no TypeScript toolchain (its KNOWN_BROKEN entry for the example says so).
-        node --test packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts | tee node-harness-report.txt
-        # The COUNT, not the exit status. `node --test` exits 0 when nothing ran: measured, a file with no tests
-        # exits 0 and so does one whose tests all skip. Without this the step would pass on a harness whose tests had
-        # been deleted or disabled -- the same class as this job's Go floor below, and the same reason for it.
-        #
-        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827), as the Go floor below is. This was a hand-pinned 15
-        # ("the thirteen in testing.test.ts and the two in examples/ts-workflow/workflow.test.ts"), already one short of the
-        # sixteen that existed, and with ten groups each adding harness tests it was one line in ten PRs.
-        # `declared` counts the top-level `test(` / `test.skip(` / `test.todo(` declarations in the same two files the
-        # command above runs, so a test that is skipped or disabled is declared and NOT passed, and fails here.
-        # WHAT IT GIVES UP: a test registered in a loop or under a helper (not at column 0 as `test(`) is invisible to the
-        # count, which only weakens the floor and never fails the job; a deleted test leaves both numbers, and shows in
-        # the diff. The sanity constant is set once and is not raised when tests are added: a grep that matched nothing
-        # (a renamed helper, a moved file) would otherwise read 0 >= 0 and pass.
-        # `|| true`: grep exits 1 when NOTHING matched, and under `-e` plus pipefail that would end the step here, silently, before
-        # the sanity line below could say why.
-        declared=$({ grep -hcE '^test(\.[a-z]+)?\(' packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts || true; } | awk '{s += $1} END {print s + 0}')
-        [ "$declared" -ge 15 ] || { echo "found only $declared test declarations in the two harness test files (at least 15 exist); the grep is broken, so the count below would be 0 >= 0" >&2; exit 1; }
-        # `|| true` for the same reason as the grep above: a summary with no `pass` line made this pipeline exit 1 and end the step
-        # silently under -e and pipefail, before `${passed:-no}` below could say so.
-        passed=$(grep -E '^.{0,3}pass [0-9]+$' node-harness-report.txt | grep -oE '[0-9]+$' || true)
-        [ -n "$passed" ] && [ "$passed" -ge "$declared" ] || { echo "only ${passed:-no} of the $declared declared harness tests passed; every one must run" >&2; exit 1; }
-        echo "harness tests declared: $declared, passed: $passed"
-    - name: Upload the report
-      if: always()
-      uses: actions/upload-artifact@v7
-      with:
-        name: typescript-tier2-postgres-report-${{ github.sha }}
-        path: typescript-tier2-report.json
-        overwrite: true
-        if-no-files-found: warn
-        retention-days: 7
-    - name: Read the result (failures, package failures, tests that ran)
-      if: always()
-      run: |
-        f=typescript-tier2-report.json
-        fail=$(grep '"Action":"fail"' "$f" | grep -c '"Test":' || true)
-        pkgfail=$(grep '"Action":"fail"' "$f" | grep -vc '"Test":' || true)
-        passed=$(grep '"Action":"pass"' "$f" | grep -c '"Test":' || true)
-        # Top-level tests only: a subtest name carries a "/", and counting subtests let a floor of N be met while a top-level test
-        # had not run at all (cleat-review, on #3888).
-        top=$(grep '"Action":"pass"' "$f" | grep '"Test":' | grep -vc '"Test":"[^"]*/' || true)
-        echo "tests failed: $fail, package failures: $pkgfail, tests passed: $passed (top-level: $top)"
-        # A `go test -timeout` expiry is a PACKAGE failure with no failing test (cleat#4051), and the counts above cannot tell it from
-        # a build failure. Say so, and name what was running: the report is uploaded now, but the log is what gets read first.
-        if grep -q '"Output":"panic: test timed out' "$f"; then
-          echo "TIMED OUT (go test -timeout, not a test failure):" >&2
-          grep -oE '"Output":"panic: test timed out after [^\\]*' "$f" | head -1 | sed 's/"Output":"//' >&2
-          grep -A12 'running tests:' "$f" | grep -oE '"Output":"\\t\\t[^\\]+' | sed 's/"Output":"\\t\\t/  running: /' | sort -u >&2
-        fi
-        # NAME the failures. The counts above say something broke; without this line the reader still has to re-run
-        # the job to find out WHICH test, because the report itself is on a runner that is already gone and nothing
-        # uploads it (cleat#3826: "tests failed: 1" with no name, twice).
-        if [ "$fail" != 0 ]; then
-          grep '"Action":"fail"' "$f" | grep '"Test":' \
-            | sed -E 's/.*"Test":"([^"]+)".*/  FAILED: \1/' | sort -u | head -20 >&2
-          # AND WHAT IT SAID. A name with no message costs another full cycle to interpret -- measured here, three
-          # times: the name alone does not say whether the segment failed to stop, stopped at the wrong place, or
-          # never started. Shell only, no heredoc: a heredoc's terminator must sit at column 0 and a YAML block
-          # scalar requires every line to be indented, so the two cannot both be satisfied.
-          failed_tests=$(grep '"Action":"fail"' "$f" | grep -oE '"Test":"[^"]+"' | sed 's/"Test":"//; s/"$//' | sort -u)
-          for t in $failed_tests; do
-            echo "--- output for $t ---" >&2
-            # -F, AND A TWO-STEP SUBSTITUTION RATHER THAN ONE GREEDY ONE. Both fix defects this printer shipped with
-            # (cleat#3995), and both were measured on a fixture rather than reasoned about:
-            #   - without -F a Go subtest named TestX/case[1] matches nothing, because [1] is a character class, so a
-            #     correct heading printed over an empty body -- which reads as "the test said nothing";
-            #   - '(.*)' is greedy, so it captured to the LAST quote on the line and every output line ended with
-            #     '","OutputType":"frame'.
-            grep -F "\"Test\":\"$t\"" "$f" | grep '"Action":"output"' \
-              | sed -E 's/^.*"Output":"/  | /; s/(","OutputType":"[^"]*)?"\}$//' | head -30 >&2
-          done
-        fi
-        if [ "$pkgfail" != 0 ]; then
-          grep '"Action":"fail"' "$f" | grep -v '"Test":' | head -3 >&2
-        fi
-        [ "$fail" = 0 ] && [ "$pkgfail" = 0 ] || { echo "a failure or a package that did not build" >&2; exit 1; }
-        # TestTypeScriptLabelIsRoutedToWasmtime and the binding-inventory tests need no toolchain; the build tests,
-        # the `cleat build --target ts` test, the conformance tests, the host-call binding tests and the worker smoke
-        # tests do (the last also need a database, the job's dialect), and the numbers test needs componentize-py where declared.
-        #
-        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827). This line used to be a hand-pinned floor that had
-        # to be raised by whoever added a test: it was 14 while 15 tests existed, 30 while 36 existed, and 36 while 39
-        # existed, each caught by review and not by the job, and with ten groups adding tests in parallel it was one
-        # line in ten PRs, so every merge left the others conflicting. What the floor is FOR is "every test that exists
-        # ran and passed", and `go test -list` says what exists, so the step asks it.
-        #
-        # SAME PACKAGE PATTERN, SAME ENVIRONMENT as the test step above: `./tests/typescript/...`, no -tags, the
-        # workflow-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
-        # Re-derive by hand with: go test -list '^Test' ./tests/typescript/... | grep -c '^Test'  (NOT grep for
-        # '^func Test': a raw string in a test file can carry such a line, so it over-counts).
-        #
-        # WHAT THIS CATCHES: a test that stopped running. `top` counts passes, so a test that skips, does not build or is
-        # filtered out leaves `top` below `listed`.
-        # WHAT IT GIVES UP: a test file compiled out by a build tag, or deleted, disappears from BOTH counts, which the
-        # hand-pinned number would have flagged. A deletion is visible in the diff; a build tag added to a file is not
-        # caught here, so a reviewer of such a change has to ask.
-        # THE SECOND LINE IS NOT DECORATION: if `-list` printed nothing (a build failure, a bad pattern), `top >= listed`
-        # would read 0 >= 0 and pass. The sanity constant is set once and is not raised when tests are added.
-        listed=$(go test -list '^Test' ./tests/typescript/... | grep -c '^Test' || true)
-        [ "$listed" -ge 30 ] || { echo "go test -list found only $listed top-level tests (at least 30 exist); the listing is broken, so the count below would be 0 >= 0" >&2; exit 1; }
-        [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/typescript passed; every one that exists must run" >&2; exit 1; }
-        echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
-        [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
-    - name: Skip budget (zero, because the toolchain was declared)
-      run: scripts/check-skip-budget.sh typescript-tier2 typescript-tier2-report.json
-    - name: Record what was measured on this runner
-      run: |
-        {
-          echo "### TypeScript guest, Linux $(uname -m), measured on a shared GitHub runner"
-          echo
-          echo "- kernel: $(uname -sr); cpu: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)"
-          echo "- javy: $(packages/cleat-ts/.tools/javy --version) (archive pinned in toolchain.lock, verified before running)"
-          echo "- esbuild: $(packages/cleat-ts/node_modules/.bin/esbuild --version); rustc: $(rustc --version); go: $(go version | cut -d' ' -f3)"
-          echo "- plugin (initialised): $(stat -c %s packages/cleat-ts/.work/cleat-plugin.wasm) bytes"
-          for m in hello sleeper; do
-            [ -f "packages/cleat-ts/.work/$m.wasm" ] && echo "- module $m: $(stat -c %s "packages/cleat-ts/.work/$m.wasm") bytes"
-          done
-          echo
-          echo '### Startup and replay, TypeScript vs its Go and Python twins (in-process, wasmtime, compiled module cached)'
-          echo
-          echo 'Indicative only: one run on a shared runner. `best_round_ms`/`worst_round_ms` give the spread across three interleaved rounds.'
-          echo
-          echo '```json'
-          cat "$TS_NUMBERS_OUT"
-          echo '```'
-        } | tee -a "$GITHUB_STEP_SUMMARY"
-    env:
-      CLEAT_REQUIRE_TOOLCHAINS: typescript,postgres,python
-      CLEAT_TEST_POSTGRES: postgres://postgres:sandbox@127.0.0.1:5432/postgres?sslmode=disable
-      TS_NUMBERS_OUT: ${{ github.workspace }}/typescript-numbers.json
-  typescript-tier2-mysql:
-    name: 'Full matrix: TypeScript Tier 2 (Linux x86_64, MySQL)'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env:
-      CLEAT_REQUIRE_TOOLCHAINS: typescript,python,mysql
-      CLEAT_TEST_POSTGRES: postgres://postgres:sandbox@127.0.0.1:5432/postgres?sslmode=disable
-      TS_NUMBERS_OUT: ${{ github.workspace }}/typescript-numbers.json
-      CLEAT_TS_DIALECT: mysql
-      CLEAT_TEST_MYSQL: root:cleat@tcp(127.0.0.1:3306)/cleat?tls=false&parseTime=true
-    services:
-      mysql:
-        image: mirror.gcr.io/library/mysql:8.4.11@sha256:b3b90af2a6552ae30c266fdb7d5dd55f3afb72404bb78d37fe8a23eb857fd3fb
-        env:
-          MYSQL_ROOT_PASSWORD: cleat
-          MYSQL_DATABASE: cleat
-        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -u root -pcleat" --health-interval 10s --health-timeout 5s --health-retries 15 --health-start-period 60s --publish 3306:3306
-    steps:
-    - uses: actions/checkout@v7
-    - name: Setup Go
-      uses: actions/setup-go@v7
-      with:
-        go-version-file: go.mod
-    - name: Prepare the official wasmtime library
-      run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
-    - name: Setup Rust + wasm32-wasip1
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        targets: wasm32-wasip1
-    - name: Setup Node
-      uses: actions/setup-node@v7
-      with:
-        node-version: '24'
-    - name: Install the pinned toolchain
-      run: packages/cleat-ts/bootstrap.sh
-    - name: Setup Python
-      uses: actions/setup-python@v7
-      with:
-        python-version: '3.12'
-    - name: Install the pinned componentize-py
-      run: bash scripts/install-componentize-py.sh
-    - name: Tests (the TypeScript tests, on mysql)
-      run: |
-        set -o pipefail
-        go test -count=1 -timeout 25m -json ./tests/typescript/... | tee typescript-tier2-mysql-report.json > /dev/null
-    - name: The test harness runs a built module and fails a broken one
-      run: |
-        set -o pipefail
-        # examples/ts-workflow/workflow.test.ts is the one place the commands in docs/tutorials/typescript-quick-start.md run:
-        # it builds the example with `cleat build --target ts` and runs it through the harness. build-documented-examples.sh
-        # cannot, because that job has no TypeScript toolchain (its KNOWN_BROKEN entry for the example says so).
-        node --test packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts | tee node-harness-report.txt
-        # The COUNT, not the exit status. `node --test` exits 0 when nothing ran: measured, a file with no tests
-        # exits 0 and so does one whose tests all skip. Without this the step would pass on a harness whose tests had
-        # been deleted or disabled -- the same class as this job's Go floor below, and the same reason for it.
-        #
-        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827), as the Go floor below is. This was a hand-pinned 15
-        # ("the thirteen in testing.test.ts and the two in examples/ts-workflow/workflow.test.ts"), already one short of the
-        # sixteen that existed, and with ten groups each adding harness tests it was one line in ten PRs.
-        # `declared` counts the top-level `test(` / `test.skip(` / `test.todo(` declarations in the same two files the
-        # command above runs, so a test that is skipped or disabled is declared and NOT passed, and fails here.
-        # WHAT IT GIVES UP: a test registered in a loop or under a helper (not at column 0 as `test(`) is invisible to the
-        # count, which only weakens the floor and never fails the job; a deleted test leaves both numbers, and shows in
-        # the diff. The sanity constant is set once and is not raised when tests are added: a grep that matched nothing
-        # (a renamed helper, a moved file) would otherwise read 0 >= 0 and pass.
-        # `|| true`: grep exits 1 when NOTHING matched, and under `-e` plus pipefail that would end the step here, silently, before
-        # the sanity line below could say why.
-        declared=$({ grep -hcE '^test(\.[a-z]+)?\(' packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts || true; } | awk '{s += $1} END {print s + 0}')
-        [ "$declared" -ge 15 ] || { echo "found only $declared test declarations in the two harness test files (at least 15 exist); the grep is broken, so the count below would be 0 >= 0" >&2; exit 1; }
-        # `|| true` for the same reason as the grep above: a summary with no `pass` line made this pipeline exit 1 and end the step
-        # silently under -e and pipefail, before `${passed:-no}` below could say so.
-        passed=$(grep -E '^.{0,3}pass [0-9]+$' node-harness-report.txt | grep -oE '[0-9]+$' || true)
-        [ -n "$passed" ] && [ "$passed" -ge "$declared" ] || { echo "only ${passed:-no} of the $declared declared harness tests passed; every one must run" >&2; exit 1; }
-        echo "harness tests declared: $declared, passed: $passed"
-    - name: Upload the report
-      if: always()
-      uses: actions/upload-artifact@v7
-      with:
-        name: typescript-tier2-mysql-report-${{ github.sha }}
-        path: typescript-tier2-mysql-report.json
-        overwrite: true
-        if-no-files-found: warn
-        retention-days: 7
-    - name: Read the result (failures, package failures, tests that ran)
-      if: always()
-      run: |
-        f=typescript-tier2-mysql-report.json
-        fail=$(grep '"Action":"fail"' "$f" | grep -c '"Test":' || true)
-        pkgfail=$(grep '"Action":"fail"' "$f" | grep -vc '"Test":' || true)
-        passed=$(grep '"Action":"pass"' "$f" | grep -c '"Test":' || true)
-        # Top-level tests only: a subtest name carries a "/", and counting subtests let a floor of N be met while a top-level test
-        # had not run at all (cleat-review, on #3888).
-        top=$(grep '"Action":"pass"' "$f" | grep '"Test":' | grep -vc '"Test":"[^"]*/' || true)
-        echo "tests failed: $fail, package failures: $pkgfail, tests passed: $passed (top-level: $top)"
-        # A `go test -timeout` expiry is a PACKAGE failure with no failing test (cleat#4051), and the counts above cannot tell it from
-        # a build failure. Say so, and name what was running: the report is uploaded now, but the log is what gets read first.
-        if grep -q '"Output":"panic: test timed out' "$f"; then
-          echo "TIMED OUT (go test -timeout, not a test failure):" >&2
-          grep -oE '"Output":"panic: test timed out after [^\\]*' "$f" | head -1 | sed 's/"Output":"//' >&2
-          grep -A12 'running tests:' "$f" | grep -oE '"Output":"\\t\\t[^\\]+' | sed 's/"Output":"\\t\\t/  running: /' | sort -u >&2
-        fi
-        # NAME the failures. The counts above say something broke; without this line the reader still has to re-run
-        # the job to find out WHICH test, because the report itself is on a runner that is already gone and nothing
-        # uploads it (cleat#3826: "tests failed: 1" with no name, twice).
-        if [ "$fail" != 0 ]; then
-          grep '"Action":"fail"' "$f" | grep '"Test":' \
-            | sed -E 's/.*"Test":"([^"]+)".*/  FAILED: \1/' | sort -u | head -20 >&2
-          # AND WHAT IT SAID. A name with no message costs another full cycle to interpret -- measured here, three
-          # times: the name alone does not say whether the segment failed to stop, stopped at the wrong place, or
-          # never started. Shell only, no heredoc: a heredoc's terminator must sit at column 0 and a YAML block
-          # scalar requires every line to be indented, so the two cannot both be satisfied.
-          failed_tests=$(grep '"Action":"fail"' "$f" | grep -oE '"Test":"[^"]+"' | sed 's/"Test":"//; s/"$//' | sort -u)
-          for t in $failed_tests; do
-            echo "--- output for $t ---" >&2
-            # -F, AND A TWO-STEP SUBSTITUTION RATHER THAN ONE GREEDY ONE. Both fix defects this printer shipped with
-            # (cleat#3995), and both were measured on a fixture rather than reasoned about:
-            #   - without -F a Go subtest named TestX/case[1] matches nothing, because [1] is a character class, so a
-            #     correct heading printed over an empty body -- which reads as "the test said nothing";
-            #   - '(.*)' is greedy, so it captured to the LAST quote on the line and every output line ended with
-            #     '","OutputType":"frame'.
-            grep -F "\"Test\":\"$t\"" "$f" | grep '"Action":"output"' \
-              | sed -E 's/^.*"Output":"/  | /; s/(","OutputType":"[^"]*)?"\}$//' | head -30 >&2
-          done
-        fi
-        if [ "$pkgfail" != 0 ]; then
-          grep '"Action":"fail"' "$f" | grep -v '"Test":' | head -3 >&2
-        fi
-        [ "$fail" = 0 ] && [ "$pkgfail" = 0 ] || { echo "a failure or a package that did not build" >&2; exit 1; }
-        # TestTypeScriptLabelIsRoutedToWasmtime and the binding-inventory tests need no toolchain; the build tests,
-        # the `cleat build --target ts` test, the conformance tests, the host-call binding tests and the worker smoke
-        # tests do (the last also need a database, the job's dialect), and the numbers test needs componentize-py where declared.
-        #
-        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827). This line used to be a hand-pinned floor that had
-        # to be raised by whoever added a test: it was 14 while 15 tests existed, 30 while 36 existed, and 36 while 39
-        # existed, each caught by review and not by the job, and with ten groups adding tests in parallel it was one
-        # line in ten PRs, so every merge left the others conflicting. What the floor is FOR is "every test that exists
-        # ran and passed", and `go test -list` says what exists, so the step asks it.
-        #
-        # SAME PACKAGE PATTERN, SAME ENVIRONMENT as the test step above: `./tests/typescript/...`, no -tags, the
-        # job-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
-        # Re-derive by hand with: go test -list '^Test' ./tests/typescript/... | grep -c '^Test'  (NOT grep for
-        # '^func Test': a raw string in a test file can carry such a line, so it over-counts).
-        #
-        # WHAT THIS CATCHES: a test that stopped running. `top` counts passes, so a test that skips, does not build or is
-        # filtered out leaves `top` below `listed`.
-        # WHAT IT GIVES UP: a test file compiled out by a build tag, or deleted, disappears from BOTH counts, which the
-        # hand-pinned number would have flagged. A deletion is visible in the diff; a build tag added to a file is not
-        # caught here, so a reviewer of such a change has to ask.
-        # THE SECOND LINE IS NOT DECORATION: if `-list` printed nothing (a build failure, a bad pattern), `top >= listed`
-        # would read 0 >= 0 and pass. The sanity constant is set once and is not raised when tests are added.
-        listed=$(go test -list '^Test' ./tests/typescript/... | grep -c '^Test' || true)
-        [ "$listed" -ge 30 ] || { echo "go test -list found only $listed top-level tests (at least 30 exist); the listing is broken, so the count below would be 0 >= 0" >&2; exit 1; }
-        [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/typescript passed; every one that exists must run" >&2; exit 1; }
-        echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
-        [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
-    - name: Skip budget (zero, because the toolchain and the database were declared)
-      run: scripts/check-skip-budget.sh typescript-tier2-mysql typescript-tier2-mysql-report.json
-  typescript-tier2-mssql:
-    name: 'Full matrix: TypeScript Tier 2 (Linux x86_64, SQL Server)'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env:
-      CLEAT_REQUIRE_TOOLCHAINS: typescript,python,mssql
-      CLEAT_TEST_POSTGRES: postgres://postgres:sandbox@127.0.0.1:5432/postgres?sslmode=disable
-      TS_NUMBERS_OUT: ${{ github.workspace }}/typescript-numbers.json
-      CLEAT_TS_DIALECT: mssql
-      CLEAT_TEST_MSSQL: sqlserver://sa:CleatTest123!@127.0.0.1:1433?database=master
-    services:
-      mssql:
-        image: mcr.microsoft.com/mssql/server@sha256:ba4c8329f48fb8f02e1416be6a930ebfd71268caee78aa985f3af4315e457c89
-        env:
-          ACCEPT_EULA: Y
-          MSSQL_SA_PASSWORD: CleatTest123!
-          MSSQL_MEMORY_LIMIT_MB: '2048'
-        options: --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CleatTest123!' -Q 'SELECT 1' -C" --health-interval 10s --health-timeout 5s --health-retries 15 --health-start-period 30s --publish 1433:1433
-    steps:
-    - uses: actions/checkout@v7
-    - name: Setup Go
-      uses: actions/setup-go@v7
-      with:
-        go-version-file: go.mod
-    - name: Prepare the official wasmtime library
-      run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
-    - name: Setup Rust + wasm32-wasip1
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        targets: wasm32-wasip1
-    - name: Setup Node
-      uses: actions/setup-node@v7
-      with:
-        node-version: '24'
-    - name: Install the pinned toolchain
-      run: packages/cleat-ts/bootstrap.sh
-    - name: Setup Python
-      uses: actions/setup-python@v7
-      with:
-        python-version: '3.12'
-    - name: Install the pinned componentize-py
-      run: bash scripts/install-componentize-py.sh
-    - name: Tests (the TypeScript tests, on mssql)
-      run: |
-        set -o pipefail
-        go test -count=1 -timeout 25m -json ./tests/typescript/... | tee typescript-tier2-mssql-report.json > /dev/null
-    - name: The test harness runs a built module and fails a broken one
-      run: |
-        set -o pipefail
-        # examples/ts-workflow/workflow.test.ts is the one place the commands in docs/tutorials/typescript-quick-start.md run:
-        # it builds the example with `cleat build --target ts` and runs it through the harness. build-documented-examples.sh
-        # cannot, because that job has no TypeScript toolchain (its KNOWN_BROKEN entry for the example says so).
-        node --test packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts | tee node-harness-report.txt
-        # The COUNT, not the exit status. `node --test` exits 0 when nothing ran: measured, a file with no tests
-        # exits 0 and so does one whose tests all skip. Without this the step would pass on a harness whose tests had
-        # been deleted or disabled -- the same class as this job's Go floor below, and the same reason for it.
-        #
-        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827), as the Go floor below is. This was a hand-pinned 15
-        # ("the thirteen in testing.test.ts and the two in examples/ts-workflow/workflow.test.ts"), already one short of the
-        # sixteen that existed, and with ten groups each adding harness tests it was one line in ten PRs.
-        # `declared` counts the top-level `test(` / `test.skip(` / `test.todo(` declarations in the same two files the
-        # command above runs, so a test that is skipped or disabled is declared and NOT passed, and fails here.
-        # WHAT IT GIVES UP: a test registered in a loop or under a helper (not at column 0 as `test(`) is invisible to the
-        # count, which only weakens the floor and never fails the job; a deleted test leaves both numbers, and shows in
-        # the diff. The sanity constant is set once and is not raised when tests are added: a grep that matched nothing
-        # (a renamed helper, a moved file) would otherwise read 0 >= 0 and pass.
-        # `|| true`: grep exits 1 when NOTHING matched, and under `-e` plus pipefail that would end the step here, silently, before
-        # the sanity line below could say why.
-        declared=$({ grep -hcE '^test(\.[a-z]+)?\(' packages/cleat-ts/testing.test.ts examples/ts-workflow/workflow.test.ts || true; } | awk '{s += $1} END {print s + 0}')
-        [ "$declared" -ge 15 ] || { echo "found only $declared test declarations in the two harness test files (at least 15 exist); the grep is broken, so the count below would be 0 >= 0" >&2; exit 1; }
-        # `|| true` for the same reason as the grep above: a summary with no `pass` line made this pipeline exit 1 and end the step
-        # silently under -e and pipefail, before `${passed:-no}` below could say so.
-        passed=$(grep -E '^.{0,3}pass [0-9]+$' node-harness-report.txt | grep -oE '[0-9]+$' || true)
-        [ -n "$passed" ] && [ "$passed" -ge "$declared" ] || { echo "only ${passed:-no} of the $declared declared harness tests passed; every one must run" >&2; exit 1; }
-        echo "harness tests declared: $declared, passed: $passed"
-    - name: Upload the report
-      if: always()
-      uses: actions/upload-artifact@v7
-      with:
-        name: typescript-tier2-mssql-report-${{ github.sha }}
-        path: typescript-tier2-mssql-report.json
-        overwrite: true
-        if-no-files-found: warn
-        retention-days: 7
-    - name: Read the result (failures, package failures, tests that ran)
-      if: always()
-      run: |
-        f=typescript-tier2-mssql-report.json
-        fail=$(grep '"Action":"fail"' "$f" | grep -c '"Test":' || true)
-        pkgfail=$(grep '"Action":"fail"' "$f" | grep -vc '"Test":' || true)
-        passed=$(grep '"Action":"pass"' "$f" | grep -c '"Test":' || true)
-        # Top-level tests only: a subtest name carries a "/", and counting subtests let a floor of N be met while a top-level test
-        # had not run at all (cleat-review, on #3888).
-        top=$(grep '"Action":"pass"' "$f" | grep '"Test":' | grep -vc '"Test":"[^"]*/' || true)
-        echo "tests failed: $fail, package failures: $pkgfail, tests passed: $passed (top-level: $top)"
-        # A `go test -timeout` expiry is a PACKAGE failure with no failing test (cleat#4051), and the counts above cannot tell it from
-        # a build failure. Say so, and name what was running: the report is uploaded now, but the log is what gets read first.
-        if grep -q '"Output":"panic: test timed out' "$f"; then
-          echo "TIMED OUT (go test -timeout, not a test failure):" >&2
-          grep -oE '"Output":"panic: test timed out after [^\\]*' "$f" | head -1 | sed 's/"Output":"//' >&2
-          grep -A12 'running tests:' "$f" | grep -oE '"Output":"\\t\\t[^\\]+' | sed 's/"Output":"\\t\\t/  running: /' | sort -u >&2
-        fi
-        # NAME the failures. The counts above say something broke; without this line the reader still has to re-run
-        # the job to find out WHICH test, because the report itself is on a runner that is already gone and nothing
-        # uploads it (cleat#3826: "tests failed: 1" with no name, twice).
-        if [ "$fail" != 0 ]; then
-          grep '"Action":"fail"' "$f" | grep '"Test":' \
-            | sed -E 's/.*"Test":"([^"]+)".*/  FAILED: \1/' | sort -u | head -20 >&2
-          # AND WHAT IT SAID. A name with no message costs another full cycle to interpret -- measured here, three
-          # times: the name alone does not say whether the segment failed to stop, stopped at the wrong place, or
-          # never started. Shell only, no heredoc: a heredoc's terminator must sit at column 0 and a YAML block
-          # scalar requires every line to be indented, so the two cannot both be satisfied.
-          failed_tests=$(grep '"Action":"fail"' "$f" | grep -oE '"Test":"[^"]+"' | sed 's/"Test":"//; s/"$//' | sort -u)
-          for t in $failed_tests; do
-            echo "--- output for $t ---" >&2
-            # -F, AND A TWO-STEP SUBSTITUTION RATHER THAN ONE GREEDY ONE. Both fix defects this printer shipped with
-            # (cleat#3995), and both were measured on a fixture rather than reasoned about:
-            #   - without -F a Go subtest named TestX/case[1] matches nothing, because [1] is a character class, so a
-            #     correct heading printed over an empty body -- which reads as "the test said nothing";
-            #   - '(.*)' is greedy, so it captured to the LAST quote on the line and every output line ended with
-            #     '","OutputType":"frame'.
-            grep -F "\"Test\":\"$t\"" "$f" | grep '"Action":"output"' \
-              | sed -E 's/^.*"Output":"/  | /; s/(","OutputType":"[^"]*)?"\}$//' | head -30 >&2
-          done
-        fi
-        if [ "$pkgfail" != 0 ]; then
-          grep '"Action":"fail"' "$f" | grep -v '"Test":' | head -3 >&2
-        fi
-        [ "$fail" = 0 ] && [ "$pkgfail" = 0 ] || { echo "a failure or a package that did not build" >&2; exit 1; }
-        # TestTypeScriptLabelIsRoutedToWasmtime and the binding-inventory tests need no toolchain; the build tests,
-        # the `cleat build --target ts` test, the conformance tests, the host-call binding tests and the worker smoke
-        # tests do (the last also need a database, the job's dialect), and the numbers test needs componentize-py where declared.
-        #
-        # THE EXPECTED COUNT IS DERIVED, NOT WRITTEN DOWN (cleat#3827). This line used to be a hand-pinned floor that had
-        # to be raised by whoever added a test: it was 14 while 15 tests existed, 30 while 36 existed, and 36 while 39
-        # existed, each caught by review and not by the job, and with ten groups adding tests in parallel it was one
-        # line in ten PRs, so every merge left the others conflicting. What the floor is FOR is "every test that exists
-        # ran and passed", and `go test -list` says what exists, so the step asks it.
-        #
-        # SAME PACKAGE PATTERN, SAME ENVIRONMENT as the test step above: `./tests/typescript/...`, no -tags, the
-        # job-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
-        # Re-derive by hand with: go test -list '^Test' ./tests/typescript/... | grep -c '^Test'  (NOT grep for
-        # '^func Test': a raw string in a test file can carry such a line, so it over-counts).
-        #
-        # WHAT THIS CATCHES: a test that stopped running. `top` counts passes, so a test that skips, does not build or is
-        # filtered out leaves `top` below `listed`.
-        # WHAT IT GIVES UP: a test file compiled out by a build tag, or deleted, disappears from BOTH counts, which the
-        # hand-pinned number would have flagged. A deletion is visible in the diff; a build tag added to a file is not
-        # caught here, so a reviewer of such a change has to ask.
-        # THE SECOND LINE IS NOT DECORATION: if `-list` printed nothing (a build failure, a bad pattern), `top >= listed`
-        # would read 0 >= 0 and pass. The sanity constant is set once and is not raised when tests are added.
-        listed=$(go test -list '^Test' ./tests/typescript/... | grep -c '^Test' || true)
-        [ "$listed" -ge 30 ] || { echo "go test -list found only $listed top-level tests (at least 30 exist); the listing is broken, so the count below would be 0 >= 0" >&2; exit 1; }
-        [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/typescript passed; every one that exists must run" >&2; exit 1; }
-        echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
-        [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
-    - name: Skip budget (zero, because the toolchain and the database were declared)
-      run: scripts/check-skip-budget.sh typescript-tier2-mssql typescript-tier2-mssql-report.json
   csharp-tier2:
     name: 'Full matrix: C# Tier 2 (Linux x86_64)'
     runs-on: ubuntu-latest

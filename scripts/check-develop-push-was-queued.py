@@ -52,6 +52,11 @@ DEFAULT_WORKFLOWS = [
     ".github/workflows/e2e-cross-language.yml",
     ".github/workflows/tier2-gate.yml",
     ".github/workflows/plugin-harness-ci.yml",
+    # Added 2026-12-18 (cleat#4181): the TypeScript jobs became DECLARED required contexts (the owner's protection
+    # change is outstanding), so they left the develop push the way ci.yml's heavy jobs did -- the merge group already
+    # spends 60 runner-min on this exact tree. A develop push the queue did not gate therefore has three contexts whose
+    # suite ran nowhere, and once the owner acts they gate merges with no other record of that gap.
+    ".github/workflows/typescript-tier2.yml",
 ]
 
 

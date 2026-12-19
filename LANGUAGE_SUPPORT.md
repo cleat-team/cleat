@@ -283,9 +283,11 @@ start. What it cannot do or has not been shown to do, each with its issue:
 - **`CheckJoiners` is not implemented** (cleat#4020): a ZWNJ or ZWJ in a host label is refused whatever its context, so a
   Devanagari, Malayalam or Arabic host that Node accepts is refused here. Loud, not silent.
 - **No timers and no `crypto`; `TextEncoder`/`TextDecoder` are UTF-8 only** (cleat#3829, `DIVERGENCES.md` rows 3, 7 and 8): a `TextDecoder` for another encoding throws `RangeError`, and the stream variants are undefined. Local time is UTC.
-- **Dialects:** the TypeScript tests run on PostgreSQL, MySQL and SQL Server in tier-2 CI jobs (they must run, they
-  gate no merge). **Deploying a *plugin* is PostgreSQL-only** (cleat#4005);
-  `cleatctl deploy workflow` works on all three (cleat#4004).
+- **Dialects:** the TypeScript tests run on PostgreSQL, MySQL and SQL Server in tier-2 CI jobs, one per dialect, and each runs
+  the whole package rather than the database-backed tests alone (cleat#4181). All three are **declared required status
+  checks** in `tiers.yaml`'s `required_contexts`; the branch-protection change that makes them live is the owner's and was
+  still outstanding on 2026-12-18, so re-read that block rather than this sentence. **Deploying a *plugin* is
+  PostgreSQL-only** (cleat#4005); `cleatctl deploy workflow` works on all three (cleat#4004).
 
 The divergences from Node are listed in `packages/cleat-ts/DIVERGENCES.md`, and the URL claim is measured rather than asserted:
 every code point U+0000-U+10FFFF was swept in a raw and an already-Punycode-encoded host label, by accept/refuse and by the

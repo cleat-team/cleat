@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard the required-status-context block in tiers.yaml.
 
-Branch protection on develop lists 33 required contexts. That list lives in GitHub,
+Branch protection on develop keeps its own list of required contexts. It lives in GitHub,
 not in this tree, and nothing kept it honest against the tiers -- so five contexts had
 come to gate tier-2 code as must-pass with nothing recording the decision, and two
 packages inside a required context belonged to no tier at all.
