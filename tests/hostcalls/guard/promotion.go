@@ -72,7 +72,7 @@ func PromotionBar(t Tree, sdk string, o *Results) Bar {
 	b.pendingEntries(t, sdk, entry)
 	b.knownFailures(t, sdk, o)
 	b.failureGaps(entry)
-	b.expectedGaps(entry)
+	b.expectedGaps(t, sdk, entry)
 	for _, clause := range clauseOrder {
 		tally, ok := b.unmet[clause]
 		if !ok {
@@ -253,22 +253,26 @@ func (b *barBuilder) failureGaps(entry SDK) {
 }
 
 // expectedGaps is clause 4: a `pending:` `expected_unsupported` entry. A `permanent:` record is not a gap -- it is a
-// departure the tree records -- so only the pending ones block.
+// departure the tree records -- so only the pending ones block. An entry whose reason is neither is Unmeasured for the
+// same reason clause 1's is: the predicate must not read "cannot classify" as "does not block".
 //
 // The counts are per clause and may overlap: the inventory's form rule requires an expected gap to be listed with the
 // same pending reason, so the same identity is counted once here and once by clause 1. Each line says which clause it
 // is counting for, and the fixtures assert a clause by name rather than an exact total across clauses.
-func (b *barBuilder) expectedGaps(entry SDK) {
+func (b *barBuilder) expectedGaps(t Tree, sdk string, entry SDK) {
 	ids := make([]string, 0, len(entry.ExpectedUnsupported))
 	for id := range entry.ExpectedUnsupported {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
 	for _, id := range ids {
-		if pendingIssue(entry.ExpectedUnsupported[id]) == "" {
-			continue
+		reason := entry.ExpectedUnsupported[id]
+		switch {
+		case pendingIssue(reason) != "":
+			b.block(ClauseExpectedGap, id)
+		case !strings.HasPrefix(strings.TrimSpace(reason), "permanent:"):
+			b.unmeasuredf("%s (%s): its expected_unsupported reason is neither a parseable pending: nor a permanent: record", id, sdk)
 		}
-		b.block(ClauseExpectedGap, id)
 	}
 }
 

@@ -288,6 +288,30 @@ func TestPromotionBarUnclassifiableListingIsUnmeasured(t *testing.T) {
 	}
 }
 
+// The same rule for clause 4: an `expected_unsupported` reason that is neither `pending:` nor `permanent:` is
+// UNMEASURED, not an entry that silently does not block. The identity is left as `clearBar` made it, so clause 1 has
+// nothing to say and the verdict turns on clause 4 alone.
+func TestPromotionBarUnclassifiableExpectedGapIsUnmeasured(t *testing.T) {
+	tree := promotionTree(t)
+	clearBar(t, &tree, "go")
+	entry := tree.Inventory.SDKs["go"]
+	entry.ExpectedUnsupported["core:cleat_fetch"] = "known gap"
+	tree.Inventory.SDKs["go"] = entry
+	bar := PromotionBar(tree, "go", artifact("go"))
+	if bar.Promotable {
+		t.Fatalf("an unclassifiable expected_unsupported reason reads as promotable: %+v", bar)
+	}
+	if len(bar.Unmeasured) == 0 {
+		t.Fatalf("an unclassifiable expected_unsupported reason is not reported as UNMEASURED: %+v", bar)
+	}
+	if _, ok := unmetClause(bar, ClauseExpectedGap); ok {
+		t.Error("an unclassifiable expected_unsupported reason is counted as a pending gap")
+	}
+	if _, ok := unmetClause(bar, ClausePending); ok {
+		t.Errorf("clause 1 fired on a covered identity, so this fixture is not isolating clause 4: %+v", bar)
+	}
+}
+
 // The absence of an artifact is UNMEASURED, not clean: a run that recorded nothing cannot support a verdict, and the
 // ledger alone is not evidence about this run.
 func TestPromotionBarWithoutAnArtifactIsUnmeasured(t *testing.T) {
