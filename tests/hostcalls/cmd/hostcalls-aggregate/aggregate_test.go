@@ -317,15 +317,21 @@ func TestAggregateTwoCoveredRowsPassing(t *testing.T) {
 	}
 	f.expectClean("checked 2 of 2 covered (identity, SDK) pairs against O")
 
-	// The negative control the line exists for: with one leg's artifact dropped, the loop cannot check its pair, and
-	// the line says so instead of agreeing with itself.
+	// The negative control the line exists for: two covered rows, and one leg's artifact dropped. `m` is counted from
+	// the inventory, so it stays 2 while `n` falls to 1 -- and `n < m` is itself a finding, so a loop that skipped a
+	// pair cannot print a smaller fraction and pass.
 	gapped := newFixture(t)
-	entry := gapped.tree.Inventory.SDKs["go"]
-	entry.Identities["core:cleat_version"] = guard.Listing{Status: "covered"}
-	gapped.tree.Inventory.SDKs["go"] = entry
+	for sdk, id := range map[string]string{"go": "core:cleat_version", "python": "wit:durable-version"} {
+		entry := gapped.tree.Inventory.SDKs[sdk]
+		entry.Identities[id] = guard.Listing{Status: "covered"}
+		gapped.tree.Inventory.SDKs[sdk] = entry
+	}
 	gapped.results["go"] = versionEvidence(gapped.results["go"], "core:cleat_version")
 	delete(gapped.results, "python")
-	gapped.expect(2, "checked 1 of 1 covered (identity, SDK) pairs against O")
+	gapped.expect(2,
+		"checked 1 of 2 covered (identity, SDK) pairs against O",
+		"checked 1 of 2: covered pair wit:durable-version (python) has no result in O",
+	)
 }
 
 // versionEvidence turns durable-version's tuples into the evidence a `covered` row demands. The case file requires
