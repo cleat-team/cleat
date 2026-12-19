@@ -50,13 +50,19 @@ class Unmeasured(Exception):
     pass
 
 
-def verdict(runs, want):
+def verdict(runs, want, require=()):
     """Decide whether the head is already green.
 
     runs: list of {"id", "status", "conclusion", "created_at", "jobs": [{"name","conclusion"}]}
           in any order; the current run must already be excluded by the caller.
     want: the set of job names this workflow defines. Used only for reporting:
           a job that has never run is not by itself a reason to run everything.
+    require: job names that MUST have a latest non-skipped conclusion, and it must
+          be `success`. This is the stronger form a workflow needs when a job it
+          depends on could be absent from every run: without it, a head on which
+          that job never reported reads skip=true, because `want` is reporting
+          only (design section 7.2, cleat#4193). Without the option, behaviour is
+          exactly as before.
 
     Returns (skip, reason).
     """
@@ -101,8 +107,16 @@ def verdict(runs, want):
     if not any_success:
         return False, "no job on this head has a success"
 
-    missing = sorted(set(want) - set(latest))
-    note = f"; {len(missing)} job(s) have never run" if missing else ""
+    # The required set, checked AFTER the `bad` block so a red head keeps its own,
+    # more specific reason. A name that is absent from `latest` never ran (or its
+    # every conclusion was `skipped`, which is folded away above), and `want`'s
+    # note does not fail it: this does.
+    missing = [name for name in require if name not in latest]
+    if missing:
+        return False, f"required job(s) never ran on this head: {', '.join(missing)}"
+
+    want_note = sorted(set(want) - set(latest))
+    note = f"; {len(want_note)} job(s) have never run" if want_note else ""
     return True, f"every job that ran on this head passed ({len(latest)} job(s)){note}"
 
 
@@ -248,7 +262,31 @@ def self_test():
             print(f"  FAIL {name}: {'; '.join(bad)} -- {got}")
         else:
             print(f"  ok   {name}")
-    total = len(cases) + len(q_cases)
+
+    # --require (design section 7.2, cleat#4193). The first row is the hole the
+    # option closes, pinned so the difference between "the option" and "no
+    # option" is visible rather than assumed: every job that ran succeeded and
+    # `hostcalls (python)` is absent from every run, which `want` treats as a
+    # note and not a reason to run. The second row is the same runs WITH the
+    # option. The third is the other absence the design names: the required
+    # job's only conclusion is `skipped`, which `latest` folds away, so it is
+    # absent too and the option still refuses.
+    present = [run("a", [("hostcalls (go)", "success")])]
+    skipped = [run("a", [("hostcalls (go)", "success"), ("hostcalls (python)", "skipped")])]
+    require_cases = [
+        ("required job absent, no --require (today's hole, pinned)", present, (), True, ""),
+        ("required job absent, --require names it", present, ("hostcalls (python)",), False, "hostcalls (python)"),
+        ("required job's only conclusion is skipped", skipped, ("hostcalls (python)",), False, "hostcalls (python)"),
+    ]
+    for name, runs, require, want, want_reason in require_cases:
+        got, why = verdict(runs, set(), require)
+        ok = got == want and (not want_reason or want_reason in why)
+        if not ok:
+            failures += 1
+        mark = "ok " if ok else "FAIL"
+        print(f"  {mark} {name}: skip={got} want={want}" + (f" naming {want_reason}" if want_reason else "") + f" -- {why}")
+
+    total = len(cases) + len(q_cases) + len(require_cases)
     print(f"{total - failures}/{total} self-test cases passed")
     return 1 if failures else 0
 
@@ -262,17 +300,21 @@ def main(argv):
     ap.add_argument("--branch", default="",
                     help="the PR head ref, to keep another PR on the same commit "
                          "from contributing runs to this verdict")
+    ap.add_argument("--require", action="append", default=[],
+                    help="a job name that must have a latest non-skipped conclusion and it "
+                         "must be success; repeatable. Without it, a job that never ran is a "
+                         "note and not a reason to run (design section 7.2)")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
         return self_test()
     if not (a.repo and a.workflow and a.sha):
         print("usage: --repo OWNER/REPO --workflow FILE --sha SHA [--exclude-run ID] "
-              "[--branch REF]", file=sys.stderr)
+              "[--branch REF] [--require JOB ...]", file=sys.stderr)
         return 2
     try:
         runs = collect(a.repo, a.workflow, a.sha, a.exclude_run, a.branch)
-        skip, why = verdict(runs, set())
+        skip, why = verdict(runs, set(), a.require)
     except Unmeasured as e:
         print(f"UNMEASURED: {e}", file=sys.stderr)
         print("this is a failure of the check, not a finding about the tree", file=sys.stderr)

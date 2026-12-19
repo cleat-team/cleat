@@ -1,0 +1,5 @@
+hostcalls/go	1	^TestD0KnownPositive/python$	CLEAT_REQUIRE_TOOLCHAINS=go in this leg: the python script guest's toolchain (componentize-py, wasm-tools) is not installed, so the python arm of the d0 known-positive cannot be built here. It runs in hostcalls/python.
+hostcalls/go	1	^TestFromGuestSide/python$	Same: the python arm of TestFromGuestSide needs the python guest toolchain, which this leg does not install. hostcalls/python runs it.
+hostcalls/go	1	^TestRaisedStepIsBracketed/python$	Same: the python arm of TestRaisedStepIsBracketed needs the python guest toolchain, which this leg does not install. hostcalls/python runs it.
+hostcalls/go	1	^TestLegUnselected/leg$	TestLegUnselected asserts that a leg with CLEAT_HOSTCALLS_SDK unset skips; its subtest skipping IS the assertion, in every leg.
+hostcalls/python	1	^TestLegUnselected/leg$	TestLegUnselected asserts that a leg with CLEAT_HOSTCALLS_SDK unset skips; its subtest skipping IS the assertion, in every leg.

@@ -1,0 +1,301 @@
+# Host-call conformance: one leg per SDK, and one aggregate that cannot pass by running nothing.
+#
+# Design: docs/design/cross-sdk-conformance.md sections 7.1-7.4 (cleat#4193). S7a wires the Go and Python legs and the
+# aggregate; S5 and S6 add the other four legs to this same workflow, because `needs:` cannot reach a job in another
+# workflow.
+#
+# NO `paths:` FILTER, on purpose. A required context that never reports leaves a PR blocked, and section 8 asks for the
+# aggregate to become one. The whole point of this workflow is that its aggregate fails unless every required leg
+# concluded `success`, so it must always be able to speak.
+#
+# The workflow's own presence is what flips `tests/hostcalls/guard` from the inventory milestone to the gated one
+# (design section 6.4): `guard.LoadTree` asks `git ls-files` whether this file is tracked. There is no other switch.
+name: Host-call conformance
+
+# Surfaces the triggering activity type in the run's display title, so a PR body edit's run set is distinguishable
+# from the push it shares a SHA with. Same expression as tier2-gate.yml (cleat#3073).
+run-name: >-
+  ${{ github.event.pull_request.title || github.event.head_commit.message || github.ref_name }}${{ github.event.action && format(' [{0}]', github.event.action) || '' }}
+
+on:
+  push:
+    # main only. develop is covered by the merge queue's merge_group run on the same commit, so a develop push here
+    # would be a second full pass over an identical tree (cleat#3958).
+    branches: [main]
+  pull_request:
+    branches: [main, develop, "release/**"]
+    # `edited` is required, not decorative: it is the activity type a BASE CHANGE fires. Without it a PR opened
+    # against a feature branch and later retargeted here never triggers this workflow at all.
+    # scripts/check-workflow-pr-triggers.sh guards this.
+    types: [opened, synchronize, reopened, edited]
+
+  # The merge queue tests the required checks against the PROJECTED tip on a temporary `gh-readonly-queue/...` ref,
+  # which fires `merge_group` and not `pull_request`. Without this trigger the check never starts in queue context,
+  # the queue waits for a status that cannot arrive, and NOTHING MERGES -- with no check going red.
+  merge_group:
+
+concurrency:
+  # Every push gets its own group; PR runs share one per ref and supersede.
+  #
+  # ONE LINE ON PURPOSE: scripts/check-workflow-concurrency.sh reads the single line matching `^\s*group:` and looks
+  # for github.sha/run_id/ref in it. A folded `>-` scalar hides the expression and the guard reports a false alarm.
+  #
+  # `github.run_id` for an `edited` whose base did not change: a body edit must not cancel the run it follows
+  # (cleat#1688). An `edited` that DID change the base keeps the per-ref group, because that is a real re-evaluation
+  # against a different target.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && (github.event.action == 'edited' && !github.event.changes.base && github.run_id || github.ref) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  # The PR-edit gate reads this workflow's own runs and jobs for the head; the aggregate reads this run attempt's jobs.
+  actions: read
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # A title/body edit re-runs every job on a head this workflow has already tested. `edit-gate` decides whether
+  # skipping is SAFE, which is not the same question as whether it is cheap. A skipped job reports as Success and does
+  # not block a required check, so skipping unconditionally would launder a RED head into a green one: edit the body
+  # of a failing PR and its red check-runs become green skips. The gate therefore says `skip=true` only when every
+  # job's latest NON-skipped conclusion on this head is `success` -- see scripts/pr-edit-already-green.py.
+  #
+  # `--require` is the stronger half this workflow needs. `verdict()` alone skips when every job that HAS a
+  # non-skipped conclusion concluded `success`; a job that never ran (added after the last run, or a run cancelled
+  # before it was queued) adds a note and still returns `skip=true`. So the gate names the aggregate and every leg the
+  # inventory marks `required`: for each, a latest non-skipped conclusion must exist and be `success`. Reading the
+  # inventory rather than a second list means a leg made required in a later slice is required by this gate in the
+  # same PR, with nothing to keep equal.
+  # ---------------------------------------------------------------------------
+  edit-gate:
+    name: PR edit gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # `tests`, not `tests/hostcalls`: a bare path under tests is a by-path invocation of an untracked path to
+          # scripts/check-workflow-invoked-executables.py. `scripts` carries the gate itself.
+          sparse-checkout: |
+            scripts
+            tests
+      - name: Has this head already passed this workflow?
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Passed through the environment, never interpolated into the script: a branch name is attacker-controlled
+          # and can carry `$(...)`, which the runner would execute (tier2-gate.yml states the same rule).
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -uo pipefail
+          # `-e` is on: GitHub runs this as `bash -e {0}`, so a bare `out=$(...)` exits the step the moment the
+          # script exits 2 -- before `rc=$?` -- leaving the job RED with an empty output. The output still fails open,
+          # but a red gate check holds the PR un-CLEAN until the next push.
+          #
+          # The required names come from the checked-out inventory, inside this step's own `run:` block: a separate
+          # step could only hand them over as a step-output expression interpolated into script text, which is
+          # exactly what tier2-gate.yml:189-196 forbids. An unreadable inventory fails closed (`skip=false`), as a
+          # `gh` failure does.
+          rc=0
+          # One line, not a heredoc: a heredoc body inside a YAML block scalar keeps the YAML indentation, and
+          # Python reads that as an unexpected indent. Any failure here (missing file, bad JSON) exits non-zero and
+          # fails the gate closed below.
+          required_names=$(python3 -c 'import json; d = json.load(open("tests/hostcalls/inventory.json", encoding="utf-8")); print("\n".join(["hostcalls aggregate"] + ["hostcalls (%s)" % s for s, r in sorted(d["sdks"].items()) if r.get("leg") == "required"]))') || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          required=()
+          while IFS= read -r name; do
+            if [ -n "$name" ]; then required+=(--require "$name"); fi
+          done <<< "$required_names"
+          out=$(python3 scripts/pr-edit-already-green.py \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --workflow hostcalls.yml \
+                  --sha "${{ github.event.pull_request.head.sha }}" \
+                  --branch "$HEAD_REF" \
+                  --exclude-run "${{ github.run_id }}" \
+                  "${required[@]}") || rc=$?
+          echo "$out"
+          if [ "$rc" -ne 0 ]; then
+            # UNMEASURED: a gate that could not look must not skip.
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          case "$out" in
+            skip=true*) echo "skip=true" >> "$GITHUB_OUTPUT" ;;
+            *)          echo "skip=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  # ---------------------------------------------------------------------------
+  # One leg per SDK. `CLEAT_HOSTCALLS_SDK` selects it (design section 7.1), not `-run`, which narrows what runs and
+  # says nothing about what was expected. `CLEAT_REQUIRE_TOOLCHAINS` DECLARES the toolchain: a missing one is a
+  # failure here and a skip on a laptop, which is what keeps tier 1 honest.
+  #
+  # `needs: [edit-gate]` and the `!cancelled()` form: a body edit on an already-green head skips the leg at job level.
+  # A body edit on a head that is not green, or whose gate could not look, runs it in full, so an edit cannot turn a
+  # red leg into a green skip. The `!cancelled()` status function is load-bearing -- a job whose `needs` dependency
+  # was skipped is itself skipped unless its `if` uses one (measured on cleat#3959).
+  # ---------------------------------------------------------------------------
+  hostcalls-go:
+    name: hostcalls (go)
+    needs: [edit-gate]
+    if: ${{ !cancelled() && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare the wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+      - name: Run the Go leg
+        env:
+          CLEAT_HOSTCALLS_SDK: go
+          CLEAT_REQUIRE_TOOLCHAINS: go
+          CLEAT_HOSTCALLS_RESULTS: ${{ runner.temp }}/results-go.json
+        run: |
+          set -o pipefail
+          go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-go.json
+      - name: Check the Go leg's skip budget
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        run: bash scripts/check-skip-budget.sh hostcalls/go hostcalls-go.json
+      - name: Collect this leg's artifact
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/hostcalls-go"
+          cp hostcalls-go.json "$RUNNER_TEMP/hostcalls-go/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/results-go.json" "$RUNNER_TEMP/hostcalls-go/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hostcalls-results-go
+          path: ${{ runner.temp }}/hostcalls-go
+          if-no-files-found: warn
+
+  hostcalls-python:
+    name: hostcalls (python)
+    needs: [edit-gate]
+    if: ${{ !cancelled() && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare the wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+      # The Python component guest's toolchain, copied from chaos.yml: setup-python plus componentize-py and the SDK.
+      # A Python arm builds nothing without componentize-py, and tests/hostcalls' missingPythonTools() requires
+      # wasm-tools as well, so both halves are mandatory for this leg.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install componentize-py and the Python SDK
+        run: |
+          pip install --upgrade pip
+          bash scripts/install-componentize-py.sh
+          pip install -e python-sdk
+      - name: Install wasm-tools
+        env:
+          # A COPY of tier1-gate.yml's pin, as chaos.yml's Python row does: scripts/fetch-wasm-tools.sh requires both
+          # halves, and a missing version is an error rather than a skip. Bump both together.
+          WASM_TOOLS_VERSION: "1.255.0"
+          WASM_TOOLS_SHA256: "a62237f4731c45f665f1115cad39acaeec02963cbc848c9473ab033eed837072"
+        run: |
+          set -euo pipefail
+          tarball="${RUNNER_TEMP}/wasm-tools.tar.gz"
+          unpacked="${RUNNER_TEMP}/wasm-tools-unpacked"
+          bash scripts/fetch-wasm-tools.sh "${tarball}"
+          mkdir -p "${unpacked}"
+          tar xzf "${tarball}" -C "${unpacked}" --strip-components=1
+          sudo mv "${unpacked}/wasm-tools" /usr/local/bin/wasm-tools
+          wasm-tools --version
+      - name: Run the Python leg
+        env:
+          CLEAT_HOSTCALLS_SDK: python
+          CLEAT_REQUIRE_TOOLCHAINS: python
+          CLEAT_HOSTCALLS_RESULTS: ${{ runner.temp }}/results-python.json
+        run: |
+          set -o pipefail
+          go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-python.json
+      - name: Check the Python leg's skip budget
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        run: bash scripts/check-skip-budget.sh hostcalls/python hostcalls-python.json
+      - name: Collect this leg's artifact
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/hostcalls-python"
+          cp hostcalls-python.json "$RUNNER_TEMP/hostcalls-python/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/results-python.json" "$RUNNER_TEMP/hostcalls-python/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hostcalls-results-python
+          path: ${{ runner.temp }}/hostcalls-python
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # The aggregate cannot be skipped: `if: always()` and `needs:` on every leg, so it runs after a leg fails or is
+  # cancelled. Section 7.4 step 5, in order: this run attempt's job conclusions by name, the expected set recomputed,
+  # every artifact reconciled tuple by tuple, and ONLY THEN guard.CheckTree and guard.CheckResults over O.
+  #
+  # On a green-head body edit it runs and does nothing, reporting SUCCESS rather than `skipped`: a skipped job beside
+  # its earlier `success` twin leaves the PR un-mergeable (cleat#3958, measured on #3960). That is safe only because
+  # the gate said `skip` after reading that this aggregate and every required leg, each by name, already concluded
+  # `success` on this head.
+  #
+  # Section 8 asks for the aggregate to become a required context. That is a branch-protection change no PR can make;
+  # it is recorded as a follow-up in this slice's PR body. Until then it is a gate by practice, not by protection.
+  # ---------------------------------------------------------------------------
+  hostcalls-aggregate:
+    name: hostcalls aggregate
+    needs: [edit-gate, hostcalls-go, hostcalls-python]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Nothing to do -- this head already passed
+        if: ${{ needs.edit-gate.outputs.skip == 'true' }}
+        run: echo "the PR head already passed this workflow; nothing to re-run"
+      - uses: actions/checkout@v7
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+      - uses: actions/setup-go@v7
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        with:
+          go-version-file: go.mod
+      - name: Prepare the wasmtime library
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+      - uses: actions/download-artifact@v8
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        with:
+          pattern: hostcalls-results-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/results
+      - name: This run attempt's job conclusions
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        env:
+          # `gh api` is unauthenticated without it. It is also soft (`|| true`): a file that failed to write reaches
+          # the aggregate as "no required leg concluded success", the honest UNMEASURED, rather than as a crash.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            > "$RUNNER_TEMP/jobs.json" || true
+      - name: Aggregate
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: |
+          set -euo pipefail
+          # Build then run, never `go run`: measured, `go run` maps the aggregate's exit 2 (UNMEASURED) to 1, which
+          # is the one distinction section 7.3 says the exit status has to carry.
+          go build -o "$RUNNER_TEMP/hostcalls-aggregate" ./tests/hostcalls/cmd/hostcalls-aggregate
+          "$RUNNER_TEMP/hostcalls-aggregate" -results "$RUNNER_TEMP/results" -jobs "$RUNNER_TEMP/jobs.json"
