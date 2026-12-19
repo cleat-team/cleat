@@ -322,8 +322,12 @@ rather than shadowed. The eleven keys:
 | `Date.prototype[Symbol.toPrimitive]` | `function [Symbol.toPrimitive]() { [native code] }` | `get:toString` |
 | `RegExp` | `function RegExp() { [native code] }` | `get:Symbol(Symbol.match)`, `get:Symbol(Symbol.toPrimitive)`, `get:toString`, `get:Symbol(Symbol.toStringTag)` |
 
-The trap log is the **unpatched** method's log: it is produced with a logging Proxy in the options position (or, for
-`RegExp`, as the pattern), and it is what the same call logs with the block off — every block forwards a non-primitive it
+The trap log is the **unpatched** method's log: it is produced with a logging Proxy in the position each reporter passes
+it — the options argument for `Number.prototype.toLocaleString`, the three `Date.prototype.toLocale*String` methods,
+`String.prototype.toLocaleUpperCase` and `String.prototype.toLocaleLowerCase`; the locale argument for
+`String.prototype.localeCompare`; a trailing argument the method ignores for `Date.prototype.toString` and
+`Date.prototype.toTimeString`; the **receiver** for `Date.prototype[Symbol.toPrimitive]`; and the pattern for `RegExp`.
+It is what the same call logs with the block off — every block forwards a non-primitive it
 does not own to the original untouched (G4). That is deliberate and measured: turning each of the five blocks off in turn
 leaves this table unchanged, so presence catches a *removed* or *rewritten* binding and the trap-log pin catches a block that
 starts reading an argument it used to forward.
