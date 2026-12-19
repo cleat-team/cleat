@@ -2,7 +2,7 @@
 
 ## Scope
 
-The 13 K1 identities that need no new runner mechanism. Per identity: tests/hostcalls/cases/<call>.json written whole per design §3.3 — every floor ID (S.value, the full 0-8 codes table with produced_at verified by the guard's token rule, the row's d_slot ID, R.recorded, R.diverge, the V.<param> list per WIT parameter, N.no-store) credited or na with a >=16-char reason; fresh + replay + d0 cases; a replay.steps variant for R.diverge. cleat_start_detached's params list is written by hand (core-only, no WIT parameter names, design §3.2).
+The 14 K1 identities that need no new runner mechanism (durable-run-detached is here: a separate K1 row from cleat_start_detached, op `run_detached`, identities `{wit: durable-run-detached, core: cleat_run_detached}`, d_slot D0.refused/inline, returns_word true; it needs no store fake, the child store is always configured). Per identity: tests/hostcalls/cases/<call>.json written whole per design §3.3 — every floor ID (S.value, the full 0-8 codes table with produced_at verified by the guard's token rule, the row's d_slot ID, R.recorded, R.diverge, the V.<param> list per WIT parameter, N.no-store) credited or na with a >=16-char reason; fresh + replay + d0 cases; a replay.steps variant for R.diverge. cleat_start_detached's params list is written by hand (core-only, no WIT parameter names, design §3.2).
 
 ## Per-call decisions already taken (verify each against engine source while writing)
 
@@ -17,12 +17,12 @@ Establish the pattern on durable-call FIRST — its replay.steps variant is the 
 
 ## Arms and op table
 
-- Go guest (tests/hostcalls/testdata/guests/go/workflow.go) and Python guest (tests/hostcalls/testdata/guests/python/workflow.py) arms where the identity binds; OpTable rows (runner/optable.go) with the surface method names: Go DurableCall / DurableCallWithRetry / DurableCallWithHeartbeat / DurableSend / ScheduleInvoke / SignalWorkflow / ChildWorkflow / ChildWorkflowWithOptions / CreatePromise / ResolvePromise / RejectPromise / SideEffect / StartDetached (wasm/usage.go); Python call / call_with_retry / call_with_heartbeat / send / schedule_invoke / signal_workflow / child_workflow / child_workflow_with_options / create_promise / resolve_promise / reject_promise / side_effect (python-sdk/cleat_sdk/host_calls.py). start_detached has no Python binding (grep start_detached python-sdk/ -> nothing): no Python arm, no Python OpTable row — correct, because the row has no wit identity so Python's E never sees it (design §3.3, §7.4 step 1).
+- Go guest (tests/hostcalls/testdata/guests/go/workflow.go) and Python guest (tests/hostcalls/testdata/guests/python/workflow.py) arms where the identity binds; OpTable rows (runner/optable.go) with the surface method names: Go DurableCall / DurableCallWithRetry / DurableCallWithHeartbeat / DurableSend / ScheduleInvoke / SignalWorkflow / ChildWorkflow / ChildWorkflowWithOptions / CreatePromise / ResolvePromise / RejectPromise / SideEffect / RunDetached / StartDetached (wasm/usage.go); Python call / call_with_retry / call_with_heartbeat / send / schedule_invoke / signal_workflow / child_workflow / child_workflow_with_options / create_promise / resolve_promise / reject_promise / side_effect / run_detached (python-sdk/cleat_sdk/host_calls.py). start_detached has no Python binding (grep start_detached python-sdk/ -> nothing): no Python arm, no Python OpTable row — correct, because the row has no wit identity so Python's E never sees it (design §3.3, §7.4 step 1).
 - Arms satisfy TestOpTableRowsAreTheGuestsArms / TestPythonOpTableRowsAreTheGuestsArms (Python arms are 4-space `if op` lines inside _dispatch, runner/optable_test.go:139-193).
 
 ## JSON flips
 
-- calls.json: each of the 13 rows flips to required in the SAME COMMIT as its case file (guard/calls.go:139-156: (row.Cases == "required") == file exists).
+- calls.json: each of the 14 rows flips to required in the SAME COMMIT as its case file (guard/calls.go:139-156: (row.Cases == "required") == file exists).
 - inventory.json: these identities -> covered for go and python (cleat_start_detached: Go only — core-only row), and the K3 identities -> covered for go and python EXCEPT those a listing already holds: Go keeps core:cleat_uuid, core:cleat_json_parse, core:cleat_json_stringify, core:cleat_interrupt_requested listed (permanent, cleat#5125); Python keeps wit:durable-poll-update listed pending #5145 (known-failures.json entry stands).
 
 ## Tree test and baseline (two flagged deviations)
@@ -41,7 +41,7 @@ Both legs locally (Go; Python with the py3.12 venv, exploration R1), the aggrega
 
 ## Files
 
-tests/hostcalls/cases/ (13 new files), tests/hostcalls/calls.json, tests/hostcalls/inventory.json, tests/hostcalls/runner/optable.go, tests/hostcalls/testdata/guests/go/ and tests/hostcalls/testdata/guests/python/ (K1 arms only), tests/hostcalls/guard/check_test.go (flagged deviation), scripts/sdk-host-call-coverage-baseline.json (flagged deviation), changelog.d/, and tests/hostcalls/runner/ only if a real case exposes a fake gap (extend; do not restructure S3a's work).
+tests/hostcalls/cases/ (14 new files), tests/hostcalls/calls.json, tests/hostcalls/inventory.json, tests/hostcalls/runner/optable.go, tests/hostcalls/testdata/guests/go/ and tests/hostcalls/testdata/guests/python/ (K1 arms only), tests/hostcalls/guard/check_test.go (flagged deviation), scripts/sdk-host-call-coverage-baseline.json (flagged deviation), changelog.d/, and tests/hostcalls/runner/ only if a real case exposes a fake gap (extend; do not restructure S3a's work).
 
 ## Coupling
 
