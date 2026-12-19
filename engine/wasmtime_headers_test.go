@@ -13,15 +13,17 @@ import (
 // TestVendoredWasmtimeHeadersMatchModule guards the one hazard vendoring
 // introduces.
 //
-// engine/wasmtimeinc holds a verbatim copy of the C headers from
-// github.com/bytecodealliance/wasmtime-go/v48's build/include, because cgo
-// cannot express an -I into another module (see component_cgo.go). Nothing
-// links against those copies: the actual libwasmtime comes from wasmtime-go's
-// own #cgo LDFLAGS, combined at final link time. So the headers here describe
-// a library they do not come from, and a go.mod bump that is not accompanied
-// by re-copying them would leave the two describing different ABIs -- struct
-// layouts and enum values decided at compile time against headers for one
-// version, called against a library built from another.
+// engine/wasmtimeinc holds a verbatim copy of the C headers from the pinned
+// wasmtime release archive, as installed by scripts/wasmtime-archive.sh
+// prepare into the wasmtime-go module copy at .wasmtime/wasmtime-go (the
+// replace target go.work uses), because cgo cannot express an -I into another
+// module (see component_cgo.go). Nothing links against those copies: the
+// actual libwasmtime comes from wasmtime-go's own #cgo LDFLAGS, combined at
+// final link time. So the headers here describe a library they do not come
+// from, and a go.mod or archive-pin bump that is not accompanied by re-copying
+// them would leave the two describing different ABIs -- struct layouts and
+// enum values decided at compile time against headers for one version, called
+// against a library built from another.
 //
 // That failure would not be a build error. It would be silent memory
 // corruption at a cgo boundary, which is the worst debugging experience this
@@ -36,15 +38,16 @@ func TestVendoredWasmtimeHeadersMatchModule(t *testing.T) {
 	vendored := "wasmtimeinc"
 
 	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}",
-		"github.com/bytecodealliance/wasmtime-go/v48").Output()
+		"github.com/bytecodealliance/wasmtime-go/v51").Output()
 	if err != nil {
 		// Deliberately not a skip. A skip is indistinguishable from a pass,
 		// and this test exists precisely to be the thing that notices.
-		// `go list -m` reads the module cache that `go test` already
-		// populated to build this package, so a failure here is a broken
+		// Under go.work's replace, `go list -m` resolves to the prepared copy
+		// `scripts/wasmtime-archive.sh prepare` populated; without that
+		// preparation there is no prepared copy to diff, which is a broken
 		// environment, not an absent one.
 		t.Fatalf("locating the wasmtime-go module (needed to diff the vendored "+
-			"headers in engine/%s against it): %v", vendored, err)
+			"headers in engine/%s against it; run `make wasmtime-archive`): %v", vendored, err)
 	}
 	upstream := filepath.Join(strings.TrimSpace(string(out)), "build", "include")
 

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // A Python workflow instance shares a copy-on-write memory image instead of copying 10.6 MiB (cleat#4382).

@@ -2,10 +2,10 @@
 
 // This file (plus component_callbacks.go and cgo_test_helpers.go) calls the
 // wasmtime Component Model C API directly via cgo, using types like
-// wasmtime_component_val_t that github.com/bytecodealliance/wasmtime-go/v48
-// does not expose through its Go bindings -- the module ships exactly one
-// component-related Go file, config_feat_component_model.go, and it is a
-// config flag.
+// wasmtime_component_val_t that github.com/bytecodealliance/wasmtime-go/v51
+// does not expose through its Go bindings (the module's Component Model Go
+// bindings cover types and the linker, not runtime component_val_t values;
+// engine/wasmtimeinc/README.md records why the headers are still vendored).
 //
 // So these files need a `-I` to wasmtime's C headers, and cgo has no way to
 // point one at another module: `${SRCDIR}` in a #cgo directive expands to
@@ -531,7 +531,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // -- engine ptr access -------------------------------------------------------
@@ -559,7 +559,9 @@ func componentCompile(engine *wasmtime.Engine, wasmBytes []byte) (*C.wasmtime_co
 }
 
 // componentImportNames returns the top-level import names of a compiled component, read with wasmtime's own type API and not a byte scan: an
-// import is whatever the runtime will try to link, which is the thing the WASI policy has to judge. Every item the API hands out is deleted.
+// import is whatever the runtime will try to link, which is the thing the WASI policy has to judge. Every extern the API hands out is deleted.
+// wasmtime 51 changed the out-parameter of the *_nth calls from a wasmtime_component_item_t it filled in to a wasmtime_component_extern_t * it
+// allocates, owned by the caller (wasmtime-go v51's own itemNth does the same); only the name is read here, so the extern is deleted unread.
 func componentImportNames(engine *wasmtime.Engine, component *C.wasmtime_component_t) ([]string, error) {
 	ty := C.wasmtime_component_type(component)
 	if ty == nil {
@@ -572,12 +574,12 @@ func componentImportNames(engine *wasmtime.Engine, component *C.wasmtime_compone
 	for i := 0; i < n; i++ {
 		var namePtr *C.char
 		var nameLen C.size_t
-		var item C.wasmtime_component_item_t
-		if !C.wasmtime_component_type_import_nth(ty, eng, C.size_t(i), &namePtr, &nameLen, &item) {
+		var ext *C.wasmtime_component_extern_t
+		if !C.wasmtime_component_type_import_nth(ty, eng, C.size_t(i), &namePtr, &nameLen, &ext) {
 			return nil, fmt.Errorf("component import %d of %d could not be read", i, n)
 		}
 		names = append(names, C.GoStringN(namePtr, C.int(nameLen)))
-		C.wasmtime_component_item_delete(&item)
+		C.wasmtime_component_extern_delete(ext)
 	}
 	return names, nil
 }

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // Two DIFFERENT components must not compile at once in one worker. compileLocks serialises the same component only, so a cold start that claims runs of six distinct Python components

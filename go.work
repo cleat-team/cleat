@@ -56,4 +56,4 @@ use (
 	./tests/plugin-harness
 )
 
-replace github.com/bytecodealliance/wasmtime-go/v48 => ./.wasmtime/wasmtime-go
+replace github.com/bytecodealliance/wasmtime-go/v51 => ./.wasmtime/wasmtime-go

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // cleat#3748. ExecuteComponentCGo compiled the component on every Execute and

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 const traceClock = int64(4102444800000) // Future history floor pins worker timestamps as well as the workflow clock.
@@ -443,6 +443,12 @@ func assertTraceSourceError(t *testing.T, err error, parts ...string) {
 
 // The lower and lift share a memory. The guest returns "1" only if the
 // canonical result it reads passes the supplied condition.
+//
+// TWO SPELLINGS OF ONE REFERENCE, on purpose. wasmtime 51's wat parser requires the nested
+// `(core memory …)` / `(core func …)` form in canon lift/lower, and legacy `(memory $m "memory")` there is
+// refused unless WAST_STRICT_COMPONENT_INDICES=0. The core-instance export below keeps the SHORT form because
+// nesting it there is the opposite: `(export "memory" (memory (core memory $m "memory")))` is rejected as an
+// unexpected token. Both spellings were measured against the 51 parser, not assumed.
 func traceComponentWat(iface, types, declaration, coreSignature, condition string) string {
 	return fmt.Sprintf(`(component
 	  (import "%s" (instance $host %s %s))
@@ -451,7 +457,7 @@ func traceComponentWat(iface, types, declaration, coreSignature, condition strin
 	    (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 1024)))
 	  (core instance $m (instantiate $memory))
 	  (alias export $host "probe" (func $probe))
-	  (core func $lower (canon lower (func $probe) (memory $m "memory") (realloc (func $m "realloc"))))
+	  (core func $lower (canon lower (func $probe) (memory (core memory $m "memory")) (realloc (core func $m "realloc"))))
 	  (core module $guest
 	    (import "env" "memory" (memory 1))
 	    (import "env" "probe" (func $probe %s))
@@ -469,7 +475,7 @@ func traceComponentWat(iface, types, declaration, coreSignature, condition strin
 	  (type $outcome (variant (case "completed" string) (case "suspended")))
 	  (export $outcomeX "run-outcome" (type $outcome))
 	  (func $run (param "input" string) (result $outcomeX)
-	    (canon lift (core func $g "run") (memory $m "memory") (realloc (func $m "realloc"))))
+	    (canon lift (core func $g "run") (memory (core memory $m "memory")) (realloc (core func $m "realloc"))))
 	  (export "run" (func $run))
 	)`, iface, types, declaration, coreSignature, condition)
 }

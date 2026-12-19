@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	wasmtime "github.com/bytecodealliance/wasmtime-go/v48"
+	wasmtime "github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // The instance-timeout fence measures GUEST EXECUTION, not wall clock.
