@@ -21,10 +21,6 @@ const (
 // clauseOrder is the order the bar is reported in, so two Bars that differ only in map iteration order print the same.
 var clauseOrder = []Clause{ClausePending, ClauseKnownFailure, ClauseFailureGaps, ClauseExpectedGap}
 
-// String is the clause as it is printed, so a caller asserting on the verdict's text and one asserting on the Clause
-// name are asserting the same string.
-func (c Clause) String() string { return string(c) }
-
 // exampleCap bounds the names carried for one unmet clause: the line is read by a person, and the count beside it says
 // how many there are.
 const exampleCap = 3

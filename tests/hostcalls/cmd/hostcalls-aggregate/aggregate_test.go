@@ -569,7 +569,7 @@ func TestAggregatePrintsThePromotionVerdict(t *testing.T) {
 			t.Errorf("missing %q in stdout:\n%s", want, out)
 		}
 	}
-	for _, want := range []string{guard.ClausePending.String(), "not in tier 1 evaluated", "promotable: none"} {
+	for _, want := range []string{string(guard.ClausePending), "not in tier 1 evaluated", "promotable: none"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in stdout:\n%s", want, out)
 		}
