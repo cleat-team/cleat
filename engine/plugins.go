@@ -725,8 +725,17 @@ func (s *execSession) invokePlugin(ctx context.Context, pluginName, functionName
 			callCtx, eventSpan := telemetry.EventSpan(callCtx, step, "plugin_call", pluginName, functionName)
 			t0 := time.Now()
 			outputJSON, fnErr = fn(callCtx, inputJSON)
+			// ONE duration, taken once, handed to both consumers (cleat#5167): metrics and the observer must not disagree about a single call.
+			d := time.Since(t0)
 			if s.engine.Metrics != nil {
-				s.engine.Metrics.RecordPluginCallDuration(ctx, time.Since(t0), pluginName, functionName)
+				s.engine.Metrics.RecordPluginCallDuration(ctx, d, pluginName, functionName)
+			}
+			// The observer fires HERE, inside the `fnErr == nil` gate and immediately after fn returns, so its err is exactly what fn returned. A refusal that
+			// short-circuits before fn (unregistered, the call guard, a secret-only violation) never reaches this line and is not an invocation. A replay that
+			// serves a recorded answer never reaches it either (answerRecordedPluginCall); a replay that RE-INVOKES does, because it comes back through
+			// freshPluginCall into here, and rightly -- the function really ran.
+			if obs := s.engine.pluginCallObserver; obs != nil {
+				obs(pluginName, functionName, d, fnErr)
 			}
 			eventSpan.End()
 		}
@@ -939,7 +948,18 @@ func (s *execSession) freshPluginCallStreaming(c *stepCtx) int64 {
 	callCtx := s.pluginCallContext(ctx, s.stepCount)
 
 	// Call the streaming plugin function and collect chunks.
+	//
+	// The plugin call observer (cleat#5167) is fired by a defer installed the instant fn returns, so it is observed exactly once on every exit that follows: the
+	// setup-error return below, either drain on a closed channel or a cancelled context, a marshal failure, and the normal return. Defers run LIFO and the
+	// channel-draining defer below is installed AFTER this one, so this fires after the drain: d is how long the call took to finish producing, not to set up.
+	t0 := time.Now()
 	chunkCh, err := fn(callCtx, inputJSON)
+	if obs := s.engine.pluginCallObserver; obs != nil {
+		// The invocation's OWN error, captured now. err is reassigned by json.Marshal at the done: label below, and a stream that produced its chunks and
+		// then failed to marshal is an engine failure, not a plugin failure: it is not reported here twice, and never with a marshal error.
+		setupErr := err
+		defer func() { obs(pluginName, functionName, time.Since(t0), setupErr) }()
+	}
 	if err != nil {
 		errMsg := fmt.Sprintf("plugin_call_streaming %s/%s: %v", pluginName, functionName, err)
 		// The stream function itself failed: the direct analogue of a non-streaming plugin call returning an error, which packs callFailureCode. inputJSON has already

@@ -728,7 +728,12 @@ const (
 type EngineOption func(*Engine)
 
 // PluginCallObserver is called after every plugin function invocation with the
-// call details and duration. Set via WithPluginCallObserver to record metrics.
+// call details and duration. On a unary call the duration and error are the
+// function's own; on a streaming call it fires once the stream has finished
+// draining, so its duration includes the drain (and on a cancelled stream can
+// outlast the function by however long the producer takes to close; it does not
+// fire at all on a stream that never closes). Set via WithPluginCallObserver to
+// record metrics.
 type PluginCallObserver func(pluginName, functionName string, d time.Duration, err error)
 
 const (
