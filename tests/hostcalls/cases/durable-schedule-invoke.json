@@ -103,7 +103,7 @@
     },
     {
       "id": "schedule/diverge",
-      "why": "a schedule invoke's replay compares the EVENT TYPE only (engine/durablecalls.go:1236-1265), so the variant swaps the call rather than an argument: the same service and operation asked through `send` is a different event",
+      "why": "a schedule invoke's replay compares the EVENT TYPE only (engine/durablecalls.go:1236-1265), so the variant swaps the call rather than an argument: the same service and operation asked through `send` is a different event. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
       "host": {
         "stores": [
           "no-caller"
@@ -143,7 +143,7 @@
           "replay": {
             "sequence": [
               "open 0",
-              "0 send code=1",
+              "0 send",
               "close 0",
               "return",
               "end completed"

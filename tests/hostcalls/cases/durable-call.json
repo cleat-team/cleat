@@ -104,7 +104,7 @@
     },
     {
       "id": "call/service-fails",
-      "why": "a failed service call is recorded as the failure it was and replayed as that failure (engine/durablecalls.go:373-395): the guest is raised with code 2, on the fresh run and on the replay, and the access is recorded both times",
+      "why": "a failed service call is recorded as the failure it was and replayed as that failure (engine/durablecalls.go:373-395): the guest is raised with code 2 on the fresh run, while the replay answers the recorded failure from history and does not reach the caller at all (which is why its effects.service is empty)",
       "host": {
         "service": {
           "svc/fail": {

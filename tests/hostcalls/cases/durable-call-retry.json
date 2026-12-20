@@ -8,6 +8,7 @@
     "D0.refused",
     "F.code2",
     "F.code4",
+    "F.code6",
     "V.max-attempts"
   ],
   "na": {
@@ -31,7 +32,7 @@
     "3": {},
     "5": {},
     "6": {
-      "na": "n/a: the runner configures no host-retry budget, so every policy fits (engine/durablecalls.go:601 admits it) and code 6 is unreachable in this engine"
+      "produced_at": "engine/durablecalls.go:601"
     },
     "7": {
       "na": "n/a: truncation needs a response larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling (wasm/adapter_component.go); no case file carries a response that large"
@@ -215,6 +216,65 @@
           }
         ],
         "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "retry/budget-exceeded",
+      "why": "a policy whose worst-case backoff exceeds the tenant's host-retry budget is refused as a whole before any attempt runs (engine/durablecalls.go:676-690): two backoffs of 40000ms make 80000ms against the engine's default 60000ms budget (engine/engine.go:666), the refusal is recorded as a call_retry_refused event and packed as code 6 (engine/durablecalls.go:601), and a replay answers the recorded refusal without running the policy",
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "max_attempts": 3,
+            "initial_interval_ms": 40000,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 40000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code6",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 6
+          }
+        ],
+        "effects": {},
+        "history": [
+          {
+            "type": "call_retry_refused"
+          }
+        ],
         "suspended": false,
         "trace": {
           "fresh": {

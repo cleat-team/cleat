@@ -19,14 +19,27 @@ import (
 
 // --- 4a: a failing service caller ---
 
-// TestTraceCodesAreNotCompared: the trace comparison is about structure, and an ABI code is asserted by want.outcomes instead, because the two
-// traces do not agree on where it is recorded (durable-call-retry/retry/max-attempts-refused: core `0 call_retry`, component `0 call_retry
-// code=4`, both outcomes code 4). The stripping is symmetric, so a case that writes the code still documents the observation.
-func TestTraceCodesAreNotCompared(t *testing.T) {
-	got := stripCodeFlags([]string{"open 0", "0 call_retry code=4", "close 0", "end completed"})
-	want := []string{"open 0", "0 call_retry", "close 0", "end completed"}
-	if !slices.Equal(got, want) {
-		t.Errorf("stripCodeFlags = %v, want %v", got, want)
+// TestTraceCodeIsAssertedWhenStated: the trace compare tolerates an ABI code only in one direction. An expected token that states no code accepts
+// whatever the observed token carries, because the two ABIs do not agree on where a refusal is recorded (durable-call-retry/retry/max-attempts-refused:
+// core `0 call_retry`, component `0 call_retry code=4`, both outcomes code 4). An expected token that states `code=N` requires it, so a case whose
+// only code assertion is in the trace -- the three pre-existing files that carry `code=1`/`code=256`/`code=2` -- still asserts it, and a stated
+// code that differs is reported. Every other field is compared whether or not the expected token states it.
+func TestTraceCodeIsAssertedWhenStated(t *testing.T) {
+	diff := firstTraceDifference
+	if d := diff([]string{"0 poll_update code=256"}, []string{"0 poll_update code=1"}); d == "" {
+		t.Error("a stated code that differs was not reported: the code assertion is inert")
+	}
+	if d := diff([]string{"0 side_effect_recorded code=2"}, []string{"0 side_effect_recorded code=2"}); d != "" {
+		t.Errorf("a matching stated code was reported: %s", d)
+	}
+	if d := diff([]string{"0 call_retry"}, []string{"0 call_retry code=4"}); d != "" {
+		t.Errorf("an unstated code was compared: %s", d)
+	}
+	if d := diff([]string{"0 send"}, []string{"0 send refused"}); d == "" {
+		t.Error("a flag the expected token did not state was accepted")
+	}
+	if d := diff([]string{"0 send code=1"}, []string{"0 send"}); d == "" {
+		t.Error("a stated code missing from the observation was accepted")
 	}
 }
 
@@ -45,6 +58,9 @@ func TestHostServiceAnswersDecodeBothForms(t *testing.T) {
 	}
 	if _, err := parseHost(guard.Host{Service: json.RawMessage(`{"svc/x":42}`)}); err == nil {
 		t.Error("a numeric service answer decoded instead of being refused")
+	}
+	if _, err := parseHost(guard.Host{Service: json.RawMessage(`{"svc/x":null}`)}); err == nil {
+		t.Error("a null service answer decoded instead of being refused")
 	}
 }
 
@@ -138,6 +154,29 @@ func TestNoCallerIsSelectedByHostStores(t *testing.T) {
 	}
 	if in.Caller != nil || !in.NoCaller {
 		t.Errorf("fixture caller = %v, NoCaller = %v; want nil and true", in.Caller, in.NoCaller)
+	}
+}
+
+// TestNoCallerRefusesACallFamilyStep: no-caller removes the service caller, so a call-family step would reach `s.engine.caller.Call` as a nil
+// interface and panic inside the host call. The fixture refuses it by name instead, and the check sees a nested step because the d0 scaffold puts
+// its cleanup and after-steps around the case's own step.
+func TestNoCallerRefusesACallFamilyStep(t *testing.T) {
+	e := &Env{Tree: guard.Tree{Inventory: guard.Inventory{SDKs: map[string]guard.SDK{"go": {ABI: guard.Core}}}}, SDK: "go"}
+	host := guard.Host{Stores: []string{"no-caller"}}
+	script := func(steps []guard.Step) json.RawMessage { return scriptInput("n", false, steps) }
+	if _, _, err := e.fixture(context.Background(), "no-caller", host, script(sendScript("call")), "n", nil); err == nil {
+		t.Error("a call step under no-caller was accepted; it would panic at the nil service caller")
+	}
+	nested := []guard.Step{
+		{Op: "defer", Body: []guard.Step{serviceStep("cleanup")}},
+		sendScript("send")[0],
+		serviceStep("after"),
+	}
+	if _, _, err := e.fixture(context.Background(), "no-caller", host, script(nested), "n", nil); err == nil {
+		t.Error("a nested service step under no-caller was accepted; the d0 scaffold would panic at the nil service caller")
+	}
+	if _, _, err := e.fixture(context.Background(), "no-caller", host, script(sendScript("send")), "n", nil); err != nil {
+		t.Errorf("a send step under no-caller was refused: %v", err)
 	}
 }
 

@@ -25,6 +25,8 @@ func treeFor(t *testing.T, m Milestone) Tree {
 	tree.Calls.Calls = slices.Clone(tree.Calls.Calls)
 	for i := range tree.Calls.Calls {
 		if tree.Calls.Calls[i].Cases == "required" {
+			// `#1` is a placeholder, not a claim about an issue: guard.check calls a pending row's reason invalid without an issue-shaped token
+			// (calls.go's "needs required or a pending reason with an issue number"), and this is a fixture row, not the real case table.
 			tree.Calls.Calls[i].Cases = "pending: the fixture writes its own case file #1"
 		}
 	}
@@ -36,6 +38,7 @@ func treeFor(t *testing.T, m Milestone) Tree {
 		ids := make(map[string]Listing, len(sdk.Identities))
 		for id, listing := range sdk.Identities {
 			if listing.Status == "covered" {
+				// `#1` is the same placeholder as above: guard.check requires an issue-shaped token on a pending reason, and this row is the fixture's.
 				listing = Listing{Status: "listed", Reason: "pending: the fixture writes its own case file and results #1"}
 			}
 			ids[id] = listing

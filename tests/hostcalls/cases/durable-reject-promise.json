@@ -104,7 +104,7 @@
     },
     {
       "id": "reject-promise/diverge",
-      "why": "a settle's replay identity is the promise id (engine/promises.go:30-37), so the variant rejects a different seeded promise",
+      "why": "a settle's replay identity is the promise id (engine/promises.go:30-37), so the variant rejects a different seeded promise. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
       "host": {
         "seed": {
           "promise:p": {
@@ -153,7 +153,7 @@
           "replay": {
             "sequence": [
               "open 0",
-              "0 reject_promise code=1",
+              "0 reject_promise",
               "close 0",
               "return",
               "end completed"

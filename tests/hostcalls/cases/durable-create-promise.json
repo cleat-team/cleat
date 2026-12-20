@@ -103,7 +103,7 @@
     },
     {
       "id": "create-promise/diverge",
-      "why": "a create's replay identity is the promise name (engine/promises.go:52-56), so the variant asks for another name",
+      "why": "a create's replay identity is the promise name (engine/promises.go:52-56), so the variant asks for another name. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
       "steps": [
         {
           "op": "create_promise",
@@ -140,7 +140,7 @@
           "replay": {
             "sequence": [
               "open 0",
-              "0 create_promise code=1",
+              "0 create_promise",
               "close 0",
               "return",
               "end completed"

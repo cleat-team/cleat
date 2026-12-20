@@ -294,12 +294,41 @@ func strictJSON(raw []byte, dst any) error {
 	return d.Decode(dst)
 }
 
+// callFamilyStep names the first step (of any depth) whose op reaches the engine's service caller, or "" if none does. Those are the ops
+// `no-caller` cannot run: the engine dereferences the caller it left nil.
+func callFamilyStep(steps []guard.Step) string {
+	for _, s := range steps {
+		switch s.Op {
+		case "call", "service", "call_retry", "call_heartbeat":
+			return s.Op
+		}
+		if op := callFamilyStep(s.Body); op != "" {
+			return op
+		}
+	}
+	return ""
+}
+
 // fixture builds the Input of one run of a case: fresh fakes, the seeds written and read back, the stores the case selects. A seed that cannot be read
 // back is UNMEASURED and the run never starts.
 func (e *Env) fixture(ctx context.Context, caseID string, h guard.Host, args json.RawMessage, nonce string, extra []engine.EngineOption) (Input, *Unmeasured, error) {
 	block, err := parseHost(h)
 	if err != nil {
 		return Input{}, nil, err
+	}
+	if block.NoCaller {
+		// no-caller is a free-form host.stores entry, so the refusal belongs beside the caller it removes. A case that selects it and then runs a
+		// call-family step reaches engine/idempotency.go's `s.engine.caller.Call` with a nil interface and PANICS inside the host call, which is not
+		// the UNMEASURED-by-name a bad case deserves. The script is read from the fixture's own args rather than the case's steps because the d0
+		// scaffold prepends and appends `service` steps of its own (RunTuple), and those reach the same nil caller.
+		var script struct {
+			Steps []guard.Step `json:"steps"`
+		}
+		if err := json.Unmarshal(args, &script); err == nil {
+			if op := callFamilyStep(script.Steps); op != "" {
+				return Input{}, nil, fmt.Errorf("host.stores: no-caller cannot run a %q step: the engine would call a nil service caller (engine/idempotency.go)", op)
+			}
+		}
 	}
 	in := Input{Nonce: nonce, Args: args, Extra: extra, Promises: NewPromiseStore("w"), Children: NewChildStore(),
 		ReturnsWord: e.ReturnsWord, FlagSources: e.Sources}
@@ -647,10 +676,11 @@ func divergenceText(o observation) string {
 }
 
 // divergedWithoutText is the divergence assertion for a call whose adapter carries no message. The evidence is the outcome pair at one step: the
-// recorded run answered it `ok`, and the variant's replay raised it. A dispatch that carries a code must carry a non-zero one (the divisor is an
-// error), and a dispatch with no code is accepted because several of these adapters return a bare error word and record no code in the trace
-// (run_detached, start_detached). The negative control is the whole reason the check is written this way: a diverge case whose variant is the
-// recorded script replays `ok` at every step, so it still fails naming no divergence (TestDivergeReplayIsAsserted).
+// recorded run answered it `ok`, and the variant's replay raised it. A dispatch that records a code must record the divergence's own code 1
+// (engine/replay_divergence.go's reportReplayDivergence packs a literal 1), so a variant that fails for another reason -- a typo'd argument refused
+// as code 4 -- is not read as a divergence. A dispatch with no code is accepted because several of these adapters return a bare error word and record
+// no code in the trace (run_detached, start_detached). The negative control is the whole reason the check is written this way: a diverge case whose
+// variant is the recorded script replays `ok` at every step, so it still fails naming no divergence (TestDivergeReplayIsAsserted).
 func divergedWithoutText(fresh, replay observation) bool {
 	freshOut := make(map[string]GuestOutcome, len(fresh.outcomes))
 	for _, g := range fresh.outcomes {
@@ -663,7 +693,7 @@ func divergedWithoutText(fresh, replay observation) bool {
 		}
 		raised := true
 		for _, d := range replay.tokens.Inside[g.Path] {
-			if d.Kind == "dispatch" && d.ABICode != nil && *d.ABICode == 0 {
+			if d.Kind == "dispatch" && d.ABICode != nil && *d.ABICode != 1 {
 				raised = false
 			}
 		}
@@ -786,27 +816,60 @@ func answerAt(o observation, path string) *string {
 	return nil
 }
 
-// stripCodeFlags removes `code=N` from every expected and observed trace token. The trace comparison is about structure -- the brackets, the op,
-// `refused`, `stop`, `suspends` -- and the ABI code is asserted by want.outcomes, where every F.code case states it. A shared sequence cannot
-// assert the code, because the two traces do not agree on where it is recorded: a parameter refusal returns before the step dispatcher, so the
-// core trace records no code for it while the component callback records the guest's (measured 2026-12-19,
-// durable-call-retry/retry/max-attempts-refused: core `0 call_retry`, component `0 call_retry code=4`, both outcomes code 4). Comparing it
-// would make one case file describe one ABI, which is what section 3.6's per-flag source rule exists to prevent. Keep writing the code in a case's
-// sequence: it documents the observation, it is simply not the trace's assertion.
-func stripCodeFlags(tokens []string) []string {
-	out := make([]string, len(tokens))
-	for i, tok := range tokens {
-		fields := strings.Fields(tok)
-		kept := fields[:0:0]
-		for _, f := range fields {
-			if strings.HasPrefix(f, "code=") {
-				continue
-			}
-			kept = append(kept, f)
-		}
-		out[i] = strings.Join(kept, " ")
+// traceTokenMatches compares one expected trace token with the observed one. The one tolerated asymmetry is the ABI code, and it is DIRECTIONAL: an
+// expected token that states no `code=` accepts whatever code the observed token carries, because the two ABIs do not agree on where -- or whether --
+// a code is recorded. Measured 2026-12-19: durable-call-retry/retry/max-attempts-refused has core `0 call_retry` and component `0 call_retry code=4`
+// (both outcomes code 4); the divergence and signal-delivery-failure tuples have code 1/3 on the Go ABI and no code at all on the component ABI, which
+// is why those case files state none and assert the outcome instead. An expected token that states `code=N` requires exactly that code, so a case
+// that writes the word-encoding -- the poll answer bit, the update-found status word, the not-recorded answer -- still asserts it. Every other field
+// (`refused`, `stop`, `suspends`) is compared exactly, stated or not.
+//
+// The old rule stripped `code=` from BOTH sides, which made the code assertion inert everywhere: durable-poll-cancellation/cancelled (code=1),
+// durable-poll-update/delivers-a-pending-request (code=256) and side-effect-recorded/lookup-then-write (code=2) carry their only code assertion in
+// the trace, so stripping it left cleat#5145's recordWordCode fix unchecked. A stated code is an assertion; write it only when both ABIs record it.
+func traceTokenMatches(want, got string) bool {
+	if hasCodeFlag(want) {
+		return want == got
 	}
-	return out
+	return want == stripCodeFlag(got)
+}
+
+// hasCodeFlag reports whether a trace token states an ABI code.
+func hasCodeFlag(tok string) bool {
+	for _, f := range strings.Fields(tok) {
+		if strings.HasPrefix(f, "code=") {
+			return true
+		}
+	}
+	return false
+}
+
+// firstTraceDifference is guard.FirstDifference with the directional token comparison above, and the same wording so a departure reads as it always has.
+func firstTraceDifference(want, got []string) string {
+	for i := 0; i < max(len(want), len(got)); i++ {
+		switch {
+		case i >= len(got):
+			return fmt.Sprintf("the trace ended where the sequence has `%s`", want[i])
+		case i >= len(want):
+			return fmt.Sprintf("`%s` where the sequence ends", got[i])
+		case !traceTokenMatches(want[i], got[i]):
+			return fmt.Sprintf("`%s` where the sequence has `%s`", got[i], want[i])
+		}
+	}
+	return ""
+}
+
+// stripCodeFlag removes a `code=N` field from one token, leaving the brackets and the other flags.
+func stripCodeFlag(tok string) string {
+	fields := strings.Fields(tok)
+	kept := fields[:0:0]
+	for _, f := range fields {
+		if strings.HasPrefix(f, "code=") {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return strings.Join(kept, " ")
 }
 
 // checkWant evaluates want.* of a fresh or replay tuple. primary is the run the tuple is about; fresh is the fresh run of the same tuple (the same
@@ -822,7 +885,7 @@ func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation,
 		for _, msg := range errs {
 			out = append(out, departure("trace", msg))
 		}
-		if d := guard.FirstDifference("sequence", stripCodeFlags(want), stripCodeFlags(primary.tokens.Tokens)); d != "" {
+		if d := firstTraceDifference(want, primary.tokens.Tokens); d != "" {
 			out = append(out, departure("trace", d))
 		}
 	}

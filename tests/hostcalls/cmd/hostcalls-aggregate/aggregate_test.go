@@ -62,6 +62,7 @@ func newFixture(t *testing.T) *fixture {
 		ids := make(map[string]guard.Listing, len(entry.Identities))
 		for id, listing := range entry.Identities {
 			if listing.Status == "covered" {
+				// `#1` is a placeholder token, not a real issue: guard.check refuses a pending reason with no issue-shaped token.
 				listing = guard.Listing{Status: "listed", Reason: "pending: the aggregate fixture marks the rows it is about #1"}
 			}
 			ids[id] = listing
@@ -128,6 +129,10 @@ func (f *fixture) artifact(sdk string) guard.Results {
 
 // evidence is the trace a passing tuple needs for EarnCredit: one open/close bracket per scripted step with the step's target dispatched
 // inside it. A d0 tuple's call under test is the template's step 1 (`x` in the case's credits), so that is the path a d0 credit names.
+//
+// It is SYNTHESISED from the case files rather than read from a leg's artifact, deliberately: these fixtures measure what the aggregate decides about a
+// known set of covered rows. The cost is that a fixture can no longer catch a leg whose artifact stopped recording a bracket or a dispatch; that duty
+// belongs to the real aggregate over the real artifacts, which CI runs.
 func (f *fixture) evidence(tuple guard.Tuple) ([]guard.StepResult, []guard.Dispatch) {
 	file, ok := f.tree.CaseFile(tuple.Call)
 	if !ok {
