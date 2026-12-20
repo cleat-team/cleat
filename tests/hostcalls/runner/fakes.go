@@ -71,9 +71,11 @@ var Boundaries = []string{"service", "log", "child", "promise", "signal_store", 
 // Recording is the subset of Boundaries that has a recorder.
 var Recording = []string{"service", "log", "child", "promise", "signal_store", "update", "schedule_store", "fetch", "plugin"}
 
-// RecordingCaller answers a service call from Responses (keyed "service/operation"), else with {}, and records it.
+// RecordingCaller answers a service call from Responses (keyed "service/operation"), else with {}, and records it. Fail is keyed the same way and
+// fails the call, recording the access BEFORE the error so a failed call is still an observation -- the shape Fetcher.Fail has.
 type RecordingCaller struct {
 	Responses map[string]string
+	Fail      map[string]error
 	Log       *AccessLog
 	mu        sync.Mutex
 	calls     []Access
@@ -86,6 +88,9 @@ func (c *RecordingCaller) Call(_ context.Context, service, operation, _ string) 
 	c.mu.Unlock()
 	if c.Log != nil {
 		c.Log.Record("service", "call", service+"/"+operation)
+	}
+	if err, ok := c.Fail[service+"/"+operation]; ok {
+		return "", err
 	}
 	if r, ok := c.Responses[service+"/"+operation]; ok {
 		return r, nil

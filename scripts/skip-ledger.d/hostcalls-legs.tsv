@@ -3,3 +3,4 @@ hostcalls/go	1	^TestFromGuestSide/python$	Same: the python arm of TestFromGuestS
 hostcalls/go	1	^TestRaisedStepIsBracketed/python$	Same: the python arm of TestRaisedStepIsBracketed needs the python guest toolchain, which this leg does not install. hostcalls/python runs it.
 hostcalls/go	1	^TestLegUnselected/leg$	TestLegUnselected asserts that a leg with CLEAT_HOSTCALLS_SDK unset skips; its subtest skipping IS the assertion, in every leg.
 hostcalls/python	1	^TestLegUnselected/leg$	TestLegUnselected asserts that a leg with CLEAT_HOSTCALLS_SDK unset skips; its subtest skipping IS the assertion, in every leg.
+hostcalls/go	1	^TestR1StopProbe/python$	The R1 probe (S3b) measures the three Go adapters that must unwind on a stop; its python arm needs the python guest toolchain, which this leg does not install. hostcalls/python runs the python arm.

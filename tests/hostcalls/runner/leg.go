@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -203,12 +204,42 @@ type hostBlock struct {
 			Payload   string `json:"payload"`
 		} `json:"updates"`
 	}
-	Service map[string]string
+	Service map[string]serviceAnswer
 	Stores  []string
 	// Signal and Update say which stores the case selects, so a case that names a signal delivery gets the signal store.
 	Signal, Update bool
+	// SignalFailing selects the signal store with every delivery failing (cleat#4102's shape).
+	SignalFailing bool
 	// WorkflowStore, Fetcher and Plugin are the K1 stores, selected by host.stores alone (the engine needs no host data to be built with one).
 	WorkflowStore, Fetcher, Plugin bool
+	// NoCaller leaves the service caller unset, so the engine starts no goroutine for a send or a schedule invoke.
+	NoCaller bool
+}
+
+// serviceAnswer is one host.service entry: a response string, or {"error": "..."} for a failed call. The guard's Host.Service is a
+// json.RawMessage, so the two-stage decode happens here and no schema changes.
+type serviceAnswer struct {
+	Response string
+	Err      error
+}
+
+func (a *serviceAnswer) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return fmt.Errorf("a service answer must be a string or {\"error\": \"...\"}, not null")
+	}
+	var response string
+	if json.Unmarshal(raw, &response) == nil {
+		a.Response = response
+		return nil
+	}
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if err := strictJSON(raw, &failure); err != nil {
+		return fmt.Errorf("a service answer must be a string or {\"error\": \"...\"}: %w", err)
+	}
+	a.Err = errors.New(failure.Error)
+	return nil
 }
 
 func parseHost(h guard.Host) (hostBlock, error) {
@@ -236,6 +267,10 @@ func parseHost(h guard.Host) (hostBlock, error) {
 			out.Update = true
 		case "signal":
 			out.Signal = true
+		case "signal-failing":
+			out.Signal, out.SignalFailing = true, true
+		case "no-caller":
+			out.NoCaller = true
 		case "workflow-store":
 			out.WorkflowStore = true
 		case "fetcher":
@@ -243,8 +278,12 @@ func parseHost(h guard.Host) (hostBlock, error) {
 		case "plugin":
 			out.Plugin = true
 		default:
-			return out, fmt.Errorf("host.stores: %q is not a store the runner has (update, signal, workflow-store, fetcher, plugin)", s)
+			return out, fmt.Errorf("host.stores: %q is not a store the runner has (update, signal, signal-failing, no-caller, workflow-store, fetcher, plugin)", s)
 		}
+	}
+	if out.NoCaller && len(out.Service) != 0 {
+		// A case with no caller cannot answer a service call; silently dropping host.service would measure neither the response nor its absence.
+		return out, fmt.Errorf("host.stores: no-caller and host.service are contradictory: the case configures a caller it also says it has none of")
 	}
 	return out, nil
 }
@@ -262,11 +301,28 @@ func (e *Env) fixture(ctx context.Context, caseID string, h guard.Host, args jso
 	if err != nil {
 		return Input{}, nil, err
 	}
-	in := Input{Nonce: nonce, Args: args, Extra: extra, Caller: &RecordingCaller{Responses: block.Service}, Promises: NewPromiseStore("w"), Children: NewChildStore(),
+	in := Input{Nonce: nonce, Args: args, Extra: extra, Promises: NewPromiseStore("w"), Children: NewChildStore(),
 		ReturnsWord: e.ReturnsWord, FlagSources: e.Sources}
+	if !block.NoCaller {
+		caller := &RecordingCaller{Fail: map[string]error{}}
+		for key, answer := range block.Service {
+			if answer.Err != nil {
+				caller.Fail[key] = answer.Err
+			} else {
+				if caller.Responses == nil {
+					caller.Responses = map[string]string{}
+				}
+				caller.Responses[key] = answer.Response
+			}
+		}
+		in.Caller = caller
+	} else {
+		in.NoCaller = true
+	}
 	in.Children.DropCompletedAt = e.DropCompletedAt
 	if block.Signal {
 		in.Signals = NewSignalStore()
+		in.Signals.FailAll = block.SignalFailing
 		for _, d := range block.Signals.Deliveries {
 			in.Signals.Deliver(d.Name, d.Payload)
 		}
@@ -526,12 +582,16 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 	for _, msg := range primary.tokens.Errors {
 		tr.Failed = append(tr.Failed, departure("trace", msg))
 	}
-	// A divergence is the observation a diverge replay is about, so it is asserted by text rather than surfacing as an unexpected engine error. Any
-	// other engine error is still a departure, a diverge case included.
+	// A divergence is the observation a diverge replay is about, so it is asserted rather than surfacing as an unexpected engine error. Any other
+	// engine error is still a departure, a diverge case included.
 	if primary.obs.Err != "" && !(expect == Diverge && strings.Contains(primary.obs.Err, divergenceMarker)) {
 		tr.Failed = append(tr.Failed, departure("end", primary.obs.Err))
 	}
-	if expect == Diverge && divergenceText(primary) == "" {
+	// The engine reports a divergence in one of two channels, and which one is a property of the call: a call whose adapter carries the message
+	// writes it into the guest's buffer (durable-call, call_retry, call_heartbeat, create_promise), and one whose adapter carries only a code answers
+	// error 1 with no text (send, schedule_invoke, signal, child_workflow*, resolve/reject_promise, run/start_detached). divergedWithoutText is the
+	// second channel, measured from the outcomes: the step that succeeded on the recorded run did not succeed on the variant.
+	if expect == Diverge && divergenceText(primary) == "" && !divergedWithoutText(fresh, primary) {
 		tr.Failed = append(tr.Failed, departure("result", "the replay asked for a different call and the engine reported no divergence"))
 	}
 	if t.Mode == "d0" {
@@ -584,6 +644,34 @@ func divergenceText(o observation) string {
 		}
 	}
 	return ""
+}
+
+// divergedWithoutText is the divergence assertion for a call whose adapter carries no message. The evidence is the outcome pair at one step: the
+// recorded run answered it `ok`, and the variant's replay raised it. A dispatch that carries a code must carry a non-zero one (the divisor is an
+// error), and a dispatch with no code is accepted because several of these adapters return a bare error word and record no code in the trace
+// (run_detached, start_detached). The negative control is the whole reason the check is written this way: a diverge case whose variant is the
+// recorded script replays `ok` at every step, so it still fails naming no divergence (TestDivergeReplayIsAsserted).
+func divergedWithoutText(fresh, replay observation) bool {
+	freshOut := make(map[string]GuestOutcome, len(fresh.outcomes))
+	for _, g := range fresh.outcomes {
+		freshOut[g.Path] = g
+	}
+	for _, g := range replay.outcomes {
+		f, ok := freshOut[g.Path]
+		if !ok || f.Kind != guard.OK || g.Kind != guard.Raised {
+			continue
+		}
+		raised := true
+		for _, d := range replay.tokens.Inside[g.Path] {
+			if d.Kind == "dispatch" && d.ABICode != nil && *d.ABICode == 0 {
+				raised = false
+			}
+		}
+		if raised {
+			return true
+		}
+	}
+	return false
 }
 
 // effectsOf is the effects block a tuple asserts: the replay block's on a replay tuple, the want block's otherwise (section 3.5). A nil block is not
@@ -698,6 +786,29 @@ func answerAt(o observation, path string) *string {
 	return nil
 }
 
+// stripCodeFlags removes `code=N` from every expected and observed trace token. The trace comparison is about structure -- the brackets, the op,
+// `refused`, `stop`, `suspends` -- and the ABI code is asserted by want.outcomes, where every F.code case states it. A shared sequence cannot
+// assert the code, because the two traces do not agree on where it is recorded: a parameter refusal returns before the step dispatcher, so the
+// core trace records no code for it while the component callback records the guest's (measured 2026-12-19,
+// durable-call-retry/retry/max-attempts-refused: core `0 call_retry`, component `0 call_retry code=4`, both outcomes code 4). Comparing it
+// would make one case file describe one ABI, which is what section 3.6's per-flag source rule exists to prevent. Keep writing the code in a case's
+// sequence: it documents the observation, it is simply not the trace's assertion.
+func stripCodeFlags(tokens []string) []string {
+	out := make([]string, len(tokens))
+	for i, tok := range tokens {
+		fields := strings.Fields(tok)
+		kept := fields[:0:0]
+		for _, f := range fields {
+			if strings.HasPrefix(f, "code=") {
+				continue
+			}
+			kept = append(kept, f)
+		}
+		out[i] = strings.Join(kept, " ")
+	}
+	return out
+}
+
 // checkWant evaluates want.* of a fresh or replay tuple. primary is the run the tuple is about; fresh is the fresh run of the same tuple (the same
 // observation for a fresh tuple); effects is the block effectsOf chose for the tuple's mode, never nil.
 func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation, effects guard.Effects) []guard.Departure {
@@ -711,7 +822,7 @@ func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation,
 		for _, msg := range errs {
 			out = append(out, departure("trace", msg))
 		}
-		if d := guard.FirstDifference("sequence", want, primary.tokens.Tokens); d != "" {
+		if d := guard.FirstDifference("sequence", stripCodeFlags(want), stripCodeFlags(primary.tokens.Tokens)); d != "" {
 			out = append(out, departure("trace", d))
 		}
 	}
@@ -800,6 +911,14 @@ func checkEffects(named guard.Effects, accesses []Access) []guard.Departure {
 		want := named[key]
 		if want == nil {
 			want = []string{}
+		}
+		// A single "*" is the wildcard for an access key the engine mints (durable-create-promise's promise.create <uuid>): exactly one access
+		// of this boundary/op, whose key the case cannot name. Every other list is literal and ordered.
+		if len(want) == 1 && want[0] == "*" {
+			if len(got) != 1 {
+				out = append(out, departure("effects."+strings.ReplaceAll(strings.ReplaceAll(key, ".", "_"), "-", "_"), got))
+			}
+			continue
 		}
 		if !slices.Equal(got, want) {
 			out = append(out, departure("effects."+strings.ReplaceAll(strings.ReplaceAll(key, ".", "_"), "-", "_"), got))

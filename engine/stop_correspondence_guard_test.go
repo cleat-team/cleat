@@ -144,34 +144,31 @@ var stopSurfaces = map[string]stopSurface{
 		wit:      []string{"durable-acquire-lock"},
 		py:       []string{"acquire_lock_ms"},
 	},
-	// The three fire-and-forget calls (§3.302). All scalar-returning, so each
-	// needs `py`; and none has a Go adapter, for a reason worth stating because
-	// it is not the same as Fetch's. Fetch has no adapter because Go reaches it
-	// through DurableCall. These have none because they are ABSENT FROM
-	// wasm/usage.go, so the scanner never records them as used, no adapterDefs
-	// entry is consulted, and no HostCallsOptions field is emitted -- leaving
-	// HostCallsImpl.signalWorkflow nil and the SDK method returning its
-	// "can only be called from within a workflow function" error. A Go WASM
-	// guest cannot reach these host functions at all.
+	// The three fire-and-forget calls (§3.302). All scalar-returning, so each needs `py`.
 	//
-	//	grep -oE '\{"[a-z_]+", "\w+"\}' wasm/usage.go | sort -u
+	// Until cleat#4193 these three declared `adapters: nil` with reasonNoGoAdapter, on the grounds that they were ABSENT FROM wasm/usage.go.
+	// That was already false: wasm/usage.go maps cleat_signal_workflow, cleat_send and cleat_schedule_invoke to the SignalWorkflow, DurableSend
+	// and ScheduleInvoke adapters, so the scanner records them as used and HostCallsOptions carries their fields. What was missing was the
+	// sentinel test in those three adapters, and this entry excused it -- the entry named the reason a Go adapter SHOULD be absent, and a
+	// declaration is not a measurement. The d0 probe (tests/hostcalls/runner, TestR1StopProbe) measured the consequence: a Go guest refused in
+	// a defer segment read the sentinel as errCode 0x80000000, ran on and executed the step the segment exists to prevent.
+	//
+	// DurableScheduleInvoke's entry is keyed by the ENGINE method, but the adapter is `ScheduleInvoke`: adapterDefs is keyed by the field name
+	// the generator emits, and `DurableScheduleInvoke` is not one (allAdapters would refuse it).
 	"SignalWorkflow": {
-		adapters:   nil,
-		adapterWhy: reasonNoGoAdapter,
-		wit:        []string{"durable-signal-workflow"},
-		py:         []string{"signal_workflow"},
+		adapters: []string{"SignalWorkflow"},
+		wit:      []string{"durable-signal-workflow"},
+		py:       []string{"signal_workflow"},
 	},
 	"DurableSend": {
-		adapters:   nil,
-		adapterWhy: reasonNoGoAdapter,
-		wit:        []string{"durable-send"},
-		py:         []string{"send"},
+		adapters: []string{"DurableSend"},
+		wit:      []string{"durable-send"},
+		py:       []string{"send"},
 	},
 	"DurableScheduleInvoke": {
-		adapters:   nil,
-		adapterWhy: reasonNoGoAdapter,
-		wit:        []string{"durable-schedule-invoke"},
-		py:         []string{"schedule_invoke"},
+		adapters: []string{"ScheduleInvoke"},
+		wit:      []string{"durable-schedule-invoke"},
+		py:       []string{"schedule_invoke"},
 	},
 	// The three string-returning calls (§3.300). Before that change their WIT
 	// spelled the return as a bare `string`, which has nowhere to put the

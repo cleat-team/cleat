@@ -39,6 +39,9 @@ type Input struct {
 	Caller   *RecordingCaller
 	Promises *PromiseStore
 	Children *ChildStore
+	// NoCaller says the case selected `host.stores: ["no-caller"]`: the caller stays nil, so the engine starts no goroutine for a send or a
+	// schedule invoke. It is explicit because a nil Caller means "give me the empty fake" everywhere else.
+	NoCaller bool
 	// Signals and Updates are selected by the case's host block; nil means the engine has no such store, as the worker without one does.
 	Signals *SignalStore
 	Updates *UpdateStore
@@ -73,7 +76,9 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 		return Observed{}, fmt.Errorf("wasmtime backend: %w", err)
 	}
 	defer backend.Close(ctx)
-	if in.Caller == nil {
+	// A nil caller is the empty fake unless the case asked for none: `no-caller` is the only way to run an engine whose `caller` is nil, which is
+	// what makes a send or a schedule invoke start no goroutine.
+	if in.Caller == nil && !in.NoCaller {
 		in.Caller = &RecordingCaller{}
 	}
 	if in.Promises == nil {
@@ -86,7 +91,13 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 		in.Log = &AccessLog{}
 	}
 	// A fake that already has its own log keeps it (a test that shares one log across a fresh run and its replay); the others write to this run's.
-	for _, slot := range []**AccessLog{&in.Caller.Log, &in.Promises.Log, &in.Children.Log} {
+	// The caller slot is skipped when the case selected no caller: `&in.Caller.Log` on a nil pointer panics before the engine is ever built.
+	if in.Caller != nil {
+		if in.Caller.Log == nil {
+			in.Caller.Log = in.Log
+		}
+	}
+	for _, slot := range []**AccessLog{&in.Promises.Log, &in.Children.Log} {
 		if *slot == nil {
 			*slot = in.Log
 		}
@@ -152,7 +163,13 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 	}
 	opts = append(opts, in.Extra...)
 	opts = append(opts, trace.AsEngineOption())
-	e := engine.NewEngine(nil, in.Caller, opts...)
+	// An explicitly nil interface, not a typed-nil *RecordingCaller: a typed nil is a non-nil ServiceCaller, so `s.engine.caller != nil` would be
+	// true and the send/schedule goroutine would call a method on a nil receiver.
+	var caller engine.ServiceCaller
+	if in.Caller != nil {
+		caller = in.Caller
+	}
+	e := engine.NewEngine(nil, caller, opts...)
 	result, history, suspend, _, _, runErr := e.Replay(ctx, wasm, in.Entry, in.Args, slices.Clone(in.History))
 	out := Observed{Result: result, History: history, Suspension: suspend}
 	mu.Lock()

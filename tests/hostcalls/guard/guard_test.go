@@ -29,6 +29,20 @@ func treeFor(t *testing.T, m Milestone) Tree {
 		}
 	}
 	tree.Cases = make(map[string]CaseFile)
+	// The real inventory carries `covered` rows since S3b. A fixture that builds its own case files over a tree with none would otherwise report every
+	// one of them as "covered ... but its case file is not required"; the fixture starts from the same rows `listed`, with the permanent records kept
+	// (their reason says why they are never measured, not that they are waiting).
+	for name, sdk := range tree.Inventory.SDKs {
+		ids := make(map[string]Listing, len(sdk.Identities))
+		for id, listing := range sdk.Identities {
+			if listing.Status == "covered" {
+				listing = Listing{Status: "listed", Reason: "pending: the fixture writes its own case file and results #1"}
+			}
+			ids[id] = listing
+		}
+		sdk.Identities = ids
+		tree.Inventory.SDKs[name] = sdk
+	}
 	for _, name := range tree.Tier1 {
 		sdk := tree.Inventory.SDKs[name]
 		sdk.Leg = "required"

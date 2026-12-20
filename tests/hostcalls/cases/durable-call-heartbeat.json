@@ -1,0 +1,312 @@
+{
+  "call": "durable-call-heartbeat",
+  "class": "K1",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "R.diverge",
+    "D0.refused",
+    "F.code2",
+    "F.code4",
+    "V.heartbeat-interval-ms"
+  ],
+  "na": {
+    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "N.no-store": "n/a: the service caller is a constructor argument of the engine, so there is no \"no caller\" message a case could assert",
+    "V.service": "n/a: any string is a valid service name; the host passes it to the caller and never refuses it",
+    "V.operation": "n/a: any string is a valid operation name; the host passes it to the caller and never refuses it",
+    "V.request": "n/a: a request is opaque text; the host forwards it and does not parse or validate it"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the engine's own classification for a refusal it produced (a cancelled workflow, an ambiguous pending intent), and this file's cases exercise the recorded and divergent shapes instead"
+    },
+    "1": {},
+    "3": {},
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
+    },
+    "7": {
+      "na": "n/a: truncation needs a response larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling (wasm/adapter_component.go); no case file carries a response that large"
+    },
+    "8": {
+      "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a call that supplies a buffer and a response that fits does not reach it"
+    },
+    "2": {
+      "produced_at": "engine/callerrors.go:232"
+    },
+    "4": {
+      "produced_at": "engine/heartbeats.go:77"
+    }
+  },
+  "cases": [
+    {
+      "id": "heartbeat/success",
+      "why": "a heartbeated call that completes records one call event and its response is the step's value",
+      "steps": [
+        {
+          "op": "call_heartbeat",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "heartbeat_interval_ms": 1000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_heartbeat",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "heartbeat/service-fails",
+      "why": "a failed heartbeated call is recorded as the failure it was and replayed as that failure, with code 2 (engine/durablecalls.go:373-395)",
+      "host": {
+        "service": {
+          "svc/fail": {
+            "error": "boom"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "call_heartbeat",
+          "args": {
+            "svc": "svc",
+            "operation": "fail",
+            "request": "{}",
+            "heartbeat_interval_ms": 1000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code2",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 2
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/fail"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_heartbeat code=2",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "heartbeat/invalid-interval",
+      "why": "a non-positive heartbeat interval is refused before the call is made (engine/heartbeats.go:72-78), with code 4 and no service access",
+      "steps": [
+        {
+          "op": "call_heartbeat",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "heartbeat_interval_ms": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code4",
+          "step": "0"
+        },
+        {
+          "outcome": "V.heartbeat-interval-ms",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 4
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_heartbeat code=4",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "heartbeat/diverge",
+      "why": "a heartbeated call's replay identity compares service, operation and request (engine/durablecalls.go:187-195), so asking for another operation diverges",
+      "steps": [
+        {
+          "op": "call_heartbeat",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "heartbeat_interval_ms": 1000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.diverge",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "service": [
+            "svc/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_heartbeat",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "diverge",
+        "effects": {
+          "service": []
+        },
+        "steps": [
+          {
+            "op": "call_heartbeat",
+            "args": {
+              "svc": "svc",
+              "operation": "y",
+              "request": "{}",
+              "heartbeat_interval_ms": 1000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "heartbeat/refused-in-a-defer-segment",
+      "why": "a heartbeated call is an effect step with no Refuse of its own, so the dispatcher's default refuses it in a defer segment (engine/step_dispatcher.go:645)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "call_heartbeat",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "heartbeat_interval_ms": 1000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

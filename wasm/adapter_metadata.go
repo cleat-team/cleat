@@ -357,13 +357,15 @@ var adapterDefs = map[string]adapterDef{
 			{"operation", "string"},
 			{"requestJSON", "string"},
 		},
-		ResultStmts: []string{
+		// Refused in a defer segment (cleat#4193 R1), so the stop is tested before the error code: bit 31 read as a code is
+		// 0x80000000, an ordinary error, and the guest would carry on instead of unwinding.
+		ResultStmts: withSuspendCheck(
 			"errCode := uint32(result)",
 			"if errCode != 0 {",
 			`	return fmt.Errorf("cleat_send: error %d", errCode)`,
 			"}",
 			"return nil",
-		},
+		),
 	},
 	// ResolvePromise: two strings in, nothing out. IMPROVEMENT-PLAN 3.226.
 	"ResolvePromise": {
@@ -414,13 +416,15 @@ var adapterDefs = map[string]adapterDef{
 			{"requestJSON", "string"},
 			{"delayMs", "int64"},
 		},
-		ResultStmts: []string{
+		// Refused in a defer segment (cleat#4193 R1): schedule_invoke is refused inline by the engine, and a bare
+		// decoder read the sentinel as errCode 0x80000000, so the guest ran on.
+		ResultStmts: withSuspendCheck(
 			"errCode := uint32(result)",
 			"if errCode != 0 {",
 			`	return fmt.Errorf("cleat_schedule_invoke: error %d", errCode)`,
 			"}",
 			"return nil",
-		},
+		),
 	},
 	// SignalWorkflow: three strings in, nothing out. IMPROVEMENT-PLAN 3.224.
 	//
@@ -437,13 +441,15 @@ var adapterDefs = map[string]adapterDef{
 			{"signalName", "string"},
 			{"payload", "string"},
 		},
-		ResultStmts: []string{
+		// Refused in a defer segment (cleat#4193 R1), so the stop is tested before the error code, as in
+		// RunDetached's cleat#1154 fix: the sentinel read as a code is an ordinary error and the guest runs on.
+		ResultStmts: withSuspendCheck(
 			"errCode := uint32(result)",
 			"if errCode != 0 {",
 			`	return fmt.Errorf("cleat_signal_workflow: error %d", errCode)`,
 			"}",
 			"return nil",
-		},
+		),
 	},
 	"ContinueAsNew": {
 		FieldName:  "ContinueAsNew",

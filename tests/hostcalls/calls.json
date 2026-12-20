@@ -47,7 +47,7 @@
       "ops": ["start_detached"],
       "step": null,
       "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:923"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "continue-as-new-versioned",
@@ -121,7 +121,7 @@
       "ops": ["call", "service"],
       "step": "call",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-call-heartbeat",
@@ -130,7 +130,7 @@
       "ops": ["call_heartbeat"],
       "step": "call_with_heartbeat",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-call-retry",
@@ -139,7 +139,7 @@
       "ops": ["call_retry"],
       "step": "call_with_retry",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-child-workflow",
@@ -148,7 +148,7 @@
       "ops": ["child_workflow"],
       "step": null,
       "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:167"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-child-workflow-with-options",
@@ -157,7 +157,7 @@
       "ops": ["child_workflow_with_options"],
       "step": null,
       "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:167"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-complete-update",
@@ -186,7 +186,7 @@
       "ops": ["create_promise"],
       "step": "create_promise",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-defer",
@@ -324,7 +324,7 @@
       "ops": ["reject_promise"],
       "step": "reject_promise",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -344,7 +344,7 @@
       "ops": ["resolve_promise"],
       "step": "resolve_promise",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -354,7 +354,7 @@
       "ops": ["run_detached"],
       "step": null,
       "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:923"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -382,7 +382,7 @@
       "ops": ["schedule_invoke"],
       "step": null,
       "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/durablecalls.go:1270"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -392,7 +392,7 @@
       "ops": ["send"],
       "step": "durable_send",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -402,7 +402,7 @@
       "ops": ["signal"],
       "step": "signal_workflow",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -514,7 +514,7 @@
       "ops": ["side_effect"],
       "step": "side_effect",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "pending: no direct cleat_side_effect binding, so a replay cannot earn the write #5169"
     },
     {
       "call": "side-effect-recorded",

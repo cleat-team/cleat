@@ -30,7 +30,13 @@ outcome list is written.
 
 import json as _json
 
-from cleat_sdk import HostCalls, SuspendSentinel, cleat_entry
+from cleat_sdk import (
+    ChildWorkflowOptions,
+    HostCalls,
+    RetryPolicy,
+    SuspendSentinel,
+    cleat_entry,
+)
 from cleat_sdk.host_calls import CleatCallError, CleatCallTransientError
 
 
@@ -100,6 +106,14 @@ def _string(h, state, step, name, default):
     if isinstance(raw, str):
         return raw
     return _json.dumps(raw)
+
+
+def _int(h, state, step, name, default):
+    """A numeric argument, so a case can state an interval or a policy field as a JSON number."""
+    raw = _arg(h, state, step, name)
+    if raw is None:
+        return default
+    return int(raw)
 
 
 def _dispatch(h, state, step, path):
@@ -172,6 +186,99 @@ def _dispatch(h, state, step, path):
                 _string(h, state, step, "request", "{}"),
             )
         )
+    if op == "call_retry":
+        non_retryable = _string(h, state, step, "non_retryable_errors", "")
+        retry = RetryPolicy(
+            max_attempts=_int(h, state, step, "max_attempts", 3),
+            initial_interval_ms=_int(h, state, step, "initial_interval_ms", 1000),
+            backoff_coefficient=_int(h, state, step, "backoff_coefficient_100x", 200) / 100,
+            max_interval_ms=_int(h, state, step, "max_interval_ms", 30000),
+            non_retryable_errors=non_retryable.split(",") if non_retryable else [],
+        )
+        return _ok_document(
+            h.call_with_retry(
+                _string(h, state, step, "svc", "svc"),
+                _string(h, state, step, "operation", "op"),
+                _string(h, state, step, "request", "{}"),
+                retry,
+            )
+        )
+    if op == "call_heartbeat":
+        return _ok_document(
+            h.call_with_heartbeat(
+                _string(h, state, step, "svc", "svc"),
+                _string(h, state, step, "operation", "op"),
+                _string(h, state, step, "request", "{}"),
+                _int(h, state, step, "heartbeat_interval_ms", 1000),
+            )
+        )
+    if op == "send":
+        h.send(
+            _string(h, state, step, "svc", "svc"),
+            _string(h, state, step, "operation", "op"),
+            _string(h, state, step, "request", "{}"),
+        )
+        return {"kind": "ok"}
+    if op == "schedule_invoke":
+        h.schedule_invoke(
+            _string(h, state, step, "svc", "svc"),
+            _string(h, state, step, "operation", "op"),
+            _string(h, state, step, "request", "{}"),
+            _int(h, state, step, "delay_ms", 0),
+        )
+        return {"kind": "ok"}
+    if op == "signal":
+        h.signal_workflow(
+            _string(h, state, step, "target", ""),
+            _string(h, state, step, "signal_name", ""),
+            _string(h, state, step, "payload", "{}"),
+        )
+        return {"kind": "ok"}
+    if op == "child_workflow":
+        return _ok(
+            h.child_workflow(
+                _string(h, state, step, "name", ""),
+                _string(h, state, step, "input", "{}"),
+            )
+        )
+    if op == "child_workflow_with_options":
+        options = ChildWorkflowOptions(
+            version=_int(h, state, step, "version", 0),
+            priority=_int(h, state, step, "priority", 0),
+        )
+        return _ok(
+            h.child_workflow_with_options(
+                _string(h, state, step, "name", ""),
+                _string(h, state, step, "input", "{}"),
+                options,
+            )
+        )
+    if op == "create_promise":
+        ttl = _arg(h, state, step, "ttl_ms")
+        return _ok(
+            h.create_promise(
+                _string(h, state, step, "name", ""),
+                None if ttl is None else int(ttl),
+            )
+        )
+    if op == "resolve_promise":
+        h.resolve_promise(
+            _string(h, state, step, "id", ""),
+            _string(h, state, step, "value", ""),
+        )
+        return {"kind": "ok"}
+    if op == "reject_promise":
+        h.reject_promise(
+            _string(h, state, step, "id", ""),
+            _string(h, state, step, "error", ""),
+        )
+        return {"kind": "ok"}
+    if op == "run_detached":
+        h.run_detached(
+            _string(h, state, step, "name", ""),
+            _string(h, state, step, "input", "{}"),
+        )
+        return {"kind": "ok"}
     if op == "defer":
         body = step.get("body") or []
         return _ok(h.defer_func(lambda: _run_body(h, state, body, path + ".")))

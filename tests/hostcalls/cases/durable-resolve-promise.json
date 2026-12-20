@@ -1,0 +1,214 @@
+{
+  "call": "durable-resolve-promise",
+  "class": "K1",
+  "requires": [
+    "R.recorded",
+    "R.diverge",
+    "D0.refused"
+  ],
+  "na": {
+    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "S.value": "n/a: this call returns no value (`returns_word`): settling a promise answers a word and no payload",
+    "N.no-store": "n/a: the promise store is always configured by the runner, and a settle with no store is a host error rather than a message a case can assert (issue #5165)",
+    "V.id": "n/a: any id is accepted; an unknown id is answered as ErrPromiseNotFound (engine/store_promises.go), an outcome and not a refused parameter",
+    "V.value": "n/a: a value is opaque text; the host records it without parsing it"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the engine's own classification for a refusal it produced, and this call's failures are raw errCode words of its own rather than GuestCallErrorCodes"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: this call's failures are raw errCode words, not GuestCallErrorCodes: no case can make the engine pack callFailureCode through it"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: this call validates no parameter the host could refuse as invalid, so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
+    },
+    "7": {
+      "na": "n/a: this call has no response buffer, so it has no output that could truncate"
+    },
+    "8": {
+      "na": "n/a: this call has no response buffer, so it has no output write that could fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "resolve-promise/settles",
+      "why": "settling a seeded pending promise records one promise_resolved event (engine/promises.go); a replay answers the record and writes nothing, so the store is not touched again",
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "resolve_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "value": "ok"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {
+          "promise.resolve": [
+            "resolve-promise_settles-p"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 resolve_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "promise.resolve": []
+        }
+      }
+    },
+    {
+      "id": "resolve-promise/diverge",
+      "why": "a settle's replay identity is the promise id (engine/promises.go:30-37), so the variant settles a different seeded promise",
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          },
+          "promise:q": {
+            "state": "pending"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "resolve_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "value": "ok"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.diverge",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "promise.resolve": [
+            "resolve-promise_diverge-p"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 resolve_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": [
+              "open 0",
+              "0 resolve_promise code=1",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "diverge",
+        "effects": {
+          "promise.resolve": []
+        },
+        "steps": [
+          {
+            "op": "resolve_promise",
+            "args": {
+              "id": {
+                "$handle": "q"
+              },
+              "value": "ok"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "resolve-promise/refused",
+      "why": "settling a promise is an effect step with no Refuse of its own, so the dispatcher's default refuses it in a defer segment (engine/step_dispatcher.go:645)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "resolve_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "value": "ok"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {},
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          }
+        }
+      }
+    }
+  ]
+}
