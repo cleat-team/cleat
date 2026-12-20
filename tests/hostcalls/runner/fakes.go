@@ -63,9 +63,9 @@ func (l *AccessLog) Entries(boundary string) []Access {
 // `fetch` (Fetcher) and `plugin` (Plugins, both registries). Unrecorded says so for a case that names an unrecorded boundary, so it is
 // UNMEASURED and never a pass on zero evidence. No K3 case names a `clock` effect.
 //
-// The plugin boundary is recorded by the fake's registered closures, not by engine.WithPluginCallObserver: that option has no reader in the
-// engine (its field is written by the setter and read nowhere), so a case asserting `plugin.*` through it would measure nothing. The design's
-// section 3.5 names the observer; the issue this task files tracks correcting it.
+// The plugin boundary is recorded by the fake's registered closures, not by engine.WithPluginCallObserver. The engine does call that observer after
+// every real plugin invocation (cleat#5167), but its signature carries no call/stream discriminator, so the `plugin.call` vs `plugin.stream`
+// distinction this runner records cannot be derived from it; the closures stay the recorder, unchanged.
 var Boundaries = []string{"service", "log", "child", "promise", "signal_store", "update", "schedule_store", "fetch", "plugin", "clock"}
 
 // Recording is the subset of Boundaries that has a recorder.
@@ -384,8 +384,9 @@ const (
 
 // Plugins holds the engine's two plugin registries with the canned functions above registered, and records the `plugin` boundary.
 //
-// The registries are the recorder: engine.WithPluginCallObserver exists but nothing in the engine reads it (the field is assigned by the setter
-// and read nowhere), so a closure the runner registers is the only place an access can be observed. The closures read p.Log at CALL time and
+// The registries are the recorder: engine.WithPluginCallObserver is called by the engine after every real plugin invocation (cleat#5167), but it
+// cannot say whether the call was unary or streaming, so the closure the runner registers is where that distinction is recorded. The
+// closures read p.Log at CALL time and
 // never capture it at Register: the fixture builds the fake before Run wires its log, so a captured pointer would be a stale nil and every
 // plugin access would be silently lost.
 type Plugins struct {
