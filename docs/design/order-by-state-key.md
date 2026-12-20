@@ -53,7 +53,7 @@ All READ at `b19cc225`.
 
 **Publishing, storage and deploy**
 
-7. The publisher is string-only: `set-query-state: func(key: string, val: string)` (`python-sdk/wit/cleat.wit:339`); the store
+7. The publisher is string-only: `set-query-state: func(key: string, val: string)` (`python-sdk/wit/cleat.wit:346`); the store
    takes `map[string]string` (`engine/store_publish_query_state.go:13`).
 8. `query_state` lives in PG `workflow_payloads` (`001_schema.sql:522-541`; `query_state jsonb DEFAULT '{}'` at `:527`,
    so it is **not NULL on a new run**; `tenant_id` `:524`, `def_name`/`def_version` `:536-537`; PK `(id)` `:1579`; FK `(id)` →

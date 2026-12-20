@@ -10,7 +10,8 @@
 --   2. a LATER record that is a call's effect: the engine's own isStoppableEvent (engine/stop_at_last_stoppable.go), which is stoppableFirstEvents (listed by type
 --      below) PLUS the three that are stoppable only by service and op (stoppableByOp): a promise resolve, a promise reject and a signal send. An earlier version of this
 --      file left those three out as "the narrower reading"; the replay refuses them, so it under-reported. A test derives the expected set from the Go table, so the two
---      cannot drift apart without a test going red;
+--      cannot drift apart without a test going red. create_promise is in the list as of cleat#5170: typing durable-create-promise as result<string, call-failure> made it a
+--      stop point, and the replay refuses a create recorded after a pending child await (cleat#4285) -- this query is how an operator finds those workflows first.
 --   3. that record carries NEITHER drain stamp (payload in_defer_phase / in_defer_segment): a defer drain's own records follow its pending await by design.
 --
 -- WHAT IT CANNOT SEE, A NAMED GAP: events a compaction folded away are no longer rows here, and their drain stamps are unknown to the replay too, so the replay does not
@@ -38,7 +39,7 @@ WHERE ((p.event_type = 'await_child' AND coalesce(p.error, '') = '')
        OR p.event_type IN ('await_all_children', 'await_any_child'))
   AND coalesce(p.response, '') = ''
   AND (l.event_type IN ('call', 'await_signals', 'child_workflow', 'plugin_call', 'run_detached', 'side_effect', 'durable_send', 'defer',
-                        'fetch', 'acquire_lock', 'schedule_cron', 'durable_schedule_invoke')
+                        'fetch', 'acquire_lock', 'schedule_cron', 'durable_schedule_invoke', 'create_promise')
        OR (l.event_type = 'promise_resolved' AND l.service = 'promise' AND l.operation = 'resolve')
        OR (l.event_type = 'promise_rejected' AND l.service = 'promise' AND l.operation = 'reject')
        OR (l.event_type = 'signal_received'  AND l.service = 'signal'  AND l.operation = 'send'))

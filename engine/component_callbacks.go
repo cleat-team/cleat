@@ -664,8 +664,18 @@ func (b *wasmtimeBackend) dispatchChildWorkflowWithOptions(
 // durable-promises interface
 // ---------------------------------------------------------------------------
 
-// dispatchCreatePromise handles (string[,u64]) -> string.
-// WIT defines a second arg (ttl-ms: u64) which the handler does not accept.
+// dispatchCreatePromise handles (string,u64) -> result<string, call-failure>.
+//
+// This was `-> string`, decoded with extractStringFromSimplePacked, which reads
+// the length field and nothing else (cleat#5170, measured on a real Python
+// guest): a defer-segment refusal arrived as an EMPTY promise id and the guest
+// ran on, and a replay divergence arrived as the divergence message used as the
+// id. It now finishes through setResultCallOutcome, as its await sibling and
+// dispatchChildWorkflowWithOptions do: simpleLayout gives the sentinel for
+// suspended, failed{code: 0} for a nonzero errCode, and ok(id) otherwise. The
+// packed word and the core/Go ABI are unchanged (ABI.md 2.34).
+//
+// The WIT declares a second arg (ttl-ms: u64) which the handler does not accept.
 func (b *wasmtimeBackend) dispatchCreatePromise(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -675,14 +685,14 @@ func (b *wasmtimeBackend) dispatchCreatePromise(
 	}
 	name, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return b.refuseNameWithoutAResult("durable-create-promise", "name", results, nresults)
+		return b.refuseNameWithCallFailure(results, nresults, "durable-create-promise", "name")
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.CreatePromise(respCtx, nil, name, 0, hostCallResponseLimit())
-	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response, b.traceDispatch())
+	setResultCallOutcome(results, nresults,
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 

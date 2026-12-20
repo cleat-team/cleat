@@ -779,16 +779,84 @@ func TestDispatchChildWorkflow(t *testing.T) {
 	wantCallOutcome(t, resultPtr, "ok", 20, 0)
 }
 
+// TestDispatchCreatePromise: durable-create-promise is result<string, call-failure> since cleat#5170, and CreatePromise
+// answers in the packSimpleResult layout (length at bits 32-63), like its await sibling and the child-workflow starts. The
+// packer matters: packStrLen here would claim a length the dispatcher does not read, and the old assertion ("the result is a
+// non-nil string") passed either way.
 func TestDispatchCreatePromise(t *testing.T) {
-	b := &wasmtimeBackend{handler: &mockHostHandler{fill: 8, ret: packStrLen(8)}}
+	b := &wasmtimeBackend{handler: &mockHostHandler{fill: 8, ret: packSimpleStrLen(8)}}
 	strPtr, _, freeArgs := cgotestMakeStrArgs("promise")
 	defer freeArgs()
 	resultPtr := cgotestAllocResult()
 	if err := b.cgotestDispatchStr(5, strPtr, 1, resultPtr); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !cgotestHasResultString(resultPtr) {
-		t.Error("expected non-nil string result")
+	wantCallOutcome(t, resultPtr, "ok", 8, 0)
+}
+
+// TestDispatchCreatePromiseMapsEachPackedWordToItsOwnCase is cleat#5170's whole point, and the twin of
+// TestDispatchAwaitPromiseMapsEachPackedWordToItsOwnCase.
+//
+// Before it, extractStringFromSimplePacked read the length field and nothing else: a defer-segment refusal (the sentinel)
+// arrived as an EMPTY promise id -- an ordinary successful response the guest could not tell from a create that minted
+// nothing -- and a replay divergence (errCode 1 + its message) arrived as the divergence message used AS the id.
+//
+// The code is asserted on the failure row, not just the kind. For this layout a failure is unclassified (simpleLayout
+// returns 0), and an SDK maps code 1 to its TIMEOUT class: reporting the packed errCode would tell a Python guest its bad
+// name was a timeout.
+func TestDispatchCreatePromiseMapsEachPackedWordToItsOwnCase(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		handler     HostHandler
+		wantKind    string
+		wantPayload int
+	}{
+		{"fresh create", &mockHostHandler{fill: 8, ret: packSimpleResult(0, 8)}, "ok", 8},
+		{"a created promise with no id", &mockHostHandler{ret: packSimpleResult(0, 0)}, "ok", 0},
+		{"store refusal", &mockHostHandler{fill: 7, ret: packSimpleResult(1, 7)}, "failed", 7},
+		// A replay divergence is the same word with a longer message: the guest must see the message as err(failed), never as an id.
+		{"replay divergence", &mockHostHandler{fill: 30, ret: packSimpleResult(1, 30)}, "failed", 30},
+		{"defer-segment stop", &mockHostHandler{ret: callSuspendSentinel}, "suspended", 0},
+	} {
+		b := &wasmtimeBackend{handler: c.handler}
+		strPtr, _, freeArgs := cgotestMakeStrArgs("promise")
+		resultPtr := cgotestAllocResult()
+		if err := b.cgotestDispatchStr(5, strPtr, 1, resultPtr); err != nil {
+			freeArgs()
+			t.Fatalf("%s: unexpected error: %v", c.name, err)
+		}
+		freeArgs()
+		kind, payload, code := cgotestReadCallOutcome(resultPtr)
+		if kind != c.wantKind {
+			t.Errorf("%s: case = %q, want %q (an empty case means the dispatcher wrote something that is not a result<string, call-failure>)",
+				c.name, kindOrNotAResult(kind), c.wantKind)
+		}
+		if len(payload) != c.wantPayload {
+			t.Errorf("%s: payload is %d bytes, want %d", c.name, len(payload), c.wantPayload)
+		}
+		if code != 0 {
+			t.Errorf("%s: call-error code = %d, want 0 (this layout carries no classification; a nonzero code reaches Python as a timeout)", c.name, code)
+		}
+	}
+}
+
+// TestDispatchCreatePromiseRefusesAnInvalidNameAsACallFailure: the name refusal used to TRAP (a bare string has no err
+// case), which loses a defer segment's remaining cleanup. It is now err(failed) with code 4, so the guest raises a
+// permanent error and the drain continues.
+func TestDispatchCreatePromiseRefusesAnInvalidNameAsACallFailure(t *testing.T) {
+	b := &wasmtimeBackend{handler: &mockHostHandler{}}
+	strPtr, _, freeArgs := cgotestMakeStrArgs("bad name!")
+	defer freeArgs()
+	resultPtr := cgotestAllocResult()
+	if err := b.cgotestDispatchStr(5, strPtr, 1, resultPtr); err != nil {
+		t.Fatalf("an invalid name trapped (%v); a result-returning import must reach the guest as err(failed)", err)
+	}
+	kind, payload, code := cgotestReadCallOutcome(resultPtr)
+	if kind != "failed" || code != 4 {
+		t.Fatalf("result is %q with code %d, want failed with code 4 (invalid request)", kindOrNotAResult(kind), code)
+	}
+	if !strings.Contains(payload, "is not a valid name") {
+		t.Errorf("payload %q does not carry the name refusal", payload)
 	}
 }
 

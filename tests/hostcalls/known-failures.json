@@ -13,34 +13,6 @@
           "observed": "`close 1` where the template has `drain host`"
         }
       ]
-    },
-    {
-      "sdk": "python",
-      "call": "durable-create-promise",
-      "case": "create-promise/refused-in-a-defer-segment",
-      "mode": "d0",
-      "issue": 5170,
-      "abi_cite": "ABI.md:1292",
-      "departures": [
-        {
-          "assertion": "trace",
-          "observed": "`close 1` where the template has `drain host`"
-        }
-      ]
-    },
-    {
-      "sdk": "python",
-      "call": "durable-create-promise",
-      "case": "create-promise/diverge",
-      "mode": "replay",
-      "issue": 5170,
-      "abi_cite": "ABI.md:1292",
-      "departures": [
-        {
-          "assertion": "result",
-          "observed": "the replay asked for a different call and the engine reported no divergence"
-        }
-      ]
     }
   ]
 }

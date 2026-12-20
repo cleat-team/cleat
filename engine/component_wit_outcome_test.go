@@ -41,15 +41,33 @@ func TestEveryWitCallOutcomeHasADispatcherThatBuildsOne(t *testing.T) {
 	// Vacuity guards. Every one of these has been the shape of a test that
 	// checked nothing in this repo: a parser that quietly matched zero
 	// functions reports perfect agreement.
-	if len(outcome) < 9 {
+	//
+	// The floor is slack, not a census: the population of outcome-returning
+	// functions grows with ordinary work, so a number that tracked it would go
+	// stale. It catches a parser that collapsed entirely; the named anchors
+	// below are what catch one that stopped matching a single entry.
+	if len(outcome) < 10 {
 		t.Fatalf("parsed only %d WIT functions returning result<string, call-failure>: %v.\n\n"+
-			"There are nine -- the three durable-call variants, two child-workflow "+
-			"starts, two plugin calls, fetch and durable-defer (cleat#4079). Fewer means the "+
-			"parser stopped matching and every assertion below is vacuous.", len(outcome), sortedWitNames(outcome))
+			"A floor of 10 is slack for wholesale collapse; the anchors checked next are what "+
+			"name a parser that stopped matching an entry. Fewer than 10 means every assertion "+
+			"below is vacuous.", len(outcome), sortedWitNames(outcome))
 	}
-	if !outcome["durable-call"] || !outcome["plugin-call"] || !outcome["durable-defer"] {
-		t.Fatalf("durable-call, plugin-call and durable-defer are the anchors and all three must "+
-			"parse as returning the outcome type; got %v", sortedWitNames(outcome))
+	// durable-call, plugin-call and durable-defer are the original anchors; the
+	// rest are the newest outcome-returning functions, one per addition since
+	// the type was introduced, and they sit at the tail of the file where a
+	// parser regression lands first. Asserting them by name survives the next
+	// addition, which a census floor would not.
+	for _, fn := range []string{
+		"durable-call", "plugin-call", "durable-defer",
+		"durable-schedule-cron",
+		"durable-wait-for-event", "durable-wait-for-event-resumable",
+		"durable-create-promise",
+	} {
+		if !outcome[fn] {
+			t.Fatalf("%s must parse as returning result<string, call-failure>: it is an anchor, "+
+				"and a parser that misses it silently unasserts it; got %v",
+				fn, sortedWitNames(outcome))
+		}
 	}
 	if !plain["durable-poll-signal"] {
 		t.Fatalf("durable-poll-signal is the anchor for the plain-string side; got %v",

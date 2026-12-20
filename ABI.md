@@ -1289,9 +1289,9 @@ refusal never reaches it. That is still engine behaviour, not an SDK's. The conf
 records **one** affected tuple as a recorded departure under #5145 — `durable-poll-update`'s
 `poll-update/refused-in-a-defer-segment` d0 — until the refusal half of the engine change lands.
 
-#### 2.26d `durable-create-promise` returns a plain string, so a component guest cannot see its refusal or a replay divergence (cleat#5170)
+#### 2.26d `durable-create-promise` returns `result<string, call-failure>` (cleat#5170)
 
-The WIT import `durable-create-promise` returns `string`, not `result<string, call-failure>`. The engine packs the error code into the call's word, but the component dispatcher decodes only the string (`engine/component_callbacks.go`, `dispatchCreatePromise`), so on the component path a frontier refusal in a defer segment arrives as an empty promise id and the guest runs on, and a replay divergence arrives as the divergence message used as the promise id. Both are measured on the Python conformance leg (cleat#4193 slice S3b, 2026-12-19): `create-promise/refused-in-a-defer-segment/d0` fails its trace (`close 1` where the template has `drain host`) and `create-promise/diverge/replay` fails its result (the replay asked for a different call and the engine reported no divergence). The conformance ledger records those **two** tuples as recorded departures under #5170 until the WIT return type becomes `result<string, call-failure>` (the change #3425 made for `durable-await-promise`).
+CLOSED in 0.8.0. The WIT import `durable-create-promise` was `string`, so on the component path a defer-segment refusal arrived as an empty promise id and the guest ran on, and a replay divergence arrived as the divergence message used as the promise id; the dispatcher decoded only the length (`engine/component_callbacks.go`, `dispatchCreatePromise`). It now returns `result<string, call-failure>` and the dispatcher finishes through `setResultCallOutcome`, as `durable-await-promise` does since cleat#3425. Both conformance tuples the ledger recorded under #5170 are `covered` as of 0.8.0; a component built before it is refused at the call by name.
 
 #### 2.27 `set_query_state`
 

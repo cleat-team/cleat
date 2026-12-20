@@ -97,7 +97,7 @@ Document every host function exposed by the SDK in a table. Group by category.
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `create_promise` | `(name, ttl_ms) -> string` | Create a durable promise |
+| `create_promise` | `(name, ttl_ms) -> string` | Create a durable promise; raises on a stop or a host refusal (cleat#5170) |
 | `await_promise` | `(promise_id, timeout_ms) -> PromiseResult` | Await a promise |
 | `resolve_promise` | `(promise_id, value) -> ()` | Resolve a promise |
 | `reject_promise` | `(promise_id, error) -> ()` | Reject a promise |

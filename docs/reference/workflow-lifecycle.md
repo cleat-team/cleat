@@ -669,8 +669,10 @@ engine can refuse, the guest's defers run, and `FinalizeDeferPhase` applies the 
 - **Only calls the engine can refuse, and a guest can be told about, are stop points:** calls, retried calls, sends,
   side effects, fetches, plugin calls, child workflows, detached runs, signal awaits, lock acquisition, cron scheduling
   and schedule invocation, promise settlements (`resolve_promise`, `reject_promise`, and `reply_to_signal`, which is
-  `resolve_promise`), and defer registrations. A kill after `set_query_state`, `create_promise`, `set_scope`, `poll_update`
-  or `delete_cron` stops at the previous stop point and skips those events (they are recorded, not replayed).
+  `resolve_promise`), promise creates (`create_promise`, cleat#5170) and defer registrations. A kill after
+  `set_query_state`, `set_scope`, `poll_update` or `delete_cron` stops at the previous stop point and skips those events
+  (they are recorded, not replayed). `create_promise` was in that list until its WIT import was typed
+  `result<string, call-failure>`: a component guest now receives the refusal, so a create is a stop point.
   `delete_cron` is refused by the host in a segment, but its component function returns nothing, so a component guest
   cannot be told to stop at it: it would carry on past the refused call and back into the loop the kill interrupted.
   `TestEveryHostStopSiteIsClassifiedForTheStoppableSet` keeps this list in step with the host.

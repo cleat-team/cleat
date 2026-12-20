@@ -52,6 +52,9 @@ var stopSiteEvents = map[string]stopEvent{
 	"RejectPromise":            {typ: EventTypePromiseRejected, op: PromiseOpReject},
 	"childWorkflowWithVersion": {typ: EventTypeChildWorkflow},
 	"runDetached":              {typ: EventTypeRunDetached},
+	// cleat#5170: durable-create-promise is result<string, call-failure> now, so a component guest receives the defer-segment
+	// refusal and can be stopped at the create. Until it was typed, this site sat in stopSiteNotStoppable.
+	"CreatePromise": {typ: EventTypeCreatePromise},
 	// cleat#4750: the stop text lives in durableAwaitSignals, the method the exported DurableAwaitSignals reaches through the same s.step; the scan keys on
 	// the method whose body the charged region follows, which is the unexported one now.
 	"durableAwaitSignals": {typ: EventTypeAwaitSignals},
@@ -68,12 +71,10 @@ var stopSiteNotStoppable = map[string]string{
 	"DeleteCron": "the host refuses it in a segment (cleat#4083), but its WIT function returns nothing (reasonWitReturnsNothing in " +
 		"stopSurfaces), so a component guest never receives the stop and carries on past the refused call, back into the loop the kill " +
 		"interrupted",
-	"CreatePromise": "the host refuses it in a segment (cleat#4091), but its WIT function returns a plain string " +
-		"(reasonWitReturnsAPlainString in stopSurfaces), so a component guest receives the refusal as an empty string and cannot be " +
-		"told to stop at it: it would carry on past the refused call, back into the loop the kill interrupted",
 	"SetScope": "the host refuses it in a segment (cleat#4091), but its WIT function returns a plain string " +
-		"(reasonWitReturnsAPlainString in stopSurfaces), so a component guest cannot be told to stop at it, for the same reason as " +
-		"CreatePromise",
+		"(reasonWitReturnsAPlainString in stopSurfaces), so a component guest cannot be told to stop at it. CreatePromise carried " +
+		"this same reason until cleat#5170 typed durable-create-promise, which is the one entry here that a mechanism could not " +
+		"have retired",
 	"DurableCompleteUpdate": "no WIT function (reasonNotInTheComponentWorld in stopSurfaces): a component guest cannot call it, so " +
 		"it cannot be stopped at it and its event cannot appear in a component's history",
 	"AwaitPromise": "an await of a promise only reads, so a cleanup has no effect of it to see; its refusal is a suspension " +

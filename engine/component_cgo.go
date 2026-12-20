@@ -878,7 +878,7 @@ const (
 	cbTypeChildWorkflowWithOptions // (string,string,u64,u64,string) -> string
 
 	// durable-promises interface
-	cbTypeCreatePromise  // (string[,u64]) -> string (WIT has ttl-ms, handler doesn't)
+	cbTypeCreatePromise  // (string[,u64]) -> result<string, call-failure>
 	cbTypeAwaitPromise   // (string,u64) -> result<await-outcome, call-failure>
 	cbTypeResolvePromise // (string,string) -> u64
 	cbTypeRejectPromise  // (string,string) -> u64
@@ -1541,6 +1541,33 @@ func refuseStaleDurableDefer(ty *C.wasmtime_component_func_type_t) *C.wasmtime_e
 	return C.wasmtime_error_new(msg)
 }
 
+// pre080CreatePromiseMessage is what a component built before 0.8.0 gets when it
+// calls durable-create-promise. That import was `-> string` and is now
+// `-> result<string, call-failure>` (cleat#5170), so such a component cannot be
+// served: a defer-segment refusal and a replay divergence both arrived as the
+// string, an empty id or the divergence text used as one, and the guest ran on.
+// It is refused on the call, with the import named, rather than left to
+// wasmtime's type mismatch, which names neither the import's meaning nor the
+// remedy.
+const pre080CreatePromiseMessage = "cleat: this component was built against the pre-0.8.0 signature of the " +
+	"durable-create-promise import (func(name: string, ttl-ms: u64) -> string), which this host no longer " +
+	"serves (it is now result<string, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
+
+// refusePre080CreatePromise returns a trap for a component whose
+// durable-create-promise does not return a `result`, nil otherwise -- the same
+// direction refusePre050AwaitPromise reads, and for the same reason: the
+// declared type is the guest's, and wasmtime checks a dynamically-typed host
+// function against its caller only when it RETURNS, after the host has recorded
+// the create. Refusing first leaves the history untouched.
+func refusePre080CreatePromise(ty *C.wasmtime_component_func_type_t) *C.wasmtime_error_t {
+	if C.component_func_result_is_result(ty) == 1 {
+		return nil
+	}
+	msg := C.CString(pre080CreatePromiseMessage)
+	defer C.free(unsafe.Pointer(msg))
+	return C.wasmtime_error_new(msg)
+}
+
 // setResultSideEffectLookup writes `ok(side-effect-lookup.recorded(value))`, or `ok(side-effect-lookup.not-recorded)` when found is false.
 // It allocates nothing for the payload in the second case: the C helper ignores the string for it.
 func setResultSideEffectLookup(results *C.wasmtime_component_val_t, nresults C.size_t, found bool, value string) {
@@ -1665,6 +1692,11 @@ func goComponentCallback(
 	}
 	if entry.typ == cbTypeAwaitSignals || entry.typ == cbTypeGetScope {
 		if err := refuseStaleSignalScope(entry.typ, ty); err != nil {
+			return err
+		}
+	}
+	if entry.typ == cbTypeCreatePromise {
+		if err := refusePre080CreatePromise(ty); err != nil {
 			return err
 		}
 	}

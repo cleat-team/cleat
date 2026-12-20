@@ -40,6 +40,27 @@ public static class GroupB
         catch (CleatCallException e) { return Raised(e); }
     }
 
+    /// <summary>
+    /// A defer, then a create, then a call after it (cleat#5170). tests/csharp/create_promise_stop_test.go runs this as a defer segment
+    /// over an empty history, where the create is new work the host refuses: the guest must receive <c>err(suspended)</c> and unwind, so
+    /// the defer body still runs and the call after the create does not. The defer body names what the guest had done in the OPERATION of
+    /// its call (<c>saw-created</c> only if the guest ran on past the create), as b_settle_then_call does.
+    /// </summary>
+    [CleatEntry("b_create_promise_after_defer")]
+    public static JsonNode CreatePromiseAfterDefer(HostCalls h, JsonElement input)
+    {
+        var effects = new List<string>();
+        h.Defer("cleanup", () => { h.Call("svc", "saw-" + string.Join("-", effects), "{}"); });
+        try
+        {
+            var id = h.CreatePromise(S(input, "name"));
+            effects.Add("created");  // unreachable in a segment: the create is refused with a stop
+            h.Call("svc", "after", "{}");
+            return new JsonObject { ["id"] = id };
+        }
+        catch (CleatCallException e) { return Raised(e); }
+    }
+
     [CleatEntry("b_resolve_promise")]
     public static JsonNode ResolvePromise(HostCalls h, JsonElement input)
     {

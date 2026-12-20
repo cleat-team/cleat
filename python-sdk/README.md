@@ -113,7 +113,7 @@ places.
 - `set_query_state(key, value) -> None` -- set queryable state key-value pair ([find a run by it](../docs/how-to/find-a-run.md))
 
 ### Promises
-- `create_promise(name, ttl_ms=None) -> str` -- create a durable promise, returns promise ID
+- `create_promise(name, ttl_ms=None) -> str` -- create a durable promise, returns promise ID (raises `SuspendSentinel`/`CleatCallError`; see "A failed call raises")
 - `await_promise(promise_id, timeout_seconds) -> PromiseResult` -- await a promise with timeout; `await_promise_ms` is the milliseconds form
 - `resolve_promise(promise_id, value) -> None` -- resolve a promise from within the workflow
 - `reject_promise(promise_id, error) -> None` -- reject a promise from within the workflow
@@ -957,16 +957,21 @@ surface"). Each method handles the pointer+length string protocol and bit-packed
 #### A failed call raises; it does not come back as a response
 
 `call`, `call_with_retry`, `call_with_heartbeat`, `child_workflow`,
-`child_workflow_with_options`, `plugin_call` and `plugin_call_streaming` return
-`result<string, call-failure>` in `wit/cleat.wit`, which the generated bindings lift into
-"return the response, or raise". So a failure reaches you as a `CleatCallError`, and the
-engine stopping your workflow reaches you as `SuspendSentinel` — neither can arrive as a
-string, whatever the service on the other end returns.
+`child_workflow_with_options`, `plugin_call`, `plugin_call_streaming` and
+`create_promise` return `result<string, call-failure>` in `wit/cleat.wit`, which
+the generated bindings lift into "return the response, or raise". So a failure
+reaches you as a `CleatCallError`, and the engine stopping your workflow reaches
+you as `SuspendSentinel` — neither can arrive as a string, whatever the service
+on the other end returns.
 
 This changed in IMPROVEMENT-PLAN 3.110. Before it, these returned a bare `string`, and both
 cases arrived as ordinary successful responses: a failure as the error text, and a stop as
 `""`. **If your workflow inspected a response for an error marker, delete that check** — the
 `"__CLEAT_ERROR__:"` prefix the SDK looked for had no producer in the host and never appeared.
+
+`create_promise` joined this list in 0.8.0 (cleat#5170). Before that a defer-segment
+refusal reached you as an empty promise ID and the workflow ran on, and a replay divergence
+arrived as the divergence message used as the ID.
 
 ### Saga
 

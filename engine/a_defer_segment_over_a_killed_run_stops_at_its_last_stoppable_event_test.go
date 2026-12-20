@@ -29,7 +29,11 @@ func TestLastStoppableIndex(t *testing.T) {
 		want int
 	}{
 		{"empty history has no stop point", nil, -1},
-		{"only effect-free or unguarded events have none", []EventRecord{ev(EventTypeDurableLog), ev(EventTypeStateMutation), ev(EventTypeCreatePromise)}, -1},
+		{"only effect-free or unguarded events have none", []EventRecord{ev(EventTypeDurableLog), ev(EventTypeStateMutation)}, -1},
+		// cleat#5170: a create IS a stop point now. It was in the row above until durable-create-promise was typed
+		// result<string, call-failure>; before that a component guest received the refusal as an empty id and ran on.
+		{"a promise create is a stop point", []EventRecord{ev(EventTypeDefer), ev(EventTypeCall), ev(EventTypeCreatePromise)}, 2},
+		{"a create before a call is passed over for the call", []EventRecord{ev(EventTypeCreatePromise), ev(EventTypeCall), ev(EventTypeDurableLog)}, 1},
 		{"a single call is the stop point", []EventRecord{ev(EventTypeCall)}, 0},
 		{"the LAST call wins over an earlier one", []EventRecord{ev(EventTypeCall), ev(EventTypeCall), ev(EventTypeCall)}, 2},
 		{"trailing effect-free and unguarded events are skipped past", []EventRecord{ev(EventTypeDefer), ev(EventTypeCall), ev(EventTypeDurableLog), ev(EventTypeStateMutation), ev(EventTypeScopeAcquired)}, 1},
