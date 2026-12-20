@@ -86,7 +86,7 @@ var engineOptionsNotWired = map[string]string{
 	// The entry stays after cleat#5167 wired the field to both plugin call
 	// sites: this guard asks whether anything that SHIPS calls the option, and
 	// still nothing does -- the field having a reader is a different question.
-	"WithPluginCallObserver": "cleat#878 EMBEDDER API: observer hook for embedders; worker uses metrics",
+	"WithPluginCallObserver": "cleat#878 EMBEDDER API: post-invocation hook; nothing that ships sets it (the worker's metrics do not report the plugin's error or a panic)",
 }
 
 // TestEveryEngineOptionIsReachableFromProduction asserts that each With* option
