@@ -1,0 +1,262 @@
+{
+  "call": "durable-signal-workflow",
+  "class": "K1",
+  "requires": [
+    "R.recorded",
+    "R.diverge",
+    "D0.refused"
+  ],
+  "na": {
+    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "S.value": "n/a: this call returns no value (`returns_word`): the engine reports success as a word with no payload, so there is no value to observe",
+    "N.no-store": "n/a: with no signal store selected the engine answers success silently (engine/signaller.go:669-675), so there is no message a case could assert",
+    "V.target-run-id": "n/a: any target id is accepted as a parameter; a target that does not exist is the store's answer, reported as the not-found outcome (errSignalTargetNotFoundInt, engine/memory.go:149), not a refused parameter",
+    "V.signal-name": "n/a: any string is a valid signal name; the host delivers it and never refuses it",
+    "V.payload": "n/a: a payload is opaque text; the host records and delivers it without parsing it"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the engine's own classification for a refusal it produced, and this call's failures are raw errCode words of its own rather than GuestCallErrorCodes"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: this call's failures are raw errCode words, not GuestCallErrorCodes: no case can make the engine pack callFailureCode through it"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: this call validates no parameter the host could refuse as invalid, so no case reaches the F.code4 floor (a not-found target is a different word, errSignalTargetNotFoundInt, and is the store's answer rather than a parameter refusal)"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
+    },
+    "7": {
+      "na": "n/a: this call has no response buffer, so it has no output that could truncate"
+    },
+    "8": {
+      "na": "n/a: this call has no response buffer, so it has no output write that could fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "signal/delivers",
+      "why": "a signal records a signal_received event and delivers it; the store is selected so `signal_store.deliver <name>` is observable, and a replay answers the record without delivering again",
+      "host": {
+        "stores": [
+          "signal"
+        ]
+      },
+      "steps": [
+        {
+          "op": "signal",
+          "args": {
+            "target": "target-run",
+            "signal_name": "go",
+            "payload": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {
+          "signal_store.deliver": [
+            "go"
+          ]
+        },
+        "history": [
+          {
+            "type": "signal_received"
+          }
+        ],
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 signal",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "signal_store.deliver": []
+        }
+      }
+    },
+    {
+      "id": "signal/delivery-fails",
+      "why": "cleat#4102: a delivery the store fails is reported to the guest (Go renders `error 3`) and the failed delivery is still an access; the outcome is recorded and a replay answers that failure without delivering again. The case asserts `raised` and the access, not a shared text: Go says `error 3` and Python says `code 3`. The ABI code is not in the shared sequence either: the Go adapter records code 3 and the component path records none (measured 2026-12-19), so the raised outcome carries the assertion",
+      "host": {
+        "stores": [
+          "signal-failing"
+        ]
+      },
+      "steps": [
+        {
+          "op": "signal",
+          "args": {
+            "target": "target-run",
+            "signal_name": "go",
+            "payload": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {
+          "signal_store.deliver": [
+            "go"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 signal",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "signal_store.deliver": []
+        }
+      }
+    },
+    {
+      "id": "signal/diverge",
+      "why": "a signal's replay identity compares the signal name (engine/signaller.go:735-748), so the variant sends another name. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
+      "host": {
+        "stores": [
+          "signal"
+        ]
+      },
+      "steps": [
+        {
+          "op": "signal",
+          "args": {
+            "target": "target-run",
+            "signal_name": "go",
+            "payload": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.diverge",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "signal_store.deliver": [
+            "go"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 signal",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": [
+              "open 0",
+              "0 signal",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "diverge",
+        "effects": {
+          "signal_store.deliver": []
+        },
+        "steps": [
+          {
+            "op": "signal",
+            "args": {
+              "target": "target-run",
+              "signal_name": "other",
+              "payload": "{}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "signal/refused-in-a-defer-segment",
+      "why": "a signal is an effect step with no Refuse of its own, so the dispatcher's default refuses it in a defer segment (engine/step_dispatcher.go:645)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "signal",
+          "args": {
+            "target": "target-run",
+            "signal_name": "go",
+            "payload": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

@@ -264,24 +264,19 @@
           "reason": "pending: S1b-2, S3 and S4 will measure cleat_await_signals through the go script guest #4193"
         },
         "core:cleat_call": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_call through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_call_heartbeat": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_call_heartbeat through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_call_retry": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_call_retry through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_child_workflow": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_child_workflow through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_child_workflow_with_options": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_child_workflow_with_options through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_complete": {
           "status": "listed",
@@ -300,8 +295,7 @@
           "reason": "pending: S1b-2, S3 and S4 will measure cleat_continue_as_new_versioned through the go script guest #4193"
         },
         "core:cleat_create_promise": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_create_promise through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_defer": {
           "status": "listed",
@@ -320,8 +314,7 @@
           "reason": "permanent: the Go SDK's Fetch* methods map to cleat_call (wasm/usage.go, \"Fetch / HTTP methods\")"
         },
         "core:cleat_get_scope": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_get_scope through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_interrupt_requested": {
           "status": "listed",
@@ -340,40 +333,32 @@
           "reason": "pending: S1b-2, S3 and S4 will measure cleat_list_crons through the go script guest #4193"
         },
         "core:cleat_log": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_log through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_min_version": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_min_version through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_now": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_now through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_cancellation": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_poll_cancellation through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_child": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_poll_child through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_signal": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_poll_signal through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_update": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_poll_update through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_work": {
           "status": "listed",
           "reason": "pending: legacy worker polling handshake has no workflow guest entry #4193"
         },
         "core:cleat_random": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_random through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_register_query_handler": {
           "status": "listed",
@@ -384,36 +369,30 @@
           "reason": "pending: S1b-2, S3 and S4 will measure cleat_register_update_handler through the go script guest #4193"
         },
         "core:cleat_reject_promise": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_reject_promise through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_release_lock": {
           "status": "listed",
           "reason": "pending: S1b-2, S3 and S4 will measure cleat_release_lock through the go script guest #4193"
         },
         "core:cleat_resolve_promise": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_resolve_promise through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_run_detached": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_run_detached through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_run_id": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_run_id through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_schedule_cron": {
           "status": "listed",
           "reason": "pending: S1b-2, S3 and S4 will measure cleat_schedule_cron through the go script guest #4193"
         },
         "core:cleat_schedule_invoke": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_schedule_invoke through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_send": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_send through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_set_scope": {
           "status": "listed",
@@ -421,31 +400,27 @@
         },
         "core:cleat_side_effect": {
           "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_side_effect through the go script guest #4193"
+          "reason": "pending: no direct cleat_side_effect binding, so a replay cannot earn the write #5169"
         },
         "core:cleat_side_effect_recorded": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_side_effect_recorded through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_signal_workflow": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_signal_workflow through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_sleep": {
           "status": "listed",
           "reason": "pending: S1b-2, S3 and S4 will measure cleat_sleep through the go script guest #4193"
         },
         "core:cleat_start_detached": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_start_detached through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_uuid": {
           "status": "listed",
           "reason": "permanent: HostCallsImpl.UUID derives it in Go from workflowID+seed via SHA-256, deterministic without a host call"
         },
         "core:cleat_version": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_version through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_wait_for_event": {
           "status": "listed",
@@ -456,8 +431,7 @@
           "reason": "pending: S1b-2, S3 and S4 will measure cleat_wait_for_event_resumable through the go script guest #4193"
         },
         "core:cleat_workflow_id": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_workflow_id through the go script guest #4193"
+          "status": "covered"
         },
         "core:plugin_call": {
           "status": "listed",
@@ -798,24 +772,19 @@
           "reason": "pending: S2, S3 and S4 will measure durable-await-signals through the python script guest #4193"
         },
         "wit:durable-call": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-call through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-call-heartbeat": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-call-heartbeat through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-call-retry": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-call-retry through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-child-workflow": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-child-workflow through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-child-workflow-with-options": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-child-workflow-with-options through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-complete-update": {
           "status": "listed",
@@ -827,7 +796,7 @@
         },
         "wit:durable-create-promise": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-create-promise through the python script guest #4193"
+          "reason": "pending: durable-create-promise returns a plain string, so a component guest sees neither the frontier refusal nor a replay divergence (measured 2026-12-19) #5170"
         },
         "wit:durable-defer": {
           "status": "listed",
@@ -846,36 +815,29 @@
           "reason": "pending: S2, S3 and S4 will measure durable-list-crons through the python script guest #4193"
         },
         "wit:durable-log": {
-          "status": "listed",
-          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
+          "status": "covered"
         },
         "wit:durable-min-version": {
-          "status": "listed",
-          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
+          "status": "covered"
         },
         "wit:durable-now": {
-          "status": "listed",
-          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
+          "status": "covered"
         },
         "wit:durable-poll-cancellation": {
-          "status": "listed",
-          "reason": "pending: a component cannot see the poll's cancelled status code (ABI.md:1260) #5145"
+          "status": "covered"
         },
         "wit:durable-poll-child": {
-          "status": "listed",
-          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
+          "status": "covered"
         },
         "wit:durable-poll-signal": {
-          "status": "listed",
-          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
+          "status": "covered"
         },
         "wit:durable-poll-update": {
           "status": "listed",
-          "reason": "pending: a component cannot see the poll's update-found status code, and its frontier refusal does not stop a component guest (ABI.md:1260) #5145"
+          "reason": "pending: a component cannot see the poll's frontier refusal, which answers an empty string and runs on (ABI.md:1260) #5145"
         },
         "wit:durable-random": {
-          "status": "listed",
-          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
+          "status": "covered"
         },
         "wit:durable-register-query-handler": {
           "status": "listed",
@@ -886,48 +848,40 @@
           "reason": "pending: S2, S3 and S4 will measure durable-register-update-handler through the python script guest #4193"
         },
         "wit:durable-reject-promise": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-reject-promise through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-release-lock": {
           "status": "listed",
           "reason": "pending: S2, S3 and S4 will measure durable-release-lock through the python script guest #4193"
         },
         "wit:durable-resolve-promise": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-resolve-promise through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-run-detached": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-run-detached through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-run-id": {
-          "status": "listed",
-          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
+          "status": "covered"
         },
         "wit:durable-schedule-cron": {
           "status": "listed",
           "reason": "pending: S2, S3 and S4 will measure durable-schedule-cron through the python script guest #4193"
         },
         "wit:durable-schedule-invoke": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-schedule-invoke through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-send": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-send through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-signal-workflow": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-signal-workflow through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-sleep": {
           "status": "listed",
           "reason": "pending: S2, S3 and S4 will measure durable-sleep through the python script guest #4193"
         },
         "wit:durable-version": {
-          "status": "listed",
-          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
+          "status": "covered"
         },
         "wit:durable-wait-for-event": {
           "status": "listed",
@@ -938,16 +892,14 @@
           "reason": "pending: S2, S3 and S4 will measure durable-wait-for-event-resumable through the python script guest #4193"
         },
         "wit:durable-workflow-id": {
-          "status": "listed",
-          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
+          "status": "covered"
         },
         "wit:fetch": {
           "status": "listed",
           "reason": "pending: S2, S3 and S4 will measure fetch through the python script guest #4193"
         },
         "wit:get-scope": {
-          "status": "listed",
-          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
+          "status": "covered"
         },
         "wit:plugin-call": {
           "status": "listed",
@@ -967,15 +919,13 @@
         },
         "wit:side-effect": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure side-effect through the python script guest #4193"
+          "reason": "pending: no direct cleat_side_effect binding, so a replay cannot earn the write #5169"
         },
         "wit:side-effect-recorded": {
-          "status": "listed",
-          "reason": "pending: a component cannot see the lookup's nothing-recorded status code (ABI.md:1260) #5145"
+          "status": "covered"
         },
         "wit:uuid": {
-          "status": "listed",
-          "reason": "pending: S2 measured its K3 cases through the python script guest; coverage is claimed at the gated milestone #4193"
+          "status": "covered"
         }
       },
       "method_surface": {

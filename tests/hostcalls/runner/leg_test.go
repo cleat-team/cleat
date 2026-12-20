@@ -130,6 +130,49 @@ func TestDivergeReplayIsAsserted(t *testing.T) {
 	}
 }
 
+// TestDivergeReplayWithoutAMessageIsAsserted: a call whose adapter carries no message (a send answers error 1 and nothing else) reports its
+// divergence only as the recorded step failing, so the runner asserts that channel. The negative control is the recorded script as the variant: it
+// replays `ok` and the tuple still fails naming no divergence, so the outcome channel is not vacuous.
+func TestDivergeReplayWithoutAMessageIsAsserted(t *testing.T) {
+	tree := loadTree(t)
+	const noDivergence = "the replay asked for a different call and the engine reported no divergence"
+	tuple := guard.Tuple{SDK: "go", Call: "durable-send", Case: "send/diverge", Mode: "replay"}
+	if got := runOne(t, tree, tuple); got.Status == guard.StatusUnmeasured {
+		t.Fatalf("the diverging replay did not run: %s", got.Reason)
+	} else if slices.ContainsFunc(got.Failed, func(d guard.Departure) bool { return string(d.Observed) == `"`+noDivergence+`"` }) {
+		t.Errorf("the swapped operation was not reported as a divergence: %v", got.Failed)
+	}
+	identical := editCase(t, tree, "durable-send", "send/diverge", func(c *guard.Case) {
+		c.Replay.Steps = c.Steps
+	})
+	if got := runOne(t, identical, tuple); got.Status != guard.StatusFail || !strings.Contains(got.Reason, noDivergence) {
+		t.Errorf("a diverge case whose variant is the recorded script: %s %q", got.Status, got.Reason)
+	}
+}
+
+// TestDivergeWithoutTextRequiresTheDivergencesOwnCode: the outcome channel is only evidence of a divergence if the failure is the divergence's. A
+// divergence is packed as code 1 (engine/replay_divergence.go's reportReplayDivergence), so a dispatch recording 4 -- a typo'd argument refused
+// before the replay -- is not a divergence, while an adapter that records no code at all (run_detached, start_detached) is still accepted.
+func TestDivergeWithoutTextRequiresTheDivergencesOwnCode(t *testing.T) {
+	fresh := observation{outcomes: []GuestOutcome{{Path: "0", Kind: guard.OK}}}
+	replay := func(abiCode *uint32) observation {
+		return observation{
+			outcomes: []GuestOutcome{{Path: "0", Kind: guard.Raised}},
+			tokens:   guard.TokenResult{Inside: map[string][]guard.Dispatch{"0": {{Kind: "dispatch", ABICode: abiCode}}}},
+		}
+	}
+	code := func(n uint32) *uint32 { return &n }
+	if !divergedWithoutText(fresh, replay(code(1))) {
+		t.Error("a divergence recorded as code 1 was not accepted")
+	}
+	if !divergedWithoutText(fresh, replay(nil)) {
+		t.Error("a divergence whose adapter records no code was not accepted")
+	}
+	if divergedWithoutText(fresh, replay(code(4))) {
+		t.Error("a code-4 refusal was read as a divergence")
+	}
+}
+
 // TestReplayExpectIsNamedNotGuessed: the design's four values map onto the runner's modes, and anything else is UNMEASURED by name rather than run as
 // a recorded replay.
 func TestReplayExpectIsNamedNotGuessed(t *testing.T) {

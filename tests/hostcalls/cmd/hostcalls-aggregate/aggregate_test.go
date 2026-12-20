@@ -55,6 +55,21 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("loading the tree: %v", err)
 	}
 	tree.Milestone = guard.GatedMilestone
+	// S3b's flips make the real inventory carry `covered` rows. These fixtures are about what the aggregate does with a KNOWN set of covered
+	// rows, so they start from the same tree with the measured coverage reset to `listed` (the state they were written against) and each test
+	// marks the rows it is about. The real tree's coverage is measured by the legs, whose artifacts the aggregate reads in CI.
+	for name, entry := range tree.Inventory.SDKs {
+		ids := make(map[string]guard.Listing, len(entry.Identities))
+		for id, listing := range entry.Identities {
+			if listing.Status == "covered" {
+				// `#1` is a placeholder token, not a real issue: guard.check refuses a pending reason with no issue-shaped token.
+				listing = guard.Listing{Status: "listed", Reason: "pending: the aggregate fixture marks the rows it is about #1"}
+			}
+			ids[id] = listing
+		}
+		entry.Identities = ids
+		tree.Inventory.SDKs[name] = entry
+	}
 	f.tree = tree
 	for sdk, entry := range f.tree.Inventory.SDKs {
 		if entry.Leg != "required" {
@@ -102,9 +117,77 @@ func (f *fixture) artifact(sdk string) guard.Results {
 			tr.Status = guard.StatusKnown
 			tr.Failed = known.Departures
 		}
+		if tr.Status == guard.StatusPass {
+			// A real leg records the brackets and the dispatch of each step's target; EarnCredit reads them. A fixture that wrote only `pass` would
+			// make every covered identity report "no credit whose step dispatched it" -- measured when S3b covered the K1 identities.
+			tr.Steps, tr.Raw = f.evidence(tuple)
+		}
 		tuples = append(tuples, tr)
 	}
 	return guard.Results{Header: header, Tuples: tuples}
+}
+
+// evidence is the trace a passing tuple needs for EarnCredit: one open/close bracket per scripted step with the step's target dispatched
+// inside it. A d0 tuple's call under test is the template's step 1 (`x` in the case's credits), so that is the path a d0 credit names.
+//
+// It is SYNTHESISED from the case files rather than read from a leg's artifact, deliberately: these fixtures measure what the aggregate decides about a
+// known set of covered rows. The cost is that a fixture can no longer catch a leg whose artifact stopped recording a bracket or a dispatch; that duty
+// belongs to the real aggregate over the real artifacts, which CI runs.
+func (f *fixture) evidence(tuple guard.Tuple) ([]guard.StepResult, []guard.Dispatch) {
+	file, ok := f.tree.CaseFile(tuple.Call)
+	if !ok {
+		return nil, nil
+	}
+	var c guard.Case
+	for _, cc := range file.Cases {
+		if cc.ID == tuple.Case {
+			c = cc
+		}
+	}
+	type scripted struct{ path, op string }
+	var steps []scripted
+	if tuple.Mode == "d0" && len(c.Steps) != 0 {
+		steps = append(steps, scripted{"1", c.Steps[0].Op})
+	} else {
+		script := c.Steps
+		if tuple.Mode == "replay" && c.Replay != nil && c.Replay.Steps != nil {
+			script = c.Replay.Steps
+		}
+		var walk func([]guard.Step, string)
+		walk = func(ss []guard.Step, prefix string) {
+			for i, s := range ss {
+				path := prefix + fmt.Sprint(i)
+				steps = append(steps, scripted{path, s.Op})
+				walk(s.Body, path+".")
+			}
+		}
+		walk(script, "")
+	}
+	var (
+		out []guard.StepResult
+		raw []guard.Dispatch
+	)
+	for i, s := range steps {
+		out = append(out, guard.StepResult{Path: s.path, Op: s.op, Outcome: guard.OK})
+		raw = append(raw,
+			guard.Dispatch{Seq: uint64(3 * i), Kind: "bracket", Bracket: "open " + s.path},
+			guard.Dispatch{Seq: uint64(3*i + 1), Kind: "dispatch", Identity: f.identityForOp(tuple.SDK, s.op)},
+			guard.Dispatch{Seq: uint64(3*i + 2), Kind: "bracket", Bracket: "close " + s.path},
+		)
+	}
+	return out, raw
+}
+
+// identityForOp is the identity of the call-table row an op belongs to, on the SDK's ABI: the labeller reads a step's token from the op the
+// script gave it, not from the call the tuple names.
+func (f *fixture) identityForOp(sdk, op string) string {
+	entry := f.tree.Inventory.SDKs[sdk]
+	for _, row := range f.tree.Calls.Calls {
+		if slices.Contains(row.Ops, op) {
+			return row.RowIdentity(entry.ABI)
+		}
+	}
+	return ""
 }
 
 // creditedPath is a step path the tuple's case credits, under its mode's scaffold: `x` in a `defer` case is the
@@ -789,7 +872,9 @@ func TestRunReadsOnlyResultFiles(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("run = %d, want 0; stdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "checked 0 of 0 covered (identity, SDK) pairs against O") {
+	// A predicate, not a count: how many (identity, SDK) pairs the tree has covered grows with every slice, and the point here is that the
+	// results-*.json files were read (the go-test stream beside them was not).
+	if !strings.Contains(stdout.String(), "covered (identity, SDK) pairs against O") {
 		t.Errorf("missing the checked line in:\n%s", stdout.String())
 	}
 }

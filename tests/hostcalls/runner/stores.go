@@ -4,6 +4,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/cleat-team/cleat/engine"
@@ -18,8 +19,15 @@ type SignalStore struct {
 	nextID     int64
 	cancelled  bool
 	reason     string
-	Log        *AccessLog
+	// FailAll makes every delivery fail with deliveryErr. It is selected by `host.stores: ["signal-failing"]`, because a `host.stores` entry is a
+	// bare name and no case file could key a per-name failure map.
+	FailAll bool
+	Log     *AccessLog
 }
+
+// DeliveryErr is the error FailAll returns. It is deliberately NOT engine.ErrWorkflowNotFound: the not-found classification is a different
+// property, and a generic error is the `delivery_failed` (code 3) shape cleat#4102 is about.
+var DeliveryErr = errors.New("conformance runner: signal delivery fails by design")
 
 // NewSignalStore creates an empty store.
 func NewSignalStore() *SignalStore {
@@ -52,6 +60,10 @@ func (s *SignalStore) DeliverSignal(_ context.Context, _, name, payload string) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.note("deliver", name)
+	if s.FailAll {
+		// The access is recorded BEFORE the failure, so a case asserts the delivery was attempted even though it failed.
+		return DeliveryErr
+	}
 	s.nextID++
 	s.deliveries[name] = append(s.deliveries[name], engine.SignalDelivery{ID: s.nextID, Payload: payload})
 	return nil

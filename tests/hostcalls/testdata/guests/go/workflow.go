@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/cleat-team/cleat/cleat"
 )
@@ -133,6 +134,22 @@ func (g *guest) str(s step, name, def string) (string, error) {
 		return v, nil
 	}
 	return string(raw), nil
+}
+
+// int resolves a numeric argument, so a case can state an interval or a policy field as a JSON number rather than as text the arm re-parses.
+func (g *guest) int(s step, name string, def int64) (int64, error) {
+	raw, err := g.arg(s, name)
+	if err != nil {
+		return 0, err
+	}
+	if raw == nil {
+		return def, nil
+	}
+	var v int64
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return 0, fmt.Errorf("cleat-hostcalls: argument %s is not a number: %s", name, string(raw))
+	}
+	return v, nil
 }
 
 func ok(value string) outcome {
@@ -265,6 +282,238 @@ func (g *guest) dispatch(s step, path string) outcome {
 			return raised(err)
 		}
 		return okDocument(response)
+	case "call_retry":
+		svc, err := g.str(s, "svc", "svc")
+		if err != nil {
+			return raised(err)
+		}
+		operation, err := g.str(s, "operation", "op")
+		if err != nil {
+			return raised(err)
+		}
+		request, err := g.str(s, "request", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		maxAttempts, err := g.int(s, "max_attempts", 3)
+		if err != nil {
+			return raised(err)
+		}
+		initialMs, err := g.int(s, "initial_interval_ms", 1000)
+		if err != nil {
+			return raised(err)
+		}
+		backoff100x, err := g.int(s, "backoff_coefficient_100x", 200)
+		if err != nil {
+			return raised(err)
+		}
+		maxMs, err := g.int(s, "max_interval_ms", 30000)
+		if err != nil {
+			return raised(err)
+		}
+		nonRetryable, err := g.str(s, "non_retryable_errors", "")
+		if err != nil {
+			return raised(err)
+		}
+		policy := cleat.RetryPolicy{
+			MaxAttempts:        int(maxAttempts),
+			InitialInterval:    time.Duration(initialMs) * time.Millisecond,
+			BackoffCoefficient: float64(backoff100x) / 100,
+			MaxInterval:        time.Duration(maxMs) * time.Millisecond,
+		}
+		if nonRetryable != "" {
+			policy.NonRetryableErrors = strings.Split(nonRetryable, ",")
+		}
+		response, err := h.DurableCallWithRetry(svc, operation, request, policy)
+		if err != nil {
+			return raised(err)
+		}
+		return okDocument(response)
+	case "call_heartbeat":
+		svc, err := g.str(s, "svc", "svc")
+		if err != nil {
+			return raised(err)
+		}
+		operation, err := g.str(s, "operation", "op")
+		if err != nil {
+			return raised(err)
+		}
+		request, err := g.str(s, "request", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		intervalMs, err := g.int(s, "heartbeat_interval_ms", 1000)
+		if err != nil {
+			return raised(err)
+		}
+		response, err := h.DurableCallWithHeartbeat(svc, operation, request, time.Duration(intervalMs)*time.Millisecond)
+		if err != nil {
+			return raised(err)
+		}
+		return okDocument(response)
+	case "send":
+		svc, err := g.str(s, "svc", "svc")
+		if err != nil {
+			return raised(err)
+		}
+		operation, err := g.str(s, "operation", "op")
+		if err != nil {
+			return raised(err)
+		}
+		request, err := g.str(s, "request", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		if err := h.DurableSend(svc, operation, request); err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok"}
+	case "schedule_invoke":
+		svc, err := g.str(s, "svc", "svc")
+		if err != nil {
+			return raised(err)
+		}
+		operation, err := g.str(s, "operation", "op")
+		if err != nil {
+			return raised(err)
+		}
+		request, err := g.str(s, "request", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		delayMs, err := g.int(s, "delay_ms", 0)
+		if err != nil {
+			return raised(err)
+		}
+		if err := h.ScheduleInvoke(svc, operation, request, delayMs); err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok"}
+	case "signal":
+		target, err := g.str(s, "target", "")
+		if err != nil {
+			return raised(err)
+		}
+		name, err := g.str(s, "signal_name", "")
+		if err != nil {
+			return raised(err)
+		}
+		payload, err := g.str(s, "payload", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		if err := h.SignalWorkflow(target, name, payload); err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok"}
+	case "child_workflow":
+		name, err := g.str(s, "name", "")
+		if err != nil {
+			return raised(err)
+		}
+		input, err := g.str(s, "input", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		id, err := h.ChildWorkflow(name, input)
+		if err != nil {
+			return raised(err)
+		}
+		return ok(id)
+	case "child_workflow_with_options":
+		name, err := g.str(s, "name", "")
+		if err != nil {
+			return raised(err)
+		}
+		input, err := g.str(s, "input", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		version, err := g.int(s, "version", 0)
+		if err != nil {
+			return raised(err)
+		}
+		priority, err := g.int(s, "priority", 0)
+		if err != nil {
+			return raised(err)
+		}
+		policy, err := g.str(s, "parent_close_policy", "")
+		if err != nil {
+			return raised(err)
+		}
+		id, err := h.ChildWorkflowWithOptions(name, input, cleat.ChildWorkflowOptions{
+			Version:           int(version),
+			Priority:          int(priority),
+			ParentClosePolicy: cleat.ParentClosePolicy(policy),
+		})
+		if err != nil {
+			return raised(err)
+		}
+		return ok(id)
+	case "create_promise":
+		name, err := g.str(s, "name", "")
+		if err != nil {
+			return raised(err)
+		}
+		// The WIT carries ttl-ms; the Go surface takes only the name, so a case that states a ttl states one this arm ignores on purpose.
+		id, err := h.CreatePromise(name)
+		if err != nil {
+			return raised(err)
+		}
+		return ok(id)
+	case "resolve_promise":
+		id, err := g.str(s, "id", "")
+		if err != nil {
+			return raised(err)
+		}
+		value, err := g.str(s, "value", "")
+		if err != nil {
+			return raised(err)
+		}
+		if err := h.ResolvePromise(id, value); err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok"}
+	case "reject_promise":
+		id, err := g.str(s, "id", "")
+		if err != nil {
+			return raised(err)
+		}
+		message, err := g.str(s, "error", "")
+		if err != nil {
+			return raised(err)
+		}
+		if err := h.RejectPromise(id, message); err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok"}
+	case "run_detached":
+		name, err := g.str(s, "name", "")
+		if err != nil {
+			return raised(err)
+		}
+		input, err := g.str(s, "input", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		if err := h.RunDetached(name, input); err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok"}
+	case "start_detached":
+		name, err := g.str(s, "name", "")
+		if err != nil {
+			return raised(err)
+		}
+		input, err := g.str(s, "input", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		id, err := h.StartDetached(name, input)
+		if err != nil {
+			return raised(err)
+		}
+		return ok(id)
 	case "defer":
 		id, err := h.DurableDeferFunc(func() { g.runBody(s.Body, path+".") })
 		if err != nil {

@@ -1,0 +1,196 @@
+{
+  "call": "durable-child-workflow-with-options",
+  "class": "K1",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "R.diverge",
+    "D0.refused"
+  ],
+  "na": {
+    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "N.no-store": "n/a: the child store is always configured by the runner (the engine mints an id and succeeds when it is not; children.go:959-961), so there is no no-store message to assert",
+    "V.name": "n/a: any string is a valid child definition name; a missing definition is the store's answer, not a refused parameter",
+    "V.input": "n/a: a child input is opaque text; the host records and forwards it without parsing it",
+    "V.version": "n/a: any version is accepted and passed to the store's resolver; the host never refuses one",
+    "V.priority": "n/a: any priority is accepted and recorded; the host never refuses one",
+    "V.parent-close-policy": "n/a: the engine refuses an unrecognised policy on the fresh path (engine/children.go:157-167), but neither guest can reach that refusal: the Go SDK refuses an invalid policy client-side before the host call (cleat/runtime_children.go:38-49) and Python's binding always sends the empty default (python-sdk/cleat_sdk/host_calls.py:2477), so one shared case cannot make it expressible on both ABIs"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the engine's own classification for a refusal it produced, and this call's failures are raw errCode words of its own rather than GuestCallErrorCodes"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: this call's failures are raw errCode words, not GuestCallErrorCodes: no case can make the engine pack callFailureCode through it"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: the engine refuses an unrecognised parent-close-policy with errCode 4 (engine/children.go:157-167), but neither guest can reach it: the Go SDK refuses the invalid policy client-side (cleat/runtime_children.go:38-49) and Python's binding always sends the empty default, so a shared case cannot reach it on both ABIs"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
+    },
+    "7": {
+      "na": "n/a: this call's answer is an id, too short to truncate, and the buffer is the guest's own"
+    },
+    "8": {
+      "na": "n/a: this call's answer is an id written into a buffer the SDK supplies; no case can make that write fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "child-options/starts",
+      "why": "starting a child with options records one child_workflow event like the plain call and returns the store's id; version 0 and priority 0 are the defaults",
+      "steps": [
+        {
+          "op": "child_workflow_with_options",
+          "args": {
+            "name": "kid",
+            "input": "{}",
+            "version": 0,
+            "priority": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": "child-kid-1"
+          }
+        ],
+        "effects": {
+          "child": [
+            "start child-kid-1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 child_workflow_with_options",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "child": []
+        }
+      }
+    },
+    {
+      "id": "child-options/diverge",
+      "why": "a child start with options replays through the same event-type check (engine/children.go:107-142), so the variant swaps the call: a detached run at the same step is a different event",
+      "steps": [
+        {
+          "op": "child_workflow_with_options",
+          "args": {
+            "name": "kid",
+            "input": "{}",
+            "version": 0,
+            "priority": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.diverge",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "child": [
+            "start child-kid-1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 child_workflow_with_options",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": [
+              "open 0",
+              "0 run_detached",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "diverge",
+        "effects": {
+          "child": []
+        },
+        "steps": [
+          {
+            "op": "run_detached",
+            "args": {
+              "name": "kid",
+              "input": "{}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "child-options/refused-in-a-defer-segment",
+      "why": "starting a child is refused inline in a defer segment (engine/children.go:167), so the d_slot is `inline`: its flag is `stop` with no `refused`",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "child_workflow_with_options",
+          "args": {
+            "name": "kid",
+            "input": "{}",
+            "version": 0,
+            "priority": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

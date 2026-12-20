@@ -1,0 +1,176 @@
+{
+  "call": "durable-run-detached",
+  "class": "K1",
+  "requires": [
+    "R.recorded",
+    "R.diverge",
+    "D0.refused"
+  ],
+  "na": {
+    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "S.value": "n/a: this call returns no value (`returns_word`): the engine reports success as a word with no payload",
+    "N.no-store": "n/a: the child store is always configured by the runner (the engine mints an id and succeeds when it is not; children.go:959-961), so there is no no-store message to assert",
+    "V.name": "n/a: any string is a valid workflow name; a missing definition is the store's answer, not a refused parameter",
+    "V.input": "n/a: an input is opaque text; the host records and forwards it without parsing it"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the engine's own classification for a refusal it produced, and this call's failures are raw errCode words of its own rather than GuestCallErrorCodes"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: this call's failures are raw errCode words, not GuestCallErrorCodes: no case can make the engine pack callFailureCode through it"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: this call validates no parameter the host could refuse as invalid, so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
+    },
+    "7": {
+      "na": "n/a: this call has no response buffer, so it has no output that could truncate"
+    },
+    "8": {
+      "na": "n/a: this call has no response buffer, so it has no output write that could fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "run-detached/runs",
+      "why": "a detached run records one run_detached event naming the workflow and starts a child through the store; the runner's fake mints a deterministic id",
+      "steps": [
+        {
+          "op": "run_detached",
+          "args": {
+            "name": "kid",
+            "input": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {
+          "child": [
+            "start child-kid-1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 run_detached",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "child": []
+        }
+      }
+    },
+    {
+      "id": "run-detached/diverge",
+      "why": "a detached run's replay identity is the event type AND the name (engine/children.go:880-891), so the variant names another workflow",
+      "steps": [
+        {
+          "op": "run_detached",
+          "args": {
+            "name": "kid",
+            "input": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.diverge",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "child": [
+            "start child-kid-1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 run_detached",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "diverge",
+        "effects": {
+          "child": []
+        },
+        "steps": [
+          {
+            "op": "run_detached",
+            "args": {
+              "name": "other",
+              "input": "{}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "run-detached/refused-in-a-defer-segment",
+      "why": "a detached run is refused inline in a defer segment (engine/children.go:923), so the d_slot is `inline`: its flag is `stop` with no `refused`",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "run_detached",
+          "args": {
+            "name": "kid",
+            "input": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

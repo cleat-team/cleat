@@ -25,10 +25,27 @@ func treeFor(t *testing.T, m Milestone) Tree {
 	tree.Calls.Calls = slices.Clone(tree.Calls.Calls)
 	for i := range tree.Calls.Calls {
 		if tree.Calls.Calls[i].Cases == "required" {
+			// `#1` is a placeholder, not a claim about an issue: guard.check calls a pending row's reason invalid without an issue-shaped token
+			// (calls.go's "needs required or a pending reason with an issue number"), and this is a fixture row, not the real case table.
 			tree.Calls.Calls[i].Cases = "pending: the fixture writes its own case file #1"
 		}
 	}
 	tree.Cases = make(map[string]CaseFile)
+	// The real inventory carries `covered` rows since S3b. A fixture that builds its own case files over a tree with none would otherwise report every
+	// one of them as "covered ... but its case file is not required"; the fixture starts from the same rows `listed`, with the permanent records kept
+	// (their reason says why they are never measured, not that they are waiting).
+	for name, sdk := range tree.Inventory.SDKs {
+		ids := make(map[string]Listing, len(sdk.Identities))
+		for id, listing := range sdk.Identities {
+			if listing.Status == "covered" {
+				// `#1` is the same placeholder as above: guard.check requires an issue-shaped token on a pending reason, and this row is the fixture's.
+				listing = Listing{Status: "listed", Reason: "pending: the fixture writes its own case file and results #1"}
+			}
+			ids[id] = listing
+		}
+		sdk.Identities = ids
+		tree.Inventory.SDKs[name] = sdk
+	}
 	for _, name := range tree.Tier1 {
 		sdk := tree.Inventory.SDKs[name]
 		sdk.Leg = "required"
