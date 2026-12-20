@@ -12,7 +12,7 @@
     "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
     "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
     "N.no-store": "n/a: the promise store is always configured by the runner, and a create with no store is a host error rather than a message a case can assert (issue #5165)",
-    "V.name": "n/a: any string is a valid promise name; the host mints an id and never refuses the name",
+    "V.name": "n/a: the host refuses an invalid promise name with err(failed) code 4 rather than as a validation outcome of its own (cleat#5170; engine/python_invalid_names_e2e_test.go measures it), so no case here can observe it as a separate V outcome",
     "V.ttl-ms": "n/a: the host ignores the WIT TTL; no engine path reads it, so no case can observe it"
   },
   "codes": {
@@ -25,7 +25,7 @@
     },
     "3": {},
     "4": {
-      "na": "n/a: this call validates no parameter the host could refuse as invalid, so nothing produces code 4 here"
+      "na": "n/a: no case sends an invalid promise name; an invalid name now yields err(failed) code 4 on the component path (cleat#5170, engine/python_invalid_names_e2e_test.go), but this call validates no OTHER parameter a case could refuse as invalid"
     },
     "5": {},
     "6": {
@@ -167,7 +167,7 @@
     },
     {
       "id": "create-promise/refused-in-a-defer-segment",
-      "why": "a create is an effect step with no Refuse of its own, so the dispatcher's default refuses it in a defer segment (engine/step_dispatcher.go:645)",
+      "why": "a create in a defer segment's body is new work the host refuses, and since cleat#5170 the refusal is err(call-failure.suspended): the guest unwinds at the call instead of being handed an empty id it runs on past",
       "scaffold": "defer",
       "steps": [
         {

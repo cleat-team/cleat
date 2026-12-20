@@ -359,9 +359,12 @@ func TestTheRequiredJavaGuardsCoverEveryHostStopSite(t *testing.T) {
 	// createPromise and setScope decoded straight through the same way. Each got a list entry above
 	// AND a Memory.throwIfStopped guard in HostCalls.java, not only this number, and so did Rust and
 	// the Go adapters. Python and TypeScript need nothing in code: durable-delete-cron has no return
-	// value, and the audit's two WIT functions return a plain string, so a component guest cannot
+	// value, and set_scope's WIT function returns a plain string, so a component guest cannot
 	// receive the refusal (the refused call has no effect); see reasonWitReturnsNothing and
-	// reasonWitReturnsAPlainString.
+	// reasonWitReturnsAPlainString. (create_promise was in this sentence too until cleat#5170 typed
+	// durable-create-promise as result<string, call-failure>: its stop now rides in the result and the
+	// Python SDK's _call_or_raise raises SuspendSentinel for it. No engine stopBeforeNewWork site was
+	// added, so this count does not move.)
 	//
 	// 23 since cleat#4079 (this change): ResolvePromise and RejectPromise consult it, because a defer segment's body settling a promise is an
 	// effect another run may be waiting on. Checked on the other side as for DeleteCron: Java's resolvePromise and rejectPromise went

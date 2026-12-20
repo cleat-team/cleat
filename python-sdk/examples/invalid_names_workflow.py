@@ -25,9 +25,10 @@ def probe(h: HostCalls, kind: str, name: str) -> str:
     try:
         # One entry per host function the component dispatchers validate, one
         # per result shape: result<string, call-failure> (call, plugin_call,
-        # child_workflow, await_promise), u64 (signal_workflow, send,
-        # resolve_promise, run_detached) and a bare string (create_promise,
-        # poll_signal, await_child), which can only be refused by trapping.
+        # child_workflow, await_promise, create_promise since cleat#5170), u64
+        # (signal_workflow, send, resolve_promise, run_detached) and a bare
+        # string (poll_signal, await_child), which can only be refused by
+        # trapping.
         calls = {
             "call": lambda: h.call(name, "op", {}),
             "call_op": lambda: h.call("svc", name, {}),
@@ -58,12 +59,18 @@ def probe(h: HostCalls, kind: str, name: str) -> str:
 
 @cleat_entry("defer_probe")
 def defer_probe(h: HostCalls) -> str:
-    """A defer body sends an invalid name, then a second defer makes a real call.
+    """A defer body sends an invalid name, then its earlier defer makes a real call.
 
     Defers run last-in-first-out, so the invalid name goes first. A refusal that
     trapped the guest there would end the drain and lose the cleanup registered
     before it -- the case the host answers ``""`` for instead of trapping.
+
+    The invalid-name call is ``poll_signal``, a bare-string import that still
+    traps. It was ``create_promise`` until cleat#5170 typed that import: a create
+    now refuses as ``err(failed(code 4))``, which ``run_deferred``'s
+    ``except Exception`` swallows, so the cleanup would still run and this entry
+    would pass for the wrong reason.
     """
     h.defer_func(lambda: h.call("cleanup", "after", {}))
-    h.defer_func(lambda: h.create_promise("bad name!"))
+    h.defer_func(lambda: h.poll_signal("bad name!"))
     return "body done"

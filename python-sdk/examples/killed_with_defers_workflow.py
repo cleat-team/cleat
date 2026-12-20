@@ -17,10 +17,12 @@ Each entry is one shape of "killed with cleanup owed", so a test can say which s
                         reply_to_signal), then the loop. The cleanup reports what the guest knew when it ran ("saw-charged" only if
                         the replay got past the call, which it does only when the settlement is a stop point), so a stop placed
                         BEFORE the settlement is told apart from a stop AT it.
-* ``resolve_then_promises`` like ``resolve_then_spin`` but with three ``create_promise`` calls after the settlement. They are recorded in
-                        the history and are not stop points (a log call is not recorded at all, which an earlier version of this entry
-                        assumed and the test's own precondition caught). A test compacts the history between the kill and the segment so
-                        that the settlement lands in the compacted PREFIX, which is where compaction once dropped what marks it as one.
+* ``resolve_then_promises`` like ``resolve_then_spin`` but with three recorded calls after the settlement: ``set_scope`` calls, which record
+                        a scope_acquired and are not stop points. They were three ``create_promise`` calls until cleat#5170 made a create a
+                        stop point, at which point the segment stopped at the last of them and replayed through the settlement. A log call is
+                        not recorded at all, which an earlier version of this entry assumed and the test's own precondition caught. A test
+                        compacts the history between the kill and the segment so that the settlement lands in the compacted PREFIX, which is
+                        where compaction once dropped what marks it as one.
 * ``signal_then_spin``  a defer, one durable call, then ``signal_workflow`` (to itself, so the delivery is real), then the loop. A signal send
                         is an effect another run may be waiting on, so it is a stop point (cleat#4102): the cleanup saw "charged" only
                         if the replay got as far as the send, and the segment must not send the signal a second time.
@@ -178,6 +180,12 @@ def resolve_then_promises(h: HostCalls, request: dict) -> str:
     h.resolve_promise(p, '"done"')
     effects.append("resolved")
     for n in range(3):
-        h.create_promise(f"after-{n}")  # recorded, not a stop point
+        # A recorded call that is NOT a stop point, so the settlement above stays the last one the
+        # segment can be cut at. These were three create_promise calls until cleat#5170 typed
+        # durable-create-promise as result<string, call-failure>: a create became a stop point, so the
+        # stop moved onto the last of them and the segment replayed through the settlement. set_scope
+        # records one scope_acquired either way and is not a stop point, so the history keeps its
+        # shape and its 7 events.
+        h.set_scope(f"after-{n}", "x")
     _spin()
     return ""

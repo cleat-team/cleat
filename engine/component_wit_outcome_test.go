@@ -41,11 +41,13 @@ func TestEveryWitCallOutcomeHasADispatcherThatBuildsOne(t *testing.T) {
 	// Vacuity guards. Every one of these has been the shape of a test that
 	// checked nothing in this repo: a parser that quietly matched zero
 	// functions reports perfect agreement.
-	if len(outcome) < 9 {
+	if len(outcome) < 10 {
 		t.Fatalf("parsed only %d WIT functions returning result<string, call-failure>: %v.\n\n"+
-			"There are nine -- the three durable-call variants, two child-workflow "+
-			"starts, two plugin calls, fetch and durable-defer (cleat#4079). Fewer means the "+
-			"parser stopped matching and every assertion below is vacuous.", len(outcome), sortedWitNames(outcome))
+			"There are fourteen -- the three durable-call variants, two child-workflow "+
+			"starts, two plugin calls, side-effect, fetch, durable-defer (cleat#4079), "+
+			"durable-schedule-cron, the two durable-wait-for-event forms and durable-create-promise "+
+			"(cleat#5170). Fewer means the parser stopped matching and every assertion below is "+
+			"vacuous.", len(outcome), sortedWitNames(outcome))
 	}
 	if !outcome["durable-call"] || !outcome["plugin-call"] || !outcome["durable-defer"] {
 		t.Fatalf("durable-call, plugin-call and durable-defer are the anchors and all three must "+

@@ -795,8 +795,7 @@
           "reason": "pending: S2, S3 and S4 will measure durable-continue-as-new through the python script guest #4193"
         },
         "wit:durable-create-promise": {
-          "status": "listed",
-          "reason": "pending: durable-create-promise returns a plain string, so a component guest sees neither the frontier refusal nor a replay divergence (measured 2026-12-19) #5170"
+          "status": "covered"
         },
         "wit:durable-defer": {
           "status": "listed",

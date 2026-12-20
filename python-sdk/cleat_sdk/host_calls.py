@@ -1527,10 +1527,11 @@ class HostCalls:
             The previous scope as a JSON string (empty string if none was
             set).
         """
-        # A defer segment's body is refused here too (cleat#4079 audit), and like
-        # create_promise the refusal arrives as an empty string because the WIT
-        # function returns a plain string: no scope key is taken, and the guest
-        # reads an empty previous scope. A WIT change would carry it.
+        # A defer segment's body is refused here too (cleat#4079 audit), and the
+        # refusal still arrives as an empty string because this WIT function
+        # returns a plain string: no scope key is taken, and the guest reads an
+        # empty previous scope. A WIT change would carry it. (create_promise used
+        # to share this limitation; cleat#5170 typed it.)
         prev_scope = _import_set_scope(object_type, instance_key)
 
         # Keep local scope in sync for _scoped_key compatibility.
@@ -2655,15 +2656,23 @@ class HostCalls:
 
         Raises
         ------
-        RuntimeError
-            If the host reports an error.
+        SuspendSentinel
+            The engine stopped the workflow. In a defer segment this is the
+            host refusing a create the workflow BODY makes past the recorded
+            history; the guest must unwind. The promise was not created.
+        CleatCallError
+            The host refused the create or a replay diverged. The message says
+            which; the SDK raises a subclass chosen by the failure's code.
         """
-        # The host refuses this in a defer segment's workflow body, past recorded
-        # history (cleat#4079 audit), but `durable-create-promise` returns a plain
-        # string, so the refusal reaches a component guest as an empty id and cannot
-        # be told apart from a reply. The call has no effect; the first call that
-        # needs the id is refused in its own right. Closing that is a WIT change.
-        return _import_cleat_create_promise(name, ttl_ms or 0)
+        # `durable-create-promise` returns result<string, call-failure> since 0.8.0
+        # (cleat#5170). Typed `-> string` a defer-segment refusal arrived as an
+        # empty id and a replay divergence as the divergence text used AS the id,
+        # so the guest ran on past a call the host had refused. _call_or_raise
+        # raises SuspendSentinel for the stop and the mapped error class for a
+        # failure, the same way await_promise_ms handles its result.
+        return _call_or_raise(
+            "promise", "create_promise", _import_cleat_create_promise, name, ttl_ms or 0
+        )
 
     # --------------------------------------------------------------------
     # 24. await_promise — await a cleat promise

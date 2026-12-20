@@ -75,10 +75,11 @@ const (
 	// reasonWitReturnsAPlainString: the WIT function returns a bare string, which
 	// is neither result<string, call-failure> nor a 64-bit scalar, so a component
 	// guest receives a refusal as an empty string. The refused call has no effect
-	// and every later call that needs its answer (an empty promise id, an empty
-	// previous scope) is refused in its own right, so the host's guarantee holds;
-	// what is lost is the guest's chance to unwind at the call itself. Closing it
-	// is a WIT change, the same one the durable-defer redesign makes for that call.
+	// and every later call that needs its answer (an empty previous scope) is
+	// refused in its own right, so the host's guarantee holds; what is lost is the
+	// guest's chance to unwind at the call itself. Closing it is a WIT change, the
+	// same one the durable-defer redesign makes for that call. CreatePromise
+	// carried this reason until cleat#5170 typed its WIT function.
 	reasonWitReturnsAPlainString exemptReason = "wit-returns-a-plain-string"
 )
 
@@ -210,11 +211,12 @@ var stopSurfaces = map[string]stopSurface{
 		witWhy:   reasonWitReturnsNothing,
 	},
 	// The cleat#4079 audit. Go's adapters are guarded; Java and Rust carry the
-	// check; a component guest cannot receive it because both WIT functions
-	// return a plain string.
+	// check. CreatePromise's WIT function now returns result<string, call-failure>
+	// (cleat#5170), so a component guest receives the stop; SetScope's still
+	// returns a plain string.
 	"CreatePromise": {
 		adapters: []string{"CreatePromise"},
-		witWhy:   reasonWitReturnsAPlainString,
+		wit:      []string{"durable-create-promise"},
 	},
 	// Keyed by SetScope, the method that goes through step (the refusal is the dispatcher's, cleat#4211); it is also the Go adapter.
 	"SetScope": {

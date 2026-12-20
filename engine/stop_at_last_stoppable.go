@@ -17,16 +17,21 @@ import "context"
 // delete_cron out: the host refuses it in a segment (cleat#4083), but its WIT function returns nothing, so a component guest
 // would never see the stop and would carry on past the refused call, back into the loop the kill interrupted.
 //
+// That test cannot tell a legitimate reason from a STALE one, though, and cleat#5170 measured the blind spot: CreatePromise sat
+// in stopSiteNotStoppable with the reason "its WIT function returns a plain string" for as long as that was false, and every stop
+// guard passed with it there. Changing what a reason names therefore means re-reading the entry by hand; nothing reddens.
+//
 // A stop point at an event the guest cannot be stopped at is the unsafe error. Leaving an event out is the safe one: the stop
 // lands at an earlier event, and what trails it is recorded and skipped rather than replayed.
 //
-// Absent on purpose, each with its reason in that test: set_query_state (no refusing site); create_promise and set_scope (the host
-// refuses both in a segment, cleat#4091, but their component WIT functions return a plain string, so a component guest cannot be
-// told to stop at them); delete_cron, update_completed (no typed outcome in the component world; resolve_promise, reject_promise
+// Absent on purpose, each with its reason in that test: set_query_state (no refusing site); set_scope (the host refuses it in a
+// segment, cleat#4091, but its component WIT function returns a plain string, so a component guest cannot be told to stop at it);
+// delete_cron, update_completed (no typed outcome in the component world; resolve_promise, reject_promise
 // and signal_workflow ARE stop points but only by Service and Op, see stoppableByOp); update_received (the same event type records
 // an update's DELIVERY, which no call of the guest refuses); await_promise, which only reads, so a cleanup has no effect of it to
 // see. await_child, await_all_children and continue_as_new were listed here before that test existed and have no refusing site,
-// so they are not.
+// so they are not. create_promise WAS absent for the same reason as set_scope; it became a stop point when cleat#5170 typed
+// durable-create-promise as result<string, call-failure>.
 var stoppableFirstEvents = map[EventType]bool{
 	EventTypeCall:                  true,
 	EventTypeAwaitSignals:          true,
@@ -40,6 +45,7 @@ var stoppableFirstEvents = map[EventType]bool{
 	EventTypeAcquireLock:           true,
 	EventTypeScheduleCron:          true,
 	EventTypeDurableScheduleInvoke: true,
+	EventTypeCreatePromise:         true,
 }
 
 // stoppableByOp lists the event types that are a stop point only when the event's Service and Op say it was the EFFECT and not a
