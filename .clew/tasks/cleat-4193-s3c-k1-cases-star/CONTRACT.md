@@ -1,5 +1,10 @@
 **Parent:** cleat-4193-s3-k1-go-python
 
+serial-after: cleat-5170-durable-create-promise-result-2
+
+
+This is the S3c decomposition child of cleat-4193-s3-k1-go-python, dispatched as a leaf task after the S3 decomposition's round-3 review impasse. The coordinator amended the sibling S3a/S3b contracts on `clew/clew_state` (commit 3b572820); this contract is unchanged. Dispatch only after `cleat-4193-s3b-k1-cases-core` merges. Review artifact: `task_state/cleat-4193-s3-k1-go-python/artifacts/review-decomp-round3-ec7a32ba-*.md`.
+
 ## Scope
 
 The six fake-dependent K1 identities, whole case files per §3.3 (same floor, citation traps and na rules as S3b's contract — read it; the R.diverge variant follows the pattern S3b established on durable-call), plus the fetch decision executed, plus the final JSON state.
