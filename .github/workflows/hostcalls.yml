@@ -253,8 +253,10 @@ jobs:
   # the gate said `skip` after reading that this aggregate and every required leg, each by name, already concluded
   # `success` on this head.
   #
-  # Section 8 asks for the aggregate to become a required context. That is a branch-protection change no PR can make;
-  # it is recorded as a follow-up in this slice's PR body. Until then it is a gate by practice, not by protection.
+  # Section 8 asks for the aggregate to become a required context, and cleat#5156 declares it in tiers.yaml's
+  # required_contexts and in .github/required-checks.txt. The remaining half is the branch-protection change that no
+  # PR can make; it is the coordinator's follow-up after that PR merges. Until it is made this is a gate in the tree,
+  # not one enforced by protection.
   # ---------------------------------------------------------------------------
   hostcalls-aggregate:
     name: hostcalls aggregate

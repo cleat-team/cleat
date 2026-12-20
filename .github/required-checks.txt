@@ -58,6 +58,7 @@ Contributor License Agreement
 Cross-Language WASM E2E
 Developer Certificate of Origin
 Fuzz Tests
+hostcalls aggregate
 Java Tests
 Layer 1 — SDK (cleattest)
 Layer 2 — WASM Integration
@@ -82,10 +83,14 @@ Test SQL Server
 Tier 1 Gate
 Tier 2 Gate
 
-# Three TypeScript contexts declared in tiers.yaml pending the owner's protection change (cleat#4181).
-# The header's date above is NOT moved by this: it dates the last comparison with branch protection,
-# which still listed 35 contexts on 2026-12-18 and none of these. Until the owner adds them, the
-# other 35 names in this file are the ones GitHub actually enforces.
+# Three TypeScript contexts, declared in tiers.yaml and here on 2026-12-18 and LIVE in develop's
+# branch protection since 2026-12-19 (the repository owner added them). The header's date above is
+# NOT moved by this: it dates the last comparison with branch protection, and only that comparison
+# moves it.
+#
+# `hostcalls aggregate` is declared here and in tiers.yaml (cleat#5156) and is the one context still
+# PENDING the branch-protection change, which is the coordinator's follow-up once that PR merges.
+# So this file lists 39 names and develop enforces 38 until it lands.
 TypeScript Tier 2 (Linux x86_64)
 TypeScript Tier 2 (Linux x86_64, MySQL)
 TypeScript Tier 2 (Linux x86_64, SQL Server)
@@ -140,4 +145,14 @@ Web Dashboard
 #                                oldest and newest. This line is about which of
 #                                them GATE -- recorded here so the absence is a
 #                                decision rather than an oversight.
+#   hostcalls (go), hostcalls (python)
+#                              -- the two legs of the host-call conformance
+#                                workflow. `hostcalls aggregate` (required)
+#                                fails unless every leg whose inventory
+#                                `leg` is `required` concluded success, so
+#                                requiring a leg as well would add no
+#                                protection, and each leg would have to run
+#                                its steps guarded on every PR body edit
+#                                instead of skipping (design section 7.2,
+#                                cleat#4193).
 #   Benchmarks, Docs, Examples, and the release/soak/stale/ecosystem jobs.

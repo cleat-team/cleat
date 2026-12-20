@@ -793,11 +793,10 @@ tier2:
         an SDK, a subset of the host-call bindings, a test harness, THREE Linux tier-2 CI jobs
         on ubuntu-latest (.github/workflows/typescript-tier2.yml -- the whole suite and the
         harness on PostgreSQL, MySQL and SQL Server), and a recorded list of divergences from
-        Node (packages/cleat-ts/DIVERGENCES.md). One required context per dialect is DECLARED in
-        required_contexts below, with the owner's branch-protection change still outstanding --
-        so the jobs report on every PR today and would gate merges once that is done. What does
-        not: see open_items. The status changes in the PR that adds the LANGUAGE_SUPPORT.md row,
-        which is the last of the series.
+        Node (packages/cleat-ts/DIVERGENCES.md). One required context per dialect is declared in
+        required_contexts below and live in develop's branch protection since 2026-12-19, so the
+        jobs report on every PR and gate merges. What does not: see open_items. The status changes
+        in the PR that adds the LANGUAGE_SUPPORT.md row, which is the last of the series.
 
         Where its tests live, and why it matters (the exclusion is structural, not a list):
         every toolchain-dependent TypeScript test is named TestTypeScript* and lives in
@@ -826,9 +825,8 @@ tier2:
            every dialect since cleat#5040). Each job declares CLEAT_REQUIRE_TOOLCHAINS so an
            absent toolchain, componentize-py or DSN is a FAILURE and not a skip, and each holds
            its skip budget at 0 (scripts/skip-ledger.d/typescript-tier2*.tsv). The three display
-           names are DECLARED required contexts in required_contexts and in
-           .github/required-checks.txt; the owner's branch-protection change that makes them live
-           is outstanding, and the entry above carries the exact action. The guard
+           names are required contexts in required_contexts and in .github/required-checks.txt,
+           live in develop's branch protection since 2026-12-19. The guard
            (tests/typescript/typescript_dialect_jobs_test.go) proves a test is SELECTED on every
            dialect and its job enabled -- not that it passes (CI does) nor that the classifier's
            table is right (scripts/ci-path-groups.py --check and its --self-test do). The language
@@ -1779,8 +1777,8 @@ tier2:
 # and scripts/check-required-contexts.py compares the two. Measured 2026-09-04:
 #
 #   * Required contexts that gate tier-2 code as must-pass. The five below were measured on
-#     2026-09-04; the three TypeScript Tier 2 contexts were added 2026-12-18 and are DECLARED
-#     in `required_contexts` below, not yet live in develop's branch protection:
+#     2026-09-04; the three TypeScript Tier 2 contexts were added 2026-12-18 and are live in
+#     develop's branch protection since 2026-12-19:
 #       Test Go (plugins)    -> ./plugins/...            (tier2.packages)
 #       Test Go (manifests)  -> ./tests/manifests/...    (tier2.packages)
 #       Test Go (scale)      -> ./tests/scale/...        (tier2.packages)
@@ -1865,7 +1863,7 @@ required_contexts:
   # protection itself, not the date this file was last edited. Only --check-live and the
   # default run's live attempt can move it; an entry added from a PR description cannot.
   measured: 2026-11-23
-  total: 38
+  total: 39
 
   # `covers` is one of:
   #   tier1        the context runs only tier-1 packages/modules
@@ -1976,18 +1974,14 @@ required_contexts:
 
     # --- TypeScript, on all three dialects (cleat#4181) ------------------------------
     #
-    # DECLARED 2026-12-18. THE OWNER ACTION THAT MAKES THESE LIVE IS OUTSTANDING, and until it is
-    # made this block and .github/required-checks.txt are a PROPOSAL: develop's branch protection
-    # listed 35 required contexts on 2026-12-18 and none of these three, which is why `measured:`
-    # above is NOT moved -- it dates the last agreement with GitHub, not the last edit here. The
-    # checker's live half reports three declared-but-not-live contexts when it can read
-    # protection; on CI it prints NOT CHECKED, because GITHUB_TOKEN cannot read it.
+    # LIVE SINCE 2026-12-19: the repository owner added all three contexts to develop's branch
+    # protection on 2026-12-19, so the live list is 38 and these three gate merges. `measured:`
+    # above is NOT moved by this edit -- it dates the last agreement with GitHub, and only
+    # --check-live or the default run's live attempt may move it. The one declared context still
+    # awaiting protection is `hostcalls aggregate`, declared 2026-12-19 (cleat#5156; the
+    # coordinator's follow-up after it merges).
     #
-    #   Settings -> Branches -> develop -> "Require status checks to pass" -> add
-    #     TypeScript Tier 2 (Linux x86_64)
-    #     TypeScript Tier 2 (Linux x86_64, MySQL)
-    #     TypeScript Tier 2 (Linux x86_64, SQL Server)
-    #   then, with an admin token:
+    #   Re-derive, with an admin token:
     #   gh api repos/cleat-team/cleat/branches/develop/protection \
     #     --jq '.required_status_checks.contexts[]' | grep -c '^TypeScript Tier 2'   # -> 3
     #
@@ -2205,6 +2199,32 @@ required_contexts:
       workflow: multi-db-ci.yml
       job: test-mssql
       covers: tier1
+
+    # --- cross-SDK host-call conformance (cleat#4193) --------------------------------
+    #
+    # The aggregate is the ONLY context declared from hostcalls.yml. Design
+    # docs/design/cross-sdk-conformance.md section 7.2 gives the reason: it fails unless every
+    # leg whose inventory `leg` is `required` concluded `success`, so requiring a leg as well
+    # would add no protection, and each leg would have to run its steps guarded on every PR
+    # body edit instead of skipping. On a green-head body edit the aggregate runs and reports
+    # `success`, not `skipped`, so it cannot leave a PR un-mergeable beside its earlier success
+    # (cleat#3958).
+    #
+    # DECLARED 2026-12-19. The branch-protection half is the coordinator's follow-up after this
+    # entry merges (cleat#5156); until it is made, this context is a gate in the tree and not
+    # one enforced by protection.
+    - context: hostcalls aggregate
+      workflow: hostcalls.yml
+      job: hostcalls-aggregate
+      covers: infra
+      why_required: |
+        The job runs no Go test suite: it reads this run attempt's job conclusions by name,
+        reconciles the legs' artifacts tuple by tuple, and only then runs the conformance
+        guard over the inventory. It is `covers: infra` rather than a tier claim because what
+        it gates is the host-call workflow's own evidence, not a package tiers.yaml
+        classifies. It is required because it is the one thing that reads across the legs: a
+        leg's own green says nothing about whether the other required legs ran, and this is
+        what turns "some legs passed" into "the conformance claim holds".
 
     # --- repo hygiene, no Go suite behind them ---------------------------------------
     - context: Developer Certificate of Origin
