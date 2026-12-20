@@ -169,7 +169,7 @@ func agentClients() []agentClient {
 			//
 			// __entry_point: "run" IS A WORKAROUND WITH AN EXPIRY DATE, and it
 			// is cleat#2937. A Component Model binary exports exactly one
-			// function, `run` (python-sdk/wit/cleat.wit:508) -- the logical
+			// function, `run` (python-sdk/wit/cleat.wit:670) -- the logical
 			// entry point is dispatched INSIDE the guest by
 			// cleat_sdk/entry.py's `_dispatcher_run`. determineEntryPoint
 			// returns the LOGICAL name for a lone declared entry point, so

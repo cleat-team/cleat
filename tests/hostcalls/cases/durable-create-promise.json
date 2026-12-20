@@ -17,11 +17,11 @@
   },
   "codes": {
     "0": {
-      "na": "n/a: code 0 is the engine's own classification for a refusal it produced, and this call's failures are raw errCode words of its own rather than GuestCallErrorCodes"
+      "na": "n/a: no case here credits F.code0. The store-refusal and replay-divergence paths do report code 0 (unclassified) through err(failed), because a simple-layout failure carries no classification (cleat#5170; TestPythonGuestCreatePromiseStoreRefusalIsACallFailure asserts it), but this file's cases assert S.value and R.diverge, not a failure code"
     },
     "1": {},
     "2": {
-      "na": "n/a: this call's failures are raw errCode words, not GuestCallErrorCodes: no case can make the engine pack callFailureCode through it"
+      "na": "n/a: no case can make the engine pack code 2 (callFailureCode, a retryable service failure) for this call: a create's failures are the unclassified code 0 and the invalid-request code 4 (cleat#5170), neither of them retryable"
     },
     "3": {},
     "4": {
@@ -103,7 +103,7 @@
     },
     {
       "id": "create-promise/diverge",
-      "why": "a create's replay identity is the promise name (engine/promises.go:52-56), so the variant asks for another name. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
+      "why": "a create's replay identity is the promise name (engine/promises.go:52-56), so the variant asks for another name. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records 0, because a simple-layout failure carries no classification (engine/component_cgo.go:1251-1255; cleat#5170 retyped this call, and before it the component recorded no code at all), so the raised outcome and the divergence check carry the assertion, not the trace.",
       "steps": [
         {
           "op": "create_promise",

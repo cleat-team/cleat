@@ -334,7 +334,7 @@ support an analogous statement, and it is not made.
    replay instantiates on every execution — `linker.Instantiate` at `engine/backend_wasmtime.go:991`,
    `componentInstantiate` at `engine/component_cgo.go:1977`, the latter carrying the code's own note
    that a componentize-py build's "instantiation runs real guest code: CPython's own module
-   initialisation" (`:1948-1952`). What is cached is the **compiled** module
+   initialisation" (`:1983-1984`). What is cached is the **compiled** module
    (`moduleCache`, `engine/backend_wasmtime.go:118-127`), not the instance. The breakdown's own
    header says the same in one line: `replay_includes: "compile, link, instantiate, history replay
    and the post-wake guest step"`. So Python's 9.1 ms start-up is a term in the worker's replay, not

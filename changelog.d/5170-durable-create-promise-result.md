@@ -10,4 +10,7 @@ section: upgrade
   before the host runs — its `create_promise` events are not replayed onto a host that would hand it an empty id. The
   C# SDK's `CreatePromise` now translates the failure half into `CleatCallException` (a stop into
   `CleatSuspendException`) instead of letting a raw `WitException` escape, so an existing `catch (CleatCallException)`
-  around a create starts catching store refusals it used to miss.
+  around a create starts catching store refusals it used to miss. **Before upgrading, run the pre-upgrade query**
+  `scripts/find-histories-with-a-call-after-a-pending-await.sql`: it now lists `create_promise` too (cleat#4285),
+  because a create recorded after a pending child await is refused at replay, and that query is how an operator finds
+  those workflows before upgrading.

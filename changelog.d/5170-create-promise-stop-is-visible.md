@@ -8,7 +8,4 @@ section: changed
   create. A host refusal or a replay divergence is `err(call-failure.failed)` and raises the SDK's call-error class.
   Because a component guest can now receive the refusal, `create_promise` (`EventTypeCreatePromise`) is a
   defer-segment stop point, so a killed run whose last effect was a create cuts its defer segment at that call rather
-  than at an earlier one. The pre-upgrade query
-  `scripts/find-histories-with-a-call-after-a-pending-await.sql` lists `create_promise` too (cleat#4285): a create
-  recorded after a pending child await is now refused at replay, and that query is how an operator finds those
-  workflows before upgrading.
+  than at an earlier one.
