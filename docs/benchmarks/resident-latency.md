@@ -242,7 +242,7 @@ that returned without waiting.
 **The Python arm's row says the wrong thing about itself, and the manifest says so.** The row's
 `entry` field reads `idle_updates`, because the test hardcodes that label for the Python arm
 (`:145`). What actually runs is the **chaosscript benchmark guest**: the component path dispatches
-on the component's own single `run` export and ignores the entry label (`engine/component_cgo.go:1805`),
+on the component's own single `run` export and ignores the entry label (`engine/component_cgo.go:1837`),
 so passing the benchmark's component through `IDLESCALE_PY_WASM` runs the benchmark's task. The two
 contrast rows in §5.3 are the check: the `idle_updates` fixture and the benchmark guest land within
 one run's own spread of each other, which is what says the **component build**, not the guest, sets
@@ -332,7 +332,7 @@ support an analogous statement, and it is not made.
 2. **The Python intercept is CPython start-up, and it IS inside the worker's replay number too.**
    `cleat_replay_duration_seconds` wraps `eng.Replay` (`cmd/cleat-worker/setup.go:5161-5164`), and
    replay instantiates on every execution — `linker.Instantiate` at `engine/backend_wasmtime.go:991`,
-   `componentInstantiate` at `engine/component_cgo.go:1945`, the latter carrying the code's own note
+   `componentInstantiate` at `engine/component_cgo.go:1977`, the latter carrying the code's own note
    that a componentize-py build's "instantiation runs real guest code: CPython's own module
    initialisation" (`:1948-1952`). What is cached is the **compiled** module
    (`moduleCache`, `engine/backend_wasmtime.go:118-127`), not the instance. The breakdown's own
