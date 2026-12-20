@@ -57,6 +57,11 @@ DEFAULT_WORKFLOWS = [
     # spends 60 runner-min on this exact tree. A develop push the queue did not gate therefore has three contexts whose
     # suite ran nowhere, and once the owner acts they gate merges with no other record of that gap.
     ".github/workflows/typescript-tier2.yml",
+    # Added 2026-12-20 (cleat#5156): hostcalls.yml triggers on `push` for main only, and `hostcalls aggregate` is a
+    # declared required context (its jobs became required legs in S7a). A develop commit that reaches the branch
+    # outside the merge queue therefore has a required context whose suite ran nowhere; the canary is the one check
+    # that sees that class, so it has to name the workflow the way it names the TypeScript one above.
+    ".github/workflows/hostcalls.yml",
 ]
 
 
