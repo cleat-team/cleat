@@ -4,11 +4,10 @@ name: TypeScript Tier 2
 # Server -- and they are where the guest's toolchain is provisioned, on Linux, which is where nothing was measured
 # before it existed (the prototype ran on macOS arm64 only, and no Linux javy binary had ever been executed).
 #
-# THREE DECLARED REQUIRED CONTEXTS (cleat#4181): `TypeScript Tier 2 (Linux x86_64)`, `TypeScript Tier 2 (Linux
-# x86_64, MySQL)` and `TypeScript Tier 2 (Linux x86_64, SQL Server)` are in tiers.yaml's required_contexts and in
-# .github/required-checks.txt. THE OWNER ACTION THAT MAKES THEM LIVE IS OUTSTANDING: develop's branch protection
-# listed 35 contexts on 2026-12-18 and none of these three, so until it is made the two files are the proposal,
-# not a live gate. The exact change is named in tiers.yaml's entry for the PostgreSQL context.
+# THREE REQUIRED CONTEXTS (cleat#4181): `TypeScript Tier 2 (Linux x86_64)`, `TypeScript Tier 2 (Linux x86_64,
+# MySQL)` and `TypeScript Tier 2 (Linux x86_64, SQL Server)` are in tiers.yaml's required_contexts and in
+# .github/required-checks.txt, and they are LIVE in develop's branch protection since 2026-12-19 (the owner added
+# them; develop's list then held 38 contexts).
 #
 # WHAT LETS A GATED JOB STAY CHEAP, and the only condition permitted on the suite: a required context must report
 # on EVERY pull request and merge-queue entry, so this workflow keeps no workflow-level `paths:` filter (with one it
