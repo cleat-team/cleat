@@ -61,6 +61,10 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 			if !strings.HasPrefix(row.Cases, "pending:") || !strings.Contains(row.Cases, pendingK1[row.Call]) {
 				t.Errorf("the %s row is %q, want pending on the issue that blocks it (%s)", row.Call, row.Cases, pendingK1[row.Call])
 			}
+		case row.Class == "K1":
+			// The pending set is closed: a K1 row that is neither required with its case file nor one of the
+			// three named pendings above is a regression, not an unchecked row.
+			t.Errorf("K1 row %s is %q; every K1 row must be required with its case file, or one of the three named pendings (side-effect #5169, fetch #5166, durable-delete-cron #5176)", row.Call, row.Cases)
 		case row.Cases == "required":
 			t.Errorf("row %s (%s) is required, and this batch wrote no file for it", row.Call, row.Class)
 		}
