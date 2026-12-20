@@ -1289,6 +1289,10 @@ refusal never reaches it. That is still engine behaviour, not an SDK's. The conf
 records **one** affected tuple as a recorded departure under #5145 — `durable-poll-update`'s
 `poll-update/refused-in-a-defer-segment` d0 — until the refusal half of the engine change lands.
 
+#### 2.26d `durable-create-promise` returns a plain string, so a component guest cannot see its refusal or a replay divergence (cleat#5170)
+
+The WIT import `durable-create-promise` returns `string`, not `result<string, call-failure>`. The engine packs the error code into the call's word, but the component dispatcher decodes only the string (`engine/component_callbacks.go`, `dispatchCreatePromise`), so on the component path a frontier refusal in a defer segment arrives as an empty promise id and the guest runs on, and a replay divergence arrives as the divergence message used as the promise id. Both are measured on the Python conformance leg (cleat#4193 slice S3b, 2026-12-19): `create-promise/refused-in-a-defer-segment/d0` fails its trace (`close 1` where the template has `drain host`) and `create-promise/diverge/replay` fails its result (the replay asked for a different call and the engine reported no divergence). The conformance ledger records those **two** tuples as recorded departures under #5170 until the WIT return type becomes `result<string, call-failure>` (the change #3425 made for `durable-await-promise`).
+
 #### 2.27 `set_query_state`
 
 Set a key-value pair in the workflow's query state.
