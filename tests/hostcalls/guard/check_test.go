@@ -7,12 +7,19 @@ import (
 )
 
 // The gated milestone is the one the tree is at: `.github/workflows/hostcalls.yml` is tracked, which is the switch
-// (design section 6.4). S7a set Go's and Python's legs `required`. S3b wrote the 13 writable K1 case files (every K1
-// row but `side-effect`, whose composite binding cannot earn a replay credit: it is `pending` and its two identities
-// are `listed pending` on #5169), flipped those rows to `required`, and covered the K1 and K3 identities for Go and
-// Python -- except Go's four permanent K3 records and Python's `durable-poll-update`, whose frontier refusal is still
-// an open departure (#5145). Every other class (K2, S3c's remaining K1 rows, K4) is still pending, and K5 stays
-// permanently unreachable.
+// (design section 6.4). S7a set Go's and Python's legs `required`. S3b wrote 13 K1 case files and S3c four more
+// (durable-schedule-cron, durable-list-crons, plugin-call, plugin-call-streaming), flipping each row to `required`
+// and covering the K1 and K3 identities for Go and Python -- except Go's four permanent K3 records, Python's
+// `durable-poll-update`, whose frontier refusal is still an open departure (#5145), and the three K1 rows below that
+// no legal case can be written for yet. Every other class (K2, K4) is still pending, and K5 stays permanently
+// unreachable.
+//
+// N.no-store is CREDITED for the first time here (plugin/no-registry, stream/no-registry, cron/no-store), and the
+// predicate that makes that legal is worth stating rather than counting: before S3c every declaration of it in the
+// tree was an `na`, because no case had ever observed a K1 call's unconfigured-store path on both ABIs. The `N.`
+// family carries fresh+replay rules (guard/modes.go:24), so a crediting case has to earn the credit on BOTH halves,
+// and each of these does: the refusal is recorded (or, for a plugin call, produced live again at the empty-history
+// frontier) and asserted by text both ABIs carry.
 //
 // This was TestInventoryMilestoneRealTree until S7a: the name described the milestone the tree had left, and a test
 // named for one milestone while asserting the other is a stale name waiting to mislead.
@@ -29,12 +36,18 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 			t.Errorf("S7a's two legs are required and %s's is %q", name, leg)
 		}
 	}
-	// Every row this batch wrote is required WITH its file; every other row is not required. `side-effect` is the one K1 row deliberately left
-	// pending, and it names the filed issue rather than a slice.
+	// Every row this batch wrote is required WITH its file; every other row is not required. The three K1 rows left
+	// pending are deliberate and each names the filed issue rather than a slice, because "a later slice" is not a
+	// reason a reader can check.
+	pendingK1 := map[string]string{
+		"side-effect":         "#5169",
+		"fetch":               "#5166",
+		"durable-delete-cron": "#5176",
+	}
 	wrote := 0
 	for _, row := range tree.Calls.Calls {
 		switch {
-		case row.Class == "K3", row.Class == "K1" && row.Call != "side-effect" && row.Cases == "required":
+		case row.Class == "K3", row.Class == "K1" && row.Cases == "required":
 			if row.Cases != "required" {
 				t.Errorf("row %s (%s) is %q, want required with its case file", row.Call, row.Class, row.Cases)
 				continue
@@ -44,9 +57,9 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 				continue
 			}
 			wrote++
-		case row.Call == "side-effect":
-			if !strings.HasPrefix(row.Cases, "pending:") || !strings.Contains(row.Cases, "#5169") {
-				t.Errorf("the side-effect row is %q, want pending on the issue that records the missing binding (#5169)", row.Cases)
+		case pendingK1[row.Call] != "":
+			if !strings.HasPrefix(row.Cases, "pending:") || !strings.Contains(row.Cases, pendingK1[row.Call]) {
+				t.Errorf("the %s row is %q, want pending on the issue that blocks it (%s)", row.Call, row.Cases, pendingK1[row.Call])
 			}
 		case row.Cases == "required":
 			t.Errorf("row %s (%s) is required, and this batch wrote no file for it", row.Call, row.Class)
