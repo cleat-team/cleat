@@ -157,9 +157,10 @@ func TestScaffoldFirstPendingReason(t *testing.T) {
 	}
 }
 
-// TestScaffoldHModeIsUnmeasuredWithoutTheDrain: arm H's precondition is that the host drain switched on (`drain host`). Without it the drain never
-// started, so the tuple is UNMEASURED — not failed and not passed — exactly as the rule test reports it (engine/defer_suspension_rule_test.go:135-137).
-// The twin, with the drain present, is clean: it passes the comparison and the effects check, so the local positive control is a real pass.
+// TestScaffoldHModeIsUnmeasuredWithoutTheDrain: arm H's precondition is that the body's call at step 2 was REFUSED and the host drain switched on.
+// A body that ran (`close 2`) or no `drain host` means arm H measured nothing, so the tuple is UNMEASURED — not failed and not passed — exactly
+// as the rule test reports it (engine/defer_suspension_rule_test.go:130-137). The twin, with the refusal and the drain present, is clean: it
+// passes the comparison and the effects check, so the local positive control is a real pass.
 func TestScaffoldHModeIsUnmeasuredWithoutTheDrain(t *testing.T) {
 	e := &Env{Tree: loadTree(t), SDK: "go"}
 	c := guard.Case{ID: "h/precondition"}
@@ -183,6 +184,18 @@ func TestScaffoldHModeIsUnmeasuredWithoutTheDrain(t *testing.T) {
 	noDrain := slices.DeleteFunc(slices.Clone(refused), func(tok string) bool { return tok == "drain host" })
 	if _, u := run(noDrain); u == nil || !strings.Contains(u.Reason, "never reached a host drain") {
 		t.Errorf("h without the host drain: %v", u)
+	}
+	// The body's call ran (the defect arm H exists to find): step 2 closes, and the host drain still starts, so `drain host` alone would accept
+	// it and the tuple would fail against the template — a ledger-able departure instead of the contract's UNMEASURED.
+	bodyRan := slices.Clone(refused)
+	for i, tok := range bodyRan {
+		if tok == "2 service refused stop" {
+			bodyRan = slices.Insert(slices.Delete(bodyRan, i, i+1), i, "2 service", "close 2")
+			break
+		}
+	}
+	if _, u := run(bodyRan); u == nil || !strings.Contains(u.Reason, "never reached a host drain") {
+		t.Errorf("h with a body that ran: %v", u)
 	}
 }
 
@@ -247,10 +260,75 @@ func TestScaffoldRefusesACaseStatedWant(t *testing.T) {
 	if _, u := e.checkScaffold(guard.Tuple{SDK: "go", Mode: "h"}, mixed, obs, nil, "1.1", "sleep", template, effects); u != nil {
 		t.Errorf("a mixed-mode case's want.effects was refused: %s", u.Reason)
 	}
+	// The other direction: a d0 credit is NOT a mode that compares want.effects or want.outcomes (checkD0 compares neither), so a D0.* + D1.stop
+	// case has them compared by nothing and must be refused exactly like a scaffold-only case. This is a shape S4c/S4d can reach: the K2 floor
+	// pairs a d_slot credit (D0.refused for inline K2 calls) with D1.stop.
+	d0Mixed := guard.Case{ID: "h/d0-mixed", Credits: []guard.Credit{{Outcome: "D0.refused", Step: "0"}, {Outcome: "D1.stop", Step: "0"}},
+		Want: guard.Want{Effects: guard.Effects{"service": {"svc/cleaner"}}}}
+	if _, u := e.checkScaffold(guard.Tuple{SDK: "go", Mode: "h"}, d0Mixed, obs, nil, "1.1", "sleep", template, effects); u == nil || !strings.Contains(u.Reason, "compared against nothing") {
+		t.Errorf("a d0+scaffold case's want.effects was not refused: %v", u)
+	}
 	// The clean twin: the same case with no stated want is not UNMEASURED. It is not a full pass either — `obs` is a token fragment with no
 	// accesses, so the comparison and the effects check both depart — but the refusal is the only thing this test pins.
 	if _, u := e.checkScaffold(guard.Tuple{SDK: "go", Mode: "h"}, guard.Case{ID: "h/stated"}, obs, nil, "1.1", "sleep", template, effects); u != nil {
 		t.Errorf("a case with no stated want: %s", u.Reason)
+	}
+}
+
+// TestScaffoldLeavesCasePathWantsToTheirOwnTuple pins the second half of the mixed-mode scoping: a case that also runs its own script (a fresh,
+// replay or wake tuple), or the d0 arm, writes want.history / want.suspended / want.answer against THAT script, while the scaffold relocates X to
+// 1.1. The scaffold tuple must leave those blocks to the tuple they belong to, or a correct case fails at a path that names a different step
+// here. Each scoping has its own control: the history/suspended case has a twin with no companion where the blocks ARE compared here, and the
+// answer case has one where the key is refused by name — so neither branch is dead.
+func TestScaffoldLeavesCasePathWantsToTheirOwnTuple(t *testing.T) {
+	e := &Env{Tree: loadTree(t), SDK: "go"}
+	template, _, err := HTemplate("sleep", "cleat_sleep(60000ms)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	effects, _ := ScaffoldEffects("h")
+	tokens := []string{"open 0", "0 defer", "close 0", "open 1", "1 defer", "close 1", "open 2", "2 service refused stop", "drain host",
+		"open 1.0", "1.0 service", "close 1.0", "open 1.1", "1.1 sleep suspends", "open 0.0", "0.0 service", "close 0.0",
+		"end suspended cleat_sleep(60000ms)"}
+	accesses := []Access{{Boundary: "service", Key: "svc/newer_before"}, {Boundary: "service", Key: "svc/older"}}
+	answer := `{"status":"completed"}`
+	obs := observation{tokens: guard.TokenResult{Tokens: tokens, Inside: map[string][]guard.Dispatch{
+		"1.1": {{Kind: "dispatch", Answer: &answer}},
+	}}, obs: Observed{Accesses: accesses}}
+	run := func(c guard.Case) ([]guard.Departure, *Unmeasured) {
+		return e.checkScaffold(guard.Tuple{SDK: "go", Mode: "h"}, c, obs, nil, "1.1", "sleep", template, effects)
+	}
+	// U.wait derives fresh+wake, D2.continue derives h: the shape the round-1 fix was written for. The suspension reason and the history rows
+	// point at the case's own script, and the fresh/wake tuple is what compares them.
+	companioned := guard.Case{ID: "h/companioned", Credits: []guard.Credit{
+		{Outcome: "U.wait", Step: "0"}, {Outcome: "D2.continue", Step: "0"}},
+		Want: guard.Want{
+			History:   []map[string]json.RawMessage{{"type": json.RawMessage(`"call"`)}},
+			Suspended: &guard.Suspension{ReasonContains: "await_child("},
+		}}
+	if deps, u := run(companioned); u != nil || len(deps) != 0 {
+		t.Fatalf("a companioned case's own-path history/suspended reached the scaffold: %v (unmeasured: %v)", deps, u)
+	}
+	// The negative control: with no companion the same blocks ARE applied here, so leaving them alone above was scoping and not a dead branch.
+	if deps, _ := run(guard.Case{ID: "h/only", Want: companioned.Want}); len(deps) == 0 {
+		t.Error("a scaffold-only case's history/suspended were not compared at all: the scoping is a dead branch")
+	}
+	// A D3.answers case's answer key is the d0 script's X path (guard/handles.go:160-162), and the d0 arm is what compares it there. The
+	// scaffold relocates X to 1.1, so it reads that same key at its own X path — the answer is a property of the seeded object, not of where X
+	// sits — and the answer@1 arrival below is what makes the translation wrong if it is dropped.
+	d0Companioned := guard.Case{ID: "h/d0", Credits: []guard.Credit{{Outcome: "D0.refused", Step: "0"}, {Outcome: "D1.stop", Step: "0"}},
+		Want: guard.Want{Answer: map[string]json.RawMessage{d0XPath: json.RawMessage(answer)}}}
+	if deps, u := run(d0Companioned); u != nil || len(deps) != 0 {
+		t.Fatalf("a d0 case's answer key was not compared at the scaffold's X path: %v (unmeasured: %v)", deps, u)
+	}
+	wrongAnswer := guard.Case{ID: "h/d0-wrong", Credits: d0Companioned.Credits,
+		Want: guard.Want{Answer: map[string]json.RawMessage{d0XPath: json.RawMessage(`{"status":"failed"}`)}}}
+	if deps, u := run(wrongAnswer); u != nil || len(deps) != 1 || deps[0].Assertion != "answer@1.1" {
+		t.Errorf("a wrong answer read through d0's key: %v (unmeasured: %v)", deps, u)
+	}
+	// With no d0 companion, an answer key at a path this script does not run X at is compared by nothing, so it is refused by name.
+	if _, u := run(guard.Case{ID: "h/only-answer", Want: guard.Want{Answer: map[string]json.RawMessage{d0XPath: json.RawMessage(answer)}}}); u == nil || !strings.Contains(u.Reason, "but this script runs X at 1.1") {
+		t.Errorf("a scaffold-only case's answer@1 was not refused by name: %v", u)
 	}
 }
 

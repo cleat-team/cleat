@@ -226,10 +226,30 @@ func TestReasonOf(t *testing.T) {
 	if _, err := ReasonOf("go", "sleep", guard.Step{Op: "sleep", Args: map[string]json.RawMessage{}}, nil); err == nil {
 		t.Error("a sleep with no duration_ms was accepted")
 	}
-	// A wait-for-event timeout at or below the first slice is NOT derivable: the engine suspends on min(slice, remaining) and remaining is the
-	// durable clock's reading after the claim, which no argument states.
-	if _, err := ReasonOf("go", "wait_for_event", x("wait_for_event", map[string]any{"names": []string{"a"}, "timeout_ms": 6000}), nil); err == nil {
-		t.Error("a wait_for_event timeout inside the first slice was derived anyway")
+	// A wait-for-event timeout below twice the first slice is NOT derivable: the engine suspends on min(slice, remaining), remaining is the durable
+	// clock's reading after the claim, and the claim's own dispatch moves that clock by real elapsed time (engine/wait_for_event.go:147,205,
+	// engine/lifecycle.go:247-250). 6001 is inside that band, which is why the bound is a margin and not `> slice`.
+	for _, ms := range []int64{6000, 6001, waitForEventMinTimeoutMs - 1} {
+		if _, err := ReasonOf("go", "wait_for_event", x("wait_for_event", map[string]any{"names": []string{"a"}, "timeout_ms": ms}), nil); err == nil {
+			t.Errorf("a wait_for_event timeout of %dms, inside the claim's margin, was derived anyway", ms)
+		}
+	}
+	// The bound itself is accepted: twice the slice leaves the claim a whole slice of room.
+	if got, err := ReasonOf("go", "wait_for_event", x("wait_for_event", map[string]any{"names": []string{"a"}, "timeout_ms": waitForEventMinTimeoutMs}), nil); err != nil || got != `await_signals(["a"], 6000ms)` {
+		t.Errorf("a wait_for_event at the stated bound: %q, %v", got, err)
+	}
+	// A resumed wait's carried deadline or attempt changes the slice, so neither is derived — each is refused with the value named.
+	for _, carried := range []map[string]any{
+		{"deadline_ms": 1},
+		{"start_attempt": 1},
+	} {
+		args := map[string]any{"names": []string{"a"}, "timeout_ms": 60000}
+		for k, v := range carried {
+			args[k] = v
+		}
+		if _, err := ReasonOf("go", "wait_for_event_resumable", x("wait_for_event_resumable", args), nil); err == nil {
+			t.Errorf("a resumable wait carrying %v was derived anyway", carried)
+		}
 	}
 	if _, err := ReasonOf("go", "await_all_children", x("await_all_children", map[string]any{"run_ids": []string{"c1", "c2"}}), map[string]bool{"c1": false, "c2": false}); err == nil {
 		t.Error("await_all_children with no pending child was accepted")
@@ -254,10 +274,22 @@ func TestScaffoldPrecondition(t *testing.T) {
 	if got := ScaffoldPrecondition("h", refused); got != "" {
 		t.Errorf("an h run that reached the drain: %q", got)
 	}
-	// A leg with no source for the `refused` flag drops it from the token while the drain still ran. The precondition must not read that as
-	// "never reached a host drain": the flag-source rule is what reports it, and it names the right cause.
-	sourceless := slices.DeleteFunc(slices.Clone(refused), func(tok string) bool { return tok == "2 service refused stop" })
-	sourceless = append(sourceless, "2 service")
+	// The body's call RAN instead of being refused (the defect arm H exists to find): step 2 closes and the host drain is then entered anyway, so
+	// `drain host` alone would accept it. The rule test's discriminator is whether arm H's ops contain `body` (engine/defer_suspension_rule_test.go:132-134),
+	// which on the token stream is the `close 2` the h template does not have.
+	bodyRan := []string{"open 2", "2 service", "close 2", "drain host", "open 1.0", "1.0 service", "close 1.0", "open 1.1", "1.1 sleep suspends"}
+	if got := ScaffoldPrecondition("h", bodyRan); !strings.Contains(got, "never reached a host drain") {
+		t.Errorf("h with a body that ran: %q", got)
+	}
+	// A leg with no source for the `refused` flag drops it from the token in place while the drain still ran and step 2 still never closed. The
+	// precondition must not read that as "never reached a host drain": CompareScaffold's flag-source path is what reports the missing source, and
+	// it names the right cause. (The rule itself drops the flag from BOTH sides, so on its own it reports nothing.)
+	sourceless := slices.Clone(refused)
+	for i, tok := range sourceless {
+		if tok == "2 service refused stop" {
+			sourceless[i] = "2 service"
+		}
+	}
 	if got := ScaffoldPrecondition("h", sourceless); got != "" {
 		t.Errorf("h with a sourceless refusal flag but a running drain: %q", got)
 	}
