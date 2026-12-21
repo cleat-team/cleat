@@ -82,7 +82,8 @@ func ExpectedSet(tree Tree, sdk string) ([]Tuple, []string) {
 		before := len(set)
 		for _, c := range file.Cases {
 			label := file.Call + " case " + c.ID
-			if !v.caseTargets(label, row, c, index)[abi] {
+			caseTargets := v.caseTargets(label, row, c, index)
+			if !caseTargets[abi] {
 				continue
 			}
 			for _, credit := range c.Credits {
@@ -93,6 +94,11 @@ func ExpectedSet(tree Tree, sdk string) ([]Tuple, []string) {
 				modes = append(modes, mode)
 			}
 			for _, mode := range modes {
+				// tupleTargets narrows a single tuple's ABIs: d0reg is component-only, and only the d0reg tuple is dropped so a case
+				// that pairs it with a mode core can run still contributes that mode's core tuple.
+				if !tupleTargets(caseTargets, mode)[abi] {
+					continue
+				}
 				tuple := Tuple{sdk, file.Call, c.ID, mode}
 				if seen[tuple] {
 					v.add("expected tuple %s appears twice", tuple)

@@ -60,18 +60,20 @@ func BuildTokens(t Tree, sdkName string, steps []ScriptStep, raw []Dispatch) Tok
 	}
 	out := TokenResult{Inside: make(map[string][]Dispatch), Targets: make(map[string]int)}
 	cur := ""
-	// stopped is set by a dispatch that handed the guest a stop. The guest then unwinds through its SDK's entry wrapper, which reports the suspension to
-	// the host (the generated Go entry calls cleat_complete): a dispatch of the SDK's own runtime, made after the step's binding returned, that lands
-	// inside the stopped step's still-open bracket. It is not the step's dispatch (section 5.4 rules out crediting a step with one) and, nothing having
-	// closed the bracket, it would otherwise be a `!` token in every stopped step of every leg. Measured 2026-12-18 with the real Go guest: `1 call
-	// refused stop`, `1 !core:cleat_complete`, `drain host`. It is attributed to no step: it must be declared in ambient.outside, as any dispatch outside
-	// every step must, and then it is listed and is not a token; undeclared, it is an error naming it.
-	stopped := false
+	// unwound is set by a dispatch that handed the guest a stop OR a suspension. Either one unwinds the guest through its SDK's entry wrapper,
+	// which then reports to the host (the generated Go entry calls cleat_defer_phase and cleat_complete): dispatches of the SDK's own runtime,
+	// made after the step's binding returned, that land inside the stopped step's still-open bracket. They are not the step's dispatches
+	// (section 5.4 rules out crediting a step with one) and, nothing having closed the bracket, they would otherwise be `!` tokens in every
+	// stopped AND every suspending step of every leg. Measured 2026-12-18 with the real Go guest after a STOP: `1 call refused stop`,
+	// `1 !core:cleat_complete`, `drain host`. Measured 2026-12-21 after a SUSPENSION (the g1/g2/h scaffolds): `1.1 sleep suspends`,
+	// `1.1 !core:cleat_defer_phase`, `1.1 !core:cleat_complete`. Attributed to no step: they must be declared in ambient.outside, as any
+	// dispatch outside every step must, and then they are listed and are not tokens; undeclared, they are errors naming them.
+	unwound := false
 	for _, d := range raw {
 		switch d.Kind {
 		case "drain host":
 			out.Tokens = append(out.Tokens, "drain host")
-			cur, stopped = "", false
+			cur, unwound = "", false
 			continue
 		case "end":
 			tok := "end " + d.Status
@@ -79,13 +81,13 @@ func BuildTokens(t Tree, sdkName string, steps []ScriptStep, raw []Dispatch) Tok
 				tok += " " + d.Reason
 			}
 			out.Tokens = append(out.Tokens, tok)
-			cur, stopped = "", false
+			cur, unwound = "", false
 			continue
 		}
 		if d.Bracket != "" {
 			out.Tokens = append(out.Tokens, d.Bracket)
 			verb, path, _ := strings.Cut(d.Bracket, " ")
-			cur, stopped = "", false
+			cur, unwound = "", false
 			if verb == "open" {
 				cur = path
 				if _, opened := out.Inside[path]; !opened {
@@ -94,17 +96,17 @@ func BuildTokens(t Tree, sdkName string, steps []ScriptStep, raw []Dispatch) Tok
 			}
 			continue
 		}
-		if cur == "" || stopped {
+		if cur == "" || unwound {
 			if _, declared := sdk.Ambient.Outside[d.Identity]; declared {
 				out.Ambient = append(out.Ambient, d)
 			} else if cur == "" {
 				out.Errors = append(out.Errors, fmt.Sprintf("undeclared dispatch outside every step: %s at seq %d", d.Identity, d.Seq))
 			} else {
-				out.Errors = append(out.Errors, fmt.Sprintf("undeclared dispatch after the stop at step %s: %s at seq %d", cur, d.Identity, d.Seq))
+				out.Errors = append(out.Errors, fmt.Sprintf("undeclared dispatch after the step unwound at %s: %s at seq %d", cur, d.Identity, d.Seq))
 			}
 			continue
 		}
-		stopped = d.Stop
+		unwound = d.Stop || d.Suspends
 		out.Inside[cur] = append(out.Inside[cur], d)
 		op := ops[cur]
 		target := index.ops[op].Identities.name(abi)

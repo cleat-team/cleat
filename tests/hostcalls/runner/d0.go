@@ -44,11 +44,13 @@ func D0Template(slot guard.DeferSlot, op string) (tokens, omitted []string, err 
 	return []string{"open 0", "0 defer", "close 0", "open 1", "1 " + op + flags, "drain host", "open 0.0", "0.0 service", "close 0.0", d0End}, []string{"2"}, nil
 }
 
-// D0Verdict is the comparison's answer: Pass, Fail with the first difference, or Unmeasured with one line per reason.
+// D0Verdict is the comparison's answer: Pass, Fail with the first difference, or Unmeasured with one line per reason. Notes records what a
+// comparison tolerated without changing the verdict (CompareScaffold's update poll); CompareD0 never sets it.
 type D0Verdict struct {
 	Status     string // "pass", "fail" or "unmeasured"
 	Difference string
 	Reasons    []string
+	Notes      []string
 }
 
 // CompareD0 compares observed tokens with the d0 template. stepIdentity maps a step path to the identity its declared op's dispatch stands for, and

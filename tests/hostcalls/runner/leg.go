@@ -671,6 +671,18 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 			serviceStep("after"),
 		}
 		freshSteps = steps
+	case "g1", "g2", "h", "d0reg":
+		// The scaffold modes build their script from the case's single X step (section 3.6). A case states the call; the scaffold states
+		// only where it sits.
+		if len(c.Steps) != 1 {
+			return unmeasured(fmt.Sprintf("a %s case is one call under test (step x): the scaffold builds the script around it", t.Mode))
+		}
+		script, err := ScaffoldScript(t.Mode, c.Steps[0])
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		steps = script
+		freshSteps = steps
 	case "replay":
 		if c.Replay != nil && c.Replay.Steps != nil {
 			steps = c.Replay.Steps
@@ -679,7 +691,7 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		// A wake tuple runs the case's own script twice: fresh, and again over the history the fresh run wrote once the wake block has settled the
 		// objects it suspended on. There is no replay variant to run, so `replay.steps` does not apply.
 	default:
-		return unmeasured(fmt.Sprintf("mode %s is not run by this slice (S4 writes the g1, g2, h and d0reg modes)", t.Mode))
+		return unmeasured(fmt.Sprintf("mode %s is not one the runner has (fresh, replay, wake, d0, g1, g2, h, d0reg)", t.Mode))
 	}
 	freshSteps, _, err := substituteHandles(freshSteps, c.ID, seedNames(c.Host))
 	if err != nil {
@@ -704,6 +716,12 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		fresh   observation
 		run     ReplayRun
 		expect  ReplayMode
+		// The scaffold modes' expectations, built from the signaled template generators and never from the case's want.trace.
+		scXPath    string
+		scXOp      string
+		scTemplate []string
+		scEffects  guard.Effects
+		scExtra    []guard.Departure
 	)
 	switch t.Mode {
 	case "d0":
@@ -722,6 +740,63 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 			return unmeasured(err.Error())
 		}
 		fresh = primary
+	case "g1", "h":
+		var extra []engine.EngineOption
+		if t.Mode == "h" {
+			// Arm H: a defer segment with an empty history (engine/defer_suspension_rule_test.go:102-106).
+			extra = append(extra, engine.WithDeferPhase())
+		}
+		build, u, err := mk(steps, extra...)
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if u != nil {
+			return unmeasured(u.Reason)
+		}
+		obs, err := Run(ctx, e.Wasm, build())
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if primary, err = e.observe(obs, steps); err != nil {
+			return unmeasured(err.Error())
+		}
+		fresh = primary
+	case "g2":
+		// Arm G2: the wake of a g1 history with the clock an hour on (engine/defer_suspension_rule_test.go:113-118). The g2 rules clear the
+		// wake replay mode's replay-block requirements, which a g2 case does not meet; they do not relax the wake mode itself.
+		run, u, err := e.runWakeRules(ctx, c, steps, nonce, g2ModeRules, g2ClockMs)
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if u != nil {
+			return unmeasured(u.Reason)
+		}
+		if fresh, err = e.observe(run.Fresh, steps); err != nil {
+			return unmeasured(err.Error())
+		}
+		if fresh.obs.Suspension == nil {
+			return unmeasured("arm G2: the fresh half completed instead of suspending, so the replay resumed a run that never waited")
+		}
+		if primary, err = e.observe(run.Replay, steps); err != nil {
+			return unmeasured(err.Error())
+		}
+	case "d0reg":
+		run, u, err := e.runD0Reg(ctx, c, steps, nonce)
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if u != nil {
+			return unmeasured(u.Reason)
+		}
+		if fresh, err = e.observe(run.Fresh, steps); err != nil {
+			return unmeasured(err.Error())
+		}
+		if primary, err = e.observe(run.Replay, steps); err != nil {
+			return unmeasured(err.Error())
+		}
+		if !deferPhaseMarked(primary.obs.History) {
+			scExtra = append(scExtra, departure("history.in_defer_phase", "no `cleanup` call is stamped in_defer_phase: the replay did not run the registration's body from a defer body"))
+		}
 	case "fresh":
 		build, u, err := mk(steps)
 		if err != nil {
@@ -833,6 +908,51 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 	}
 	if t.Mode == "d0" {
 		tr.Failed = append(tr.Failed, e.checkD0(row, c, primary, handles)...)
+	} else if scaffoldMode(t.Mode) {
+		// The scaffold modes take their expected sequence from the template, never from want.trace: a case states the call and the scaffold
+		// states the sequence, so a case-stated trace could not disagree with the run.
+		var err error
+		if scXPath, err = ScaffoldX(t.Mode); err != nil {
+			return unmeasured(err.Error())
+		}
+		xStep, err := scaffoldX(t.Mode, steps)
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		scXOp = xStep.Op
+		reason := ""
+		switch t.Mode {
+		case "g1", "h":
+			pending, err := childPending(c)
+			if err != nil {
+				return unmeasured(err.Error())
+			}
+			if reason, err = ReasonOf(e.SDK, scXOp, xStep, pending); err != nil {
+				return unmeasured(err.Error())
+			}
+		}
+		switch t.Mode {
+		case "g1":
+			scTemplate, _, err = G1Template(scXOp, reason)
+		case "g2":
+			scTemplate, _, err = G2Template(scXOp)
+		case "h":
+			scTemplate, _, err = HTemplate(scXOp, reason)
+		case "d0reg":
+			scTemplate, _, err = D0RegTemplate(scXOp, d0RegReason)
+		}
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if scEffects, err = ScaffoldEffects(t.Mode); err != nil {
+			return unmeasured(err.Error())
+		}
+		tr.Failed = append(tr.Failed, scExtra...)
+		failed, u := e.checkScaffold(t, c, primary, handles, scXPath, scXOp, scTemplate, scEffects)
+		if u != nil {
+			return unmeasured(u.Reason)
+		}
+		tr.Failed = append(tr.Failed, failed...)
 	} else {
 		effects := effectsOf(c, t.Mode)
 		// Section 3.5's counterpart to the effects check: an effect asserted on a boundary the runner does not record would compare against nothing, so the

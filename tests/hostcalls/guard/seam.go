@@ -1,5 +1,7 @@
 package guard
 
+import "slices"
+
 // This file is the seam the aggregate command reads the guard through. Each function wraps an unexported derivation
 // rather than restating it: the aggregate reconciles artifacts against the same tree the guard checks, and a second
 // copy of the case-path convention or of the credit rule would be free to drift from the first.
@@ -38,4 +40,15 @@ func (r CallRow) RowIdentity(abi ABI) string { return r.Identities.name(abi) }
 func (t Tree) RowForCall(call string) (CallRow, bool) {
 	row, ok := callIndex(t).names[call]
 	return row, ok
+}
+
+// CheckTrace runs the guard's trace checks over one expected sequence and the step paths it is meant to cover: the bracket rule
+// (section 3.3, per body), the final end token, and the sequence/omitted coverage. It wraps the unexported checkTrace so a runner
+// test can run the same rule over a GENERATED scaffold template, which has no Case to round-trip through CheckTree. The empty
+// slice means the sequence satisfies every rule.
+func CheckTrace(label string, paths map[string]bool, trace Trace) []string {
+	var v violations
+	v.checkTrace(label, paths, trace)
+	slices.Sort(v)
+	return v
 }

@@ -178,3 +178,48 @@ func TestTupleOrderAndDuplicateKey(t *testing.T) {
 	_, errs = ExpectedSet(tree, "go")
 	assertViolations(t, errs, "expected tuple go/durable-version/version/value/fresh appears twice")
 }
+
+// TestD0RegTupleIsComponentOnlyOnlyTheTuple: d0reg is component-only (design section 3.6 — armStopAtLastStoppable returns at once on a core module), so a
+// core leg must carry no d0reg tuple. The narrowing is PER TUPLE, not per case: the same case often pairs D0.registration with a credit a core
+// leg earns in another mode, and dropping Core for the whole case would silently remove that other mode's core tuple. Both halves are asserted
+// here, and the known-positive is a case whose only credit is D0.registration (it must contribute nothing to the core E).
+func TestD0RegTupleIsComponentOnlyOnlyTheTuple(t *testing.T) {
+	tree := treeFor(t, InventoryMilestone)
+	f := requiredCase(t, &tree, "durable-defer")
+	f.Requires = append(f.Requires, "D0.registration")
+	// One case pairing the registration with a FRESH credit — the mode a core leg can run — and one case that carries only the registration.
+	f.Cases = append(f.Cases,
+		Case{
+			ID: "defer/registration-and-fresh", Scaffold: "defer", Steps: []Step{{Op: "defer"}},
+			Credits: []Credit{{Outcome: "D0.registration", Step: "x"}, {Outcome: "S.value", Step: "0"}},
+		},
+		Case{
+			ID: "defer/registration-only", Scaffold: "defer", Steps: []Step{{Op: "defer"}},
+			Credits: []Credit{{Outcome: "D0.registration", Step: "x"}},
+		},
+	)
+	// The freshest case needs a trace the guard's checks accept; the other checks are not what this test is about, so only the tuple set is
+	// read and every other violation is ignored.
+	for i := range f.Cases {
+		if f.Cases[i].ID == "defer/registration-and-fresh" {
+			f.Cases[i].Want.Trace = map[Mode]Trace{"fresh": {Sequence: []string{"open 0", "0 defer", "close 0", "end completed"}}}
+		}
+	}
+	tree.Cases[casePath(f.Call)] = f
+
+	goSet, _ := ExpectedSet(tree, "go")
+	pySet, _ := ExpectedSet(tree, "python")
+	has := func(set []Tuple, mode Mode, id string) bool {
+		return slices.ContainsFunc(set, func(t Tuple) bool { return t.Mode == mode && t.Case == id })
+	}
+	if has(goSet, "d0reg", "defer/registration-and-fresh") || has(goSet, "d0reg", "defer/registration-only") {
+		t.Errorf("a core leg carries a d0reg tuple: %v", goSet)
+	}
+	if !has(pySet, "d0reg", "defer/registration-and-fresh") || !has(pySet, "d0reg", "defer/registration-only") {
+		t.Errorf("a component leg carries no d0reg tuple: %v", pySet)
+	}
+	// The per-tuple half: the paired case's fresh tuple survives on core, so the edit did not drop Core for the whole case.
+	if !has(goSet, "fresh", "defer/registration-and-fresh") {
+		t.Errorf("the paired case lost its core fresh tuple: %v", goSet)
+	}
+}
