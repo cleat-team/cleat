@@ -490,7 +490,7 @@ func TestUnwindAfterAStopIsAmbient(t *testing.T) {
 	goEntry.Ambient.Outside = map[string]string{"core:cleat_defer_phase": "declared for the control, not the unwind"}
 	undeclared.Inventory.SDKs["go"] = goEntry
 	got = BuildTokens(undeclared, "go", steps("0=defer", "1=call", "0.0=service"), raw)
-	assertViolations(t, got.Errors, "undeclared dispatch after the stop at step 1: core:cleat_complete at seq 6")
+	assertViolations(t, got.Errors, "undeclared dispatch after the step unwound at 1: core:cleat_complete at seq 6")
 	// A dispatch that is not after a stop is still a token inside its step: the rule is not a filter.
 	noStop := trace("open 1", "core:cleat_call", "core:cleat_complete", "close 1", "end completed")
 	got = BuildTokens(tree, "go", steps("1=call"), noStop)

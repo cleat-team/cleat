@@ -32,6 +32,29 @@ type wakeSettlement struct {
 	Error  string `json:"error"`
 }
 
+// wakeRules is what distinguishes one wake-shaped mode from another. The `wake` replay mode's rules are the strict ones; the g2 scaffold
+// mode's are looser in exactly two places, neither of which weakens the wake mode.
+type wakeRules struct {
+	// RequireReplayBlock refuses a case with no replay block. The wake mode sets it because effectsOf reads a wake tuple's effects from
+	// replay.effects and would otherwise silently compare the fresh half's want.effects. A g2 case has no replay block at all
+	// (guard/modes.go:32 requires only a wake block), so g2 clears it.
+	RequireReplayBlock bool
+	// MustBeWake refuses a replay.expect other than `wake`. g2 clears it and refuses a replay block outright: a g2 case's second half is a
+	// replay of the g1 script, so a stated block would be dropped rather than run.
+	MustBeWake bool
+	// RefuseReplayBlock refuses a case that states a replay block at all. g2 sets it: its second half replays the g1 script unchanged, and a
+	// stated block (steps or expect) would be dropped rather than run.
+	RefuseReplayBlock bool
+	// RefuseFreshAlias refuses `equal_across: fresh`: the fresh half of a wake pair suspends and writes no outcomes, so the relation would
+	// compare against nothing. Both modes set it.
+	RefuseFreshAlias bool
+}
+
+var (
+	wakeModeRules = wakeRules{RequireReplayBlock: true, MustBeWake: true, RefuseFreshAlias: true}
+	g2ModeRules   = wakeRules{RefuseReplayBlock: true, RefuseFreshAlias: true}
+)
+
 // runWake runs one wake tuple: the fresh half on a store set the replay shares, the case's wake block applied to that set, and the replay over the
 // history the fresh run wrote. The two halves are one ReplayRun, so the caller observes them the way it observes a replay.
 //
@@ -39,32 +62,48 @@ type wakeSettlement struct {
 // fresh run's: the whole point of the mode is that the replay answers where the fresh run suspended, and an effects block that still held the fresh
 // run's accesses could not say so.
 func (e *Env) runWake(ctx context.Context, c guard.Case, steps []guard.Step, nonce string) (ReplayRun, *Unmeasured, error) {
+	return e.runWakeRules(ctx, c, steps, nonce, wakeModeRules, 0)
+}
+
+// runWakeRules is runWake with the mode's own rules and an optional clock offset. g2 passes g2ModeRules and one hour (the rule test's clock, so
+// a `durable-sleep(60000)` has elapsed); the wake replay mode passes the strict rules and zero, taking the offset from the case's advance_clock.
+func (e *Env) runWakeRules(ctx context.Context, c guard.Case, steps []guard.Step, nonce string, rules wakeRules, advanceMs int64) (ReplayRun, *Unmeasured, error) {
 	var out ReplayRun
 	// A wake tuple's effects live on the replay block (effectsOf reads them there), so a case with no replay block has no block to assert, and the
 	// tuple would silently fall back to the fresh half's want.effects. The design's replay table (cross-sdk-conformance.md §3.5) pairs `wake` with the
 	// replay block; refuse by name rather than compare the wrong block.
-	if c.Replay == nil {
+	if rules.RequireReplayBlock && c.Replay == nil {
 		return out, &Unmeasured{"a wake case needs a replay block: its second half's effects are replay.effects, and without one the tuple would compare the fresh half's want.effects"}, nil
 	}
-	// A wake case may not state `replay.steps`: the mode's whole point is that the replay runs the FRESH history unchanged, over the script the
-	// fresh half ran, so a variant would contradict the mode and — because the tuple arm keeps `steps = freshSteps` and the guard swaps to
-	// replay paths only for `expect: replay` — pass the tree check and then vanish without a word. Refuse it by name, as the arm already refuses a
-	// missing replay block and `equal_across: fresh`.
-	if c.Replay.Steps != nil {
-		return out, &Unmeasured{"a wake case may not state replay.steps: the replay runs the fresh history unchanged, so a variant would be dropped rather than run"}, nil
+	if rules.RefuseReplayBlock && c.Replay != nil {
+		return out, &Unmeasured{"a g2 case may not state a replay block: its second half replays the g1 script unchanged, so a stated block would be dropped rather than run"}, nil
+	}
+	if c.Replay != nil {
+		// A wake case may not state `replay.steps`: the mode's whole point is that the replay runs the FRESH history unchanged, over the script the
+		// fresh half ran, so a variant would contradict the mode and — because the tuple arm keeps `steps = freshSteps` and the guard swaps to
+		// replay paths only for `expect: replay` — pass the tree check and then vanish without a word. Refuse it by name, as the arm already refuses a
+		// missing replay block and `equal_across: fresh`.
+		if c.Replay.Steps != nil {
+			return out, &Unmeasured{"a wake case may not state replay.steps: the replay runs the fresh history unchanged, so a variant would be dropped rather than run"}, nil
+		}
+		mode, err := replayMode(c.Replay)
+		if err != nil {
+			return out, &Unmeasured{err.Error()}, nil
+		}
+		switch {
+		case rules.MustBeWake && mode != Wake:
+			return out, &Unmeasured{fmt.Sprintf("a wake tuple's replay.expect is %q: a wake case states expect wake, and any other replay is run by the replay mode", c.Replay.Expect)}, nil
+		}
 	}
 	// A wake case may not state `equal_across: fresh`: the fresh half of a wake tuple SUSPENDS at the call the wake settles, and a stopped run
 	// writes no outcome list, so there would be nothing to compare the replay's value with and the relation would pass on zero evidence. Widening
 	// the comparison to wake tuples would make it vacuous rather than measured, so the arm refuses the case by name instead.
-	for _, want := range c.Want.Outcomes {
-		if slices.Contains(want.EqualAcross, "fresh") {
-			return out, &Unmeasured{"a wake case may not state equal_across fresh: its fresh half suspends and writes no outcomes, so the relation would compare against nothing"}, nil
+	if rules.RefuseFreshAlias {
+		for _, want := range c.Want.Outcomes {
+			if slices.Contains(want.EqualAcross, "fresh") {
+				return out, &Unmeasured{"a wake case may not state equal_across fresh: its fresh half suspends and writes no outcomes, so the relation would compare against nothing"}, nil
+			}
 		}
-	}
-	if mode, err := replayMode(c.Replay); err != nil {
-		return out, &Unmeasured{err.Error()}, nil
-	} else if mode != Wake {
-		return out, &Unmeasured{fmt.Sprintf("a wake tuple's replay.expect is %q: a wake case states expect wake, and any other replay is run by the replay mode", c.Replay.Expect)}, nil
 	}
 	block, err := parseHost(c.Host)
 	if err != nil {
@@ -79,6 +118,9 @@ func (e *Env) runWake(ctx context.Context, c guard.Case, steps []guard.Step, non
 	clockMs, err := validateWake(c.Wake, seeds)
 	if err != nil {
 		return out, nil, err
+	}
+	if advanceMs > clockMs {
+		clockMs = advanceMs
 	}
 	for i := range seeds {
 		seeds[i].ID = seedID(c.ID, seeds[i])

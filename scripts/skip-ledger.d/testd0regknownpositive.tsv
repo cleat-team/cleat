@@ -1,0 +1,1 @@
+hostcalls/go	1	^TestD0RegKnownPositive$	CLEAT_REQUIRE_TOOLCHAINS=go in this leg: the d0reg known-positive is component-only (armStopAtLastStoppable is a no-op on a core module), so it needs the python script guest's toolchain (componentize-py, wasm-tools), which this leg does not install. hostcalls/python runs it.
