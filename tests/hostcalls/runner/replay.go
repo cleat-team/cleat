@@ -21,6 +21,9 @@ const (
 	Reenter ReplayMode = "reenter"
 	// Diverge replays an altered history and expects the engine to report the divergence.
 	Diverge ReplayMode = "diverge"
+	// Wake replays the history of a run that suspended, after the case's wake block has settled the objects it waited on. It is the replay of a
+	// fresh run whose suspension is what the case is about, so the settlement is applied to the stores the fresh run used (wake.go).
+	Wake ReplayMode = "wake"
 )
 
 // ReplayRun is a fresh run and what its replay did. Again is set only for Reenter.

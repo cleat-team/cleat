@@ -32,6 +32,10 @@ type Input struct {
 	History []engine.EventRecord
 	// WakeMs moves the engine clock past S0, for a wake.
 	WakeMs int64
+	// AccessMark is the access-log index this run starts at: Observed.Accesses is the log's entries from there on. A wake pair shares one log
+	// between its two runs, so the replay half sets this to the fresh half's length; a run with a log of its own leaves it 0, where Since and All
+	// are the same list.
+	AccessMark int
 	// ReturnsWord and FlagSources describe component identities to the trace (core identities need neither).
 	ReturnsWord map[string]bool
 	FlagSources map[string]engine.HostCallFlagSources
@@ -52,6 +56,15 @@ type Input struct {
 	Plugins       *Plugins
 	// Log is the one access log the fakes and the `log` handler write to; a nil one is replaced by a fresh log.
 	Log *AccessLog
+	// WorkflowID is the id the engine runs under. It is empty for every run whose promise store supplies one (`Promises.Workflow()`); it is the
+	// only source for a run that has no promise store (`NoPromiseStore`), where reading the id off the store would panic.
+	WorkflowID string
+	// NoPromiseStore leaves the promise store unset, so the engine answers every promise call with its no-store refusal
+	// (errNoPromiseStore, engine/promises.go). It is selected by `host.stores: ["no-promise-store"]`.
+	NoPromiseStore bool
+	// Locks is the concurrency-key store; nil means the engine has none, which answers "acquired" on the scope path and is a no-op on the lock
+	// path. It is selected by `host.stores: ["lock"]` or by any `lock:` seed.
+	Locks *LockStore
 	// Extra options (WithDeferPhase, WithStopAtLastStoppable) come last.
 	Extra []engine.EngineOption
 }
@@ -81,7 +94,7 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 	if in.Caller == nil && !in.NoCaller {
 		in.Caller = &RecordingCaller{}
 	}
-	if in.Promises == nil {
+	if in.Promises == nil && !in.NoPromiseStore {
 		in.Promises = NewPromiseStore("w")
 	}
 	if in.Children == nil {
@@ -91,16 +104,24 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 		in.Log = &AccessLog{}
 	}
 	// A fake that already has its own log keeps it (a test that shares one log across a fresh run and its replay); the others write to this run's.
-	// The caller slot is skipped when the case selected no caller: `&in.Caller.Log` on a nil pointer panics before the engine is ever built.
+	// The caller slot is skipped when the case selected no caller: `&in.Caller.Log` on a nil pointer panics before the engine is ever built. The
+	// promise slot is skipped for the same reason under `no-promise-store`, where `&in.Promises.Log` would take a field's address through a nil
+	// *PromiseStore.
 	if in.Caller != nil {
 		if in.Caller.Log == nil {
 			in.Caller.Log = in.Log
 		}
 	}
-	for _, slot := range []**AccessLog{&in.Promises.Log, &in.Children.Log} {
+	for _, slot := range []**AccessLog{&in.Children.Log} {
 		if *slot == nil {
 			*slot = in.Log
 		}
+	}
+	if in.Promises != nil && in.Promises.Log == nil {
+		in.Promises.Log = in.Log
+	}
+	if in.Locks != nil && in.Locks.Log == nil {
+		in.Locks.Log = in.Log
 	}
 	if in.Signals != nil && in.Signals.Log == nil {
 		in.Signals.Log = in.Log
@@ -139,12 +160,17 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 	}
 	opts := []engine.EngineOption{
 		engine.WithBackends(engine.WasmtimeLanguages, backend),
-		engine.WithWorkflowID(in.Promises.Workflow()),
+		engine.WithWorkflowID(workflowID(in)),
 		engine.WithWorkflowStartTime(S0),
 		engine.WithClock(func() int64 { return S0 + in.WakeMs }),
-		engine.WithPromiseStore(in.Promises),
 		engine.WithChildWorkflowStore(in.Children),
 		engine.WithLogger(slog.New(NewLogHandler(in.Log, in.Nonce))),
+	}
+	if in.Promises != nil {
+		opts = append(opts, engine.WithPromiseStore(in.Promises))
+	}
+	if in.Locks != nil {
+		opts = append(opts, engine.WithConcurrencyKeyStore(in.Locks))
 	}
 	if in.Signals != nil {
 		opts = append(opts, engine.WithSignalStore(in.Signals))
@@ -175,11 +201,25 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 	mu.Lock()
 	out.Raw = slices.Clone(raw)
 	mu.Unlock()
-	out.Accesses = in.Log.All()
+	out.Accesses = in.Log.Since(in.AccessMark)
 	if runErr != nil {
 		out.Err = runErr.Error()
 	}
 	return out, nil
+}
+
+// workflowID is the id the engine runs under. The chain is the case's own id, else the promise store's (which is where every run took it from before
+// `no-promise-store` existed), else the runner's default "w", which is the id NewPromiseStore is built with. The default matters: a hand-built Input
+// that names no id still runs as workflow "w", the id its seeds are read back under (leg.go's fixture, k1_test.go's bare Inputs), and an empty id
+// would run the engine on "" while the seeds stayed under "w".
+func workflowID(in Input) string {
+	if in.WorkflowID != "" {
+		return in.WorkflowID
+	}
+	if in.Promises != nil {
+		return in.Promises.Workflow()
+	}
+	return "w"
 }
 
 func dispatch(e engine.HostCallTraceEvent) guard.Dispatch {
