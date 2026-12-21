@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"
 )
 
@@ -212,5 +213,64 @@ func TestScaffoldG1EarlyStopIsUnmeasured(t *testing.T) {
 	v := e.CompareScaffold("1.1", "sleep", template, early, map[string]string{"1.1": "core:cleat_sleep"}, nil)
 	if v.Status != "fail" || !strings.Contains(v.Difference, "`end suspended` where the template has `open 1.1`") {
 		t.Errorf("the first difference: %+v", v)
+	}
+}
+
+// TestScaffoldRefusesACaseStatedWant: a scaffold tuple takes its sequence and its effects from the template, so a case that states its own would
+// have the block ignored — a want nothing compares is a case that measured nothing, and silently. Each shape is refused by name, in the
+// direction that cannot be read as a pass.
+func TestScaffoldRefusesACaseStatedWant(t *testing.T) {
+	e := &Env{Tree: loadTree(t), SDK: "go"}
+	template, _, err := HTemplate("sleep", "cleat_sleep(60000ms)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	effects, _ := ScaffoldEffects("h")
+	obs := observation{tokens: guard.TokenResult{Tokens: []string{"open 2", "2 service refused stop", "drain host", "open 1.1", "1.1 sleep suspends"}, Inside: map[string][]guard.Dispatch{}}}
+	for _, tc := range []struct {
+		name string
+		want guard.Want
+	}{
+		{"want.trace", guard.Want{Trace: map[guard.Mode]guard.Trace{"h": {Sequence: []string{"end suspended"}}}}},
+		{"want.effects", guard.Want{Effects: guard.Effects{"service": {"svc/cleaner"}}}},
+		{"want.outcomes", guard.Want{Outcomes: []guard.Outcome{{Kind: guard.OK}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, u := e.checkScaffold(guard.Tuple{SDK: "go", Mode: "h"}, guard.Case{ID: "h/stated", Want: tc.want}, obs, nil, "1.1", "sleep", template, effects)
+			if u == nil || !strings.Contains(u.Reason, "compared against nothing") && !strings.Contains(u.Reason, "measured nothing") {
+				t.Errorf("a case stating %s: %v", tc.name, u)
+			}
+		})
+	}
+	// The clean twin: the same case with no stated want passes the comparison.
+	if _, u := e.checkScaffold(guard.Tuple{SDK: "go", Mode: "h"}, guard.Case{ID: "h/stated"}, obs, nil, "1.1", "sleep", template, effects); u != nil {
+		t.Errorf("a case with no stated want: %s", u.Reason)
+	}
+}
+
+// TestD0RegAssertsTheDeferPhaseHistory: the d0reg token template cannot tell a replay that ran the registration's body from one that ignored
+// WithStopAtLastStoppable, so the arm asserts the `in_defer_phase` history row beside it. A history with no marked cleanup is UNMEASURED, and
+// the comparison is not reached; the twin with the row present passes.
+func TestD0RegAssertsTheDeferPhaseHistory(t *testing.T) {
+	e := &Env{Tree: loadTree(t), SDK: "go"}
+	template, _, err := D0RegTemplate("defer", d0RegReason)
+	if err != nil {
+		t.Fatal(err)
+	}
+	effects, _ := ScaffoldEffects("d0reg")
+	tokens := []string{"open 0", "0 service", "close 0", "open 1", "1 defer refused stop", "drain host",
+		"open 1.0", "1.0 service", "close 1.0", "end suspended workflow suspended"}
+	cleanup := engine.EventRecord{EventType: engine.EventTypeCall, Service: "svc", Op: "cleanup", InDeferPhase: true}
+	mark := func(history []engine.EventRecord) (*Unmeasured, []guard.Departure) {
+		deps, u := e.checkScaffold(guard.Tuple{SDK: "go", Mode: "d0reg"}, guard.Case{ID: "d0reg/history"},
+			observation{tokens: guard.TokenResult{Tokens: tokens, Inside: map[string][]guard.Dispatch{}}, obs: Observed{History: history}},
+			nil, "1", "defer", template, effects)
+		return u, deps
+	}
+	if u, _ := mark(nil); u == nil || !strings.Contains(u.Reason, "in_defer_phase") {
+		t.Errorf("a replay with no marked cleanup: %v", u)
+	}
+	if u, deps := mark([]engine.EventRecord{cleanup}); u != nil {
+		t.Errorf("the twin with the marked cleanup is UNMEASURED: %s (%v)", u.Reason, deps)
 	}
 }

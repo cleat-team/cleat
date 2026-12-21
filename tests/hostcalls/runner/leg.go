@@ -721,7 +721,6 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		scXOp      string
 		scTemplate []string
 		scEffects  guard.Effects
-		scExtra    []guard.Departure
 	)
 	switch t.Mode {
 	case "d0":
@@ -793,9 +792,6 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		}
 		if primary, err = e.observe(run.Replay, steps); err != nil {
 			return unmeasured(err.Error())
-		}
-		if !deferPhaseMarked(primary.obs.History) {
-			scExtra = append(scExtra, departure("history.in_defer_phase", "no `cleanup` call is stamped in_defer_phase: the replay did not run the registration's body from a defer body"))
 		}
 	case "fresh":
 		build, u, err := mk(steps)
@@ -947,7 +943,6 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		if scEffects, err = ScaffoldEffects(t.Mode); err != nil {
 			return unmeasured(err.Error())
 		}
-		tr.Failed = append(tr.Failed, scExtra...)
 		failed, u := e.checkScaffold(t, c, primary, handles, scXPath, scXOp, scTemplate, scEffects)
 		if u != nil {
 			return unmeasured(u.Reason)

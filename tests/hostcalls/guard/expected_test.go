@@ -179,11 +179,11 @@ func TestTupleOrderAndDuplicateKey(t *testing.T) {
 	assertViolations(t, errs, "expected tuple go/durable-version/version/value/fresh appears twice")
 }
 
-// TestD0RegTupleIsComponentOnlyOnlyTheTuple: d0reg is component-only (design section 3.6 — armStopAtLastStoppable returns at once on a core module), so a
+// TestExpectedSetDropsOnlyTheD0RegTuple: d0reg is component-only (design section 3.6 — armStopAtLastStoppable returns at once on a core module), so a
 // core leg must carry no d0reg tuple. The narrowing is PER TUPLE, not per case: the same case often pairs D0.registration with a credit a core
 // leg earns in another mode, and dropping Core for the whole case would silently remove that other mode's core tuple. Both halves are asserted
 // here, and the known-positive is a case whose only credit is D0.registration (it must contribute nothing to the core E).
-func TestD0RegTupleIsComponentOnlyOnlyTheTuple(t *testing.T) {
+func TestExpectedSetDropsOnlyTheD0RegTuple(t *testing.T) {
 	tree := treeFor(t, InventoryMilestone)
 	f := requiredCase(t, &tree, "durable-defer")
 	f.Requires = append(f.Requires, "D0.registration")

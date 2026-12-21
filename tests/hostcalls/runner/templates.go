@@ -559,8 +559,24 @@ func (e *Env) scaffoldIdentity(mode guard.Mode, xOp string) map[string]string {
 // flag-source gap that hides a real handle or effects failure behind its own reason would send the next reader to fix the source and miss the
 // second defect.
 func (e *Env) checkScaffold(t guard.Tuple, c guard.Case, o observation, handles map[string][]string, xPath, xOp string, template []string, effects guard.Effects) ([]guard.Departure, *Unmeasured) {
+	// A scaffold tuple takes its sequence AND its effects from the template. A case that states its own would have them ignored — a want block
+	// nothing compares is a case that measured nothing, and silently. Refuse it by name, in the direction that cannot be mistaken for a pass.
+	if _, stated := c.Want.Trace[t.Mode]; stated {
+		return nil, &Unmeasured{fmt.Sprintf("a %s case states want.trace.%s, and the %s sequence is the runner's template: the case's block would be compared against nothing", t.Mode, t.Mode, t.Mode)}
+	}
+	if len(c.Want.Effects) != 0 {
+		return nil, &Unmeasured{fmt.Sprintf("a %s case states want.effects, and the %s effects are the template's column: the case's block would be compared against nothing", t.Mode, t.Mode)}
+	}
+	if len(c.Want.Outcomes) != 0 {
+		return nil, &Unmeasured{fmt.Sprintf("a %s case states want.outcomes, which the scaffold arm does not compare: a stated expectation nothing checks is a case that measured nothing", t.Mode)}
+	}
 	if p := ScaffoldPrecondition(t.Mode, o.tokens.Tokens); p != "" {
 		return nil, &Unmeasured{p}
+	}
+	if t.Mode == "d0reg" && !deferPhaseMarked(o.obs.History) {
+		// The token template alone cannot tell a replay that ran the registration's body from one that ignored WithStopAtLastStoppable, so this
+		// history property is asserted beside it. It is checked here, before the comparison, so an UNMEASURED verdict still carries it.
+		return nil, &Unmeasured{"the d0reg replay recorded no `cleanup` call stamped in_defer_phase: the replay did not run the registration's body from a defer body"}
 	}
 	var out []guard.Departure
 	out = append(out, checkHandleIn(c.ID, o, handles)...)
