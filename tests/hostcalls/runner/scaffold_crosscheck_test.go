@@ -19,8 +19,8 @@ import (
 )
 
 // GoSleepFixturePath is the cross-check's hand-built Go guest, relative to the repository root. It is a deliberate second copy of
-// engine/testdata/deferfunc's DeferSuspendsInDrain: the engine's fixture lives in the engine's module and is not reachable from
-// tests/hostcalls, and the contract forbids using it, so the two disagreeing is the signal.
+// repo-root testdata/deferfunc's DeferSuspendsInDrain: the contract forbids using the engine's fixture (a build-time fixture of the same
+// module, not one this test may import), so the two disagreeing is the signal.
 const GoSleepFixturePath = "tests/hostcalls/runner/testdata/deferfixture"
 
 var (
@@ -179,10 +179,11 @@ func runScaffoldWake(t *testing.T, ctx context.Context, e *Env, steps []guard.St
 	return run.Replay
 }
 
-// TestScaffoldModesDriveTheRealArm drives each of the four scaffold modes through RunTuple — the leg's own switch, not the helpers the
+// TestScaffoldModesDriveTheRealArm drives the three sleep scaffold modes through RunTuple — the leg's own switch, not the helpers the
 // cross-check calls — with an in-memory case for the fixture guest. It is what keeps the ARM's code under a test: the cross-check above
 // builds the runs itself, so a mutation inside the arm (a missing engine option, a WakeMs of zero, a precondition dropped) would not be seen
-// there. The case carries no want block, so the comparison is the template's alone.
+// there. The case carries no want block, so the comparison is the template's alone. d0reg is not here: it needs the component guest, so it is
+// driven through the same switch by TestD0RegKnownPositive, which already owns the toolchain gate.
 func TestScaffoldModesDriveTheRealArm(t *testing.T) {
 	ctx := context.Background()
 	tree := loadTree(t)
@@ -191,14 +192,12 @@ func TestScaffoldModesDriveTheRealArm(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	cases := map[guard.Mode]guard.Case{
-		"g1":    {ID: "scaffold/arm", Scaffold: "defer", Steps: []guard.Step{{Op: "sleep", Args: map[string]json.RawMessage{"duration_ms": json.RawMessage("60000")}}}},
-		"g2":    {ID: "scaffold/arm", Scaffold: "defer", Steps: []guard.Step{{Op: "sleep", Args: map[string]json.RawMessage{"duration_ms": json.RawMessage("60000")}}}},
-		"h":     {ID: "scaffold/arm", Scaffold: "defer", Steps: []guard.Step{{Op: "sleep", Args: map[string]json.RawMessage{"duration_ms": json.RawMessage("60000")}}}},
-		"d0reg": {ID: "scaffold/arm", Scaffold: "defer", Steps: []guard.Step{{Op: "defer"}}},
+		"g1": {ID: "scaffold/arm", Scaffold: "defer", Steps: []guard.Step{{Op: "sleep", Args: map[string]json.RawMessage{"duration_ms": json.RawMessage("60000")}}}},
+		"g2": {ID: "scaffold/arm", Scaffold: "defer", Steps: []guard.Step{{Op: "sleep", Args: map[string]json.RawMessage{"duration_ms": json.RawMessage("60000")}}}},
+		"h":  {ID: "scaffold/arm", Scaffold: "defer", Steps: []guard.Step{{Op: "sleep", Args: map[string]json.RawMessage{"duration_ms": json.RawMessage("60000")}}}},
 	}
 	// g2's second half answers because the fresh half's sleep has elapsed under arm G2's clock; the wake block is therefore empty and the
-	// mode supplies the hour (leg.go's g2 arm), which is the thing this test measures. d0reg needs the component guest, so it skips with the
-	// known-positive when the python toolchain is absent.
+	// mode supplies the hour (leg.go's g2 arm), which is the thing this test measures.
 	for _, mode := range []guard.Mode{"g1", "g2", "h"} {
 		t.Run(string(mode), func(t *testing.T) {
 			tuple := guard.Tuple{SDK: "go", Call: "durable-sleep", Case: "scaffold/arm", Mode: mode}

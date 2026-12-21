@@ -94,4 +94,13 @@ func TestD0RegKnownPositive(t *testing.T) {
 	if !slices.Contains(tokens.Tokens, "1 defer refused stop") {
 		t.Errorf("the registration token is not `1 defer refused stop`: %q", tokens.Tokens)
 	}
+
+	// And the same mode through RunTuple: the leg's own d0reg arm (leg.go), its template/reason block and ScaffoldScript's wiring, none of which
+	// the direct runD0Reg call above touches. The toolchain gate is already here, so this adds no skip site.
+	armCase := guard.Case{ID: "d0reg/arm", Scaffold: "defer", Steps: []guard.Step{{Op: "defer"}}}
+	armEnv := &Env{Tree: withCase(tree, "durable-defer", armCase), SDK: "python", Wasm: wasm, Sources: sources, ReturnsWord: returnsWord}
+	got := armEnv.RunTuple(ctx, guard.Tuple{SDK: "python", Call: "durable-defer", Case: "d0reg/arm", Mode: "d0reg"})
+	if got.Status != guard.StatusPass {
+		t.Fatalf("the d0reg tuple through RunTuple is %s, want pass: %s\nfailed: %v", got.Status, got.Reason, got.Failed)
+	}
 }

@@ -1,8 +1,8 @@
 // Package main is the Go sleep cross-check's fixture guest (design section 3.6, contract item 6).
 //
-// It is a deliberate SECOND copy of engine/testdata/deferfunc's DeferSuspendsInDrain, plus the scaffold's own brackets: tests/hostcalls cannot
-// import the engine's module, and the contract forbids using its fixture, so the two disagreeing is the signal this slice exists to produce.
-// A change to the engine fixture is NOT seen here, and that is the point.
+// It is a deliberate SECOND copy of repo-root testdata/deferfunc's DeferSuspendsInDrain, plus the scaffold's own brackets: the contract forbids
+// using the engine's fixture, so the two disagreeing is the signal this slice exists to produce. A change to the engine fixture is NOT seen
+// here, and that is the point.
 //
 // OLDER is registered first, so it runs last. NEWER calls, sleeps a minute and calls again. The brackets are the runner's own
 // `cleat-hostcalls/<nonce>/open/<path>` carrier, so the runner can label each host call with the step that made it (design section 5.4).

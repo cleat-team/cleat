@@ -42,6 +42,21 @@ func scaffoldMode(mode guard.Mode) bool {
 	return false
 }
 
+// caseDerivesNonScaffoldMode says whether any of a case's credits derives a mode the scaffold does not run. A case's want.effects and
+// want.outcomes belong to those modes (the guard requires a handle-taking D2.continue case to carry a same-seed U.wait or D1.stop companion,
+// whose fresh/wake modes compare them), so a scaffold tuple on a mixed-mode case must leave them alone. Only a scaffold-only case has them
+// compared against nothing.
+func caseDerivesNonScaffoldMode(c guard.Case) bool {
+	for _, credit := range c.Credits {
+		for _, rule := range guard.ModesForOutcome(credit.Outcome) {
+			if !scaffoldMode(rule.Mode) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // g2ClockMs is arm G2's clock offset: one hour on, so a `durable-sleep(60000)` in the fresh half has elapsed by the replay
 // (engine/defer_suspension_rule_test.go:113-118). A case's advance_clock still wins when it is larger.
 const g2ClockMs = int64(3_600_000)
@@ -58,7 +73,12 @@ func ScaffoldScript(mode guard.Mode, x guard.Step) ([]guard.Step, error) {
 			serviceStep("body"),
 		}, nil
 	case "d0reg":
-		// X is the registration itself, so the scaffold supplies its body: a `defer` with no body registers nothing to drain.
+		// X is the registration itself, so the scaffold supplies its body: a `defer` with no body registers nothing to drain. A case that states
+		// a body is refused by name rather than silently overridden — a body substituted for the one the case wrote is a case measuring
+		// something it did not state.
+		if len(x.Body) != 0 {
+			return nil, fmt.Errorf("a d0reg case's call under test must state no body: the scaffold supplies the registration's body, so a stated one would be measured as the scaffold's")
+		}
 		return []guard.Step{serviceStep("before"), {Op: x.Op, Args: x.Args, Body: []guard.Step{serviceStep("cleanup")}}, serviceStep("after")}, nil
 	}
 	return nil, fmt.Errorf("mode %s is not a scaffold mode", mode)
@@ -122,9 +142,9 @@ func HTemplate(op, reason string) (tokens, omitted []string, err error) {
 // is the engine's fallback (d0End), not a wait's own text.
 //
 // The registration's token is `refused stop`, not the stop alone: MEASURED 2026-12-21 on the Python script guest,
-// `1 defer refused stop`. The design's row (`docs/design/cross-sdk-conformance.md:684`) writes the flag as `[f]`, which for durable-defer's `D3.answers` slot is
-// the two flags its audit carries; the design's "`stop` alone when it is inline (no dispatcher decision)" applies to d0's X, whose slot is
-// D0.refused, and not to this one. A leg whose dispatcher records no refusal drops it through the flag-source rule.
+// `1 defer refused stop`. The design's d0reg row (`docs/design/cross-sdk-conformance.md:684`) writes `1 defer stop`; the component
+// dispatcher records the refusal as well, and the flag-source rule drops it on a leg with no source for it. (The row's `[f]` notation belongs
+// to the d0 rows, whose X slot differs.)
 func D0RegTemplate(op, reason string) (tokens, omitted []string, err error) {
 	if err := scaffoldArgs(op, reason); err != nil {
 		return nil, nil, err
@@ -177,13 +197,22 @@ func ScaffoldDrainEffects() []string {
 // reasonArgs names the argument each suspending op's reason is derived from. These are the argument names S4c/S4d write in their cases and
 // guests, and they are published in this slice's PR body because the reason derivation is the one place the three slices must agree.
 var reasonArgs = map[string]string{
-	"sleep":              "duration_ms",
-	"await_child":        "run_id",
-	"await_any_child":    "run_ids",
-	"await_all_children": "run_ids",
-	"await_promise":      "promise_id",
-	"await_signals":      "names",
+	"sleep":                    "duration_ms",
+	"await_child":              "run_id",
+	"await_any_child":          "run_ids",
+	"await_all_children":       "run_ids",
+	"await_promise":            "promise_id",
+	"await_signals":            "names",
+	"wait_for_event":           "names",
+	"wait_for_event_resumable": "names",
 }
+
+// waitForEventFirstSliceMs is the slice a wait-for-event suspends INSIDE: engine/wait_for_event.go's eventRecheckMs (:37-40), chosen at
+// :213-222 as waitMs = min(eventRecheckDelayMs(attempt), remaining). A fresh call starts at attempt 0, so the slice is 6000ms and the reason
+// is `await_signals(<names>, 6000ms)` (the inner durableAwaitSignals, engine/signaller.go:248) for any timeout larger than the slice. It is
+// a copy of an unexported engine constant; a timeout at or below it is NOT derivable, because remaining is the durable clock's reading after
+// the claim and no case argument states how far the claim moved it.
+const waitForEventFirstSliceMs = int64(6000)
 
 // ReasonOf derives the terminal token's reason from X's `$handle`-substituted arguments (design section 3.6, contract item 3): the reason is the
 // terminal token, so a case-stated reason could never disagree with the run and the template would stop being a second derivation. x is the step
@@ -244,6 +273,22 @@ func ReasonOf(sdk, op string, x guard.Step, pending map[string]bool) (string, er
 			return "", fmt.Errorf("await_signals needs a numeric timeout_ms to derive its reason")
 		}
 		return fmt.Sprintf("await_signals(%s, %dms)", renderJSONList(sdk, ids), ms), nil
+	case "wait_for_event", "wait_for_event_resumable":
+		// Both suspend through the inner await_signals slice (engine/wait_for_event.go:234), so the reason is that call's, not the case's
+		// timeout: the wait parks for the first recheck slice, not for the whole budget.
+		ids, err := reasonList(op, raw)
+		if err != nil {
+			return "", err
+		}
+		var ms int64
+		traw, ok := x.Args["timeout_ms"]
+		if !ok || json.Unmarshal(traw, &ms) != nil {
+			return "", fmt.Errorf("%s needs a numeric timeout_ms to derive its reason", op)
+		}
+		if ms <= waitForEventFirstSliceMs {
+			return "", fmt.Errorf("%s timeout_ms %d is at or below the engine's first recheck slice (%dms): the wait suspends on min(slice, remaining) and remaining is not derivable from the case's arguments, so the tuple is UNMEASURED", op, ms, waitForEventFirstSliceMs)
+		}
+		return fmt.Sprintf("await_signals(%s, %dms)", renderJSONList(sdk, ids), waitForEventFirstSliceMs), nil
 	}
 	return "", fmt.Errorf("op %q has no reason rule", op)
 }
@@ -276,7 +321,7 @@ func renderJSONList(sdk string, ids []string) string {
 
 // CompareScaffold compares observed tokens with a scaffold template. It is CompareD0's comparison with one added tolerance, and for the same
 // reason: the design's flag-source rule (section 3.6) covers every flag-bearing template token — X's `suspends`, h's `2 service refused stop` and
-// d0reg's `1 defer stop` — so a component identity with no source for a flag drops it from the template token and the observed token alike.
+// d0reg's `1 defer refused stop` — so a component identity with no source for a flag drops it from the template token and the observed token alike.
 //
 // The tolerance is the update poll. Every suspending K2 binding calls DispatchUpdates before it suspends (cleat/runtime_workflow.go:20-22), so a
 // real g1/g2/h run observes a `1.1 !core:cleat_poll_update` (or, under an in-step role, `1.1 <op>/<identity>`) that no section 3.6 template
@@ -363,7 +408,7 @@ func toleratedPoll(tok, xPath, xOp, pollIdentity string) bool {
 
 // d0RegReason is the terminal reason a d0reg replay leaves. It is the engine's fallback when a stop unwound the guest without a reason of its
 // own (engine/executor.go:580-583), which is the same value d0's template pins (d0End). A cut history replays a REGISTRATION, not a wait, so
-// this is not ReasonOf's to derive; TestD0RegTemplateAgainstTheRealEngine measures it and the template takes the measurement.
+// this is not ReasonOf's to derive; TestD0RegKnownPositive measures it and the template takes the measurement.
 const d0RegReason = "workflow suspended"
 
 // scaffoldX is the call under test's step inside a generated scaffold script.
@@ -410,8 +455,11 @@ func ScaffoldPrecondition(mode guard.Mode, observed []string) string {
 			return "arm G1: the call at 1.1 did not suspend, so no guest drain stopped there and nothing about the defer rule was measured"
 		}
 	case "h":
-		if !slices.Contains(observed, "2 service refused stop") {
-			return "arm H never reached a host drain: `2 service` was observed without `refused stop`"
+		// `drain host` is the engine's own event where the host drain switches on (engine/durablecalls.go:114). Matching it rather than the
+		// refusal names the right cause: on a leg whose dispatcher has no source for the `refused` flag, `2 service refused stop` loses the
+		// flag through the flag-source rule while the drain did start, so the refusal literal would report a missing flag source as "no drain".
+		if !slices.Contains(observed, "drain host") {
+			return "arm H never reached a host drain: the observed tokens carry no `drain host`, so the host drain did not switch on"
 		}
 		if !scaffoldSuspended(observed) {
 			return "arm H: the call at 1.1 did not suspend, so the host drain did not continue past it"
@@ -564,13 +612,24 @@ func (e *Env) checkScaffold(t guard.Tuple, c guard.Case, o observation, handles 
 	if _, stated := c.Want.Trace[t.Mode]; stated {
 		return nil, &Unmeasured{fmt.Sprintf("a %s case states want.trace.%s, and the %s sequence is the runner's template: the case's block would be compared against nothing", t.Mode, t.Mode, t.Mode)}
 	}
-	if len(c.Want.Effects) != 0 {
-		return nil, &Unmeasured{fmt.Sprintf("a %s case states want.effects, and the %s effects are the template's column: the case's block would be compared against nothing", t.Mode, t.Mode)}
-	}
-	if len(c.Want.Outcomes) != 0 {
-		return nil, &Unmeasured{fmt.Sprintf("a %s case states want.outcomes, which the scaffold arm does not compare: a stated expectation nothing checks is a case that measured nothing", t.Mode)}
+	// want.effects and want.outcomes are addressed to the case's NON-scaffold modes: a handle-taking D2.continue case must carry a same-seed
+	// U.wait or D1.stop companion (guard/handles.go), whose fresh/wake modes compare those blocks. So they are refused only when the case
+	// derives no such mode — a scaffold-only case, where nothing would compare them.
+	if !caseDerivesNonScaffoldMode(c) {
+		if len(c.Want.Effects) != 0 {
+			return nil, &Unmeasured{fmt.Sprintf("a %s case states want.effects, and the %s effects are the template's column: the case's block would be compared against nothing", t.Mode, t.Mode)}
+		}
+		if len(c.Want.Outcomes) != 0 {
+			return nil, &Unmeasured{fmt.Sprintf("a %s case states want.outcomes, which the scaffold arm does not compare: a stated expectation nothing checks is a case that measured nothing", t.Mode)}
+		}
 	}
 	if p := ScaffoldPrecondition(t.Mode, o.tokens.Tokens); p != "" {
+		// The precondition says WHY the mode measured nothing; the comparison says WHERE the run left the template. Both, because an early stop
+		// at `close 1.0` and a run that skipped `1.0` entirely produce the same "did not suspend" text, and the first difference is what tells
+		// them apart (design section 6.2).
+		if v := e.CompareScaffold(xPath, xOp, template, o.tokens.Tokens, e.scaffoldIdentity(t.Mode, xOp), e.Sources); v.Status == "fail" {
+			p += "; the first difference: " + v.Difference
+		}
 		return nil, &Unmeasured{p}
 	}
 	if t.Mode == "d0reg" && !deferPhaseMarked(o.obs.History) {

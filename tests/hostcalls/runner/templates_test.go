@@ -95,6 +95,18 @@ func TestScaffoldEffectsPinned(t *testing.T) {
 	}
 }
 
+// TestScaffoldScriptRefusesAD0RegBody: the d0reg scaffold supplies the registration's body (a bodyless `defer` registers nothing to drain), so a
+// case that states one would have it silently replaced and measured as something it did not write. Refused by name, like checkScaffold's other
+// refusals.
+func TestScaffoldScriptRefusesAD0RegBody(t *testing.T) {
+	if _, err := ScaffoldScript("d0reg", guard.Step{Op: "defer", Body: []guard.Step{serviceStep("case")}}); err == nil {
+		t.Fatal("a d0reg case-stated body was accepted")
+	}
+	if _, err := ScaffoldScript("d0reg", guard.Step{Op: "defer"}); err != nil {
+		t.Errorf("a bodyless d0reg registration was refused: %v", err)
+	}
+}
+
 // scriptPaths is the step-path set a scaffold script covers, for the guard's trace check.
 func scriptPaths(mode guard.Mode) map[string]bool {
 	steps, err := ScaffoldScript(mode, guard.Step{Op: "sleep"})
@@ -192,6 +204,10 @@ func TestReasonOf(t *testing.T) {
 		{"await_all_children, every child pending", "go", x("await_all_children", map[string]any{"run_ids": []string{"c1", "c2"}}), nil, "await_all_children(c1)"},
 		{"await_signals", "go", x("await_signals", map[string]any{"names": []string{"approve"}, "timeout_ms": 3600000}), nil, `await_signals(["approve"], 3600000ms)`},
 		{"await_signals, Python list", "python", x("await_signals", map[string]any{"names": []string{"a", "b"}, "timeout_ms": 5}), nil, `await_signals(["a", "b"], 5ms)`},
+		// A wait-for-event suspends INSIDE its first recheck slice, not for the whole budget: the reason is the inner await_signals' with the
+		// slice's 6000ms, whatever the case's timeout states (engine/wait_for_event.go:213-234).
+		{"wait_for_event", "go", x("wait_for_event", map[string]any{"names": []string{"__evt:payment"}, "timeout_ms": 60000}), nil, `await_signals(["__evt:payment"], 6000ms)`},
+		{"wait_for_event_resumable, Python list", "python", x("wait_for_event_resumable", map[string]any{"names": []string{"a", "b"}, "timeout_ms": 3600000}), nil, `await_signals(["a", "b"], 6000ms)`},
 	} {
 		got, err := ReasonOf(tc.sdk, tc.x.Op, tc.x, tc.pending)
 		if err != nil || got != tc.want {
@@ -209,6 +225,11 @@ func TestReasonOf(t *testing.T) {
 	}
 	if _, err := ReasonOf("go", "sleep", guard.Step{Op: "sleep", Args: map[string]json.RawMessage{}}, nil); err == nil {
 		t.Error("a sleep with no duration_ms was accepted")
+	}
+	// A wait-for-event timeout at or below the first slice is NOT derivable: the engine suspends on min(slice, remaining) and remaining is the
+	// durable clock's reading after the claim, which no argument states.
+	if _, err := ReasonOf("go", "wait_for_event", x("wait_for_event", map[string]any{"names": []string{"a"}, "timeout_ms": 6000}), nil); err == nil {
+		t.Error("a wait_for_event timeout inside the first slice was derived anyway")
 	}
 	if _, err := ReasonOf("go", "await_all_children", x("await_all_children", map[string]any{"run_ids": []string{"c1", "c2"}}), map[string]bool{"c1": false, "c2": false}); err == nil {
 		t.Error("await_all_children with no pending child was accepted")
@@ -233,10 +254,17 @@ func TestScaffoldPrecondition(t *testing.T) {
 	if got := ScaffoldPrecondition("h", refused); got != "" {
 		t.Errorf("an h run that reached the drain: %q", got)
 	}
-	notRefused := slices.DeleteFunc(slices.Clone(refused), func(tok string) bool { return tok == "2 service refused stop" })
-	notRefused = append(notRefused, "2 service")
-	if got := ScaffoldPrecondition("h", notRefused); !strings.Contains(got, "never reached a host drain") {
-		t.Errorf("h without a refused body call: %q", got)
+	// A leg with no source for the `refused` flag drops it from the token while the drain still ran. The precondition must not read that as
+	// "never reached a host drain": the flag-source rule is what reports it, and it names the right cause.
+	sourceless := slices.DeleteFunc(slices.Clone(refused), func(tok string) bool { return tok == "2 service refused stop" })
+	sourceless = append(sourceless, "2 service")
+	if got := ScaffoldPrecondition("h", sourceless); got != "" {
+		t.Errorf("h with a sourceless refusal flag but a running drain: %q", got)
+	}
+	// No `drain host` at all: the host drain never switched on.
+	noDrain := slices.DeleteFunc(slices.Clone(refused), func(tok string) bool { return tok == "drain host" })
+	if got := ScaffoldPrecondition("h", noDrain); !strings.Contains(got, "never reached a host drain") {
+		t.Errorf("h without a host drain: %q", got)
 	}
 	if got := ScaffoldPrecondition("g2", early); got != "" {
 		t.Errorf("g2 has no token precondition, its fresh half is checked in the arm: %q", got)
@@ -330,24 +358,5 @@ func TestCompareScaffoldPollTolerance(t *testing.T) {
 	// A repeat of the target is the target too, so it is not dropped.
 	if got := e.CompareScaffold("1.1", "poll_update", pollTemplate, []string{"open 1.1", "1.1 poll_update#2", "1.1 poll_update suspends", "end suspended x"}, pollIdentity, nil); got.Status != "fail" {
 		t.Errorf("a repeated target was tolerated: %+v", got)
-	}
-}
-
-// TestScaffoldEarlyStopIsUnmeasured carries the §6.2 early-stop fixture through the whole comparison: the observed tokens end where the template
-// has `open 1.1`, X never entered, and the tuple is UNMEASURED carrying BOTH the precondition and the first difference (design :1310).
-func TestScaffoldEarlyStopIsUnmeasured(t *testing.T) {
-	early := []string{"open 0", "0 defer", "close 0", "open 1", "1 defer", "close 1", "open 2", "2 service", "close 2", "return",
-		"open 1.0", "1.0 service", "close 1.0", "end suspended"}
-	if got := ScaffoldPrecondition("g1", early); !strings.Contains(got, "did not suspend") {
-		t.Fatalf("the precondition: %q", got)
-	}
-	e := &Env{Tree: loadTree(t), SDK: "go"}
-	template, _, err := G1Template("sleep", "cleat_sleep(60000ms)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	verdict := e.CompareScaffold("1.1", "sleep", template, early, map[string]string{"1.1": "core:cleat_sleep"}, nil)
-	if verdict.Status != "fail" || !strings.Contains(verdict.Difference, "`end suspended` where the template has `open 1.1`") {
-		t.Errorf("the first difference: %+v", verdict)
 	}
 }

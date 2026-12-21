@@ -157,9 +157,9 @@ func TestScaffoldFirstPendingReason(t *testing.T) {
 	}
 }
 
-// TestScaffoldHModeIsUnmeasuredWithoutTheDrain: arm H's precondition is `2 service refused stop`. Without it the host drain never started, so the
-// tuple is UNMEASURED — not failed and not passed — exactly as the rule test reports it (engine/defer_suspension_rule_test.go:135-137). The
-// twin, with the refusal present, passes the same comparison.
+// TestScaffoldHModeIsUnmeasuredWithoutTheDrain: arm H's precondition is that the host drain switched on (`drain host`). Without it the drain never
+// started, so the tuple is UNMEASURED — not failed and not passed — exactly as the rule test reports it (engine/defer_suspension_rule_test.go:135-137).
+// The twin, with the drain present, is clean: it passes the comparison and the effects check, so the local positive control is a real pass.
 func TestScaffoldHModeIsUnmeasuredWithoutTheDrain(t *testing.T) {
 	e := &Env{Tree: loadTree(t), SDK: "go"}
 	c := guard.Case{ID: "h/precondition"}
@@ -171,25 +171,25 @@ func TestScaffoldHModeIsUnmeasuredWithoutTheDrain(t *testing.T) {
 	refused := []string{"open 0", "0 defer", "close 0", "open 1", "1 defer", "close 1", "open 2", "2 service refused stop", "drain host",
 		"open 1.0", "1.0 service", "close 1.0", "open 1.1", "1.1 sleep suspends", "open 0.0", "0.0 service", "close 0.0",
 		"end suspended cleat_sleep(60000ms)"}
+	accesses := []Access{{Boundary: "service", Key: "svc/newer_before"}, {Boundary: "service", Key: "svc/older"}}
 	run := func(tokens []string) ([]guard.Departure, *Unmeasured) {
 		return e.checkScaffold(guard.Tuple{SDK: "go", Mode: "h"}, c,
-			observation{tokens: guard.TokenResult{Tokens: tokens, Inside: map[string][]guard.Dispatch{}}},
+			observation{tokens: guard.TokenResult{Tokens: tokens, Inside: map[string][]guard.Dispatch{}}, obs: Observed{Accesses: accesses}},
 			nil, "1.1", "sleep", template, effects)
 	}
-	if deps, u := run(refused); u != nil {
-		t.Fatalf("the clean twin is UNMEASURED: %s (%v)", u.Reason, deps)
+	if deps, u := run(refused); u != nil || len(deps) != 0 {
+		t.Fatalf("the clean twin is not clean: %s (%v)", u.Reason, deps)
 	}
-	noDrain := slices.DeleteFunc(slices.Clone(refused), func(tok string) bool { return tok == "2 service refused stop" })
-	noDrain = append(noDrain, "2 service")
+	noDrain := slices.DeleteFunc(slices.Clone(refused), func(tok string) bool { return tok == "drain host" })
 	if _, u := run(noDrain); u == nil || !strings.Contains(u.Reason, "never reached a host drain") {
-		t.Errorf("h without the refused body call: %v", u)
+		t.Errorf("h without the host drain: %v", u)
 	}
 }
 
 // TestScaffoldG1EarlyStopIsUnmeasured: the §6.2 early-stop fixture through the arm's comparison, not only through the function it calls. The
 // observed tokens end at `close 1.0` and `end suspended`: X never entered, so the tuple is UNMEASURED — not failed at the first difference
-// (`end suspended` where the template has `open 1.1`) and not passed. The precondition is the only thing that returns UNMEASURED here: the
-// comparison's own `open 1.1` guard does not fire, because there is no `open 1.1` to guard.
+// (`end suspended` where the template has `open 1.1`) and not passed. The UNMEASURED reason carries BOTH halves (design :1310): the precondition
+// says why the mode measured nothing, and the first difference says where the run left the template.
 func TestScaffoldG1EarlyStopIsUnmeasured(t *testing.T) {
 	e := &Env{Tree: loadTree(t), SDK: "go"}
 	c := guard.Case{ID: "g1/early-stop"}
@@ -209,10 +209,8 @@ func TestScaffoldG1EarlyStopIsUnmeasured(t *testing.T) {
 	if !strings.Contains(u.Reason, "did not suspend") {
 		t.Errorf("the UNMEASURED reason does not name the precondition: %q", u.Reason)
 	}
-	// The comparison alone would FAIL at the first difference, which is what the precondition exists to keep off the ledger.
-	v := e.CompareScaffold("1.1", "sleep", template, early, map[string]string{"1.1": "core:cleat_sleep"}, nil)
-	if v.Status != "fail" || !strings.Contains(v.Difference, "`end suspended` where the template has `open 1.1`") {
-		t.Errorf("the first difference: %+v", v)
+	if !strings.Contains(u.Reason, "`end suspended` where the template has `open 1.1`") {
+		t.Errorf("the UNMEASURED reason does not name the first difference: %q", u.Reason)
 	}
 }
 
@@ -242,7 +240,15 @@ func TestScaffoldRefusesACaseStatedWant(t *testing.T) {
 			}
 		})
 	}
-	// The clean twin: the same case with no stated want passes the comparison.
+	// A mixed-mode case's want.effects belongs to its NON-scaffold tuple: the guard requires a handle-taking D2.continue case to carry a same-seed
+	// U.wait companion, whose fresh/wake modes compare that block. The scaffold tuple must leave it alone rather than refuse it.
+	mixed := guard.Case{ID: "h/mixed", Credits: []guard.Credit{{Outcome: "U.wait", Step: "1.1"}},
+		Want: guard.Want{Effects: guard.Effects{"service": {"svc/cleaner"}}}}
+	if _, u := e.checkScaffold(guard.Tuple{SDK: "go", Mode: "h"}, mixed, obs, nil, "1.1", "sleep", template, effects); u != nil {
+		t.Errorf("a mixed-mode case's want.effects was refused: %s", u.Reason)
+	}
+	// The clean twin: the same case with no stated want is not UNMEASURED. It is not a full pass either — `obs` is a token fragment with no
+	// accesses, so the comparison and the effects check both depart — but the refusal is the only thing this test pins.
 	if _, u := e.checkScaffold(guard.Tuple{SDK: "go", Mode: "h"}, guard.Case{ID: "h/stated"}, obs, nil, "1.1", "sleep", template, effects); u != nil {
 		t.Errorf("a case with no stated want: %s", u.Reason)
 	}
@@ -250,7 +256,7 @@ func TestScaffoldRefusesACaseStatedWant(t *testing.T) {
 
 // TestD0RegAssertsTheDeferPhaseHistory: the d0reg token template cannot tell a replay that ran the registration's body from one that ignored
 // WithStopAtLastStoppable, so the arm asserts the `in_defer_phase` history row beside it. A history with no marked cleanup is UNMEASURED, and
-// the comparison is not reached; the twin with the row present passes.
+// the comparison is not reached; the twin with the row present is clean (the comparison and the effects check both pass).
 func TestD0RegAssertsTheDeferPhaseHistory(t *testing.T) {
 	e := &Env{Tree: loadTree(t), SDK: "go"}
 	template, _, err := D0RegTemplate("defer", d0RegReason)
@@ -260,17 +266,18 @@ func TestD0RegAssertsTheDeferPhaseHistory(t *testing.T) {
 	effects, _ := ScaffoldEffects("d0reg")
 	tokens := []string{"open 0", "0 service", "close 0", "open 1", "1 defer refused stop", "drain host",
 		"open 1.0", "1.0 service", "close 1.0", "end suspended workflow suspended"}
+	accesses := []Access{{Boundary: "service", Key: "svc/cleanup"}}
 	cleanup := engine.EventRecord{EventType: engine.EventTypeCall, Service: "svc", Op: "cleanup", InDeferPhase: true}
 	mark := func(history []engine.EventRecord) (*Unmeasured, []guard.Departure) {
 		deps, u := e.checkScaffold(guard.Tuple{SDK: "go", Mode: "d0reg"}, guard.Case{ID: "d0reg/history"},
-			observation{tokens: guard.TokenResult{Tokens: tokens, Inside: map[string][]guard.Dispatch{}}, obs: Observed{History: history}},
+			observation{tokens: guard.TokenResult{Tokens: tokens, Inside: map[string][]guard.Dispatch{}}, obs: Observed{History: history, Accesses: accesses}},
 			nil, "1", "defer", template, effects)
 		return u, deps
 	}
 	if u, _ := mark(nil); u == nil || !strings.Contains(u.Reason, "in_defer_phase") {
 		t.Errorf("a replay with no marked cleanup: %v", u)
 	}
-	if u, deps := mark([]engine.EventRecord{cleanup}); u != nil {
-		t.Errorf("the twin with the marked cleanup is UNMEASURED: %s (%v)", u.Reason, deps)
+	if u, deps := mark([]engine.EventRecord{cleanup}); u != nil || len(deps) != 0 {
+		t.Errorf("the twin with the marked cleanup is not clean: %s (%v)", u.Reason, deps)
 	}
 }
