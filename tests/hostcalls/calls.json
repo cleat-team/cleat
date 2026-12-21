@@ -213,7 +213,7 @@
       "ops": ["cron_delete"],
       "step": "delete_cron",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "pending: a void WIT call cannot receive a refusal or a divergence on a component #5176"
     },
     {
       "call": "durable-list-crons",
@@ -222,7 +222,7 @@
       "ops": ["cron_list"],
       "step": "list_crons",
       "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/schedules.go:316"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-log",
@@ -373,7 +373,7 @@
       "ops": ["cron_create"],
       "step": "schedule_cron",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-schedule-invoke",
@@ -459,7 +459,7 @@
       "ops": ["fetch"],
       "step": "fetch",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "pending: no legal case until only_abi can restrict a both-ABI row #5166"
     },
     {
       "call": "get-scope",
@@ -477,7 +477,7 @@
       "ops": ["plugin_call"],
       "step": "plugin_call",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "plugin-call-streaming",
@@ -486,7 +486,7 @@
       "ops": ["plugin_call_streaming"],
       "step": "plugin_call_streaming",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "set-query-state",

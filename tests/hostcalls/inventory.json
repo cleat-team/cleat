@@ -307,7 +307,7 @@
         },
         "core:cleat_delete_cron": {
           "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_delete_cron through the go script guest #4193"
+          "reason": "pending: durable-delete-cron returns void, so a component guest cannot observe its refusal or divergence; only a WIT change unblocks the row #5176"
         },
         "core:cleat_fetch": {
           "status": "listed",
@@ -329,8 +329,7 @@
           "reason": "permanent: Go uses encoding/json; the SDK exposes no JSONStringify method"
         },
         "core:cleat_list_crons": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_list_crons through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_log": {
           "status": "covered"
@@ -385,8 +384,7 @@
           "status": "covered"
         },
         "core:cleat_schedule_cron": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_schedule_cron through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_schedule_invoke": {
           "status": "covered"
@@ -434,12 +432,10 @@
           "status": "covered"
         },
         "core:plugin_call": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure plugin_call through the go script guest #4193"
+          "status": "covered"
         },
         "core:plugin_call_streaming": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure plugin_call_streaming through the go script guest #4193"
+          "status": "covered"
         },
         "core:set_query_state": {
           "status": "listed",
@@ -807,11 +803,10 @@
         },
         "wit:durable-delete-cron": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-delete-cron through the python script guest #4193"
+          "reason": "pending: durable-delete-cron returns void, so a component guest cannot observe its refusal or divergence; only a WIT change unblocks the row #5176"
         },
         "wit:durable-list-crons": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-list-crons through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-log": {
           "status": "covered"
@@ -863,8 +858,7 @@
           "status": "covered"
         },
         "wit:durable-schedule-cron": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-schedule-cron through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-schedule-invoke": {
           "status": "covered"
@@ -895,18 +889,16 @@
         },
         "wit:fetch": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure fetch through the python script guest #4193"
+          "reason": "pending: a required fetch row cannot be declared until only_abi can restrict a both-ABI row #5166"
         },
         "wit:get-scope": {
           "status": "covered"
         },
         "wit:plugin-call": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure plugin-call through the python script guest #4193"
+          "status": "covered"
         },
         "wit:plugin-call-streaming": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure plugin-call-streaming through the python script guest #4193"
+          "status": "covered"
         },
         "wit:set-query-state": {
           "status": "listed",

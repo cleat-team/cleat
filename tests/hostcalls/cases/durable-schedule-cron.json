@@ -1,0 +1,344 @@
+{
+  "call": "durable-schedule-cron",
+  "class": "K1",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "R.diverge",
+    "D0.refused",
+    "N.no-store",
+    "V.cron-expr",
+    "V.timezone",
+    "V.input"
+  ],
+  "na": {
+    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "V.workflow-name": "n/a: the empty workflow name is refused by the argument READER before createCronSchedule runs, and the two ABIs answer that refusal differently: the core returns errBadParamInt64 (-4294967295 = 0xFFFFFFFF00000001, whose bit 31 is CLEAR, so the guest is not stopped) and its adapter reports \"no detail reported by the host\", while the component's readNameArg refuses it as code 4 with a sentence of its own. No shared outcome exists to assert (issue #5166)"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: schedule_cron answers a simple word (packSimpleResult), which carries no classification, so no case can make the engine pack code 0 through it"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: schedule_cron answers a simple word and never packs callFailureCode, so a failed create is errCode 1 with the host's message and no call classification"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: the only code-4 producer on this path is the component's name refuser (engine/component_cgo.go:1367-1378), which the Go guest never observes: the adapter flattens every failure to a plain error string, and only_abi cannot restrict a both-ABI row (issue #5166)"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a schedule create has no policy"
+    },
+    "7": {
+      "na": "n/a: truncation needs a value larger than the guest's output buffer, and the answer here is a 25-character schedule id the engine writes into the buffer the SDK supplies"
+    },
+    "8": {
+      "na": "n/a: the schedule id is written into a buffer the SDK supplies and is 25 bytes, so no case can make that write fail outright"
+    }
+  },
+  "cases": [
+    {
+      "id": "cron/creates",
+      "why": "creating a schedule lists the tenant's schedules once, creates the row and returns the id the engine DERIVED from the call site (engine/schedules.go:57-60, :174 then :193) rather than a random value, so the id is a literal a case can state: sha256(\"\" \\x00 \"w\" \\x00 \"0\")[:10] with no tenant and the run's workflow id \"w\". The premise is that this call is the run's first RECORDED event, so stepCount is 0: the guest's brackets go through DurableLog, which records nothing (engine/durablecalls.go:1157-1168), and guestStepAt subtracts only operator audit rows, of which the runner produces none (engine/operator_audit_rows.go:183-195). A replay answers the recorded id and reaches no store",
+      "host": {
+        "stores": [
+          "workflow-store"
+        ]
+      },
+      "steps": [
+        {
+          "op": "cron_create",
+          "args": {
+            "name": "w",
+            "expr": "* * * * *",
+            "tz": "UTC",
+            "input": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": "cron-724982caa53994bf9704"
+          }
+        ],
+        "effects": {
+          "schedule_store": [
+            "list",
+            "create cron-724982caa53994bf9704"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 cron_create",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "schedule_store": []
+        }
+      }
+    },
+    {
+      "id": "cron/diverge",
+      "why": "a schedule create's replay identity is all four arguments, not just the two that name the schedule (engine/schedules.go:87-95), so a variant that changes only the cron expression diverges. The divergence word is not in the shared sequence: the Go ABI records code 1 and the component records 0, because a simple-layout failure carries no classification, so the raised outcome and the divergence check carry the assertion, not the trace",
+      "host": {
+        "stores": [
+          "workflow-store"
+        ]
+      },
+      "steps": [
+        {
+          "op": "cron_create",
+          "args": {
+            "name": "w",
+            "expr": "* * * * *",
+            "tz": "UTC",
+            "input": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.diverge",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "schedule_store": [
+            "list",
+            "create cron-724982caa53994bf9704"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 cron_create",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "diverge",
+        "effects": {
+          "schedule_store": []
+        },
+        "steps": [
+          {
+            "op": "cron_create",
+            "args": {
+              "name": "w",
+              "expr": "0 * * * *",
+              "tz": "UTC",
+              "input": "{}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "cron/no-store",
+      "why": "with no workflow store configured the engine refuses the create with a message and still records the attempt with its error (engine/schedules.go:165-168, recorded at :107-119 before the failure returns), so the refusal is a recorded observation: the replay serves the same message without reaching a store. Both ABIs carry the message text (the core writes err.Error() into the buffer before packSimpleResult, the component delivers the same buffer as err(call-failure)), and neither carries a code the other could share",
+      "steps": [
+        {
+          "op": "cron_create",
+          "args": {
+            "name": "w",
+            "expr": "* * * * *",
+            "tz": "UTC",
+            "input": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "N.no-store",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "no workflow store configured"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 cron_create",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "cron/invalid-args",
+      "why": "the engine validates the workflow name, the cron expression, the timezone and the input as JSON before it looks at the store (engine/schedules.go:138-168), and every argument here is NON-EMPTY so both ABIs reach that validation: the core's reader refuses a zero-length expression and accepts these, and the component's readPayloadArg accepts any length. Each step therefore raises the engine's own message, and the three are asserted by the part of it that only that validation can produce -- the field count, the zone name and the pre-parse -- because `schedule_cron` alone would also match a name or a store refusal. Each is recorded with its error, so a replay answers the same three refusals",
+      "steps": [
+        {
+          "op": "cron_create",
+          "args": {
+            "name": "w",
+            "expr": "notacron",
+            "tz": "UTC",
+            "input": "{}"
+          }
+        },
+        {
+          "op": "cron_create",
+          "args": {
+            "name": "w",
+            "expr": "* * * * *",
+            "tz": "Not/AZone",
+            "input": "{}"
+          }
+        },
+        {
+          "op": "cron_create",
+          "args": {
+            "name": "w",
+            "expr": "* * * * *",
+            "tz": "UTC",
+            "input": "{bad"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "V.cron-expr",
+          "step": "0"
+        },
+        {
+          "outcome": "V.timezone",
+          "step": "1"
+        },
+        {
+          "outcome": "V.input",
+          "step": "2"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "cron: \"notacron\" has 1 field"
+          },
+          {
+            "kind": "raised",
+            "text_contains": "timezone \"Not/AZone\""
+          },
+          {
+            "kind": "raised",
+            "text_contains": "input is not valid JSON"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 cron_create",
+              "close 0",
+              "open 1",
+              "1 cron_create",
+              "close 1",
+              "open 2",
+              "2 cron_create",
+              "close 2",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "cron/refused-in-a-defer-segment",
+      "why": "a schedule create is an effect step with no Refuse of its own, so the dispatcher's default refuses it in a defer segment (engine/step_dispatcher.go:645): it registers a RECURRING trigger, which a terminated workflow must not be able to start",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "cron_create",
+          "args": {
+            "name": "w",
+            "expr": "* * * * *",
+            "tz": "UTC",
+            "input": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

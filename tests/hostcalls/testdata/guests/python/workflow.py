@@ -279,6 +279,40 @@ def _dispatch(h, state, step, path):
             _string(h, state, step, "input", "{}"),
         )
         return {"kind": "ok"}
+    if op == "cron_create":
+        # The four arguments are the call's replay identity as well as its parameters (engine/schedules.go:87-95), so each is passed as the case
+        # names it and none is defaulted here: a variant that changes one of them has to change the guest's call, not this arm.
+        return _ok(
+            h.schedule_cron(
+                _string(h, state, step, "name", ""),
+                _string(h, state, step, "expr", ""),
+                _string(h, state, step, "tz", ""),
+                _string(h, state, step, "input", "{}"),
+            )
+        )
+    if op == "cron_list":
+        # The SDK decodes the host's JSON array itself, so the value is the array on both guests (the Go arm's okDocument).
+        return _ok(h.list_crons())
+    if op == "plugin_call":
+        return _ok_document(
+            h.plugin_call(
+                _string(h, state, step, "plugin", ""),
+                _string(h, state, step, "function", ""),
+                _string(h, state, step, "input", ""),
+            )
+        )
+    if op == "plugin_call_streaming":
+        # One call, one yield: the SDK yields the whole stream as one parsed array (host_calls.py), which is the Go arm's channel drained into a
+        # list. Neither arm normalises the other's shape (design 3.4).
+        return _ok(
+            list(
+                h.plugin_call_streaming(
+                    _string(h, state, step, "plugin", ""),
+                    _string(h, state, step, "function", ""),
+                    _string(h, state, step, "input", ""),
+                )
+            )
+        )
     if op == "defer":
         body = step.get("body") or []
         return _ok(h.defer_func(lambda: _run_body(h, state, body, path + ".")))

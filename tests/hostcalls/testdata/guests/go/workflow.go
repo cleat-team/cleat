@@ -514,6 +514,83 @@ func (g *guest) dispatch(s step, path string) outcome {
 			return raised(err)
 		}
 		return ok(id)
+	case "cron_create":
+		// The four arguments are the call's replay identity as well as its parameters (engine/schedules.go:87-95), so each is passed as the case
+		// names it and none is defaulted here: a variant that changes one of them has to change the guest's call, not this arm.
+		name, err := g.str(s, "name", "")
+		if err != nil {
+			return raised(err)
+		}
+		expr, err := g.str(s, "expr", "")
+		if err != nil {
+			return raised(err)
+		}
+		zone, err := g.str(s, "tz", "")
+		if err != nil {
+			return raised(err)
+		}
+		input, err := g.str(s, "input", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		id, err := h.ScheduleCron(name, expr, zone, input)
+		if err != nil {
+			return raised(err)
+		}
+		return ok(id)
+	case "cron_list":
+		// ListCrons answers a JSON array as text; okDocument decodes it so both script guests carry the same value, not one array and one string.
+		list, err := h.ListCrons()
+		if err != nil {
+			return raised(err)
+		}
+		return okDocument(list)
+	case "plugin_call":
+		plugin, err := g.str(s, "plugin", "")
+		if err != nil {
+			return raised(err)
+		}
+		function, err := g.str(s, "function", "")
+		if err != nil {
+			return raised(err)
+		}
+		input, err := g.str(s, "input", "")
+		if err != nil {
+			return raised(err)
+		}
+		response, err := h.PluginCall(plugin, function, input)
+		if err != nil {
+			return raised(err)
+		}
+		return okDocument(response)
+	case "plugin_call_streaming":
+		plugin, err := g.str(s, "plugin", "")
+		if err != nil {
+			return raised(err)
+		}
+		function, err := g.str(s, "function", "")
+		if err != nil {
+			return raised(err)
+		}
+		input, err := g.str(s, "input", "")
+		if err != nil {
+			return raised(err)
+		}
+		events, err := h.PluginCallStreaming(plugin, function, input)
+		if err != nil {
+			return raised(err)
+		}
+		// The adapter fills a buffered channel and closes it before returning (wasm/adapter_metadata.go), so this drain terminates. The frame is
+		// the channel's own JSON form, which is what Python's single yield carries too: neither arm normalises the other's shape (design 3.4).
+		chunks := make([]cleat.StreamEvent, 0, 2)
+		for event := range events {
+			chunks = append(chunks, event)
+		}
+		raw, err := json.Marshal(chunks)
+		if err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok", Value: raw}
 	case "defer":
 		id, err := h.DurableDeferFunc(func() { g.runBody(s.Body, path+".") })
 		if err != nil {
