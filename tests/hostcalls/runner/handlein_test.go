@@ -3,7 +3,8 @@
 package runner
 
 import (
-	"strings"
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"
@@ -31,6 +32,9 @@ func TestHandleInOrderAndLength(t *testing.T) {
 		name string
 		got  []string
 	}{
+		// The contract's literal wrong-member control (design :1363): the binding forwards `[c1, c1]` where `[c1, c2]` was expected, so the
+		// difference is at index 1. It detects a repeat, which a set comparison would not; the unseeded-member row below is the other shape.
+		{"a repeated member", []string{c1, c1}},
 		{"a wrong member", []string{c1, SeedID(caseID, "c3")}},
 		{"a reordering", []string{c2, c1}},
 		{"a shorter list", []string{c1}},
@@ -51,9 +55,41 @@ func TestHandleInOrderAndLength(t *testing.T) {
 	if got := checkHandleIn(caseID, dispatchWith("0", nil), handles); len(got) != 0 {
 		t.Errorf("a dispatch with no HandleIn: %v", got)
 	}
-	// The wrong-member control names the index it differed at, which is what a reader acts on.
+	// The wrong-member control names the expected list, the observed one and the index they diverge at — the index is what a reader acts on, and
+	// the expected list is what saves them re-deriving it from the case file. Both are in the departure's `observed` JSON.
 	got := checkHandleIn(caseID, dispatchWith("0", []string{c1, SeedID(caseID, "c3")}), handles)
-	if len(got) != 1 || !strings.Contains(string(got[0].Observed), c1) {
-		t.Errorf("the departure does not carry the observed list: %v", got)
+	if len(got) != 1 {
+		t.Fatalf("the wrong-member control: %v, want one departure", got)
+	}
+	var dep struct {
+		Want  []string `json:"want"`
+		Got   []string `json:"got"`
+		Index int      `json:"index"`
+	}
+	if err := json.Unmarshal(got[0].Observed, &dep); err != nil {
+		t.Fatalf("the departure's observed is not the recorded shape: %v (%s)", err, got[0].Observed)
+	}
+	if !slices.Equal(dep.Want, []string{c1, c2}) {
+		t.Errorf("the departure's want = %v, want [%s %s]", dep.Want, c1, c2)
+	}
+	if !slices.Equal(dep.Got, []string{c1, SeedID(caseID, "c3")}) {
+		t.Errorf("the departure's got = %v, want the observed list", dep.Got)
+	}
+	if dep.Index != 1 {
+		t.Errorf("the departure names index %d, want 1: the two lists agree at slot 0", dep.Index)
+	}
+	// A length-only mismatch (a prefix) names the shorter list's length, which is the slot the wanted list ran past the observed one.
+	short := checkHandleIn(caseID, dispatchWith("0", []string{c1}), handles)
+	if len(short) != 1 {
+		t.Fatalf("the shorter-list control: %v", short)
+	}
+	var sd struct {
+		Index int `json:"index"`
+	}
+	if err := json.Unmarshal(short[0].Observed, &sd); err != nil {
+		t.Fatal(err)
+	}
+	if sd.Index != 1 {
+		t.Errorf("the shorter list names index %d, want 1: the observed list has one member", sd.Index)
 	}
 }

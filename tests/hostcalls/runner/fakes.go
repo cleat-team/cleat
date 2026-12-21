@@ -463,9 +463,10 @@ func (s *LockStore) acquireUnlogged(key, workflowID string) (bool, error) {
 var _ engine.ConcurrencyKeyStore = (*LockStore)(nil)
 
 // The plugin and function names the runner's plugin fakes register. A case's args name them, so they are part of the vocabulary S3c consumes:
-// conformance/echo answers PluginEchoOutput, conformance/fail returns an error, and conformance/chunks is the only streaming function.
+// conformance/echo answers PluginEchoOutput, conformance/fail returns an error, conformance/chunks is the only streaming function, and
+// conformance/claim is the claim-shaped function `durable-wait-for-event` dispatches through.
 //
-// Exactly these three are registered, and that is deliberate: a name the runner did not register stays reachable, so the engine's "not
+// Exactly these four are registered, and that is deliberate: a name the runner did not register stays reachable, so the engine's "not
 // registered" path (engine/plugins.go:699) is measurable from a case too.
 const (
 	PluginName = "conformance"
@@ -498,7 +499,9 @@ type Plugins struct {
 	Registry *engine.PluginRegistry
 	Streams  *engine.PluginStreamRegistry
 	Log      *AccessLog
-	// ClaimFoundAfter is how many claims answer `{"found":false}` before conformance/claim answers found. 0 means the first claim claims.
+	// ClaimFoundAfter is how many claims answer `{"found":false}` before conformance/claim answers found. 0 means the first claim claims, which is
+	// the shape a case measuring a wait that answers immediately wants; `host.stores: ["claim-late"]` sets it to 1, which is the shape a case
+	// measuring the claim/register/re-claim loop (and the resumable wait's code-9 re-entry) needs.
 	ClaimFoundAfter int
 	// claims is the counter behind ClaimFoundAfter. It lives on the Plugins value and never in a package-level var: the value is per run, so a
 	// fresh run and its replay each count from zero, while a shared counter would let the second tuple's first claim answer found.

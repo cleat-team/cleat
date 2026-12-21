@@ -7,7 +7,8 @@
 // optable.go is the op table with its surface check, loghandler.go is the `log` boundary's one recorder, and stores.go holds the signal and update
 // fakes. The schedule_store, fetch and plugin fakes are in fakes.go with the child and promise stores; a case selects any of them with its
 // host.stores list, and none is present by default, which is how a case observes the engine's no-store refusal for those six K1 identities. The
-// same list selects the concurrency-key store (`lock`, also implied by any `lock:` seed) and omits the promise store (`no-promise-store`).
+// same list selects the concurrency-key store (`lock`, also implied by any `lock:` seed), omits the promise store (`no-promise-store`), and turns
+// on the claim fake's late-answer shape (`claim-late`: the first claim answers `found:false`, so the engine's claim/register/re-claim loop runs).
 //
 // The `wake` mode (wake.go) runs a case's script twice against ONE set of stores: fresh, then again over the history the fresh run wrote once the
 // case's wake block has settled the promise, child or signal it suspended on, and advanced the clock if it says so. It is the one mode whose two

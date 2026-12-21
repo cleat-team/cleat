@@ -343,6 +343,10 @@ type hostBlock struct {
 	// WorkflowStore, Fetcher, Plugin and Lock are the K1 stores, selected by host.stores alone (the engine needs no host data to be built with one).
 	// Lock is also selected by any `lock:` seed: a lock seed implies the store, mirroring host.signals → Signals.
 	WorkflowStore, Fetcher, Plugin, Lock bool
+	// ClaimLate makes conformance/claim answer `{"found":false}` once before it claims, so a case reaches the engine's claim/register/re-claim
+	// loop and the resumable wait's code-9 re-entry. It implies Plugin: the knob is a property of that fake, and a case that sets it without the
+	// store would silently measure the engine's no-store refusal instead of the loop it named.
+	ClaimLate bool
 	// NoPromiseStore selects a run with no promise store, for `N.no-store` on the promise calls.
 	NoPromiseStore bool
 	// NoCaller leaves the service caller unset, so the engine starts no goroutine for a send or a schedule invoke.
@@ -410,12 +414,14 @@ func parseHost(h guard.Host) (hostBlock, error) {
 			out.Fetcher = true
 		case "plugin":
 			out.Plugin = true
+		case "claim-late":
+			out.Plugin, out.ClaimLate = true, true
 		case "lock":
 			out.Lock = true
 		case "no-promise-store":
 			out.NoPromiseStore = true
 		default:
-			return out, fmt.Errorf("host.stores: %q is not a store the runner has (update, signal, signal-failing, no-caller, workflow-store, fetcher, plugin, lock, no-promise-store)", s)
+			return out, fmt.Errorf("host.stores: %q is not a store the runner has (update, signal, signal-failing, no-caller, workflow-store, fetcher, plugin, claim-late, lock, no-promise-store)", s)
 		}
 	}
 	if out.NoCaller && len(out.Service) != 0 {
@@ -492,6 +498,12 @@ func (e *Env) newStores(block hostBlock, seeds []SeedSpec) *stores {
 	}
 	if block.Plugin {
 		st.Plugins = NewPlugins()
+		// One not-found claim first, so the engine's claim/register/re-claim loop runs and the resumable wait can answer code 9: with a
+		// found-on-the-first-claim fake the loop returns the event before it ever registers, and a case crediting the loop's re-entry would be
+		// crediting something that never happened.
+		if block.ClaimLate {
+			st.Plugins.ClaimFoundAfter = 1
+		}
 	}
 	// A lock store is selected by host.stores or implied by any lock: seed: a case that seeds a held key means to run against it.
 	if block.Lock || slices.ContainsFunc(seeds, func(s SeedSpec) bool { return s.Kind == "lock" }) {
@@ -1043,10 +1055,25 @@ func checkHandleIn(caseID string, o observation, handles map[string][]string) []
 			continue
 		}
 		if !slices.Equal(got, want) {
-			out = append(out, departure("handle_in@"+path, got))
+			// `want` beside `got`, and the index they first diverge at: the contract's wrong-member control asks the failure to name index 1, and a
+			// departure carrying only the observed list makes the reader re-derive the expected one from the case file and diff by eye. The index is
+			// the first position where they differ, or the shorter list's length when one is a prefix of the other (a length-only mismatch).
+			out = append(out, departure("handle_in@"+path, map[string]any{
+				"reason": "the dispatch received a different handle list", "want": want, "got": got, "index": firstDifferingIndex(want, got)}))
 		}
 	}
 	return out
+}
+
+// firstDifferingIndex is the first position at which two handle lists differ, or the shorter list's length when one is a prefix of the other. It is
+// what a `handle_in` departure names so a reader can go straight to the slot the case got wrong.
+func firstDifferingIndex(want, got []string) int {
+	for i := 0; i < len(want) && i < len(got); i++ {
+		if want[i] != got[i] {
+			return i
+		}
+	}
+	return min(len(want), len(got))
 }
 
 // answerAt is the answer the host handed the guest for the dispatch inside step `path`, read from the trace because a stopped run writes no outcomes.

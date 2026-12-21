@@ -201,6 +201,36 @@ func TestWakeTupleReachesTheWakeArm(t *testing.T) {
 	}
 }
 
+// TestParseSettlementsIsStrictInBothForms: the single-object form and a list element are decoded the same way, so a field the settlement shape does
+// not have is refused by name whichever form carries it. Without this, `[{"name":"p1","reslut":"7"}]` would be accepted with `result` empty and the
+// wake would settle the promise with nothing — a pass that measured nothing, where the same typo in the object form is refused.
+func TestParseSettlementsIsStrictInBothForms(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"the object form", `{"name":"p1","reslut":"7"}`, `json: unknown field "reslut"`},
+		{"a list element", `[{"name":"p1","reslut":"7"}]`, `json: unknown field "reslut"`},
+		{"an empty list", `[]`, "the list is empty"},
+		{"an element with no name", `[{"result":"7"}]`, "an element names no seed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseSettlements("resolve_promise", json.RawMessage(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want an error containing %q", err, tc.want)
+			}
+		})
+	}
+	// The positive control: the well-formed single and list forms both parse, so the strictness above is about the typo and not about lists.
+	if got, err := parseSettlements("resolve_promise", json.RawMessage(`{"name":"p1","result":"7"}`)); err != nil || len(got) != 1 || got[0].Result != "7" {
+		t.Errorf("the single form: %v %v", got, err)
+	}
+	if got, err := parseSettlements("resolve_promise", json.RawMessage(`[{"name":"p1"},{"name":"p2","result":"8"}]`)); err != nil || len(got) != 2 || got[1].Result != "8" {
+		t.Errorf("the list form: %v %v", got, err)
+	}
+}
+
 // TestWakeRefusesUnknownKey: a wake key the runner does not have, a settlement naming a seed the case never declared, a settlement whose seed is
 // of the wrong kind, and a deliver_signal with no name are each a case error by name — never a silent no-op that measures a replay of the
 // suspended run.
@@ -246,6 +276,32 @@ func TestWakeNeedsAReplayBlock(t *testing.T) {
 	}
 	if u == nil || !strings.Contains(u.Reason, "a wake case needs a replay block") {
 		t.Errorf("got %v, want UNMEASURED naming the missing replay block", u)
+	}
+}
+
+// TestWakeRefusesReplaySteps: a wake case that states `replay.steps` is refused by name. The mode's point is that the replay runs the fresh history
+// unchanged; a variant would be dropped by the tuple arm (`steps = freshSteps`) and would also pass the guard's tree check, because the tree swaps
+// to replay paths only for `expect: replay`. A stated variant is the third contradiction of the mode, beside a missing replay block and
+// `equal_across: fresh`.
+func TestWakeRefusesReplaySteps(t *testing.T) {
+	e := &Env{SDK: "go", Tree: loadTree(t), Wasm: mustWat(t, awaitPromiseWat(SeedID("wake/variant", "p1")))}
+	c := wakeCase("wake/variant", []guard.Step{{Op: "await_promise"}},
+		map[string]json.RawMessage{"promise:p1": json.RawMessage(`{"state":"pending"}`)},
+		map[string]json.RawMessage{"resolve_promise": json.RawMessage(`{"name":"p1","result":"7"}`)},
+		guard.Effects{"promise.get": {SeedID("wake/variant", "p1")}})
+	// A second script, the shape `expect: diverge` uses: the replay would run something other than the fresh history.
+	c.Replay.Steps = []guard.Step{{Op: "await_promise"}}
+	_, u, err := e.runWake(context.Background(), c, c.Steps, "nw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u == nil || !strings.Contains(u.Reason, "may not state replay.steps") {
+		t.Errorf("got %v, want UNMEASURED naming the stated replay.steps", u)
+	}
+	// The clean twin: the same case with no variant runs.
+	c.Replay.Steps = nil
+	if _, u, err := e.runWake(context.Background(), c, c.Steps, "nw"); err != nil || u != nil {
+		t.Errorf("clean twin: %v %v", u, err)
 	}
 }
 

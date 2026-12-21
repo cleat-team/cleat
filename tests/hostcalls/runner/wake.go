@@ -3,6 +3,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -44,6 +45,13 @@ func (e *Env) runWake(ctx context.Context, c guard.Case, steps []guard.Step, non
 	// rather than compare the wrong block.
 	if c.Replay == nil {
 		return out, &Unmeasured{"a wake case needs a replay block: its second half's effects are replay.effects, and without one the tuple would compare the fresh half's want.effects"}, nil
+	}
+	// A wake case may not state `replay.steps`: the mode's whole point is that the replay runs the FRESH history unchanged, over the script the
+	// fresh half ran, so a variant would contradict the mode and — because the tuple arm keeps `steps = freshSteps` and the guard swaps to
+	// replay paths only for `expect: replay` — pass the tree check and then vanish without a word. Refuse it by name, as the arm already refuses a
+	// missing replay block and `equal_across: fresh`.
+	if c.Replay.Steps != nil {
+		return out, &Unmeasured{"a wake case may not state replay.steps: the replay runs the fresh history unchanged, so a variant would be dropped rather than run"}, nil
 	}
 	// A wake case may not state `equal_across: fresh`: the fresh half of a wake tuple SUSPENDS at the call the wake settles, and a stopped run
 	// writes no outcome list, so there would be nothing to compare the replay's value with and the relation would pass on zero evidence. Widening
@@ -89,7 +97,7 @@ func (e *Env) runWake(ctx context.Context, c guard.Case, steps []guard.Step, non
 		return out, nil, err
 	}
 	out.Fresh = fresh
-	if err := applyWake(c.Wake, st, c.ID, seeds, clockMs); err != nil {
+	if err := applyWake(c.Wake, st, c.ID, clockMs); err != nil {
 		return out, nil, err
 	}
 	replayIn, u, err := e.fixtureOver(ctx, block, c.ID, seeds, args, nonce, nil, st, false)
@@ -167,10 +175,19 @@ func validateWake(wake map[string]json.RawMessage, seeds []SeedSpec) (int64, err
 	return clockMs, nil
 }
 
-// parseSettlements reads a settlement key's value, a single object or a list of them (guard.wakeSettlements' try-single-then-list shape).
+// parseSettlements reads a settlement key's value, a single object or a list of them (guard.wakeSettlements' try-single-then-list shape). The shape
+// is read off the first byte rather than by trying one decode and falling back, so a list element that carries a typo'd field is reported as that
+// typo: both forms decode through strictJSON, so `{"name":"p1","reslut":"7"}` is refused by name whether it is the object or an element, rather
+// than accepted with `result` silently empty and the promise settled with nothing.
 func parseSettlements(key string, raw json.RawMessage) ([]wakeSettlement, error) {
-	var list []wakeSettlement
-	if json.Unmarshal(raw, &list) == nil && list != nil {
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) != 0 && trimmed[0] == '[' {
+		var list []wakeSettlement
+		if err := strictJSON(raw, &list); err != nil {
+			return nil, fmt.Errorf("wake %s: %w", key, err)
+		}
+		if len(list) == 0 {
+			return nil, fmt.Errorf("wake %s: the list is empty, so it settles nothing", key)
+		}
 		for _, s := range list {
 			if s.Name == "" {
 				return nil, fmt.Errorf("wake %s: an element names no seed", key)
@@ -191,7 +208,10 @@ func parseSettlements(key string, raw json.RawMessage) ([]wakeSettlement, error)
 // applyWake settles the case's wake block against the stores the fresh run used. It runs after the fresh half and before the replay, which is what
 // makes the mode a measurement: a settlement written to a fresh store would be invisible to the replay, and the replay would suspend where the case
 // says it answers.
-func applyWake(wake map[string]json.RawMessage, st *stores, caseID string, seeds []SeedSpec, clockMs int64) error {
+//
+// It takes no seeds: validateWake has already refused a settlement naming a seed the case did not declare, of the wrong kind, so every id here is
+// SeedID's translation of a name that was checked against the seed list.
+func applyWake(wake map[string]json.RawMessage, st *stores, caseID string, clockMs int64) error {
 	// The completion instant is after the fresh run's last event: it matters only for a poll_child, which the guard already forbids on a
 	// wake-settled handle, so the exact value is a label rather than an input. S0 is the pinned start of both runs.
 	at := S0 + clockMs + 1000

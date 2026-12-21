@@ -5,6 +5,8 @@ package runner
 import (
 	"context"
 	"testing"
+
+	"github.com/cleat-team/cleat/tests/hostcalls/guard"
 )
 
 // waitForEventWat claims through cleat_wait_for_event once and returns. The engine's claim/register/re-claim loop is inside the host call, so one
@@ -22,6 +24,52 @@ const waitForEventWat = `(module
     (local.set 4 (call $wait (i32.const 16) (i32.const 11) (i32.const 64) (i32.const 5) (i32.const 96) (i32.const 2)
                             (i32.const 128) (i32.const 7) (i64.const 3600000) (i32.const 512) (i32.const 1024)))
     (i64.and (local.get 4) (i64.const -4294967296))))`
+
+// TestClaimLateIsReachableFromACase: the claim counter is settable by a case's own `host.stores`, not only by Go. A case selecting
+// `claim-late` gets a `Plugins` whose first claim answers `found:false`, so the engine's loop registers and awaits and the second claim finds —
+// which is the shape S4c's `durable-wait-for-event` and its resumable sibling need. A bare `plugin` selection stays found-on-the-first-claim, which
+// is what a case measuring an immediate answer wants.
+//
+// This goes through newStores, the path a case's tuple takes, rather than setting the field directly: the field being settable is not the claim,
+// the case reaching it is.
+func TestClaimLateIsReachableFromACase(t *testing.T) {
+	e := &Env{SDK: "go", Tree: loadTree(t)}
+	for _, tc := range []struct {
+		store  string
+		claims int
+	}{
+		{"plugin", 1},     // the first claim finds: the loop never registers
+		{"claim-late", 2}, // the first claim misses, so the loop awaits and re-claims
+	} {
+		t.Run(tc.store, func(t *testing.T) {
+			block, err := parseHost(guard.Host{Stores: []string{tc.store}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := e.newStores(block, nil)
+			if st.Plugins == nil {
+				t.Fatalf("%s built no plugin store", tc.store)
+			}
+			// A queued delivery makes the loop go round after a not-found claim; without it the await suspends.
+			st.Signals = NewSignalStore()
+			st.Signals.Deliver("approve", "{}")
+			out, err := Run(context.Background(), mustWat(t, waitForEventWat), Input{Nonce: "nc", Plugins: st.Plugins, Signals: st.Signals})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Suspension != nil {
+				t.Fatalf("the run suspended at %q", out.Suspension.Reason)
+			}
+			if got := st.Plugins.Claims(); got != tc.claims {
+				t.Errorf("claims = %d, want %d: the %s store did not set the claim shape a case expects", got, tc.claims, tc.store)
+			}
+		})
+	}
+	// A name the runner has no store for is refused by name, so a typo is a case error and not a plugin store silently absent.
+	if _, err := parseHost(guard.Host{Stores: []string{"claim-late!"}}); err == nil {
+		t.Error("an unknown store name was accepted")
+	}
+}
 
 // TestClaimFakeFoundThenTrue: conformance/claim answers `{"found":false}` for the first ClaimFoundAfter claims and a claimed event after them, so
 // the engine's loop re-claims and the second claim finds the event. The queued signal delivery is what makes the loop go round: without it the
