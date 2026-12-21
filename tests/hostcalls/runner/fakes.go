@@ -43,6 +43,24 @@ func (l *AccessLog) All() []Access {
 	return append([]Access(nil), l.entries...)
 }
 
+// Mark is the log's current length, for a run that shares the log with an earlier one: the wake pair's replay sets Input.AccessMark to the fresh
+// run's mark so its Observed.Accesses hold the replay's own accesses and not the fresh half's.
+func (l *AccessLog) Mark() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.entries)
+}
+
+// Since returns the accesses recorded from index mark on. mark 0 is All, which is what every run with a log of its own asks for.
+func (l *AccessLog) Since(mark int) []Access {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if mark <= 0 || mark > len(l.entries) {
+		mark = min(max(mark, 0), len(l.entries))
+	}
+	return append([]Access(nil), l.entries[mark:]...)
+}
+
 // Entries returns the accesses to one boundary in order.
 func (l *AccessLog) Entries(boundary string) []Access {
 	l.mu.Lock()
@@ -60,16 +78,16 @@ func (l *AccessLog) Entries(boundary string) []Access {
 //
 // Every one has a recorder except `clock`, which has no accessor: `service` (RecordingCaller), `log` (LogHandler, the engine's logger),
 // `child` (ChildStore), `promise` (PromiseStore), `signal_store` (SignalStore), `update` (UpdateStore), `schedule_store` (WorkflowStore),
-// `fetch` (Fetcher) and `plugin` (Plugins, both registries). Unrecorded says so for a case that names an unrecorded boundary, so it is
-// UNMEASURED and never a pass on zero evidence. No K3 case names a `clock` effect.
+// `fetch` (Fetcher), `plugin` (Plugins, both registries) and `lock` (LockStore, the concurrency-key store). Unrecorded says so for a case that
+// names an unrecorded boundary, so it is UNMEASURED and never a pass on zero evidence. No K3 case names a `clock` effect.
 //
 // The plugin boundary is recorded by the fake's registered closures, not by engine.WithPluginCallObserver. The engine does call that observer after
 // every real plugin invocation (cleat#5167), but its signature carries no call/stream discriminator, so the `plugin.call` vs `plugin.stream`
 // distinction this runner records cannot be derived from it; the closures stay the recorder, unchanged.
-var Boundaries = []string{"service", "log", "child", "promise", "signal_store", "update", "schedule_store", "fetch", "plugin", "clock"}
+var Boundaries = []string{"service", "log", "child", "promise", "signal_store", "update", "schedule_store", "fetch", "plugin", "lock", "clock"}
 
 // Recording is the subset of Boundaries that has a recorder.
-var Recording = []string{"service", "log", "child", "promise", "signal_store", "update", "schedule_store", "fetch", "plugin"}
+var Recording = []string{"service", "log", "child", "promise", "signal_store", "update", "schedule_store", "fetch", "plugin", "lock"}
 
 // RecordingCaller answers a service call from Responses (keyed "service/operation"), else with {}, and records it. Fail is keyed the same way and
 // fails the call, recording the access BEFORE the error so a failed call is still an observation -- the shape Fetcher.Fail has.
@@ -363,10 +381,96 @@ func (f *Fetcher) Calls() []Access {
 
 var _ engine.Fetcher = (*Fetcher)(nil)
 
-// The plugin and function names the runner's plugin fakes register. A case's args name them, so they are part of the vocabulary S3c consumes:
-// conformance/echo answers PluginEchoOutput, conformance/fail returns an error, and conformance/chunks is the only streaming function.
+// LockStore is a recording fake of engine.ConcurrencyKeyStore, the `lock` boundary. The engine takes a virtual object's scope key
+// (`vo:<type>:<instance>`, engine/scope.go) and a `durable-acquire-lock` key through the same two methods, so one store serves both calls and a
+// case names either with a `lock:` seed.
 //
-// Exactly these three are registered, and that is deliberate: a name the runner did not register stays reachable, so the engine's "not
+// A key is present or absent, and the holder is a LABEL for the reader and the case file, not engine state: Acquire answers (false, nil) for a key
+// that is present whatever its label, because the real stores are contractually never re-entrant (engine/concurrency_key_reentrancy_test.go). A
+// seeded key defaults to holder "other", so the run that tries to take it is contended rather than re-entering its own lock.
+type LockStore struct {
+	mu   sync.Mutex
+	held map[string]string
+	Log  *AccessLog
+}
+
+// NewLockStore creates an empty store.
+func NewLockStore() *LockStore { return &LockStore{held: make(map[string]string)} }
+
+func (s *LockStore) note(op, key string) {
+	if s.Log != nil {
+		s.Log.Record("lock", op, key)
+	}
+}
+
+// SetHeld makes key present under holder, before the run. It is not logged as a guest write; a seeded key is state, and the accesses a case
+// asserts are the ones the run made.
+//
+// It is named SetHeld rather than Seed because this file is not a _test.go file: the dead-export guard greps the whole tree for a bare identifier
+// and counts anything outside a _test.go as a production caller, so a `Seed` called here made plugins/plugintest's test-only FakeSecrets.Seed read
+// as used and drop out of scripts/exported-test-only-baseline.txt (measured by Lint on this branch, cleat#4193).
+func (s *LockStore) SetHeld(key, holder string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if holder == "" {
+		holder = "other"
+	}
+	s.held[key] = holder
+}
+
+// Holder reports the holder of a key, for a test that reads the store back. It records no access.
+func (s *LockStore) Holder(key string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	holder, ok := s.held[key]
+	return holder, ok
+}
+
+// AcquireConcurrencyKey implements engine.ConcurrencyKeyStore. The access is recorded before the answer, so a contended attempt is an observation
+// of the call.
+func (s *LockStore) AcquireConcurrencyKey(_ context.Context, key, workflowID string, _ time.Duration) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.note("acquire", key)
+	if _, taken := s.held[key]; taken {
+		return false, nil
+	}
+	s.held[key] = workflowID
+	return true, nil
+}
+
+// ReleaseConcurrencyKey implements engine.ConcurrencyKeyStore. It removes the key only when workflowID holds it, and reports whether it did:
+// releasing another workflow's key is the cleat#1188 defect, and (false, nil) is the ordinary answer for it.
+func (s *LockStore) ReleaseConcurrencyKey(_ context.Context, key, workflowID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.note("release", key)
+	if holder, taken := s.held[key]; !taken || holder != workflowID {
+		return false, nil
+	}
+	delete(s.held, key)
+	return true, nil
+}
+
+// acquireUnlogged is AcquireConcurrencyKey with no access recorded: the read-back's own read, which is not an access of the run (seeds.go's
+// Verify). It takes the same lock as Acquire and answers the same way.
+func (s *LockStore) acquireUnlogged(key, workflowID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, taken := s.held[key]; taken {
+		return false, nil
+	}
+	s.held[key] = workflowID
+	return true, nil
+}
+
+var _ engine.ConcurrencyKeyStore = (*LockStore)(nil)
+
+// The plugin and function names the runner's plugin fakes register. A case's args name them, so they are part of the vocabulary S3c consumes:
+// conformance/echo answers PluginEchoOutput, conformance/fail returns an error, conformance/chunks is the only streaming function, and
+// conformance/claim is the claim-shaped function `durable-wait-for-event` dispatches through.
+//
+// Exactly these four are registered, and that is deliberate: a name the runner did not register stays reachable, so the engine's "not
 // registered" path (engine/plugins.go:699) is measurable from a case too.
 const (
 	PluginName = "conformance"
@@ -380,6 +484,12 @@ const (
 	PluginFailError = "conformance runner: plugin function conformance/fail fails by design"
 	// PluginChunks is the streaming function.
 	PluginChunks = "chunks"
+	// PluginClaim is the claim-shaped function `durable-wait-for-event` dispatches its claim through. A claim-shaped answer carries a boolean
+	// `found` (engine/wait_for_event.go's waitForEventClaimFound), which conformance/echo does not: an echo answer is refused by the engine as
+	// "no boolean \"found\" field", which is the negative control of the claim fake's test.
+	PluginClaim = "claim"
+	// PluginClaimOutput is what conformance/claim answers once it claims: the event the wait hands its guest.
+	PluginClaimOutput = `{"found":true,"event":{"kind":"approved"}}`
 )
 
 // Plugins holds the engine's two plugin registries with the canned functions above registered, and records the `plugin` boundary.
@@ -393,6 +503,14 @@ type Plugins struct {
 	Registry *engine.PluginRegistry
 	Streams  *engine.PluginStreamRegistry
 	Log      *AccessLog
+	// ClaimFoundAfter is how many claims answer `{"found":false}` before conformance/claim answers found. 0 means the first claim claims, which is
+	// the shape a case measuring a wait that answers immediately wants; `host.stores: ["claim-late"]` sets it to 1, which is the shape a case
+	// measuring the claim/register/re-claim loop (and the resumable wait's code-9 re-entry) needs.
+	ClaimFoundAfter int
+	// claims is the counter behind ClaimFoundAfter. It lives on the Plugins value and never in a package-level var: the value is per run, so a
+	// fresh run and its replay each count from zero, while a shared counter would let the second tuple's first claim answer found.
+	claims int
+	mu     sync.Mutex
 }
 
 // NewPlugins registers the canned functions and returns the pair.
@@ -421,7 +539,30 @@ func NewPlugins() *Plugins {
 		close(ch)
 		return ch, nil
 	}))
+	must(p.Registry.Register(PluginName, PluginClaim, func(context.Context, string) (string, error) {
+		p.note("call", PluginName+"/"+PluginClaim)
+		if p.claimFound() {
+			return PluginClaimOutput, nil
+		}
+		return `{"found":false}`, nil
+	}))
 	return p
+}
+
+// claimFound advances the claim counter and says whether this claim found the event: the first ClaimFoundAfter claims answer not-found, every
+// claim after them answers found.
+func (p *Plugins) claimFound() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.claims++
+	return p.claims > p.ClaimFoundAfter
+}
+
+// Claims is how many claims conformance/claim has answered, for a test that asserts the loop re-claimed.
+func (p *Plugins) Claims() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.claims
 }
 
 func (p *Plugins) note(op, key string) {

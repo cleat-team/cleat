@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -144,34 +145,163 @@ func SeedID(caseID, name string) string {
 	return strings.NewReplacer("/", "_", " ", "_").Replace(caseID) + "-" + name
 }
 
-var handleRef = regexp.MustCompile(`^\{\s*"\$handle"\s*:\s*"([^"]+)"\s*\}$`)
+// seedID is the id a seed is created under. A child's and a promise's are SeedID's; a LOCK's is the engine's own key (`vo:<type>:<instance>`,
+// engine/scope.go's scopeKeyOf) and must be left exactly as the case wrote it, because the engine looks the key up verbatim: a case-derived prefix
+// would seed a row nothing reads and the contended scope would acquire.
+func seedID(caseID string, s SeedSpec) string {
+	if s.Kind == "lock" {
+		return s.ID
+	}
+	return SeedID(caseID, s.ID)
+}
 
-// substituteHandles replaces each {"$handle": "c1"} in args with the seeded id literal, so the guest sees only literals (section 3.3).
-func substituteHandles(steps []guard.Step, caseID string, seeds map[string]bool) ([]guard.Step, error) {
+// referenceKinds are the three keys an argument may carry to name something the runner or the guest resolves (section 3.3). A reference is an
+// object with exactly one of them and nothing else, whose value is a nonempty string; the guard's walkReferences (guard/handles.go) enforces that
+// shape on the case, and this walk enforces it again on the argument the guest is about to receive.
+var referenceKinds = []string{"$handle", "$unknown", "$from"}
+
+// substituteHandles replaces each {"$handle": "c1"} in args with the seeded id literal and each {"$unknown": "x"} with an id no seed owns, so the
+// guest sees only literals (section 3.3). A reference may sit anywhere a JSON value may: a whole argument, an element of an array argument
+// (await-all-children and await-any-child take a JSON array of ids), or a field of an object argument. Branches with no reference are copied byte
+// for byte, and only a branch that holds one is re-encoded — the arguments carry guest numbers (a timeout of 2^63-1, a u64 above it), and a
+// decode-to-any re-marshal would send them through float64 and change the argument the case stated.
+//
+// It also returns, per flattened step path, the ordered `$handle` names it substituted, which checkHandleIn compares with the handle each dispatch
+// received.
+func substituteHandles(steps []guard.Step, caseID string, seeds map[string]bool) ([]guard.Step, map[string][]string, error) {
 	out := make([]guard.Step, len(steps))
+	handles := make(map[string][]string)
 	for i, s := range steps {
 		out[i] = guard.Step{Op: s.Op}
 		if s.Args != nil {
 			out[i].Args = make(map[string]json.RawMessage, len(s.Args))
-			for k, raw := range s.Args {
-				if m := handleRef.FindSubmatch(raw); m != nil {
-					if !seeds[string(m[1])] {
-						return nil, fmt.Errorf("$handle %s names no seed", m[1])
-					}
-					raw = mustJSON(SeedID(caseID, string(m[1])))
+			var names []string
+			var carriers []string
+			for _, k := range slices.Sorted(maps.Keys(s.Args)) {
+				before := len(names)
+				next, _, err := substituteNode(s.Args[k], caseID, seeds, &names)
+				if err != nil {
+					return nil, nil, fmt.Errorf("step %d argument %s: %w", i, k, err)
 				}
-				out[i].Args[k] = raw
+				if len(names) != before {
+					carriers = append(carriers, k)
+				}
+				out[i].Args[k] = next
+			}
+			// One handle (or one list) per dispatch is what the engine reads (engine/wasmtime_hostbudget.go), so a step naming handles in two
+			// argument values has no defined order for handle_in to compare against. Refuse it by name rather than compare against a guess.
+			if len(carriers) > 1 {
+				return nil, nil, fmt.Errorf("step %d names $handle arguments in %v: a dispatch takes one handle or one list, so there is no defined order to compare", i, carriers)
+			}
+			if len(names) != 0 {
+				handles[fmt.Sprintf("%d", i)] = names
 			}
 		}
 		if s.Body != nil {
-			body, err := substituteHandles(s.Body, caseID, seeds)
+			body, bodyHandles, err := substituteHandles(s.Body, caseID, seeds)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
+			}
+			for path, names := range bodyHandles {
+				handles[fmt.Sprintf("%d.%s", i, path)] = names
 			}
 			out[i].Body = body
 		}
 	}
-	return out, nil
+	return out, handles, nil
+}
+
+// substituteNode walks one JSON value. It returns the value unchanged and false when the branch holds no reference, so the caller keeps the
+// original bytes.
+func substituteNode(raw json.RawMessage, caseID string, seeds map[string]bool, names *[]string) (json.RawMessage, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return raw, false, nil
+	}
+	switch trimmed[0] {
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return raw, false, nil
+		}
+		changed := false
+		for i := range items {
+			next, c, err := substituteNode(items[i], caseID, seeds, names)
+			if err != nil {
+				return raw, false, err
+			}
+			if c {
+				items[i], changed = next, true
+			}
+		}
+		if !changed {
+			return raw, false, nil
+		}
+		out, err := json.Marshal(items)
+		return out, true, err
+	case '{':
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &fields); err != nil {
+			return raw, false, nil
+		}
+		kind, value, isRef, err := reference(fields)
+		if err != nil {
+			return raw, false, err
+		}
+		if isRef {
+			switch kind {
+			case "$handle":
+				if !seeds[value] {
+					return nil, false, fmt.Errorf("$handle %s names no seed", value)
+				}
+				*names = append(*names, value)
+				return mustJSON(SeedID(caseID, value)), true, nil
+			case "$unknown":
+				id := SeedID(caseID, "unknown-"+value)
+				if seeds["unknown-"+value] {
+					return nil, false, fmt.Errorf("$unknown %s collides with the seed of that name", value)
+				}
+				return mustJSON(id), true, nil
+			default: // $from is the guest's, resolved at call time from its own outcome list
+				return raw, false, nil
+			}
+		}
+		changed := false
+		for _, k := range slices.Sorted(maps.Keys(fields)) {
+			next, c, err := substituteNode(fields[k], caseID, seeds, names)
+			if err != nil {
+				return raw, false, err
+			}
+			if c {
+				fields[k], changed = next, true
+			}
+		}
+		if !changed {
+			return raw, false, nil
+		}
+		out, err := json.Marshal(fields)
+		return out, true, err
+	}
+	return raw, false, nil
+}
+
+// reference reads the reference an object carries: its kind and the name it names. An object naming a reference key beside anything else, or with a
+// value that is not a nonempty string, is a case error by name rather than a silently ignored argument.
+func reference(fields map[string]json.RawMessage) (kind, value string, isRef bool, err error) {
+	for _, k := range referenceKinds {
+		raw, ok := fields[k]
+		if !ok {
+			continue
+		}
+		if len(fields) != 1 {
+			return "", "", false, fmt.Errorf("%s must be the object's only key, and it sits beside %d other(s)", k, len(fields)-1)
+		}
+		if json.Unmarshal(raw, &value) != nil || strings.TrimSpace(value) == "" {
+			return "", "", false, fmt.Errorf("%s must be a single nonempty string", k)
+		}
+		return k, value, true, nil
+	}
+	return "", "", false, nil
 }
 
 // flatten lists every step of a script, body steps included, at its path.
@@ -210,8 +340,15 @@ type hostBlock struct {
 	Signal, Update bool
 	// SignalFailing selects the signal store with every delivery failing (cleat#4102's shape).
 	SignalFailing bool
-	// WorkflowStore, Fetcher and Plugin are the K1 stores, selected by host.stores alone (the engine needs no host data to be built with one).
-	WorkflowStore, Fetcher, Plugin bool
+	// WorkflowStore, Fetcher, Plugin and Lock are the K1 stores, selected by host.stores alone (the engine needs no host data to be built with one).
+	// Lock is also selected by any `lock:` seed: a lock seed implies the store, mirroring host.signals → Signals.
+	WorkflowStore, Fetcher, Plugin, Lock bool
+	// ClaimLate makes conformance/claim answer `{"found":false}` once before it claims, so a case reaches the engine's claim/register/re-claim
+	// loop and the resumable wait's code-9 re-entry. It implies Plugin: the knob is a property of that fake, and a case that sets it without the
+	// store would silently measure the engine's no-store refusal instead of the loop it named.
+	ClaimLate bool
+	// NoPromiseStore selects a run with no promise store, for `N.no-store` on the promise calls.
+	NoPromiseStore bool
 	// NoCaller leaves the service caller unset, so the engine starts no goroutine for a send or a schedule invoke.
 	NoCaller bool
 }
@@ -277,8 +414,14 @@ func parseHost(h guard.Host) (hostBlock, error) {
 			out.Fetcher = true
 		case "plugin":
 			out.Plugin = true
+		case "claim-late":
+			out.Plugin, out.ClaimLate = true, true
+		case "lock":
+			out.Lock = true
+		case "no-promise-store":
+			out.NoPromiseStore = true
 		default:
-			return out, fmt.Errorf("host.stores: %q is not a store the runner has (update, signal, signal-failing, no-caller, workflow-store, fetcher, plugin)", s)
+			return out, fmt.Errorf("host.stores: %q is not a store the runner has (update, signal, signal-failing, no-caller, workflow-store, fetcher, plugin, claim-late, lock, no-promise-store)", s)
 		}
 	}
 	if out.NoCaller && len(out.Service) != 0 {
@@ -309,13 +452,87 @@ func callFamilyStep(steps []guard.Step) string {
 	return ""
 }
 
-// fixture builds the Input of one run of a case: fresh fakes, the seeds written and read back, the stores the case selects. A seed that cannot be read
-// back is UNMEASURED and the run never starts.
+// stores is the set of boundary fakes one run is built over. A non-wake tuple builds a set per half (a replay against a used fake measures the
+// fake, replay.go's RunReplay comment); a wake tuple builds ONE set, runs the fresh half on it, applies the wake to it, and replays against it,
+// which is the whole point of the mode: a promise settled between the two runs has to be visible to the replay.
+type stores struct {
+	Promises      *PromiseStore
+	Children      *ChildStore
+	Signals       *SignalStore
+	Updates       *UpdateStore
+	WorkflowStore *WorkflowStore
+	Fetcher       *Fetcher
+	Plugins       *Plugins
+	Locks         *LockStore
+	Log           *AccessLog
+}
+
+// newStores builds the fakes the case selects, over one access log. It seeds nothing: fixture does that, and a wake pair seeds once.
+func (e *Env) newStores(block hostBlock, seeds []SeedSpec) *stores {
+	st := &stores{Log: &AccessLog{}, Children: NewChildStore()}
+	st.Children.DropCompletedAt = e.DropCompletedAt
+	if !block.NoPromiseStore {
+		st.Promises = NewPromiseStore("w")
+	}
+	if block.Signal {
+		st.Signals = NewSignalStore()
+		st.Signals.FailAll = block.SignalFailing
+		for _, d := range block.Signals.Deliveries {
+			st.Signals.Deliver(d.Name, d.Payload)
+		}
+		if block.Signals.Cancel != "" {
+			st.Signals.SeedCancel(block.Signals.Cancel)
+		}
+	}
+	if block.Update {
+		st.Updates = NewUpdateStore()
+		for _, u := range block.Script.Updates {
+			st.Updates.Enqueue(u.RequestID, u.Name, u.Payload)
+		}
+	}
+	if block.WorkflowStore {
+		st.WorkflowStore = NewWorkflowStore()
+	}
+	if block.Fetcher {
+		st.Fetcher = NewFetcher()
+	}
+	if block.Plugin {
+		st.Plugins = NewPlugins()
+		// One not-found claim first, so the engine's claim/register/re-claim loop runs and the resumable wait can answer code 9: with a
+		// found-on-the-first-claim fake the loop returns the event before it ever registers, and a case crediting the loop's re-entry would be
+		// crediting something that never happened.
+		if block.ClaimLate {
+			st.Plugins.ClaimFoundAfter = 1
+		}
+	}
+	// A lock store is selected by host.stores or implied by any lock: seed: a case that seeds a held key means to run against it.
+	if block.Lock || slices.ContainsFunc(seeds, func(s SeedSpec) bool { return s.Kind == "lock" }) {
+		st.Locks = NewLockStore()
+	}
+	return st
+}
+
+// fixture builds the Input of one run of a case: the seeds written and read back, the stores the case selects. A seed that cannot be read back is
+// UNMEASURED and the run never starts.
 func (e *Env) fixture(ctx context.Context, caseID string, h guard.Host, args json.RawMessage, nonce string, extra []engine.EngineOption) (Input, *Unmeasured, error) {
 	block, err := parseHost(h)
 	if err != nil {
 		return Input{}, nil, err
 	}
+	seeds, err := ParseSeeds(h.SeedValues)
+	if err != nil {
+		return Input{}, nil, err
+	}
+	for i := range seeds {
+		seeds[i].ID = seedID(caseID, seeds[i])
+	}
+	return e.fixtureOver(ctx, block, caseID, seeds, args, nonce, extra, e.newStores(block, seeds), true)
+}
+
+// fixtureOver is fixture over a store set the caller owns: the wake pair's shared set, which is seeded once, or a set newStores just built. The
+// caller passing its own set is what lets the wake half see the fresh half's stores; seed says whether this run writes the seeds, and the wake
+// pair's replay half passes false because re-applying a seed would put a `running` child back over the `completed` row the wake wrote.
+func (e *Env) fixtureOver(ctx context.Context, block hostBlock, caseID string, seeds []SeedSpec, args json.RawMessage, nonce string, extra []engine.EngineOption, st *stores, seed bool) (Input, *Unmeasured, error) {
 	if block.NoCaller {
 		// no-caller is a free-form host.stores entry, so the refusal belongs beside the caller it removes. A case that selects it and then runs a
 		// call-family step reaches engine/idempotency.go's `s.engine.caller.Call` with a nil interface and PANICS inside the host call, which is not
@@ -330,8 +547,9 @@ func (e *Env) fixture(ctx context.Context, caseID string, h guard.Host, args jso
 			}
 		}
 	}
-	in := Input{Nonce: nonce, Args: args, Extra: extra, Promises: NewPromiseStore("w"), Children: NewChildStore(),
-		ReturnsWord: e.ReturnsWord, FlagSources: e.Sources}
+	in := Input{Nonce: nonce, Args: args, Extra: extra, Promises: st.Promises, Children: st.Children, Signals: st.Signals,
+		Updates: st.Updates, WorkflowStore: st.WorkflowStore, Fetcher: st.Fetcher, Plugins: st.Plugins, Locks: st.Locks, Log: st.Log,
+		NoPromiseStore: block.NoPromiseStore, ReturnsWord: e.ReturnsWord, FlagSources: e.Sources}
 	if !block.NoCaller {
 		caller := &RecordingCaller{Fail: map[string]error{}}
 		for key, answer := range block.Service {
@@ -348,42 +566,16 @@ func (e *Env) fixture(ctx context.Context, caseID string, h guard.Host, args jso
 	} else {
 		in.NoCaller = true
 	}
-	in.Children.DropCompletedAt = e.DropCompletedAt
-	if block.Signal {
-		in.Signals = NewSignalStore()
-		in.Signals.FailAll = block.SignalFailing
-		for _, d := range block.Signals.Deliveries {
-			in.Signals.Deliver(d.Name, d.Payload)
+	// The read-back is the last thing before the run, and it belongs with the seeding: the wake pair's first fixture writes the seeds and reads
+	// them back; its second runs against the same stores AFTER the wake has settled them, where reading the declared state back would report a
+	// promise the wake resolved as "read back resolved, declared pending". The declared state was verified before the wake ran.
+	if seed {
+		if err := Apply(seeds, st.Promises, st.Children, st.Locks); err != nil {
+			return in, &Unmeasured{err.Error()}, nil
 		}
-		if block.Signals.Cancel != "" {
-			in.Signals.SeedCancel(block.Signals.Cancel)
+		if u := Verify(ctx, seeds, st.Promises, st.Children, st.Locks, ReadBackOptions{SkipInstantCheck: e.SkipInstantCheck}); u != nil {
+			return in, u, nil
 		}
-	}
-	if block.Update {
-		in.Updates = NewUpdateStore()
-		for _, u := range block.Script.Updates {
-			in.Updates.Enqueue(u.RequestID, u.Name, u.Payload)
-		}
-	}
-	if block.WorkflowStore {
-		in.WorkflowStore = NewWorkflowStore()
-	}
-	if block.Fetcher {
-		in.Fetcher = NewFetcher()
-	}
-	if block.Plugin {
-		in.Plugins = NewPlugins()
-	}
-	seeds, err := ParseSeeds(h.SeedValues)
-	if err != nil {
-		return in, nil, err
-	}
-	for i := range seeds {
-		seeds[i].ID = SeedID(caseID, seeds[i].ID)
-	}
-	Apply(seeds, in.Promises, in.Children)
-	if u := Verify(ctx, seeds, in.Promises, in.Children, ReadBackOptions{SkipInstantCheck: e.SkipInstantCheck}); u != nil {
-		return in, u, nil
 	}
 	return in, nil, nil
 }
@@ -483,15 +675,17 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		if c.Replay != nil && c.Replay.Steps != nil {
 			steps = c.Replay.Steps
 		}
-	case "fresh":
+	case "fresh", "wake":
+		// A wake tuple runs the case's own script twice: fresh, and again over the history the fresh run wrote once the wake block has settled the
+		// objects it suspended on. There is no replay variant to run, so `replay.steps` does not apply.
 	default:
-		return unmeasured(fmt.Sprintf("mode %s is not run by this slice (S4 writes the g1, g2, h, d0reg and wake modes)", t.Mode))
+		return unmeasured(fmt.Sprintf("mode %s is not run by this slice (S4 writes the g1, g2, h and d0reg modes)", t.Mode))
 	}
-	freshSteps, err := substituteHandles(freshSteps, c.ID, seedNames(c.Host))
+	freshSteps, _, err := substituteHandles(freshSteps, c.ID, seedNames(c.Host))
 	if err != nil {
 		return unmeasured(err.Error())
 	}
-	steps, err = substituteHandles(steps, c.ID, seedNames(c.Host))
+	steps, handles, err := substituteHandles(steps, c.ID, seedNames(c.Host))
 	if err != nil {
 		return unmeasured(err.Error())
 	}
@@ -581,6 +775,20 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		if primary, err = e.observe(run.Replay, steps); err != nil {
 			return unmeasured(err.Error())
 		}
+	case "wake":
+		run, u, err := e.runWake(ctx, c, steps, nonce)
+		if err != nil {
+			return unmeasured(err.Error())
+		}
+		if u != nil {
+			return unmeasured(u.Reason)
+		}
+		if fresh, err = e.observe(run.Fresh, steps); err != nil {
+			return unmeasured(err.Error())
+		}
+		if primary, err = e.observe(run.Replay, steps); err != nil {
+			return unmeasured(err.Error())
+		}
 	}
 	tr.Steps, tr.Raw, tr.Tokens = primary.stepResults(), primary.obs.Raw, primary.tokens.Tokens
 	for _, msg := range primary.tokens.Errors {
@@ -624,7 +832,7 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		tr.Failed = append(tr.Failed, departure("result", "the replay asked for a different call and the engine reported no divergence"))
 	}
 	if t.Mode == "d0" {
-		tr.Failed = append(tr.Failed, e.checkD0(row, c, primary)...)
+		tr.Failed = append(tr.Failed, e.checkD0(row, c, primary, handles)...)
 	} else {
 		effects := effectsOf(c, t.Mode)
 		// Section 3.5's counterpart to the effects check: an effect asserted on a boundary the runner does not record would compare against nothing, so the
@@ -632,7 +840,7 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		if u := Unrecorded(effects); len(u) != 0 {
 			return unmeasured(strings.Join(u, "; "))
 		}
-		tr.Failed = append(tr.Failed, e.checkWant(t, c, fresh, primary, effects)...)
+		tr.Failed = append(tr.Failed, e.checkWant(t, c, fresh, primary, effects, handles)...)
 	}
 	if surface := e.failureSurface(primary); len(surface) != 0 {
 		tr.Failed = append(tr.Failed, surface...)
@@ -640,8 +848,9 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 	return e.settle(tr)
 }
 
-// replayMode maps a case's `replay.expect` onto the mode the runner runs (section 3.5). An absent block or an empty value is `recorded`; `wake` is a
-// design value this slice does not run; anything else is named rather than silently run as a recorded replay.
+// replayMode maps a case's `replay.expect` onto the mode the runner runs (section 3.5). An absent block or an empty value is `recorded`; `wake` is
+// the replay of a fresh run that suspended, which applyWake's settlement makes answer; anything else is named rather than silently run as a recorded
+// replay.
 func replayMode(r *guard.Replay) (ReplayMode, error) {
 	if r == nil || r.Expect == "" || r.Expect == string(Recorded) {
 		return Recorded, nil
@@ -651,8 +860,8 @@ func replayMode(r *guard.Replay) (ReplayMode, error) {
 		return Reenter, nil
 	case string(Diverge):
 		return Diverge, nil
-	case "wake":
-		return "", fmt.Errorf("replay.expect wake is a mode this slice does not run (S4 writes it)")
+	case string(Wake):
+		return Wake, nil
 	}
 	return "", fmt.Errorf("replay.expect %q is not recorded, reenter, diverge or wake", r.Expect)
 }
@@ -704,10 +913,14 @@ func divergedWithoutText(fresh, replay observation) bool {
 	return false
 }
 
-// effectsOf is the effects block a tuple asserts: the replay block's on a replay tuple, the want block's otherwise (section 3.5). A nil block is not
-// "no rule" — it is a case that named no boundary, so every access is unnamed and the tuple has still to be checked against nothing.
+// effectsOf is the effects block a tuple asserts: the replay block's on a replay or wake tuple, the want block's otherwise (section 3.5). A nil
+// block is not "no rule" — it is a case that named no boundary, so every access is unnamed and the tuple has still to be checked against nothing.
+//
+// A wake tuple reads its second half's accesses from replay.effects, because want.effects is the fresh half's block: the two halves make different
+// accesses (the fresh one suspends, the wake answers), and one block cannot describe both. The wake arm refuses a wake case with no replay block
+// (runWake), so the replay branch is always taken there and this never falls back to want.effects on a wake tuple.
 func effectsOf(c guard.Case, mode guard.Mode) guard.Effects {
-	if mode == "replay" && c.Replay != nil {
+	if (mode == "replay" || mode == "wake") && c.Replay != nil {
 		return c.Replay.Effects
 	}
 	return c.Want.Effects
@@ -772,7 +985,9 @@ func (e *Env) failureSurface(o observation) []guard.Departure {
 }
 
 // checkD0 compares a d0 run with the runner's template for the call's declared slot, and X's answer where the case states one.
-func (e *Env) checkD0(row guard.CallRow, c guard.Case, o observation) []guard.Departure {
+// checkD0 compares a d0 run with the runner's template for the call's declared slot, and X's answer where the case states one. handles is what
+// substituteHandles substituted per step path, for the handle_in comparison.
+func (e *Env) checkD0(row guard.CallRow, c guard.Case, o observation, handles map[string][]string) []guard.Departure {
 	var out []guard.Departure
 	x := c.Steps[0].Op
 	template, _, err := D0Template(*row.DSlot, x)
@@ -803,7 +1018,62 @@ func (e *Env) checkD0(row guard.CallRow, c guard.Case, o observation) []guard.De
 			out = append(out, departure("answer@"+path, *got))
 		}
 	}
+	// The d0 scaffold's X is at path 1, and checkD0 runs on the tuple whose case file states the `$handle` list, so the same comparison applies
+	// here as on a fresh tuple. The seed ids a d0 case names are the case's own; the scaffold wraps it, it does not renumber it.
+	out = append(out, checkHandleIn(c.ID, o, handles)...)
 	return out
+}
+
+// checkHandleIn compares the handle each dispatch received with the `$handle` names the step's argument carried, in order and with its length
+// (design section 5.4's handle_in). The names are mapped through SeedID, which is what the guest was given, so the comparison is against the ids
+// the case's seeds own and not against the raw argument. A step that named no handle is not compared, and a dispatch that recorded no HandleIn is
+// not compared either: a call whose parameter is not a handle has none, and the trace records one only for the identities hostCallHandle lists.
+//
+// A step that names handles in two different argument values has no defined order (the engine reads one handle or one list per dispatch), and the
+// runner refuses it by name rather than comparing against a guess.
+func checkHandleIn(caseID string, o observation, handles map[string][]string) []guard.Departure {
+	var out []guard.Departure
+	for _, path := range slices.Sorted(maps.Keys(handles)) {
+		names := handles[path]
+		want := make([]string, len(names))
+		for i, name := range names {
+			want[i] = SeedID(caseID, name)
+		}
+		var got []string
+		seen := false
+		for _, d := range o.tokens.Inside[path] {
+			if d.Kind != "dispatch" || len(d.HandleIn) == 0 {
+				continue
+			}
+			if seen && !slices.Equal(got, d.HandleIn) {
+				return append(out, departure("handle_in@"+path, map[string]any{
+					"reason": "the step's dispatches received different handle lists", "want": want, "got": d.HandleIn}))
+			}
+			got, seen = d.HandleIn, true
+		}
+		if !seen {
+			continue
+		}
+		if !slices.Equal(got, want) {
+			// `want` beside `got`, and the index they first diverge at: the contract's wrong-member control asks the failure to name index 1, and a
+			// departure carrying only the observed list makes the reader re-derive the expected one from the case file and diff by eye. The index is
+			// the first position where they differ, or the shorter list's length when one is a prefix of the other (a length-only mismatch).
+			out = append(out, departure("handle_in@"+path, map[string]any{
+				"reason": "the dispatch received a different handle list", "want": want, "got": got, "index": firstDifferingIndex(want, got)}))
+		}
+	}
+	return out
+}
+
+// firstDifferingIndex is the first position at which two handle lists differ, or the shorter list's length when one is a prefix of the other. It is
+// what a `handle_in` departure names so a reader can go straight to the slot the case got wrong.
+func firstDifferingIndex(want, got []string) int {
+	for i := 0; i < len(want) && i < len(got); i++ {
+		if want[i] != got[i] {
+			return i
+		}
+	}
+	return min(len(want), len(got))
 }
 
 // answerAt is the answer the host handed the guest for the dispatch inside step `path`, read from the trace because a stopped run writes no outcomes.
@@ -872,9 +1142,10 @@ func stripCodeFlag(tok string) string {
 	return strings.Join(kept, " ")
 }
 
-// checkWant evaluates want.* of a fresh or replay tuple. primary is the run the tuple is about; fresh is the fresh run of the same tuple (the same
-// observation for a fresh tuple); effects is the block effectsOf chose for the tuple's mode, never nil.
-func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation, effects guard.Effects) []guard.Departure {
+// checkWant evaluates want.* of a fresh, replay or wake tuple. primary is the run the tuple is about; fresh is the fresh run of the same tuple (the
+// same observation for a fresh tuple); effects is the block effectsOf chose for the tuple's mode, never nil; handles is what substituteHandles
+// substituted per step path.
+func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation, effects guard.Effects, handles map[string][]string) []guard.Departure {
 	var out []guard.Departure
 	mode := t.Mode
 	if trace, ok := c.Want.Trace[mode]; ok {
@@ -892,6 +1163,8 @@ func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation,
 	if len(c.Want.Outcomes) != 0 {
 		out = append(out, e.checkOutcomes(c, fresh, primary, mode)...)
 	}
+	out = append(out, checkHandleIn(c.ID, primary, handles)...)
+	out = append(out, e.checkPairs(primary)...)
 	out = append(out, checkEffects(effects, primary.obs.Accesses)...)
 	for _, msg := range Unnamed(primary.obs.Accesses, effects) {
 		out = append(out, departure("effects."+strings.Fields(strings.TrimPrefix(msg, "boundary "))[0], msg))
@@ -908,6 +1181,34 @@ func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation,
 	}
 	for i, want := range c.Want.History {
 		out = append(out, checkHistory(i, want, primary.obs.History)...)
+	}
+	return out
+}
+
+// checkPairs asserts the resumable wait's forwarded pair (design section 5.4, credit I.deadline-unchanged): every target dispatch after a re-entry
+// (one that answered code 9) carries a pair_in equal to the re-entry's pair_out, deadline and attempt. The op is resolved through the op table, so
+// the target is the one the call table gives the ABI, and the comparison is guard.ForwardedPairs' rather than a second spelling of it.
+//
+// A step whose op has no target on this ABI, or that dispatched no target, has nothing to compare and is skipped: the trace's token comparison
+// already names a dispatch of an identity the case did not expect.
+func (e *Env) checkPairs(o observation) []guard.Departure {
+	var out []guard.Departure
+	seen := make(map[string]bool)
+	for _, s := range o.steps {
+		if seen[s.Path] {
+			continue
+		}
+		seen[s.Path] = true
+		if s.Op != "wait_for_event_resumable" {
+			continue
+		}
+		target := e.target(s.Op)
+		if target == "" {
+			continue
+		}
+		for _, msg := range guard.ForwardedPairs(o.tokens.Inside[s.Path], target) {
+			out = append(out, departure("pair_in@"+s.Path, msg))
+		}
 	}
 	return out
 }

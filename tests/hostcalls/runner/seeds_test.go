@@ -40,26 +40,26 @@ func TestSeedsReadBackThroughEveryRead(t *testing.T) {
 	})
 	build := func() (*PromiseStore, *ChildStore) {
 		p, c := NewPromiseStore("w"), NewChildStore()
-		Apply(seeds, p, c)
+		Apply(seeds, p, c, nil)
 		return p, c
 	}
 	p, c := build()
-	if u := Verify(ctx, seeds, p, c, ReadBackOptions{}); u != nil {
+	if u := Verify(ctx, seeds, p, c, nil, ReadBackOptions{}); u != nil {
 		t.Fatalf("clean seeds: %v", u)
 	}
 	t.Run("a fake that drops the write", func(t *testing.T) {
 		p, c := NewPromiseStore("w"), NewChildStore()
 		c.DropWrites = true
 		done := seedsFor(t, map[string]string{"child:c1": `{"state":"completed","result":"r"}`})
-		Apply(done, p, c)
-		assertUnmeasured(t, Verify(ctx, done, p, c, ReadBackOptions{}), "seed c1 read back running, declared completed")
+		Apply(done, p, c, nil)
+		assertUnmeasured(t, Verify(ctx, done, p, c, nil, ReadBackOptions{}), "seed c1 read back running, declared completed")
 	})
 	t.Run("the completion instant is missing", func(t *testing.T) {
 		p, c := NewPromiseStore("w"), NewChildStore()
 		c.DropCompletedAt = true
-		Apply(seeds, p, c)
-		assertUnmeasured(t, Verify(ctx, seeds, p, c, ReadBackOptions{}), "seed c2: GetChildCompletedAtMs ok=false, want S0-1000")
-		if u := Verify(ctx, seeds, p, c, ReadBackOptions{SkipInstantCheck: true}); u != nil {
+		Apply(seeds, p, c, nil)
+		assertUnmeasured(t, Verify(ctx, seeds, p, c, nil, ReadBackOptions{}), "seed c2: GetChildCompletedAtMs ok=false, want S0-1000")
+		if u := Verify(ctx, seeds, p, c, nil, ReadBackOptions{SkipInstantCheck: true}); u != nil {
 			t.Errorf("with the instant check disabled the run proceeds: %v", u)
 		}
 	})
@@ -71,14 +71,14 @@ func TestSeedsReadBackThroughEveryRead(t *testing.T) {
 			}
 		}
 		p, c := NewPromiseStore("w"), NewChildStore()
-		Apply(late, p, c)
-		assertUnmeasured(t, Verify(ctx, late, p, c, ReadBackOptions{}), "seed c2 completes after S0")
+		Apply(late, p, c, nil)
+		assertUnmeasured(t, Verify(ctx, late, p, c, nil, ReadBackOptions{}), "seed c2 completes after S0")
 	})
 	t.Run("a promise the store lost", func(t *testing.T) {
 		p, c := NewPromiseStore("w"), NewChildStore()
-		Apply(seeds, p, c)
+		Apply(seeds, p, c, nil)
 		p2 := NewPromiseStore("w")
-		assertUnmeasured(t, Verify(ctx, seeds, p2, c, ReadBackOptions{}), "seed p1 read back pending, declared resolved")
+		assertUnmeasured(t, Verify(ctx, seeds, p2, c, nil, ReadBackOptions{}), "seed p1 read back pending, declared resolved")
 	})
 }
 
@@ -104,7 +104,7 @@ func TestCompletionInstantIsLoadBearing(t *testing.T) {
 		t.Helper()
 		in := Input{Promises: NewPromiseStore("w"), Children: NewChildStore()}
 		in.Children.DropCompletedAt = drop
-		Apply(seeds, in.Promises, in.Children)
+		Apply(seeds, in.Promises, in.Children, nil)
 		out, err := Run(ctx, wasm, in)
 		if err != nil {
 			t.Fatal(err)

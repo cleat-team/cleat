@@ -27,7 +27,9 @@ func (v *violations) checkHandles(label string, c Case) {
 	seeds := make(map[string]seed)
 	for key, raw := range c.Host.SeedValues {
 		kind, name, ok := strings.Cut(key, ":")
-		if !ok || name == "" || strings.Contains(name, ":") || (kind != "child" && kind != "promise" && kind != "lock") {
+		// A lock seed's NAME is the engine's key, and a virtual object's key is `vo:<type>:<instance>` (engine/scope.go's scopeKeyOf), so colons
+		// are part of the name a lock seed must carry. A child's or a promise's name is the runner's own (`SeedID`), which never contains one.
+		if !ok || name == "" || (strings.Contains(name, ":") && kind != "lock") || (kind != "child" && kind != "promise" && kind != "lock") {
 			v.add("%s: invalid host seed %q", label, key)
 			continue
 		}

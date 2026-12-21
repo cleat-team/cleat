@@ -182,7 +182,7 @@ func TestReplayExpectIsNamedNotGuessed(t *testing.T) {
 		err    bool
 	}{
 		{"", Recorded, false}, {"recorded", Recorded, false}, {"reenter", Reenter, false}, {"diverge", Diverge, false},
-		{"wake", "", true}, {"recored", "", true},
+		{"wake", Wake, false}, {"recored", "", true},
 	} {
 		got, err := replayMode(&guard.Replay{Expect: tc.expect})
 		if (err != nil) != tc.err || got != tc.want {

@@ -36,8 +36,8 @@ var modeTable = []outcomeModes{
 // ReplayExpects is the closed set of `replay.expect` values section 3.5 names. An absent replay block, or an absent value, means `recorded`.
 var ReplayExpects = []string{"recorded", "reenter", "wake", "diverge"}
 
-// ValidReplayExpect says whether value is one the design names. The leg maps these onto its modes; `wake` is a value the runner has not written yet,
-// so it is valid here and UNMEASURED there rather than a case-file error.
+// ValidReplayExpect says whether value is one the design names. The leg maps these onto its modes; `wake` is the replay of a fresh run that
+// suspended, run by the runner's wake mode (runner/wake.go), and `diverge` by its diverge replay.
 func ValidReplayExpect(value string) bool {
 	return value == "" || slices.Contains(ReplayExpects, value)
 }
