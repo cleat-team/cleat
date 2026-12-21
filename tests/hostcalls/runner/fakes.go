@@ -403,9 +403,13 @@ func (s *LockStore) note(op, key string) {
 	}
 }
 
-// Seed makes key present under holder, before the run. It is not logged as a guest write; a seeded key is state, and the accesses a case asserts
-// are the ones the run made.
-func (s *LockStore) Seed(key, holder string) {
+// SetHeld makes key present under holder, before the run. It is not logged as a guest write; a seeded key is state, and the accesses a case
+// asserts are the ones the run made.
+//
+// It is named SetHeld rather than Seed because this file is not a _test.go file: the dead-export guard greps the whole tree for a bare identifier
+// and counts anything outside a _test.go as a production caller, so a `Seed` called here made plugins/plugintest's test-only FakeSecrets.Seed read
+// as used and drop out of scripts/exported-test-only-baseline.txt (measured by Lint on this branch, cleat#4193).
+func (s *LockStore) SetHeld(key, holder string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if holder == "" {

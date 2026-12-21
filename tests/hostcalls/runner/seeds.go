@@ -113,7 +113,7 @@ func Apply(seeds []SeedSpec, promises *PromiseStore, children *ChildStore, locks
 			if locks == nil {
 				return fmt.Errorf("seed lock:%s: the case seeds a held lock and builds no lock store (select it with host.stores [\"lock\"] or any lock: seed)", s.ID)
 			}
-			locks.Seed(s.ID, s.Holder)
+			locks.SetHeld(s.ID, s.Holder)
 		case s.Kind == "promise":
 			if promises == nil {
 				return fmt.Errorf("seed promise:%s: the case seeds a promise and builds no promise store (it selects no-promise-store)", s.ID)

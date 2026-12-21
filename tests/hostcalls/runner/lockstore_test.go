@@ -40,7 +40,7 @@ func TestLockStoreContended(t *testing.T) {
 	key := "vo:order:o-1"
 
 	contended := NewLockStore()
-	contended.Seed(key, "other")
+	contended.SetHeld(key, "other")
 	out, err := Run(ctx, wasm, Input{Nonce: "nl", Locks: contended})
 	if err != nil {
 		t.Fatal(err)
@@ -119,11 +119,11 @@ func TestLockStoreReleaseHolder(t *testing.T) {
 	}
 
 	seeded := NewLockStore()
-	seeded.Seed("vo:a:b", "")
+	seeded.SetHeld("vo:a:b", "")
 	if holder, _ := seeded.Holder("vo:a:b"); holder != "other" {
 		t.Errorf("a seed with no holder is held by %q, want the default other", holder)
 	}
-	seeded.Seed("vo:a:c", "self")
+	seeded.SetHeld("vo:a:c", "self")
 	if holder, _ := seeded.Holder("vo:a:c"); holder != "self" {
 		t.Errorf("a seed declaring self is held by %q", holder)
 	}
@@ -136,7 +136,7 @@ func TestLockStoreRecordsTheBoundary(t *testing.T) {
 	log := &AccessLog{}
 	s := NewLockStore()
 	s.Log = log
-	s.Seed("held", "other")
+	s.SetHeld("held", "other")
 	seeds := []SeedSpec{{Kind: "lock", ID: "held"}}
 	if u := Verify(ctx, seeds, nil, nil, s, ReadBackOptions{}); u != nil {
 		t.Fatalf("the read-back: %s", u.Reason)

@@ -16,7 +16,7 @@ import (
 
 // wakeKeySettles is the closed set of `wake` block keys, and the seed kind each settlement names. `deliver_signal` and `advance_clock` are not
 // settlements of a seed: a signal is not seeded (`host.signals.deliveries` and the wake are its two sources) and the clock is the runner's. The
-// design's §3.5 table names the four expectations; the key set is the contract's and is what S4c writes against.
+// design's replay table (cross-sdk-conformance.md §3.5) names the four expectations; the key set is the contract's and is what S4c writes against.
 var wakeKeySettles = map[string]string{
 	"complete_child":  "child",
 	"fail_child":      "child",
@@ -41,8 +41,8 @@ type wakeSettlement struct {
 func (e *Env) runWake(ctx context.Context, c guard.Case, steps []guard.Step, nonce string) (ReplayRun, *Unmeasured, error) {
 	var out ReplayRun
 	// A wake tuple's effects live on the replay block (effectsOf reads them there), so a case with no replay block has no block to assert, and the
-	// tuple would silently fall back to the fresh half's want.effects. The design's §3.5 table pairs `wake` with the replay block; refuse by name
-	// rather than compare the wrong block.
+	// tuple would silently fall back to the fresh half's want.effects. The design's replay table (cross-sdk-conformance.md §3.5) pairs `wake` with the
+	// replay block; refuse by name rather than compare the wrong block.
 	if c.Replay == nil {
 		return out, &Unmeasured{"a wake case needs a replay block: its second half's effects are replay.effects, and without one the tuple would compare the fresh half's want.effects"}, nil
 	}
