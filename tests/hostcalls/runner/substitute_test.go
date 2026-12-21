@@ -122,6 +122,16 @@ func TestSubstituteRefusesMalformedReference(t *testing.T) {
 	}
 }
 
+// TestSubstituteRefusesTwoHandleArguments: a step naming handles in two argument values has no defined order for handle_in to compare against (the
+// engine reads one handle or one list per dispatch), so the walk refuses it by name.
+func TestSubstituteRefusesTwoHandleArguments(t *testing.T) {
+	steps := []guard.Step{stepArgs(t, `{"a":{"$handle":"c1"},"b":{"$handle":"c2"}}`)}
+	_, _, err := substituteHandles(steps, "case/g", map[string]bool{"c1": true, "c2": true})
+	if err == nil || !strings.Contains(err.Error(), "no defined order") {
+		t.Errorf("two handle arguments: %v", err)
+	}
+}
+
 // TestSubstituteFromIsTheGuests: `$from` is left for the guest, which resolves it from its own outcome list at call time. The runner substitutes
 // it nowhere.
 func TestSubstituteFromIsTheGuests(t *testing.T) {

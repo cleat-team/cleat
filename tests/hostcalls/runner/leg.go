@@ -176,12 +176,22 @@ func substituteHandles(steps []guard.Step, caseID string, seeds map[string]bool)
 		if s.Args != nil {
 			out[i].Args = make(map[string]json.RawMessage, len(s.Args))
 			var names []string
+			var carriers []string
 			for _, k := range slices.Sorted(maps.Keys(s.Args)) {
+				before := len(names)
 				next, _, err := substituteNode(s.Args[k], caseID, seeds, &names)
 				if err != nil {
 					return nil, nil, fmt.Errorf("step %d argument %s: %w", i, k, err)
 				}
+				if len(names) != before {
+					carriers = append(carriers, k)
+				}
 				out[i].Args[k] = next
+			}
+			// One handle (or one list) per dispatch is what the engine reads (engine/wasmtime_hostbudget.go), so a step naming handles in two
+			// argument values has no defined order for handle_in to compare against. Refuse it by name rather than compare against a guess.
+			if len(carriers) > 1 {
+				return nil, nil, fmt.Errorf("step %d names $handle arguments in %v: a dispatch takes one handle or one list, so there is no defined order to compare", i, carriers)
 			}
 			if len(names) != 0 {
 				handles[fmt.Sprintf("%d", i)] = names
