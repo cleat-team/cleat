@@ -281,6 +281,13 @@ func TestScaffoldPrecondition(t *testing.T) {
 	if got := ScaffoldPrecondition("h", bodyRan); !strings.Contains(got, "never reached a host drain") {
 		t.Errorf("h with a body that ran: %q", got)
 	}
+	// A refused body call whose binding swallowed the stop and still closed step 2: the host refused (the `refused` flag is on the step-2
+	// token), so the precondition does NOT fire — the template comparison fails by name on the `close 2` the h template does not have. Without
+	// the refused guard a `close 2` anywhere reported this run as "the body ran", turning a contract FAIL into UNMEASURED with a false cause.
+	refusedButClosed := []string{"open 2", "2 service refused stop", "close 2", "drain host", "open 1.0", "1.0 service", "close 1.0", "open 1.1", "1.1 sleep suspends"}
+	if got := ScaffoldPrecondition("h", refusedButClosed); got != "" {
+		t.Errorf("h with a refused body that still closed: %q", got)
+	}
 	// A leg with no source for the `refused` flag drops it from the token in place while the drain still ran and step 2 still never closed. The
 	// precondition must not read that as "never reached a host drain": CompareScaffold's flag-source path is what reports the missing source, and
 	// it names the right cause. (The rule itself drops the flag from BOTH sides, so on its own it reports nothing.)

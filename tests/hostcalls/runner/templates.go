@@ -492,10 +492,12 @@ func ScaffoldPrecondition(mode guard.Mode, observed []string) string {
 	case "h":
 		// Arm H's precondition is that the body's call at step 2 was REFUSED, which is the rule test's own predicate — it fails when arm H's ops
 		// contain `body` (engine/defer_suspension_rule_test.go:132-134). The h template leaves step 2 unclosed (`2 service refused stop`, no
-		// `close 2`), so a `close 2` is a body that ran. `drain host` cannot stand in for this: a defer segment where the binding lets the body
+		// `close 2`), so a `close 2` with no `refused` flag on a step-2 token is a body that ran. A `close 2` beside a `2 service refused stop` is
+		// NOT this precondition: the host refused the call and the binding swallowed the stop instead of unwinding, which the template's unclosed
+		// step 2 exists to report as a trace departure. `drain host` cannot stand in for this: a defer segment where the binding lets the body
 		// run still reaches its own 1.1, suspends there, and then enters the host drain, so the host-drain event is emitted on exactly the run
 		// this precondition exists to reject. Matching it alone turned such a run into a trace departure (ledger-able) instead of UNMEASURED.
-		if slices.Contains(observed, "close 2") {
+		if slices.Contains(observed, "close 2") && !step2Refused(observed) {
 			return "arm H never reached a host drain: the body's call at step 2 ran (`close 2` was observed, and it is refused in the h template), so the guest reached its own drain instead of the host's"
 		}
 		// Second condition, for the message: the body was refused, but the host drain still never switched on. Matching `drain host` (the engine's
@@ -509,6 +511,25 @@ func ScaffoldPrecondition(mode guard.Mode, observed []string) string {
 		}
 	}
 	return ""
+}
+
+// step2Refused reports whether any step-2 token carries the `refused` flag: the host refused the body's call there. A leg with no source for
+// the flag drops it from the token in place (the flag-source rule), so a sourceless refusal reads as not-refused here and a `close 2` beside
+// it still counts as a body that ran. A `close 2` next to this flag is the binding swallowing the stop, not a body that ran, and is left to
+// the template comparison to fail by name.
+func step2Refused(observed []string) bool {
+	for _, tok := range observed {
+		fields := strings.Fields(tok)
+		if len(fields) < 3 || fields[0] != "2" {
+			continue
+		}
+		for _, f := range fields[2:] {
+			if f == "refused" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // scaffoldSuspended says whether the call at 1.1 entered the host and suspended: some dispatch inside 1.1's bracket carries `suspends`.
