@@ -45,7 +45,7 @@
   "cases": [
     {
       "id": "await-all-children/completed",
-      "why": "an await on children that have all finished answers every result in the order asked (one child here: the engine reads the children concurrently, so the order of the store reads of two is not stable and a case that names them would flake), and records the answer: the replay answers from the record and does not read the child store again (R.recorded)",
+      "why": "an await on children that have all finished answers every result in the order asked (one child here: the engine reads the children concurrently, so the order of the store reads of two is not stable and a case that names them would flake), and records the answer: the replay answers from the record and does not read the child store again (R.recorded). One child only: an all-children await reads its children concurrently, so the order of two store reads is not stable and an ordered effects list could not name them (cleat#5187)",
       "host": {
         "seed": {
           "child:c1": {
@@ -138,7 +138,7 @@
     },
     {
       "id": "await-all-children/wake",
-      "why": "the await suspends while any child is still running and nothing after it runs (U.wait); completing the child wakes it, and the replay answers it and runs the later step once (R.wake). One child, for the reason the completing case gives",
+      "why": "the await suspends while any child is still running and nothing after it runs (U.wait); completing the child wakes it, and the replay answers it and runs the later step once (R.wake). One child, for the reason the completing case gives. One child only: an all-children await reads its children concurrently, so the order of two store reads is not stable and an ordered effects list could not name them (cleat#5187)",
       "host": {
         "seed": {
           "child:c1": {
@@ -184,6 +184,21 @@
         ]
       },
       "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": [
+              {
+                "run_id": "await-all-children_wake-c1",
+                "result": "\"r1\""
+              }
+            ]
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
         "effects": {
           "service": [],
           "child": [

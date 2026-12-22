@@ -8,13 +8,13 @@
     "D0.suspends",
     "D1.stop",
     "D1.wake",
-    "D2.continue"
+    "D2.continue",
+    "L.timeout.zero",
+    "L.timeout.max"
   ],
   "na": {
     "S.value": "n/a: a sleep returns nothing (cleat/runtime_workflow.go:15,19), so there is no value to state",
-    "L.timeout.neg": "n/a: a sleep takes a duration, not a timeout; a duration is not a wait that can expire, and WIT types it u64 (python-sdk/wit/cleat.wit:113), so a negative is not representable there",
-    "L.timeout.zero": "n/a: a sleep takes a duration, not a timeout: zero completes at once (engine/durablecalls.go:992-996) and is the engine's own case, not a wait's timeout rule (ABI.md:811)",
-    "L.timeout.max": "n/a: a sleep takes a duration, not a timeout, and the engine clamps a huge one (clampGuestMs) rather than waiting on it",
+    "L.timeout.neg": "UNMEASURED, not inapplicable: a negative duration is a case a sleep takes, and Go completes it at once (engine/durablecalls.go:991-996) while Python's sleep_ms hands the raw int to the WIT u64 import and traps (OverflowError in wit_dylib_pop_u64, measured 2026-12-21). The case is held back until cleat#5186 clamps it; shipping it would be a tier-1 departure the contract allows no entry for",
     "L.timeout.wrap": "n/a: a sleep takes a duration, not a timeout; the wrapped-timeout row is filed for the waits that have one (issue #5182)",
     "N.no-store": "n/a: a sleep reads no store, so there is no store whose absence a case could assert",
     "V.duration-ms": "n/a: any duration is accepted; a huge one is clamped by clampGuestMs and zero completes at once, so the host refuses nothing"
@@ -44,13 +44,13 @@
   },
   "cases": [
     {
-      "id": "sleep/suspends-and-replays",
-      "why": "a sleep under the pinned clock (S0, 2100) always suspends: its deadline is s.nowMs + the duration and the wall clock is not past it (engine/durablecalls.go:992-1017). The replay recomputes the same deadline and suspends again, with no new access: R.recorded for a wait that has not elapsed",
+      "id": "sleep/zero-completes-and-replays",
+      "why": "a sleep of zero ms completes at once: the deadline is the workflow's own start time and the real clock is not before it (engine/durablecalls.go:991-996), so the run does not suspend and the later step runs. The replay answers the sleep from the record, emits no second one and does not suspend (R.recorded, design 3.5: the call finished in the fresh run). Zero is the boundary L.timeout.zero names for a duration",
       "steps": [
         {
           "op": "sleep",
           "args": {
-            "duration_ms": 60000
+            "duration_ms": 0
           }
         },
         {
@@ -65,6 +65,77 @@
         {
           "outcome": "R.recorded",
           "step": "0"
+        },
+        {
+          "outcome": "L.timeout.zero",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 sleep",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "sleep/max-duration-suspends",
+      "why": "the largest representable duration is a sleep that SUSPENDS, carrying that duration: the host clamps it (clampGuestMs, cleat#4105) rather than wrapping it negative, which would complete the sleep at once (L.timeout.max, cleat#4144). A replay of that run suspends again with no new access",
+      "steps": [
+        {
+          "op": "sleep",
+          "args": {
+            "duration_ms": 9223372036854775807
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.max",
+          "step": "0"
         }
       ],
       "want": {
@@ -72,14 +143,14 @@
           "service": []
         },
         "suspended": {
-          "reason_contains": "cleat_sleep(60000ms)"
+          "reason_contains": "cleat_sleep("
         },
         "trace": {
           "fresh": {
             "sequence": [
               "open 0",
               "0 sleep suspends",
-              "end suspended cleat_sleep(60000ms)"
+              "end suspended cleat_sleep(9223372036854775807ms)"
             ],
             "omitted": [
               "1"

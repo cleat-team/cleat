@@ -149,11 +149,11 @@ func (f *fixture) evidence(tuple guard.Tuple) ([]guard.StepResult, []guard.Dispa
 	switch {
 	case tuple.Mode == "d0" && len(c.Steps) != 0:
 		steps = append(steps, scripted{"1", c.Steps[0].Op})
-	case (tuple.Mode == "g1" || tuple.Mode == "g2" || tuple.Mode == "h") && len(c.Steps) != 0:
-		// The g1, g2 and h scaffold runs X at step 1.1, inside the registration at step 1 (design section 3.6): a credit's `x` names this path, so a
-		// fixture that stopped at the case's own steps would report every D1/D2 credit as "step 1.1 was not run". The first K2 case file with a
-		// scaffold credit (S4c) is what made this reachable.
-		steps = append(steps, scripted{"1.1", c.Steps[0].Op})
+	case (tuple.Mode == "g1" || tuple.Mode == "g2" || tuple.Mode == "h" || tuple.Mode == "d0reg") && len(c.Steps) != 0:
+		// The scaffold modes run X where the template puts it (design section 3.6): step 1.1 inside the registration for g1, g2 and h, and the
+		// registration itself, step 1, for d0reg. A credit's `x` names that path, so a fixture that stopped at the case's own steps would report every
+		// D1/D2 credit as "step 1.1 was not run". guard.CreditPath is the guard's own answer, so the fixture cannot drift from it.
+		steps = append(steps, scripted{guard.CreditPath(guard.Mode(tuple.Mode), "x"), c.Steps[0].Op})
 	default:
 		script := c.Steps
 		if tuple.Mode == "replay" && c.Replay != nil && c.Replay.Steps != nil {

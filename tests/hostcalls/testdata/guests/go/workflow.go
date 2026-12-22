@@ -75,6 +75,8 @@ func Run(h cleat.HostCalls, input string) (string, error) {
 	// landed inside a step's brackets in the g2 scaffold after a sleep wake, where the trace builder (rightly) labels any dispatch it does not
 	// recognise `!core:clock_time_get`. The script's heap is a few kilobytes, so collecting is pure cost here and switching it off removes the one
 	// runtime source of a dispatch inside a step (measured 2026-12-21: durable-sleep's g2 tuple, `1.2 !core:clock_time_get` twice, on every run).
+	// It applies to EVERY case, not only the K2 ones: the K1 `L.payload.*` cases build payloads up to the cap and run with the collector off too.
+	// Their Go leg stayed green with it, and a case that needs a collected heap must turn it back on for itself.
 	debug.SetGCPercent(-1)
 	var in scriptInput
 	if err := json.Unmarshal([]byte(input), &in); err != nil {

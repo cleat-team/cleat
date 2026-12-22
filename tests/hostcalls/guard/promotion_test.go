@@ -390,11 +390,16 @@ func TestPromotionBarCountsOnlyItsOwnSDKsLedgerEntries(t *testing.T) {
 	// sorted ahead of it (S4c's three child awaits).
 	python := PromotionBar(tree, "python", artifact("python"))
 	assertUnmet(t, python, ClauseKnownFailure, "")
+	// The same predicate PromotionBar applies, not every python entry: an entry whose case credits no D0-D2, R or L outcome is not on the bar.
 	want := 0
+	counter := &barBuilder{}
 	for _, entry := range tree.Ledger.Entries {
-		if entry.SDK == "python" {
+		if entry.SDK == "python" && counter.inBarDimension(tree, entry.Call, entry.Case, "python") {
 			want++
 		}
+	}
+	if want == 0 {
+		t.Fatal("no python ledger entry is in the bar's dimensions, so the count below would compare nothing")
 	}
 	unmet, _ := unmetClause(python, ClauseKnownFailure)
 	if unmet.Count != want {

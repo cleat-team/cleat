@@ -955,7 +955,7 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		if u := Unrecorded(effects); len(u) != 0 {
 			return unmeasured(strings.Join(u, "; "))
 		}
-		tr.Failed = append(tr.Failed, e.checkWant(t, c, fresh, primary, effects, handles)...)
+		tr.Failed = append(tr.Failed, e.checkWant(t, c, steps, fresh, primary, effects, handles)...)
 	}
 	if surface := e.failureSurface(primary); len(surface) != 0 {
 		tr.Failed = append(tr.Failed, surface...)
@@ -1287,10 +1287,10 @@ func stripCodeFlag(tok string) string {
 	return strings.Join(kept, " ")
 }
 
-// checkWant evaluates want.* of a fresh, replay or wake tuple. primary is the run the tuple is about; fresh is the fresh run of the same tuple (the
+// checkWant evaluates want.* of a fresh, replay or wake tuple. steps is the script the tuple ran (the replay variant's when the case states one). primary is the run the tuple is about; fresh is the fresh run of the same tuple (the
 // same observation for a fresh tuple); effects is the block effectsOf chose for the tuple's mode, never nil; handles is what substituteHandles
 // substituted per step path.
-func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation, effects guard.Effects, handles map[string][]string) []guard.Departure {
+func (e *Env) checkWant(t guard.Tuple, c guard.Case, steps []guard.Step, fresh, primary observation, effects guard.Effects, handles map[string][]string) []guard.Departure {
 	var out []guard.Departure
 	mode := t.Mode
 	if trace, ok := c.Want.Trace[mode]; ok {
@@ -1303,12 +1303,14 @@ func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation,
 		}
 		// The update poll a K2 binding dispatches inside its own step is per SDK and per op, and this sequence is one literal for both legs, so the
 		// comparison drops it (pollingOps). It is silent on a pass: checkWant has no note channel (results.go), and no want.trace names the poll.
-		observed, _ := e.dropPolls(primary.tokens.Tokens, flatten(c.Steps))
+		observed, _ := e.dropPolls(primary.tokens.Tokens, flatten(steps))
 		if d := firstTraceDifference(want, observed); d != "" {
 			out = append(out, departure("trace", d))
 		}
 	}
-	if len(c.Want.Outcomes) != 0 {
+	// A wake case's fresh half is the stopped run: it ends suspended with no outcomes. The outcomes a wake case states are the wake's (the resumed
+	// wait's answer, section 3.5), so the fresh tuple does not compare them; want.trace.fresh asserts that half's suspension.
+	if len(c.Want.Outcomes) != 0 && !(mode == "fresh" && c.Replay != nil && c.Replay.Expect == string(Wake) && primary.obs.Suspension != nil) {
 		out = append(out, e.checkOutcomes(c, fresh, primary, mode)...)
 	}
 	out = append(out, checkHandleIn(c.ID, primary, handles)...)

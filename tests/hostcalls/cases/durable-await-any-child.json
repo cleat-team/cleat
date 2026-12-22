@@ -135,6 +135,104 @@
       }
     },
     {
+      "id": "await-any-child/first-settled-of-two",
+      "why": "two children, the first still running and the second finished: the await answers the SETTLED member's run id and result, naming it (S.value), not the first id it was handed and not a wait for both. The engine reads the run ids one at a time in sorted order (engine/children.go:601-627), so the effects list is stable: the running child is read, then the finished one. The one-child cases cannot tell an any-child from one that answers its first id whatever its state",
+      "host": {
+        "seed": {
+          "child:c1": {
+            "state": "running"
+          },
+          "child:c2": {
+            "state": "completed",
+            "result": "\"r2\""
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_any_child",
+          "args": {
+            "run_ids": [
+              {
+                "$handle": "c1"
+              },
+              {
+                "$handle": "c2"
+              }
+            ]
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "run_id": "await-any-child_first-settled-of-two-c2",
+              "result": "\"r2\""
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "child": [
+            "get await-any-child_first-settled-of-two-c1",
+            "get await-any-child_first-settled-of-two-c2"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_any_child",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "child": []
+        }
+      }
+    },
+    {
       "id": "await-any-child/wake",
       "why": "the await suspends while no child has finished and nothing after it runs (U.wait); completing the child wakes it, and the replay answers that child and runs the later step once (R.wake)",
       "host": {
@@ -182,6 +280,19 @@
         ]
       },
       "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "run_id": "await-any-child_wake-c1",
+              "result": "\"r1\""
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
         "effects": {
           "service": [],
           "child": [

@@ -173,6 +173,16 @@
         }
       },
       "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": "\"r1\""
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
         "effects": {
           "service": [],
           "child": [

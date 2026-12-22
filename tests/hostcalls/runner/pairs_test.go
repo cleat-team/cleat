@@ -105,7 +105,7 @@ func TestForwardedPairsReentry(t *testing.T) {
 			tokens: guard.TokenResult{Inside: map[string][]guard.Dispatch{"0": dispatches}},
 		}
 	}
-	if got := e.checkWant(guard.Tuple{SDK: "go", Mode: "fresh"}, c, observe(targets), observe(targets), guard.Effects{}, nil); len(got) != 0 {
+	if got := e.checkWant(guard.Tuple{SDK: "go", Mode: "fresh"}, c, c.Steps, observe(targets), observe(targets), guard.Effects{}, nil); len(got) != 0 {
 		t.Errorf("the real dispatch list produced %v, want no pair departure", got)
 	}
 	corrupt := append([]guard.Dispatch(nil), targets...)
@@ -115,7 +115,7 @@ func TestForwardedPairsReentry(t *testing.T) {
 	wrong := *corrupt[1].PairIn
 	wrong.Attempt++
 	corrupt[1].PairIn = &wrong
-	got := e.checkWant(guard.Tuple{SDK: "go", Mode: "fresh"}, c, observe(corrupt), observe(corrupt), guard.Effects{}, nil)
+	got := e.checkWant(guard.Tuple{SDK: "go", Mode: "fresh"}, c, c.Steps, observe(corrupt), observe(corrupt), guard.Effects{}, nil)
 	var pairs []guard.Departure
 	for _, d := range got {
 		if d.Assertion == "pair_in@0" {

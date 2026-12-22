@@ -46,7 +46,7 @@
   "cases": [
     {
       "id": "await-signals/delivered",
-      "why": "a signal already delivered completes the wait with its name and payload, and the answer is recorded (R.recorded). The timeout is the largest representable value, so the case also credits L.timeout.max: a wait that could not expire still answers (cleat#4144 is the standing row for the SDK-side clamp)",
+      "why": "a signal already delivered completes the wait with its name and payload, and the answer is recorded (R.recorded): the replay answers from the record and polls the store again for nothing",
       "host": {
         "stores": [
           "signal"
@@ -67,7 +67,7 @@
             "names": [
               "approve"
             ],
-            "timeout_ms": 9223372036854775807
+            "timeout_ms": 3600000
           }
         },
         {
@@ -85,10 +85,6 @@
         },
         {
           "outcome": "R.recorded",
-          "step": "0"
-        },
-        {
-          "outcome": "L.timeout.max",
           "step": "0"
         }
       ],
@@ -348,6 +344,19 @@
         }
       },
       "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "name": "approve",
+              "payload": "{\"ok\":true}"
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
         "effects": {
           "service": [],
           "signal_store": [
@@ -360,6 +369,183 @@
               "open 0",
               "0 await_signals stop suspends",
               "end suspended await_signals([\"approve\"], 3600000ms)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "wake": {
+            "sequence": [
+              "open 0",
+              "0 await_signals",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "wake",
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "signal_store": [
+            "poll approve",
+            "consume",
+            "poll_cancellation"
+          ]
+        }
+      }
+    },
+    {
+      "id": "await-signals/max-timeout-waits",
+      "why": "the largest representable timeout on a wait with NO signal (L.timeout.max): the wait must suspend, carrying that timeout, not complete at once as a timeout that wrapped negative or was dropped to zero would (cleat#4144); a replay of that run suspends again",
+      "host": {
+        "stores": [
+          "signal"
+        ]
+      },
+      "steps": [
+        {
+          "op": "await_signals",
+          "args": {
+            "names": [
+              "approve"
+            ],
+            "timeout_ms": 9223372036854775807
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.max",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "service": [],
+          "signal_store": [
+            "poll approve"
+          ]
+        },
+        "suspended": {
+          "reason_contains": "await_signals("
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_signals stop suspends",
+              "end suspended await_signals([\"approve\"], 9223372036854775807ms)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "replay": {
+            "sequence": [
+              "open 0",
+              "0 await_signals stop suspends",
+              "end suspended await_signals([\"approve\"], 9223372036854775807ms) [replayed]"
+            ],
+            "omitted": [
+              "1"
+            ]
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "signal_store": [
+            "poll approve"
+          ]
+        }
+      }
+    },
+    {
+      "id": "await-signals/wake-max-timeout",
+      "why": "the wake path with the largest representable timeout: the wait suspends carrying it, delivering the signal wakes it, and the replay answers it and runs the later step once",
+      "host": {
+        "stores": [
+          "signal"
+        ]
+      },
+      "steps": [
+        {
+          "op": "await_signals",
+          "args": {
+            "names": [
+              "approve"
+            ],
+            "timeout_ms": 9223372036854775807
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "U.wait",
+          "step": "0"
+        },
+        {
+          "outcome": "R.wake",
+          "step": "0"
+        }
+      ],
+      "wake": {
+        "deliver_signal": {
+          "name": "approve",
+          "payload": "{\"ok\":true}"
+        }
+      },
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "name": "approve",
+              "payload": "{\"ok\":true}"
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [],
+          "signal_store": [
+            "poll approve"
+          ]
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_signals stop suspends",
+              "end suspended await_signals([\"approve\"], 9223372036854775807ms)"
             ],
             "omitted": [
               "1"
