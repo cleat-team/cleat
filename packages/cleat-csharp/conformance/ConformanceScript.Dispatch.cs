@@ -186,10 +186,9 @@ public static partial class ConformanceScript
                 var result = h.AwaitPromiseMs(Str(state, step, "promise_id", ""), Ms(state, step, "timeout_ms", 0));
                 if (result.TimedOut)
                     return new JsonObject { ["kind"] = "timed_out" };
-                var value = new JsonObject { ["result"] = result.Result };
-                if (result.Rejected)
-                    value["rejected"] = true;
-                return OkValue(value);
+                // The same value Go and Python state for a resolved or a rejected promise: only "result". The rejection is the host's
+                // answer, not a key this guest adds (a C#-only key would diverge from the other legs on the first case that awaits one).
+                return OkValue(new JsonObject { ["result"] = result.Result });
             }
             case "continue_as_new":
                 // The call never returns (HostCalls.ContinueAsNew is [DoesNotReturn]): it records the continuation and throws the stop, which RunStep

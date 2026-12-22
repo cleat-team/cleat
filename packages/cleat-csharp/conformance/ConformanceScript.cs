@@ -24,9 +24,11 @@ namespace Cleat.Conformance;
 /// table records the same names and a test checks that each arm below calls the method its row names.
 /// </para>
 /// <para>
-/// There is deliberately NO arm for the K3 ops whose call-table rows have no WIT identity (<c>interrupt_requested</c>, <c>json_parse</c>,
-/// <c>json_stringify</c>, <c>start_detached</c>), for <c>fetch</c> or for <c>defer_phase</c>: the C# SDK has no public method that dispatches any of
-/// them (<c>SetDeferPhase</c> is <c>internal</c>), and an arm would be a fabricated <c>ok</c> rather than a conformance result.
+/// There is deliberately NO arm for the ops outside the C# (component) universe or without a tuple to drive one: the core-only K3 ops whose
+/// call-table rows have no WIT identity (<c>interrupt_requested</c>, <c>json_parse</c>, <c>json_stringify</c>), the core-only K1
+/// <c>start_detached</c>, <c>fetch</c> (whose row is pending on cleat#5166: <see cref="HostCalls.Fetch"/> is public and dispatches, and no case
+/// exists yet), and <c>defer_phase</c> (the only binding, <c>SetDeferPhase</c>, is <c>internal</c>). An arm for any of them would be a fabricated
+/// <c>ok</c> rather than a conformance result.
 /// </para>
 /// <para>
 /// The guest never catches the SDK's stop (<see cref="CleatSuspendException"/>): the entry wrapper owns it, and a step that stops the run

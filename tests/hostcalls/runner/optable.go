@@ -142,7 +142,9 @@ var OpTable = map[string][]OpRow{
 	// SDK rounds a whole millisecond back up to itself). `side_effect_recorded` is not composite-only (see python): the row names SideEffect, whose
 	// Func<string> overload asks the host's recorded lookup first (HostCalls.G.cs). `continue_as_new` and `continue_as_new_versioned` are two overloads
 	// of ONE method name, told apart by their arity: the arm test checks the two-argument call. `defer_phase` has no row (the SDK's SetDeferPhase is
-	// internal), and neither has `start_detached` (no binding); both are declared in the inventory, not given an arm.
+	// internal). `start_detached` has no row because it is a core-only identity (`cleat_start_detached`, no WIT identity) the component leg never
+	// runs, so it needs no declaration or arm here; `fetch` has no row yet because its call-table row is pending on cleat#5166 (`HostCalls.Fetch` is
+	// public and dispatches; no tuple exists to drive an arm).
 	"csharp": {
 		{Op: "log", Method: "Log"},
 		{Op: "now", Method: "Now"},
