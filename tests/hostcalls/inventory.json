@@ -453,252 +453,224 @@
     },
     "java": {
       "abi": "core",
-      "leg": "pending: S5 supply the java conformance guest and required leg #4193",
+      "leg": "required",
       "failure_surface": [
-        "code",
-        "retryable",
         "text"
       ],
-      "failure_gaps": {},
-      "expected_unsupported": {},
+      "failure_gaps": {
+        "code": "pending: crates/cleat-java CleatResult carries only the error message string, so a call failure has no code #5208",
+        "retryable": "pending: crates/cleat-java CleatResult carries only the error message string, so a call failure has no retryable flag #5208"
+      },
+      "expected_unsupported": {
+        "core:cleat_interrupt_requested": "pending: the Java SDK has no binding for cleat_interrupt_requested #5210"
+      },
       "identities": {
         "core:cleat_acquire_lock": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_acquire_lock through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_all_children": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_all_children through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_any_child": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_any_child through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_child": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_child through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_promise": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_promise through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_signals": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_signals through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_call": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_call through the java script guest #4193"
+          "reason": "pending: a failed call reaches the workflow as message text only, so a case that states the failure code departs at outcome@0.code #5208"
         },
         "core:cleat_call_heartbeat": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_call_heartbeat through the java script guest #4193"
+          "reason": "pending: a failed call reaches the workflow as message text only, so a case that states the failure code departs at outcome@0.code #5208"
         },
         "core:cleat_call_retry": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_call_retry through the java script guest #4193"
+          "reason": "pending: a failed call reaches the workflow as message text only, so a case that states the failure code departs at outcome@0.code #5208"
         },
         "core:cleat_child_workflow": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_child_workflow through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_child_workflow_with_options": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_child_workflow_with_options through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_complete": {
           "status": "listed",
           "reason": "pending: runtime completion handshake is generated around the workflow entry #4193"
         },
         "core:cleat_complete_update": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_complete_update through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_continue_as_new": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_continue_as_new through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_continue_as_new_versioned": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_continue_as_new_versioned through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_create_promise": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_create_promise through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_defer": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_defer through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_defer_phase": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_defer_phase through the java script guest #4193"
+          "reason": "pending: Java binds it only as the static HostCalls.setDeferPhase, which Defer.runDeferred calls around each drain and a workflow does not call; no arm can #5192"
         },
         "core:cleat_delete_cron": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_delete_cron through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_fetch": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_fetch through the java script guest #4193"
+          "reason": "pending: a required fetch row cannot be declared until only_abi can restrict a both-ABI row #5166"
         },
         "core:cleat_get_scope": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_get_scope through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_interrupt_requested": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_interrupt_requested through the java script guest #4193"
+          "reason": "pending: the Java SDK has no binding for cleat_interrupt_requested #5210"
         },
         "core:cleat_json_parse": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_json_parse through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_json_stringify": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_json_stringify through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_list_crons": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_list_crons through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_log": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_log through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_min_version": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_min_version through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_now": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_now through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_cancellation": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_cancellation through the java script guest #4193"
+          "reason": "pending: pollCancellation drops the cancellation reason, so the cancelled case departs at outcome@0.value #5209"
         },
         "core:cleat_poll_child": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_child through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_signal": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_signal through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_update": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_update through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_work": {
           "status": "listed",
           "reason": "pending: legacy worker polling handshake has no workflow guest entry #4193"
         },
         "core:cleat_random": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_random through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_register_query_handler": {
           "status": "listed",
           "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
         },
         "core:cleat_register_update_handler": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_register_update_handler through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_reject_promise": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_reject_promise through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_release_lock": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_release_lock through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_resolve_promise": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_resolve_promise through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_run_detached": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_run_detached through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_run_id": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_run_id through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_schedule_cron": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_schedule_cron through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_schedule_invoke": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_schedule_invoke through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_send": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_send through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_set_scope": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_set_scope through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_side_effect": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_side_effect through the java script guest #4193"
+          "reason": "pending: the call row has no cases (no direct cleat_side_effect binding on Go or Python), and Java's HostCalls.sideEffect has none yet #5169"
         },
         "core:cleat_side_effect_recorded": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_side_effect_recorded through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_signal_workflow": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_signal_workflow through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_sleep": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_sleep through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_start_detached": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_start_detached through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_uuid": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_uuid through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_version": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_version through the java script guest #4193"
+          "status": "covered"
         },
         "core:cleat_wait_for_event": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_wait_for_event through the java script guest #4193"
+          "reason": "pending: the call row has no cases (no public binding on Go or Python dispatches core:cleat_wait_for_event), and Java's waitForEvent has none yet #5181"
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_wait_for_event_resumable through the java script guest #4193"
+          "reason": "pending: the row declares D3.answers but its export refuses first (inline gate), and no code-9 re-entry is reachable through the runner #5183"
         },
         "core:cleat_workflow_id": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_workflow_id through the java script guest #4193"
+          "status": "covered"
         },
         "core:plugin_call": {
-          "status": "listed",
-          "reason": "pending: S5 will measure plugin_call through the java script guest #4193"
+          "status": "covered"
         },
         "core:plugin_call_streaming": {
-          "status": "listed",
-          "reason": "pending: S5 will measure plugin_call_streaming through the java script guest #4193"
+          "status": "covered"
         },
         "core:set_query_state": {
-          "status": "listed",
-          "reason": "pending: S5 will measure set_query_state through the java script guest #4193"
+          "status": "covered"
         }
       },
       "method_surface": {
         "count": 76,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
+      },
+      "ambient": {
+        "outside": {
+          "core:cleat_defer_phase": "Defer.runDeferred() reports the start and end of each defer drain through HostCalls.setDeferPhase (cleat#1155, crates/cleat-java Defer.java), after the script's steps",
+          "core:putwcharsOut": "the SDK's generated cleat.WorkflowEntry.main prints each workflow class name when the module starts (CleatEntryProcessor.generateWorkflowEntry, crates/cleat-java), which TeaVM performs through the teavm.putwcharsOut import, before the script's first step"
+        },
+        "in_step": {
+          "side_effect_recorded": [
+            {
+              "op": "@side-effect",
+              "reason": "HostCalls.sideEffectOnce asks cleat_side_effect_recorded first and, on a fresh run, then writes the value with cleat_side_effect inside the same step (crates/cleat-java HostCalls.sideEffectOnce, cleat#4113)"
+            }
+          ]
+        }
       }
     },
     "python": {

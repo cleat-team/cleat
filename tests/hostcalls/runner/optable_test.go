@@ -191,3 +191,129 @@ func pythonArms(src string) map[string]string {
 	flush(len(lines))
 	return arms
 }
+
+// TestJavaOpTableRowsAreTheGuestsArms: every java op the table lists has a `case "<op>":` arm in ScriptGuest.dispatch, and that arm calls the table's method with an
+// `h.<method>(` call -- the same pattern scripts/sdk-host-call-coverage.py reads for Java. A row with no arm, or an arm calling another method, is a table that describes
+// a guest nobody wrote. The arm is matched on its case label, not anywhere in the file: the class comment names every op, so a whole-file search could be satisfied by a
+// sentence describing an arm rather than the arm itself.
+func TestJavaOpTableRowsAreTheGuestsArms(t *testing.T) {
+	root, err := RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(root + "/" + JavaGuestPath + "/src/main/java/com/cleat/hostcalls/ScriptGuest.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	arms := javaArms(string(src))
+	if len(arms) == 0 {
+		t.Fatal("no `case \"<op>\":` arm found in ScriptGuest.dispatch: the splitter reads nothing, so every row below would pass or fail on an empty map")
+	}
+	for _, row := range OpTable["java"] {
+		body, ok := arms[row.Op]
+		if !ok {
+			t.Errorf("op %s has no dispatch arm in the java guest", row.Op)
+			continue
+		}
+		if !strings.Contains(body, "h."+row.Method+"(") {
+			t.Errorf("op %s's arm does not call h.%s", row.Op, row.Method)
+		}
+	}
+	for _, op := range NoArm["java"] {
+		if _, ok := arms[op]; ok {
+			t.Errorf("op %s must have no arm in the java guest (section 3.4), and the guest has one", op)
+		}
+	}
+}
+
+// TestJavaArmsScopesTheLastArm: the last arm ends at the end of the switch, not at a later method, so a call in a helper below `dispatch` cannot satisfy the last arm's
+// method check; and a comment-only line, or a label shared by two ops, is read as the arms it is.
+func TestJavaArmsScopesTheLastArm(t *testing.T) {
+	src := "    private static Map dispatch(HostCalls h, String op) {\n" +
+		"        switch (op) {\n" +
+		"            case \"first\":\n" +
+		"            case \"second\":\n" +
+		"                // h.commented()\n" +
+		"                return ok(h.first());\n" +
+		"            case \"last\": {\n" +
+		"                return ok(h.last());\n" +
+		"            }\n" +
+		"            default:\n" +
+		"                break;\n" +
+		"        }\n" +
+		"        return null;\n" +
+		"    }\n" +
+		"\n" +
+		"    private static Map ok(Object value) {\n" +
+		"        return h.later();\n" +
+		"    }\n"
+	arms := javaArms(src)
+	for _, op := range []string{"first", "second"} {
+		if body, ok := arms[op]; !ok || !strings.Contains(body, "h.first(") || strings.Contains(body, "h.commented(") {
+			t.Errorf("arm %s missing, without its call, or reading a comment: %q (ok=%v)", op, body, ok)
+		}
+	}
+	body, ok := arms["last"]
+	if !ok || !strings.Contains(body, "h.last(") {
+		t.Fatalf("last arm missing or without its call: %q (ok=%v)", body, ok)
+	}
+	if strings.Contains(body, "h.later(") || strings.Contains(body, "private static Map ok") {
+		t.Errorf("last arm ran past the end of dispatch into a later method: %q", body)
+	}
+}
+
+// javaArms splits ScriptGuest.dispatch on its `case "<op>":` labels, mapping each op to the text of its arm with comment-only lines dropped. A label at the arm indent
+// (12 spaces) opens an arm, and consecutive labels share one; the arm ends at the next label that follows code, at `default:`, or at the switch's closing brace at the
+// indent below, so a method search inside an arm body cannot be satisfied by a call in another arm or in a method after the switch.
+func javaArms(src string) map[string]string {
+	const (
+		armIndent  = "            "
+		caseOpen   = armIndent + "case \""
+		switchEnd  = "        }"
+		defaultArm = armIndent + "default:"
+	)
+	lines := strings.SplitAfter(src, "\n")
+	var (
+		arms    = map[string]string{}
+		ops     []string
+		body    strings.Builder
+		inArm   bool
+		inBody  bool
+		inTable bool
+	)
+	flush := func() {
+		for _, op := range ops {
+			arms[op] = body.String()
+		}
+		ops, inArm, inBody = nil, false, false
+		body.Reset()
+	}
+	for _, line := range lines {
+		trimmed := strings.TrimRight(line, "\r\n")
+		if !inTable {
+			inTable = strings.HasPrefix(trimmed, "        switch (op) {")
+			continue
+		}
+		switch {
+		case strings.HasPrefix(trimmed, caseOpen):
+			if inBody {
+				flush()
+			}
+			rest := strings.TrimPrefix(trimmed, caseOpen)
+			ops = append(ops, rest[:strings.IndexByte(rest, '"')])
+			inArm = true
+		case strings.HasPrefix(trimmed, defaultArm) || trimmed == switchEnd:
+			// `default:` or the switch's closing brace ends the arms; nothing after either is an op's arm.
+			flush()
+			return arms
+		case inArm:
+			if strings.HasPrefix(strings.TrimSpace(trimmed), "//") {
+				continue
+			}
+			inBody = true
+			body.WriteString(line)
+		}
+	}
+	flush()
+	return arms
+}

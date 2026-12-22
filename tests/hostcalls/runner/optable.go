@@ -134,6 +134,61 @@ var OpTable = map[string][]OpRow{
 		{Op: "register_update_handler", Method: "register_update_handler"},
 		{Op: "complete_update", Method: "complete_update"},
 	},
+	// Java's methods are the public methods of cleat.HostCalls, which is what scripts/sdk-host-call-coverage.py's java_surface() reads. Where the SDK has a
+	// seconds form and a millisecond form the arm calls the millisecond one, which dispatches the same host call and lets a case state its interval as the
+	// call table does. `side_effect_recorded` is not composite-only: Java has no adaptation that subtracts a method (as Python has none).
+	"java": {
+		{Op: "log", Method: "cleatLog"},
+		{Op: "now", Method: "now"},
+		{Op: "random", Method: "random"},
+		{Op: "version", Method: "version"},
+		{Op: "min_version", Method: "minVersion"},
+		{Op: "workflow_id", Method: "currentWorkflowId"},
+		{Op: "run_id", Method: "currentRunId"},
+		{Op: "get_scope", Method: "getScope"},
+		{Op: "uuid", Method: "uuid"},
+		{Op: "json_parse", Method: "jsonParse"},
+		{Op: "json_stringify", Method: "jsonStringify"},
+		{Op: "poll_cancellation", Method: "pollCancellation"},
+		{Op: "poll_signal", Method: "pollSignal"},
+		{Op: "poll_update", Method: "pollUpdate"},
+		{Op: "poll_child", Method: "pollChild"},
+		{Op: "side_effect_recorded", Method: "sideEffectOnce"},
+		{Op: "call", Method: "call"},
+		{Op: "call_retry", Method: "cleatCallWithRetry"},
+		{Op: "call_heartbeat", Method: "cleatCallHeartbeat"},
+		{Op: "send", Method: "cleatSend"},
+		{Op: "schedule_invoke", Method: "scheduleInvokeMs"},
+		{Op: "signal", Method: "signalWorkflow"},
+		{Op: "child_workflow", Method: "childWorkflow"},
+		{Op: "child_workflow_with_options", Method: "childWorkflowWithOptions"},
+		{Op: "create_promise", Method: "createPromise"},
+		{Op: "resolve_promise", Method: "resolvePromise"},
+		{Op: "reject_promise", Method: "rejectPromise"},
+		{Op: "run_detached", Method: "runDetached"},
+		{Op: "start_detached", Method: "startDetached"},
+		{Op: "cron_create", Method: "scheduleCron"},
+		{Op: "cron_delete", Method: "deleteCron"},
+		{Op: "cron_list", Method: "listCrons"},
+		{Op: "plugin_call", Method: "pluginCall"},
+		{Op: "plugin_call_streaming", Method: "pluginCallStreaming"},
+		{Op: "service", Method: "call"},
+		{Op: "defer", Method: "deferFunc"},
+		{Op: "sleep", Method: "cleatSleepMs"},
+		{Op: "await_signals", Method: "awaitSignalsMs"},
+		{Op: "await_child", Method: "awaitChild"},
+		{Op: "await_all_children", Method: "awaitAllChildren"},
+		{Op: "await_any_child", Method: "awaitAnyChild"},
+		{Op: "await_promise", Method: "awaitPromiseMs"},
+		{Op: "continue_as_new", Method: "continueAsNew"},
+		{Op: "continue_as_new_versioned", Method: "continueAsNewVersioned"},
+		{Op: "set_scope", Method: "setScope"},
+		{Op: "acquire_lock", Method: "acquireLockMs"},
+		{Op: "release_lock", Method: "releaseLock"},
+		{Op: "set_query_state", Method: "setQueryState"},
+		{Op: "register_update_handler", Method: "registerUpdateHandler"},
+		{Op: "complete_update", Method: "completeUpdate"},
+	},
 }
 
 // NoArm is, per SDK, the ops that deliberately have no arm because the op is a K3 call-table row whose binding does not dispatch the host call: an arm
@@ -142,6 +197,8 @@ var OpTable = map[string][]OpRow{
 // guest's comment says so), but they are not K3 rows and so declare nothing; NoArm lists the declared ones.
 var NoArm = map[string][]string{
 	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested", "continue_as_new_versioned"},
+	// Java has no binding for cleat_interrupt_requested (`grep -n interrupt crates/cleat-java/src/main/java/cleat/HostCalls.java` finds only comments).
+	"java": {"interrupt_requested"},
 }
 
 // Surface is what scripts/sdk-host-call-coverage.py computes: the method surface of each SDK it measures, and the Go adapter fields that are

@@ -134,6 +134,214 @@
           "observed": "`close 1.1` where the template has `open 0.0`"
         }
       ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/cancelled-before-dispatch",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/cancelled-before-dispatch",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/service-fails",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/service-fails",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/budget-exceeded",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/budget-exceeded",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/policy-exhausted",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/policy-exhausted",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-poll-cancellation",
+      "case": "poll-cancellation/cancelled",
+      "mode": "fresh",
+      "issue": 5209,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-poll-cancellation",
+      "case": "poll-cancellation/cancelled",
+      "mode": "replay",
+      "issue": 5209,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": null
+        }
+      ]
     }
   ]
 }

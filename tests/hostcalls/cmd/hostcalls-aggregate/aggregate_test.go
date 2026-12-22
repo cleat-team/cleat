@@ -861,10 +861,13 @@ func TestRunReadsOnlyResultFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	jobsData, err := json.Marshal([]map[string]any{{"jobs": []map[string]string{
-		{"name": legJobName("go"), "conclusion": "success"},
-		{"name": legJobName("python"), "conclusion": "success"},
-	}}})
+	// Every required leg's job, from the fixture itself: a list of go and python only reads as "no usable artifact" for each leg a later slice makes
+	// required (java, S5), because the aggregate looks every required leg's job up by name.
+	var jobList []map[string]string
+	for name, conclusion := range f.jobs {
+		jobList = append(jobList, map[string]string{"name": name, "conclusion": conclusion})
+	}
+	jobsData, err := json.Marshal([]map[string]any{{"jobs": jobList}})
 	if err != nil {
 		t.Fatal(err)
 	}

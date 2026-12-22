@@ -243,6 +243,56 @@ jobs:
           path: ${{ runner.temp }}/hostcalls-python
           if-no-files-found: warn
 
+  # The Java leg builds its script guest with `cleat build --target java`, which runs Gradle (TeaVM 0.10.2) through the
+  # guest's own wrapper. The JDK is named and pinned, as ci.yml's other Java jobs do (cleat#3499: `ubuntu-latest` moved to a
+  # JDK Gradle 7.6.4 cannot run on, and every Java build failed until the job stopped following the image).
+  # `CLEAT_REQUIRE_TOOLCHAINS: java` makes a missing JDK a failure here and a skip on a laptop.
+  hostcalls-java:
+    name: hostcalls (java)
+    needs: [edit-gate]
+    if: ${{ !cancelled() && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare the wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+      - name: Run the Java leg
+        env:
+          CLEAT_HOSTCALLS_SDK: java
+          CLEAT_REQUIRE_TOOLCHAINS: java
+          CLEAT_HOSTCALLS_RESULTS: ${{ runner.temp }}/results-java.json
+        run: |
+          set -o pipefail
+          go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-java.json
+      - name: Check the Java leg's skip budget
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        run: bash scripts/check-skip-budget.sh hostcalls/java hostcalls-java.json
+      - name: Collect this leg's artifact
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/hostcalls-java"
+          cp hostcalls-java.json "$RUNNER_TEMP/hostcalls-java/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/results-java.json" "$RUNNER_TEMP/hostcalls-java/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hostcalls-results-java
+          path: ${{ runner.temp }}/hostcalls-java
+          if-no-files-found: warn
+
   # ---------------------------------------------------------------------------
   # The aggregate cannot be skipped: `if: always()` and `needs:` on every leg, so it runs after a leg fails or is
   # cancelled. Section 7.4 step 5, in order: this run attempt's job conclusions by name, the expected set recomputed,
@@ -260,7 +310,7 @@ jobs:
   # ---------------------------------------------------------------------------
   hostcalls-aggregate:
     name: hostcalls aggregate
-    needs: [edit-gate, hostcalls-go, hostcalls-python]
+    needs: [edit-gate, hostcalls-go, hostcalls-python, hostcalls-java]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -1,0 +1,6 @@
+hostcalls/java	1	^TestD0KnownPositive/python$	CLEAT_REQUIRE_TOOLCHAINS=java in this leg: the python script guest's toolchain (componentize-py, wasm-tools) is not installed, so the python arm of the d0 known-positive cannot be built here. It runs in hostcalls/python.
+hostcalls/java	1	^TestFromGuestSide/python$	Same: the python arm of TestFromGuestSide needs the python guest toolchain, which this leg does not install. hostcalls/python runs it.
+hostcalls/java	1	^TestRaisedStepIsBracketed/python$	Same: the python arm of TestRaisedStepIsBracketed needs the python guest toolchain, which this leg does not install. hostcalls/python runs it.
+hostcalls/java	1	^TestR1StopProbe/python$	The R1 probe measures the three Go adapters that must unwind on a stop; its python arm needs the python guest toolchain, which this leg does not install. hostcalls/python runs the python arm.
+hostcalls/java	1	^TestLegUnselected/leg$	TestLegUnselected asserts that a leg with CLEAT_HOSTCALLS_SDK unset skips; its subtest skipping IS the assertion, in every leg.
+hostcalls/java	1	^TestD0RegKnownPositive$	CLEAT_REQUIRE_TOOLCHAINS=java in this leg: the d0reg known-positive is component-only (armStopAtLastStoppable is a no-op on a core module), so it needs the python script guest's toolchain (componentize-py, wasm-tools), which this leg does not install. hostcalls/python runs it.

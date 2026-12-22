@@ -137,6 +137,18 @@ func missingPythonTools() string {
 	return strings.Join(missing, ", ")
 }
 
+// requireJavaToolchain is the Java leg's toolchain gate: a missing JDK is a failure when the job declared java and a skip only when nobody asked for it,
+// the convention the Go and Python legs use. It is a helper so the skip is one function in the skip budget (scripts/skip-baseline.txt counts per function).
+func requireJavaToolchain(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("java"); err != nil {
+		if toolchainRequired("java") {
+			t.Fatalf("the java toolchain is not installed and %s is declared", envToolchains)
+		}
+		t.Skip("java is not installed: the Java script guest cannot be built")
+	}
+}
+
 func header(root string, tree guard.Tree, sdk string, partial bool) (guard.Header, error) {
 	return legmeta.Header(root, tree, sdk, invocation(), partial)
 }
@@ -182,8 +194,10 @@ func TestHostCallConformance(t *testing.T) {
 			}
 			t.Skip("the Python guest toolchain is not installed: " + missing)
 		}
+	case "java":
+		requireJavaToolchain(t)
 	default:
-		t.Fatalf("UNMEASURED: %s=%s, and this slice has the Go and Python script guests (S5-S6 add the others)", envSDK, sdk)
+		t.Fatalf("UNMEASURED: %s=%s, and this slice has the Go, Python and Java script guests (S5-S6 add the others)", envSDK, sdk)
 	}
 	ctx := context.Background()
 	root, err := runner.RepoRoot()
@@ -207,6 +221,8 @@ func TestHostCallConformance(t *testing.T) {
 		wasm, err = runner.BuildGoGuest(ctx)
 	case "python":
 		wasm, err = runner.BuildPythonGuest(ctx)
+	case "java":
+		wasm, err = runner.BuildJavaGuest(ctx)
 	}
 	if err != nil {
 		t.Fatalf("UNMEASURED: %v", err)
@@ -221,7 +237,7 @@ func TestHostCallConformance(t *testing.T) {
 		t.Fatal(u)
 	}
 	env := &runner.Env{Tree: tree, SDK: sdk, Wasm: wasm}
-	if sdk == "go" {
+	if abi == "core" {
 		// ImportsOf parses core modules only, and a component imports the whole world, so it is meaningless there. Env.Imports nil already means
 		// "use the guest's own outcomes" (leg.go), which is what a component leg wants.
 		imports, err := runner.ImportsOf(wasm)
