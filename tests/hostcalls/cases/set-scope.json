@@ -9,7 +9,7 @@
   ],
   "na": {
     "D1.stop": "MEASURED 2026-12-22 on both legs (Go and Python, identical): a contended set_scope is answered with an ordinary word and not a stop (engine/scope.go:221-225), so the guest's drain does not stop at it. The g1 tuple reads `1.1 set_scope suspends, close 1.1, open 1.2, 1.2 service, close 1.2, open 0.0, 0.0 service, close 0.0, end suspended virtual object scope vo:order:o-1 held by another workflow`, where a stopping call reads `1.1 X suspends, end suspended ...`; ABI.md:701 makes the trigger the signal reaching the drain loop, and none does here (issue #5191)",
-    "D1.wake": "MEASURED 2026-12-22: there is no stop to wake from. a contended set_scope is answered with an ordinary word and not a stop (engine/scope.go:221-225), so the guest's drain does not stop at it. The g1 tuple reads `1.1 set_scope suspends, close 1.1, open 1.2, 1.2 service, close 1.2, open 0.0, 0.0 service, close 0.0, end suspended virtual object scope vo:order:o-1 held by another workflow`, where a stopping call reads `1.1 X suspends, end suspended ...`; ABI.md:701 makes the trigger the signal reaching the drain loop, and none does here (issue #5191)",
+    "D1.wake": "MEASURED 2026-12-22 on both legs: there is no stop to wake from. A contended set_scope is answered with an ordinary word and not a stop (engine/scope.go:221-225), so the guest's drain does not stop at it and the g1 tuple runs 1.2 and 0.0 past the call (issue #5191)",
     "D2.continue": "MEASURED 2026-12-22 on both legs: inside a host-run drain a contended set_scope is answered with the same ordinary word, the drain runs 1.2 and 0.0 past it and ends suspended on the busy scope, so there is no suspend-then-continue sequence to state; the h tuple reads `1.1 set_scope suspends, close 1.1, open 1.2, 1.2 service, ..., open 0.0, 0.0 service` (issue #5191)",
     "N.no-store": "n/a: with no concurrency-key store a scope is taken as if acquired (engine/scope.go:137-139,160-176), which is the answer of an uncontended store, so no case can tell a missing store from a free one",
     "V.obj-type": "n/a: any object type is accepted and becomes part of the key `vo:<type>:<instance>` (engine/scope.go:44); both names empty is the clear call (engine/scope.go:30-38) and the host refuses no string",
@@ -29,7 +29,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
     },
     "7": {
       "na": "n/a: set-scope writes the previous scope into a buffer the engine sizes, so the oversized-output cases are the K1 L.response.over ones"

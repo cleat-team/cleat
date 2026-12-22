@@ -7,7 +7,7 @@
   ],
   "na": {
     "S.value": "n/a: a release returns nothing (cleat/runtime.go:425, Python -> None), so there is no value to state",
-    "N.no-store": "n/a: with no concurrency-key store the step still records the release and answers 0 (engine/locking.go:142-160), which is also what a release of a key nobody holds answers, so no case can tell a missing store from an ordinary release",
+    "N.no-store": "n/a: with no concurrency-key store the step still records the release and answers 0 (engine/locking.go:142-179), which is also what a release of a key nobody holds answers, so no case can tell a missing store from an ordinary release",
     "V.key": "n/a: any key is accepted, and releasing one this workflow does not hold is a success by design (engine/locking.go:162-167), so the host refuses nothing"
   },
   "codes": {
@@ -24,7 +24,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
     },
     "7": {
       "na": "n/a: a release writes no response buffer, so it has no output that could truncate"

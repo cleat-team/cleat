@@ -8,7 +8,7 @@
     "D0.refused"
   ],
   "na": {
-    "N.no-store": "n/a: with no concurrency-key store the step records LockAcquired 0 with no error and answers `not acquired` with code 0 (engine/locking.go:87-114) -- bit for bit the answer of a contended key -- so no case can tell a missing store from contention; the identity is measured as `required` on durable-await-promise",
+    "N.no-store": "n/a: with no concurrency-key store the step records LockAcquired 0 with no error and answers `not acquired` with code 0 (engine/locking.go:87-114) -- bit for bit the answer of a contended key -- so no case can tell a missing store from contention. N.no-store is measured where the refusal is distinguishable, on durable-await-promise",
     "V.key": "n/a: any key is accepted and handed to the store; the host refuses none",
     "V.ttl-ms": "n/a: any ttl is accepted (guestMsDuration, engine/locking.go:88 clamps it and never refuses it), so the host refuses nothing"
   },
@@ -26,7 +26,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
     },
     "7": {
       "na": "n/a: acquiring writes no response buffer, so it has no output that could truncate"

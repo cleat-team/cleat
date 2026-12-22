@@ -8,9 +8,9 @@
   "na": {
     "S.value": "n/a: completing an update returns nothing (cleat/runtime.go:206 returns only an error, Python -> None), so there is no value to state",
     "N.no-store": "n/a: with no update store the step records the completion in the session's history and answers 0 without consulting a store (engine/updater.go:322-324), so no store is missing for the case to assert; the no-store run IS the ordinary run here and the case below states that answer",
-    "V.request-id": "n/a: the id is split into a handler name and a row id (engine/updater.go:285-290) and any text is accepted; an unknown id settles nothing and answers 0",
+    "V.request-id": "n/a: the id is split into a handler name and a row id (engine/updater.go:279) and any text is accepted; an unknown id settles nothing and answers 0",
     "V.outcome": "n/a: a result that is not a JSON document is recorded as the failure it is (engine/updater.go:290-293) and the call still answers 0, so the host refuses nothing",
-    "V.err": "n/a: any error text is recorded as the update's failure (engine/updater.go:285-293) and the call answers 0, so the host refuses nothing"
+    "V.err": "n/a: any error text is recorded as the update's failure (engine/updater.go:290-316) and the call answers 0, so the host refuses nothing"
   },
   "codes": {
     "0": {
@@ -26,7 +26,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
     },
     "7": {
       "na": "n/a: completing an update writes no response buffer, so it has no output that could truncate"
