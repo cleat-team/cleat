@@ -145,8 +145,8 @@ Web Dashboard
 #                                oldest and newest. This line is about which of
 #                                them GATE -- recorded here so the absence is a
 #                                decision rather than an oversight.
-#   hostcalls (go), hostcalls (python)
-#                              -- the two legs of the host-call conformance
+#   hostcalls (go), hostcalls (python), hostcalls (csharp)
+#                              -- the legs of the host-call conformance
 #                                workflow. `hostcalls aggregate` (required)
 #                                fails unless every leg whose inventory
 #                                `leg` is `required` concluded success, so

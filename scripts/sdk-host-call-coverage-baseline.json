@@ -18,5 +18,10 @@
     "covered": 68,
     "surface": 76,
     "executed": 31
+  },
+  "csharp": {
+    "covered": 45,
+    "surface": 51,
+    "executed": 45
   }
 }

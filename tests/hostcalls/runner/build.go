@@ -5,6 +5,9 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,6 +22,9 @@ import (
 const (
 	GoGuestPath     = "tests/hostcalls/testdata/guests/go"
 	PythonGuestPath = "tests/hostcalls/testdata/guests/python"
+	// CSharpGuestPath is the C# conformance project: ONE project and one component, holding the script guest (ConformanceScript*.cs, entry
+	// `conformance_script`) beside every Group*.cs entry tests/csharp drives.
+	CSharpGuestPath = "packages/cleat-csharp/conformance"
 )
 
 var (
@@ -29,6 +35,19 @@ var (
 	pythonGuestOnce sync.Once
 	pythonGuest     []byte
 	pythonGuestErr  error
+
+	csharpGuestOnce sync.Once
+	csharpGuest     []byte
+	csharpGuestErr  error
+)
+
+// ErrBuildFailed and ErrBuildUnmeasured separate the two ways a `cleat build --target csharp` can end badly, because they send the reader to
+// different places. `cleat build` exits 1 when the PROJECT was refused (the determinism vet, or a compile error: a finding about the guest) and 2
+// when the TOOLCHAIN could not run (docker, the pinned image, the toolchain directory: a failure of the check, not a finding about the guest). Both fail
+// the leg and neither may read as a pass; a caller says UNMEASURED only for the second.
+var (
+	ErrBuildFailed     = errors.New("the build refused the guest (cleat build exit 1: a finding about the project)")
+	ErrBuildUnmeasured = errors.New("the build could not run (cleat build exit 2 or no exit status: a failure of the toolchain, not a finding about the guest)")
 )
 
 // RepoRoot is the root of the git worktree the runner is running in.
@@ -117,6 +136,75 @@ func BuildPythonGuest(ctx context.Context) ([]byte, error) {
 		pythonGuest, pythonGuestErr = os.ReadFile(files[0])
 	})
 	return pythonGuest, pythonGuestErr
+}
+
+// BuildCSharpGuest builds the C# script guest once per process with `cleat build --target csharp`, as tests/csharp/conformance_harness_test.go does,
+// and returns the component. It needs docker and the pinned .NET toolchain image (the first build downloads it); the caller gates on docker by name
+// before calling, as the engine's Python tests gate on componentize-py. The component holds every entry of the conformance project, and the leg runs the
+// one named CSharpEntry.
+//
+// The build is `go build` of cmd/cleat and then an exec of that binary, never `go run`: `go run` collapses a child's exit status 2 into 1, and the
+// two are the whole point of ErrBuildFailed against ErrBuildUnmeasured.
+func BuildCSharpGuest(ctx context.Context) ([]byte, error) {
+	csharpGuestOnce.Do(func() {
+		csharpGuest, csharpGuestErr = buildCSharpGuest(ctx, nil)
+	})
+	return csharpGuest, csharpGuestErr
+}
+
+// buildCSharpGuest is BuildCSharpGuest's body without the once, so a test can build against a stub toolchain through extraEnv (CLEAT_CSHARP_DIR).
+func buildCSharpGuest(ctx context.Context, extraEnv []string) ([]byte, error) {
+	root, err := RepoRoot()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	work, err := os.MkdirTemp("", "hostcalls-csharp-guest-")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	defer os.RemoveAll(work)
+	// `go test ./tests/hostcalls/...` runs the root package and this one as two processes, and a csharp leg builds in both. build.sh writes obj/ and bin/
+	// INSIDE the read-write-mounted project, so two concurrent builds would race on them. The lock is per project directory, so two worktrees do not wait
+	// for each other. tests/csharp does not take it (out of scope): do not run it beside this leg in one worktree.
+	sum := sha256.Sum256([]byte(filepath.Join(root, CSharpGuestPath)))
+	unlock, err := lockFile(filepath.Join(os.TempDir(), "cleat-hostcalls-csharp-"+hex.EncodeToString(sum[:6])+".lock"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: taking the build lock: %v", ErrBuildUnmeasured, err)
+	}
+	defer unlock()
+
+	bin := filepath.Join(work, "cleat")
+	goBuild := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/cleat")
+	goBuild.Dir = root
+	if out, err := goBuild.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("%w: building cmd/cleat in %s: %v\n%s", ErrBuildFailed, root, err, out)
+	}
+	outDir := filepath.Join(work, "out")
+	// Flags BEFORE the path: `cleat build` exits 1 on a flag after the project (cmd/cleat/trailing_flags.go).
+	cmd := exec.CommandContext(ctx, bin, "build", "--target", "csharp", "-o", outDir, "--version", "1", CSharpGuestPath)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), extraEnv...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return nil, fmt.Errorf("%w: cleat build --target csharp %s:\n%s", ErrBuildFailed, CSharpGuestPath, out)
+		}
+		return nil, fmt.Errorf("%w: cleat build --target csharp %s: %v\n%s", ErrBuildUnmeasured, CSharpGuestPath, err, out)
+	}
+	// The output file is named after the project's AssemblyName (`conformance.wasm`); exactly one is required.
+	files, err := filepath.Glob(filepath.Join(outDir, "*.wasm"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	if len(files) != 1 {
+		return nil, fmt.Errorf("%w: building the C# script guest in %s produced %d .wasm files, want exactly one:\n%s", ErrBuildUnmeasured, root, len(files), out)
+	}
+	wasm, err := os.ReadFile(files[0])
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	return wasm, nil
 }
 
 // CheckDeclaredLanguage says whether the guest the leg built declared itself the SDK it names (section 5.2). CheckLanguage reads the ABI's
