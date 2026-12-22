@@ -11,8 +11,8 @@ import (
 // (durable-schedule-cron, durable-list-crons, plugin-call, plugin-call-streaming), flipping each row to `required`
 // and covering the K1 and K3 identities for Go and Python -- except Go's four permanent K3 records, Python's
 // `durable-poll-update`, whose frontier refusal is still an open departure (#5145), and the three K1 rows below that
-// no legal case can be written for yet. Every other class (K2, K4) is still pending, and K5 stays permanently
-// unreachable.
+// no legal case can be written for yet. S4c wrote the six K2 waits that have a reachable binding on both SDKs; the two
+// that do not stay pending on the issue that says why. K4 is still pending, and K5 stays permanently unreachable.
 //
 // N.no-store is CREDITED for the first time here (plugin/no-registry, stream/no-registry, cron/no-store), and the
 // predicate that makes that legal is worth stating rather than counting: before S3c every declaration of it in the
@@ -44,10 +44,25 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 		"fetch":               "#5166",
 		"durable-delete-cron": "#5176",
 	}
+	// The K2 waits: the six written are required with their files, and the two with no reachable binding are pending on the issue that says why
+	// (neither SDK dispatches core:cleat_wait_for_event, #5181; the resumable wait's slot and re-entry are unwritable, #5183). The set is closed in
+	// both directions, so a K2 row that is neither is a regression and not an unchecked row.
+	writtenK2 := map[string]bool{
+		"durable-sleep": true,
+		"durable-await-signals": true,
+		"durable-await-child": true,
+		"durable-await-all-children": true,
+		"durable-await-any-child": true,
+		"durable-await-promise": true,
+	}
+	pendingK2 := map[string]string{
+		"durable-wait-for-event":           "#5181",
+		"durable-wait-for-event-resumable": "#5183",
+	}
 	wrote := 0
 	for _, row := range tree.Calls.Calls {
 		switch {
-		case row.Class == "K3", row.Class == "K1" && row.Cases == "required":
+		case row.Class == "K3", row.Class == "K1" && row.Cases == "required", row.Class == "K2" && writtenK2[row.Call]:
 			if row.Cases != "required" {
 				t.Errorf("row %s (%s) is %q, want required with its case file", row.Call, row.Class, row.Cases)
 				continue
@@ -57,6 +72,12 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 				continue
 			}
 			wrote++
+		case row.Class == "K2" && pendingK2[row.Call] != "":
+			if !strings.HasPrefix(row.Cases, "pending:") || !strings.Contains(row.Cases, pendingK2[row.Call]) {
+				t.Errorf("the %s row is %q, want pending on the issue that blocks it (%s)", row.Call, row.Cases, pendingK2[row.Call])
+			}
+		case row.Class == "K2":
+			t.Errorf("K2 row %s is %q; every K2 row must be required with its case file, or one of the two named pendings (durable-wait-for-event #5181, durable-wait-for-event-resumable #5183)", row.Call, row.Cases)
 		case pendingK1[row.Call] != "":
 			if !strings.HasPrefix(row.Cases, "pending:") || !strings.Contains(row.Cases, pendingK1[row.Call]) {
 				t.Errorf("the %s row is %q, want pending on the issue that blocks it (%s)", row.Call, row.Cases, pendingK1[row.Call])

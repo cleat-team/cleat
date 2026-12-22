@@ -1,0 +1,439 @@
+{
+  "call": "durable-await-signals",
+  "class": "K2",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "U.wait",
+    "R.wake",
+    "D0.refused",
+    "D1.stop",
+    "D1.wake",
+    "L.timeout.neg",
+    "L.timeout.zero",
+    "L.timeout.max"
+  ],
+  "na": {
+    "D2.continue": "n/a: inside a host-run drain the engine answers this wait with the TIMEOUT word and not a stop (engine/signaller.go:391-396), so the body goes on past it and no suspension signal reaches the drain: measured, h's trace reads `close 1.1` where the template has `open 0.0`. That is an engine answer inside a drain that ABI.md:714 does not name (issue #5184)",
+    "N.no-store": "n/a: with no signal store the wait reads the store as nothing found and suspends (engine/signaller.go:136-137, :265), so there is no message a case could assert and no refusal to observe",
+    "L.timeout.wrap": "n/a: a timeout above 2^63-1 is a u64 on the component ABI and an i64 on core, so no one case states it for both; the schema has no per-ABI value (issue #5182)",
+    "V.names": "n/a: any string is a valid signal name to wait for; a name no delivery carries simply never completes",
+    "V.timeout-ms": "n/a: every timeout is accepted: zero or negative does not wait (ABI.md:811) and a huge one is clamped, so the host refuses nothing"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: a signal wait answers a structured outcome that carries no call classification of its own for a refusal, so no case can make the engine pack code 0 through it"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: a signal wait asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: a timeout of any size is accepted (zero or negative does not wait, ABI.md:811), and a name list is opaque text, so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a signal wait has no policy"
+    },
+    "7": {
+      "na": "n/a: truncation needs a delivered signal larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling; no case file carries a payload that large"
+    },
+    "8": {
+      "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a wait that supplies a buffer and a payload that fits does not reach it"
+    }
+  },
+  "cases": [
+    {
+      "id": "await-signals/delivered",
+      "why": "a signal already delivered completes the wait with its name and payload, and the answer is recorded (R.recorded). The timeout is the largest representable value, so the case also credits L.timeout.max: a wait that could not expire still answers (cleat#4144 is the standing row for the SDK-side clamp)",
+      "host": {
+        "stores": [
+          "signal"
+        ],
+        "signals": {
+          "deliveries": [
+            {
+              "name": "approve",
+              "payload": "{\"ok\":true}"
+            }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "op": "await_signals",
+          "args": {
+            "names": [
+              "approve"
+            ],
+            "timeout_ms": 9223372036854775807
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        },
+        {
+          "outcome": "L.timeout.max",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "name": "approve",
+              "payload": "{\"ok\":true}"
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "signal_store": [
+            "poll approve",
+            "consume",
+            "poll_cancellation"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_signals",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "signal_store": []
+        }
+      }
+    },
+    {
+      "id": "await-signals/zero-timeout-does-not-wait",
+      "why": "a timeout of zero or less does not wait: the call is recorded as a timeout and the replay answers from that one event, with no second wait (ABI.md:811, cleat#4144 and cleat#4153; 6c8678a5). The runner has no signal to deliver, so the only way the wait can answer is by not waiting",
+      "host": {
+        "stores": [
+          "signal"
+        ]
+      },
+      "steps": [
+        {
+          "op": "await_signals",
+          "args": {
+            "names": [
+              "approve"
+            ],
+            "timeout_ms": 0
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.zero",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "timed_out"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "signal_store": [
+            "poll approve",
+            "poll_cancellation"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_signals",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "signal_store": []
+        }
+      }
+    },
+    {
+      "id": "await-signals/negative-timeout-does-not-wait",
+      "why": "a negative timeout does not wait either (ABI.md:811). Python clamps it to 0 where it hands the wait its timeout (_host_timeout_ms, cleat#4189) and Go passes it through for the engine to treat as do-not-wait, so the two SDKs reach the same outcome by different paths",
+      "host": {
+        "stores": [
+          "signal"
+        ]
+      },
+      "steps": [
+        {
+          "op": "await_signals",
+          "args": {
+            "names": [
+              "approve"
+            ],
+            "timeout_ms": -1
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.neg",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "timed_out"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "signal_store": [
+            "poll approve",
+            "poll_cancellation"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_signals",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "signal_store": []
+        }
+      }
+    },
+    {
+      "id": "await-signals/wake",
+      "why": "with no signal the wait suspends and nothing after it runs (U.wait); delivering the signal wakes it, and the replay answers the wait and runs the later step once (R.wake)",
+      "host": {
+        "stores": [
+          "signal"
+        ]
+      },
+      "steps": [
+        {
+          "op": "await_signals",
+          "args": {
+            "names": [
+              "approve"
+            ],
+            "timeout_ms": 3600000
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "U.wait",
+          "step": "0"
+        },
+        {
+          "outcome": "R.wake",
+          "step": "0"
+        }
+      ],
+      "wake": {
+        "deliver_signal": {
+          "name": "approve",
+          "payload": "{\"ok\":true}"
+        }
+      },
+      "want": {
+        "effects": {
+          "service": [],
+          "signal_store": [
+            "poll approve"
+          ]
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_signals stop suspends",
+              "end suspended await_signals([\"approve\"], 3600000ms)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "wake": {
+            "sequence": [
+              "open 0",
+              "0 await_signals",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "wake",
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "signal_store": [
+            "poll approve",
+            "consume",
+            "poll_cancellation"
+          ]
+        }
+      }
+    },
+    {
+      "id": "await-signals/defer-scaffold",
+      "why": "the defer rule (ABI.md section 2.10c) with a signal wait as the suspending body call: refused at the frontier of a defer segment (D0.refused), the guest drain stops (D1.stop), the wake finishes (D1.wake). D2.continue is not credited: the engine answers this wait with the timeout word inside a host drain",
+      "scaffold": "defer",
+      "host": {
+        "stores": [
+          "signal"
+        ]
+      },
+      "steps": [
+        {
+          "op": "await_signals",
+          "args": {
+            "names": [
+              "approve"
+            ],
+            "timeout_ms": 3600000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        },
+        {
+          "outcome": "D1.stop",
+          "step": "x"
+        },
+        {
+          "outcome": "D1.wake",
+          "step": "x"
+        }
+      ],
+      "wake": {
+        "deliver_signal": {
+          "name": "approve",
+          "payload": "{\"ok\":true}"
+        }
+      }
+    }
+  ]
+}

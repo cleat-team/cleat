@@ -1,0 +1,639 @@
+{
+  "call": "durable-await-promise",
+  "class": "K2",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "U.wait",
+    "R.wake",
+    "D3.answers",
+    "D1.stop",
+    "D1.wake",
+    "L.timeout.neg",
+    "L.timeout.zero",
+    "L.timeout.max",
+    "N.no-store"
+  ],
+  "na": {
+    "D2.continue": "n/a: inside a host-run drain the engine answers this await with the TIMEOUT word and not a stop (engine/signaller.go:391-396, reached from engine/promises.go:297,324), so the body goes on past it and no suspension signal reaches the drain; that is an engine answer inside a drain that ABI.md:714 does not name (issue #5184)",
+    "L.timeout.wrap": "n/a: a timeout above 2^63-1 is a u64 on the component ABI and an i64 on core, so no one case states it for both; the schema has no per-ABI value (issue #5182)",
+    "V.id": "n/a: an unknown promise id is not refused, it reads as pending (engine/store_promises.go:159-160) and the await suspends",
+    "V.timeout-ms": "n/a: every timeout is accepted: zero or negative does not wait (ABI.md:1355) and a huge one is clamped, so the host refuses nothing"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: a promise await answers a structured outcome that carries no call classification of its own for a refusal, so no case can make the engine pack code 0 through it"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: a promise await asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: a timeout of any size is accepted (zero or negative does not wait, ABI.md:1355) and an unknown id reads as pending, so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a promise await has no policy"
+    },
+    "7": {
+      "na": "n/a: truncation needs a promise value larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling; no case file carries a value that large"
+    },
+    "8": {
+      "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); an await that supplies a buffer and a value that fits does not reach it"
+    }
+  },
+  "cases": [
+    {
+      "id": "await-promise/resolved",
+      "why": "an await on a promise that is already resolved answers its value and records it (R.recorded). The timeout is the largest representable value, so the case also credits L.timeout.max: Go's Duration cannot hold 2^63-1 ms, so its arm saturates at the largest Duration (cleat.WaitForever), which the host clamps (cleat#4105, cleat#4144); Python passes the number through",
+      "host": {
+        "seed": {
+          "promise:p1": {
+            "state": "resolved",
+            "result": "\"v1\""
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_promise",
+          "args": {
+            "promise_id": {
+              "$handle": "p1"
+            },
+            "timeout_ms": 9223372036854775807
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        },
+        {
+          "outcome": "L.timeout.max",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "result": "\"v1\""
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "promise": [
+            "get await-promise_resolved-p1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_promise",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "promise": []
+        }
+      }
+    },
+    {
+      "id": "await-promise/zero-timeout-does-not-wait",
+      "why": "a zero timeout does not wait: a promise still pending answers timed out at once, recorded and replayed from that one event (ABI.md:1355, cleat#4144 and cleat#4153; engine/promises.go:322-325)",
+      "host": {
+        "seed": {
+          "promise:p1": {
+            "state": "pending"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_promise",
+          "args": {
+            "promise_id": {
+              "$handle": "p1"
+            },
+            "timeout_ms": 0
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.zero",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "timed_out"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "promise": [
+            "get await-promise_zero-timeout-does-not-wait-p1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_promise",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "promise": []
+        }
+      }
+    },
+    {
+      "id": "await-promise/negative-timeout-does-not-wait",
+      "why": "a negative timeout does not wait: a promise still pending answers timed out at once, recorded and replayed from that one event (ABI.md:1355, cleat#4144 and cleat#4153; engine/promises.go:322-325); Python clamps it to 0 where it hands the wait its timeout (_host_timeout_ms, cleat#4189) and Go passes it through, so the SDKs reach one outcome by different paths",
+      "host": {
+        "seed": {
+          "promise:p1": {
+            "state": "pending"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_promise",
+          "args": {
+            "promise_id": {
+              "$handle": "p1"
+            },
+            "timeout_ms": -1
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.neg",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "timed_out"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "promise": [
+            "get await-promise_negative-timeout-does-not-wait-p1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_promise",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "promise": []
+        }
+      }
+    },
+    {
+      "id": "await-promise/wake",
+      "why": "an await on a pending promise suspends and nothing after it runs (U.wait); resolving the promise wakes it, and the replay answers its value and runs the later step once (R.wake)",
+      "host": {
+        "seed": {
+          "promise:p1": {
+            "state": "pending"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_promise",
+          "args": {
+            "promise_id": {
+              "$handle": "p1"
+            },
+            "timeout_ms": 3600000
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "U.wait",
+          "step": "0"
+        },
+        {
+          "outcome": "R.wake",
+          "step": "0"
+        }
+      ],
+      "wake": {
+        "resolve_promise": {
+          "name": "p1",
+          "result": "\"v1\""
+        }
+      },
+      "want": {
+        "effects": {
+          "service": [],
+          "promise": [
+            "get await-promise_wake-p1"
+          ]
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_promise stop suspends",
+              "end suspended await_promise(await-promise_wake-p1)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "wake": {
+            "sequence": [
+              "open 0",
+              "0 await_promise",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "wake",
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "promise": [
+            "get await-promise_wake-p1"
+          ]
+        }
+      }
+    },
+    {
+      "id": "await-promise/defer-scaffold",
+      "why": "the defer rule (ABI.md section 2.10c) with a promise await as the suspending body call: the guest drain stops (D1.stop) and the wake finishes (D1.wake). D2.continue is not credited: the engine answers this await with the timeout word inside a host drain",
+      "scaffold": "defer",
+      "host": {
+        "seed": {
+          "promise:p1": {
+            "state": "pending"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_promise",
+          "args": {
+            "promise_id": {
+              "$handle": "p1"
+            },
+            "timeout_ms": 3600000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D1.stop",
+          "step": "x"
+        },
+        {
+          "outcome": "D1.wake",
+          "step": "x"
+        }
+      ],
+      "wake": {
+        "resolve_promise": {
+          "name": "p1",
+          "result": "\"v1\""
+        }
+      }
+    },
+    {
+      "id": "await-promise/answered-in-a-defer-segment",
+      "why": "a promise await is never refused (its step's Refuse is neverRefuse, engine/promises.go:200), so in a defer segment it is answered with the resolved promise's value, which an unknown id (pending, so suspending) cannot produce",
+      "scaffold": "defer",
+      "host": {
+        "seed": {
+          "promise:p1": {
+            "state": "resolved",
+            "result": "\"v1\""
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_promise",
+          "args": {
+            "promise_id": {
+              "$handle": "p1"
+            },
+            "timeout_ms": 3600000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D3.answers",
+          "step": "x"
+        }
+      ],
+      "want": {
+        "answer": {
+          "1": "v1"
+        }
+      }
+    },
+    {
+      "id": "await-promise/produced-then-awaited",
+      "why": "the id create_promise returned is the id resolve_promise settles and await_promise answers in the same run: the produce-then-use a seed cannot show. The case carries no wake block, so it earns no U or R.wake credit",
+      "steps": [
+        {
+          "op": "create_promise",
+          "args": {
+            "name": "p",
+            "ttl_ms": 0
+          }
+        },
+        {
+          "op": "resolve_promise",
+          "args": {
+            "id": {
+              "$from": "0"
+            },
+            "value": "\"v1\""
+          }
+        },
+        {
+          "op": "await_promise",
+          "args": {
+            "promise_id": {
+              "$from": "0"
+            },
+            "timeout_ms": 60000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "2"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "2"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          },
+          {
+            "kind": "ok"
+          },
+          {
+            "kind": "ok",
+            "value": {
+              "result": "\"v1\""
+            }
+          }
+        ],
+        "effects": {
+          "promise.create": [
+            "*"
+          ],
+          "promise.resolve": [
+            "*"
+          ],
+          "promise.get": [
+            "*"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 create_promise",
+              "close 0",
+              "open 1",
+              "1 resolve_promise",
+              "close 1",
+              "open 2",
+              "2 await_promise",
+              "close 2",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "promise.create": [],
+          "promise.resolve": [],
+          "promise.get": []
+        }
+      }
+    },
+    {
+      "id": "await-promise/no-store",
+      "why": "an await on an engine with no promise store says so in the host's words and records nothing: falling through to a suspend would wait forever with nothing that could resolve it (engine/promises.go:377, IMPROVEMENT-PLAN 3.231)",
+      "host": {
+        "stores": [
+          "no-promise-store"
+        ]
+      },
+      "steps": [
+        {
+          "op": "await_promise",
+          "args": {
+            "promise_id": "p-unseeded",
+            "timeout_ms": 60000
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "N.no-store",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "no promise store configured"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_promise",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    }
+  ]
+}

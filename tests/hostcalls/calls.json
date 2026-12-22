@@ -76,7 +76,7 @@
       "ops": ["await_all_children"],
       "step": "await_all_children",
       "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/children.go:673"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-await-any-child",
@@ -85,7 +85,7 @@
       "ops": ["await_any_child"],
       "step": "await_any_child",
       "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/children.go:564"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-await-child",
@@ -94,7 +94,7 @@
       "ops": ["await_child"],
       "step": "await_child",
       "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/children.go:316"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-await-promise",
@@ -103,7 +103,7 @@
       "ops": ["await_promise"],
       "step": "await_promise",
       "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/promises.go:200"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-await-signals",
@@ -112,7 +112,7 @@
       "ops": ["await_signals"],
       "step": "await_signals",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-call",
@@ -412,7 +412,7 @@
       "ops": ["sleep"],
       "step": null,
       "d_slot": {"id": "D0.suspends", "by": "no-refusal", "cite": "engine/durablecalls.go:948"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": false
     },
     {
@@ -432,7 +432,7 @@
       "ops": ["wait_for_event"],
       "step": null,
       "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/wait_for_event.go:139"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "pending: no public binding on Go or Python dispatches core:cleat_wait_for_event #5181"
     },
     {
       "call": "durable-wait-for-event-resumable",
@@ -441,7 +441,7 @@
       "ops": ["wait_for_event_resumable"],
       "step": "wait_for_event_resumable",
       "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/wait_for_event_interrupt.go:131"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "pending: its inline gate precedes its claimed step and no code-9 re-entry is reachable #5183"
     },
     {
       "call": "durable-workflow-id",

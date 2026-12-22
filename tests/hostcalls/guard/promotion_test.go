@@ -385,6 +385,19 @@ func TestPromotionBarCountsOnlyItsOwnSDKsLedgerEntries(t *testing.T) {
 	bar := PromotionBar(tree, "go", artifact("go"))
 	assertPromotable(t, bar)
 
+	// Every Python entry of the ledger counts against Python's bar, and none counts against Go's. The examples a bar names are the first few in
+	// sorted order, so the count is what says that all of them were read: pinning one entry's name stopped holding the day a sixth Python entry
+	// sorted ahead of it (S4c's three child awaits).
 	python := PromotionBar(tree, "python", artifact("python"))
-	assertUnmet(t, python, ClauseKnownFailure, "python/durable-poll-update/poll-update/refused-in-a-defer-segment/d0 (#5145)")
+	assertUnmet(t, python, ClauseKnownFailure, "")
+	want := 0
+	for _, entry := range tree.Ledger.Entries {
+		if entry.SDK == "python" {
+			want++
+		}
+	}
+	unmet, _ := unmetClause(python, ClauseKnownFailure)
+	if unmet.Count != want {
+		t.Errorf("python's known-failure count is %d, want the %d python entries in the ledger", unmet.Count, want)
+	}
 }
