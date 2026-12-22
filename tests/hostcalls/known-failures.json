@@ -415,6 +415,175 @@
           "observed": null
         }
       ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/cancelled-before-dispatch",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/cancelled-before-dispatch",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/service-fails",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/service-fails",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/policy-exhausted",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/policy-exhausted",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/refused-in-a-defer-segment",
+      "mode": "d0",
+      "issue": 5198,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 1` where the template has `drain host`"
+        }
+      ]
     }
   ]
 }

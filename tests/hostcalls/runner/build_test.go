@@ -116,6 +116,24 @@ func requireCSharpGuest(t *testing.T) {
 	}
 }
 
+// rustGuestOrSkip builds the Rust script guest for a test's rust arm. This is the arm's one skip site: a toolchain that is absent is a skip only when
+// the job did not declare rust (CLEAT_REQUIRE_TOOLCHAINS), and a failure when it did, as a declared python with no componentize-py is. A build that
+// fails is a failure in every case, never a skip.
+func rustGuestOrSkip(t *testing.T) []byte {
+	t.Helper()
+	if missing := MissingRustTools(); missing != "" {
+		if toolchainRequired("rust") {
+			t.Fatalf("the Rust guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+		}
+		t.Skip("the Rust guest toolchain is not installed: " + missing)
+	}
+	wasm, err := BuildRustGuest(context.Background())
+	if err != nil {
+		t.Fatalf("building the Rust script guest: %v", err)
+	}
+	return wasm
+}
+
 // TestBuildGuestExitStatusIsKept: `cleat build --target csharp` exits 1 when the PROJECT was refused and 2 when the toolchain could not run, and
 // buildCSharpGuest keeps the two apart as ErrBuildFailed and ErrBuildUnmeasured. It builds against a stub toolchain through CLEAT_CSHARP_DIR, so it
 // needs no docker and measures the exit-status mapping on its own; a `go run` build, or a mapping that sends every non-zero status one way, fails it.

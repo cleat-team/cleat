@@ -509,7 +509,7 @@ func TestProbeRealGuestSteps(t *testing.T) {
 // turns into UNMEASURED naming the path. The runner never resolves a value. It runs through every SDK's script guest this slice has: the case
 // edit is guest-agnostic, and the Python guest's `$from` path needs the same red-before as the Go guest's.
 func TestFromGuestSide(t *testing.T) {
-	for _, sdk := range []string{"go", "python", "csharp"} {
+	for _, sdk := range []string{"go", "python", "csharp", "rust"} {
 		t.Run(sdk, func(t *testing.T) { fromGuestSide(t, sdk) })
 	}
 }
@@ -541,6 +541,8 @@ func fromGuestSide(t *testing.T, sdk string) {
 	case "csharp":
 		requireCSharpGuest(t)
 		wasm, err = BuildCSharpGuest(ctx)
+	case "rust":
+		wasm = rustGuestOrSkip(t)
 	}
 	if err != nil {
 		t.Fatalf("building the %s script guest: %v", sdk, err)
@@ -572,7 +574,7 @@ func fromGuestSide(t *testing.T, sdk string) {
 // each guest. The raise here is a `$from` naming a step that ended `not_found`, which is resolved before the
 // step dispatches anything.
 func TestRaisedStepIsBracketed(t *testing.T) {
-	for _, sdk := range []string{"go", "python", "csharp"} {
+	for _, sdk := range []string{"go", "python", "csharp", "rust"} {
 		t.Run(sdk, func(t *testing.T) { raisedStepIsBracketed(t, sdk) })
 	}
 }
@@ -599,6 +601,8 @@ func raisedStepIsBracketed(t *testing.T, sdk string) {
 	case "csharp":
 		requireCSharpGuest(t)
 		wasm, err = BuildCSharpGuest(ctx)
+	case "rust":
+		wasm = rustGuestOrSkip(t)
 	}
 	if err != nil {
 		t.Fatalf("building the %s script guest: %v", sdk, err)

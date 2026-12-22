@@ -349,3 +349,131 @@ func csharpCallArity(body, prefix string) int {
 	}
 	return 0
 }
+
+// TestRustOpTableRowsAreTheGuestsArms: every rust op the table lists has a `"<op>" =>` arm in the guest's `dispatch`, and THAT arm calls the table's method with
+// an `h.<method>(` call -- the pattern scripts/sdk-host-call-coverage.py reads for Rust. The arm is scoped, not searched for in the file: the module comment and
+// `bracket()` name or call methods too (`h.cleat_log(` is called by both the `log` arm and the bracket helper), so a whole-file search would pass an arm that
+// calls nothing.
+func TestRustOpTableRowsAreTheGuestsArms(t *testing.T) {
+	root, err := RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(root + "/" + RustGuestPath + "/src/lib.rs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	arms := rustArms(string(src))
+	if len(arms) == 0 {
+		t.Fatal("no `\"<op>\" =>` arm found in the Rust guest's dispatch: the splitter reads nothing, so every row below would pass or fail on an empty map")
+	}
+	for _, row := range OpTable["rust"] {
+		body, ok := arms[row.Op]
+		if !ok {
+			t.Errorf("op %s has no dispatch arm in the rust guest", row.Op)
+			continue
+		}
+		if !strings.Contains(body, "h."+row.Method+"(") {
+			t.Errorf("op %s's arm does not call h.%s", row.Op, row.Method)
+		}
+	}
+	for _, op := range NoArm["rust"] {
+		if _, ok := arms[op]; ok {
+			t.Errorf("op %s must have no arm in the rust guest (section 3.4), and the guest has one", op)
+		}
+	}
+}
+
+// TestRustArmsScopesTheLastArm: the last arm ends at the end of `dispatch` (or at the `_ =>` arm), not at EOF, so a call in a later function cannot satisfy
+// it; and a comment-only line cannot satisfy an arm either. Each rule has its own fixture, because the wildcard rule alone would hide a missing end-of-function
+// rule (a fixture whose last arm is followed by `_ =>` never reaches it).
+func TestRustArmsScopesTheLastArm(t *testing.T) {
+	withWildcard := "fn dispatch(h: &HostCalls) -> Value {\n" +
+		"    match op {\n" +
+		"        \"first\" => {\n" +
+		"            // h.commented(\n" +
+		"            ok(h.first())\n" +
+		"        }\n" +
+		"        \"last\" => ok(h.last()),\n" +
+		"        _ => unsupported(),\n" +
+		"    }\n" +
+		"}\n" +
+		"\n" +
+		"fn ok() -> Value {\n" +
+		"    h.later()\n" +
+		"}\n"
+	arms := rustArms(withWildcard)
+	if body := arms["first"]; !strings.Contains(body, "h.first(") || strings.Contains(body, "h.commented(") {
+		t.Errorf("arm first lost its call or read a comment: %q", body)
+	}
+	if body := arms["last"]; !strings.Contains(body, "h.last(") || strings.Contains(body, "unsupported") || strings.Contains(body, "h.later(") {
+		t.Errorf("arm last ran past the `_ =>` arm: %q", body)
+	}
+	noWildcard := "fn dispatch(h: &HostCalls) -> Value {\n" +
+		"    match op {\n" +
+		"        \"last\" => {\n" +
+		"            ok(h.last())\n" +
+		"        }\n" +
+		"    }\n" +
+		"}\n" +
+		"\n" +
+		"fn ok() -> Value {\n" +
+		"    h.later()\n" +
+		"}\n"
+	body, ok := rustArms(noWildcard)["last"]
+	if !ok || !strings.Contains(body, "h.last(") {
+		t.Fatalf("last arm missing or without its call: %q (ok=%v)", body, ok)
+	}
+	if strings.Contains(body, "h.later(") || strings.Contains(body, "fn ok") {
+		t.Errorf("last arm ran past the end of dispatch into a later function: %q", body)
+	}
+}
+
+// rustArms splits the guest's `fn dispatch` on its `"<op>" =>` arms, mapping each op to the text of its arm with comment-only lines dropped. An arm opens at a line
+// at the match-arm indent (8 spaces, as rustfmt writes it) that starts with one or more `|`-joined quoted ops and `=>`; it ends at the next such line, at the `_ =>`
+// arm, or at the first line of the function's closing brace at column 0, so a method search inside an arm cannot be satisfied by a call in another arm or in a
+// function after `dispatch`.
+func rustArms(src string) map[string]string {
+	armStart := regexp.MustCompile(`^ {8}("[a-z_]+"(?: \| "[a-z_]+")*) =>`)
+	op := regexp.MustCompile(`"([a-z_]+)"`)
+	var (
+		arms       = map[string]string{}
+		ops        []string
+		body       strings.Builder
+		inDispatch bool
+	)
+	flush := func() {
+		for _, o := range ops {
+			arms[o] = body.String()
+		}
+		ops = nil
+		body.Reset()
+	}
+	for _, line := range strings.SplitAfter(src, "\n") {
+		trimmed := strings.TrimRight(line, "\r\n")
+		if !inDispatch {
+			inDispatch = strings.HasPrefix(trimmed, "fn dispatch(")
+			continue
+		}
+		switch {
+		case trimmed == "}":
+			flush()
+			return arms
+		case strings.HasPrefix(trimmed, "        _ =>"):
+			flush()
+		case armStart.MatchString(trimmed):
+			flush()
+			for _, m := range op.FindAllStringSubmatch(armStart.FindStringSubmatch(trimmed)[1], -1) {
+				ops = append(ops, m[1])
+			}
+			body.WriteString(line)
+		case ops != nil:
+			if strings.HasPrefix(strings.TrimSpace(trimmed), "//") {
+				continue
+			}
+			body.WriteString(line)
+		}
+	}
+	flush()
+	return arms
+}

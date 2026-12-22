@@ -194,6 +194,66 @@ var OpTable = map[string][]OpRow{
 		{Op: "register_update_handler", Method: "RegisterUpdateHandler"},
 		{Op: "complete_update", Method: "CompleteUpdate"},
 	},
+	// Rust's methods are the public methods of cleat_sdk::HostCalls, which is what scripts/sdk-host-call-coverage.py's rust_surface() reads. Where the SDK
+	// has two spellings of one host call the row names the one whose arm reaches it with the argument as the case states it: cleat_sleep_ms and not
+	// cleat_sleep(Duration), await_signals_ms and await_promise_ms and acquire_lock_ms and schedule_invoke_ms and not their Duration forms (which only
+	// convert). `call` is the public name and cleat_call forwards to it; the two ops `call` and `service` are separate arms so each is checked on its own.
+	// call_retry is cleat_call_with_host_retry, the binding that dispatches core:cleat_call_retry (cleat_call_with_retry loops in the SDK on code 6).
+	// side_effect_recorded is side_effect_with, which asks the host's recorded lookup first and writes the value only on a fresh run (cleat#4113); it is
+	// not composite-only (see python). `defer_phase` has no row (the SDK's set_defer_phase is a module function) and neither have `fetch`, `side_effect`
+	// and the wait_for_event pair, whose call-table rows are pending. `interrupt_requested` has no arm: the SDK declares no import for it (NoArm).
+	"rust": {
+		{Op: "log", Method: "cleat_log"},
+		{Op: "now", Method: "now"},
+		{Op: "random", Method: "random"},
+		{Op: "version", Method: "version"},
+		{Op: "min_version", Method: "min_version"},
+		{Op: "workflow_id", Method: "workflow_id"},
+		{Op: "run_id", Method: "run_id"},
+		{Op: "get_scope", Method: "get_scope"},
+		{Op: "uuid", Method: "uuid"},
+		{Op: "json_parse", Method: "json_parse"},
+		{Op: "json_stringify", Method: "json_stringify"},
+		{Op: "poll_cancellation", Method: "poll_cancellation"},
+		{Op: "poll_signal", Method: "poll_signal"},
+		{Op: "poll_update", Method: "poll_update"},
+		{Op: "poll_child", Method: "poll_child"},
+		{Op: "side_effect_recorded", Method: "side_effect_with"},
+		{Op: "call", Method: "call"},
+		{Op: "call_retry", Method: "cleat_call_with_host_retry"},
+		{Op: "call_heartbeat", Method: "cleat_call_heartbeat"},
+		{Op: "send", Method: "cleat_send"},
+		{Op: "schedule_invoke", Method: "schedule_invoke_ms"},
+		{Op: "signal", Method: "signal_workflow"},
+		{Op: "child_workflow", Method: "child_workflow"},
+		{Op: "child_workflow_with_options", Method: "child_workflow_with_options"},
+		{Op: "create_promise", Method: "create_promise"},
+		{Op: "resolve_promise", Method: "resolve_promise"},
+		{Op: "reject_promise", Method: "reject_promise"},
+		{Op: "run_detached", Method: "run_detached"},
+		{Op: "start_detached", Method: "start_detached"},
+		{Op: "cron_create", Method: "schedule_cron"},
+		{Op: "cron_delete", Method: "delete_cron"},
+		{Op: "cron_list", Method: "list_crons"},
+		{Op: "plugin_call", Method: "plugin_call"},
+		{Op: "plugin_call_streaming", Method: "plugin_call_streaming"},
+		{Op: "service", Method: "call"},
+		{Op: "defer", Method: "defer_func"},
+		{Op: "sleep", Method: "cleat_sleep_ms"},
+		{Op: "await_signals", Method: "await_signals_ms"},
+		{Op: "await_child", Method: "await_child"},
+		{Op: "await_all_children", Method: "await_all_children"},
+		{Op: "await_any_child", Method: "await_any_child"},
+		{Op: "await_promise", Method: "await_promise_ms"},
+		{Op: "continue_as_new", Method: "continue_as_new"},
+		{Op: "continue_as_new_versioned", Method: "continue_as_new_versioned"},
+		{Op: "set_scope", Method: "set_scope"},
+		{Op: "acquire_lock", Method: "acquire_lock_ms"},
+		{Op: "release_lock", Method: "release_lock"},
+		{Op: "set_query_state", Method: "set_query_state"},
+		{Op: "register_update_handler", Method: "register_update_handler"},
+		{Op: "complete_update", Method: "complete_update"},
+	},
 }
 
 // NoArm is, per SDK, the ops that deliberately have no arm because the op is a K3 call-table row whose binding does not dispatch the host call: an arm
@@ -202,6 +262,8 @@ var OpTable = map[string][]OpRow{
 // guest's comment says so), but they are not K3 rows and so declare nothing; NoArm lists the declared ones.
 var NoArm = map[string][]string{
 	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested", "continue_as_new_versioned"},
+	// Rust's `interrupt_requested` has no binding at all (the SDK declares no cleat_interrupt_requested import, cleat#5199).
+	"rust": {"interrupt_requested"},
 }
 
 // Surface is what scripts/sdk-host-call-coverage.py computes: the method surface of each SDK it measures, and the Go adapter fields that are
