@@ -774,9 +774,13 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 			return unmeasured(err.Error())
 		}
 		if fresh.obs.Suspension == nil {
-			return unmeasured("arm G2: the fresh half completed instead of suspending, so the replay resumed a run that never waited")
-		}
-		if primary, err = e.observe(run.Replay, steps); err != nil {
+			// A step the guest has no binding for never reaches the host, so the run completes. That is the `unsupported` verdict below, not a
+			// replay that "never waited": only a completed run with every step supported is the unmeasured case.
+			if len(e.unsupportedSteps(t, c, fresh)) == 0 {
+				return unmeasured("arm G2: the fresh half completed instead of suspending, so the replay resumed a run that never waited")
+			}
+			primary = fresh
+		} else if primary, err = e.observe(run.Replay, steps); err != nil {
 			return unmeasured(err.Error())
 		}
 	case "d0reg":
@@ -882,7 +886,13 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 
 	// unsupported is a step's status first. Once it is established, no want-side assertion is evaluated: ApplyUnsupported alone decides unsupported
 	// against fail, so a deliberately wrong `want` still reports unsupported (section 3.4).
-	if unsupported := e.unsupportedSteps(t, c, primary); len(unsupported) != 0 {
+	unsupported := e.unsupportedSteps(t, c, primary)
+	if len(unsupported) == 0 && t.Mode == "replay" {
+		// The recorded half decides too: a step the guest has no binding for recorded nothing, so a replay that asks for another call (a diverge
+		// variant) has nothing to diverge from, and its tuple measures nothing about the step.
+		unsupported = e.unsupportedSteps(t, c, fresh)
+	}
+	if len(unsupported) != 0 {
 		tr.Status = guard.StatusUnsupported
 		tr.Reason = "unsupported: " + strings.Join(unsupported, "; ")
 		return tr
@@ -1082,8 +1092,13 @@ func (e *Env) unsupportedSteps(t guard.Tuple, c guard.Case, o observation) []str
 			out = append(out, fmt.Sprintf("op %s step %s (%s)", g.Op, g.Path, e.target(g.Op)))
 		}
 	}
-	if len(out) == 0 && len(o.outcomes) == 0 && e.Imports != nil {
+	if len(out) == 0 && e.Imports != nil {
 		for _, s := range o.steps {
+			// A step with no outcome of its own: every step of a run that stopped, and a step in a defer body, whose outcome the guest never writes
+			// (only top-level steps have one) -- so a TypeScript g2 tuple, whose run completes, reads the same way as a stopped one.
+			if slices.ContainsFunc(o.outcomes, func(g GuestOutcome) bool { return g.Path == s.Path }) {
+				continue
+			}
 			target := e.target(s.Op)
 			if name, ok := strings.CutPrefix(target, "core:"); ok && !e.Imports[name] && o.tokens.Inside[s.Path] != nil {
 				out = append(out, fmt.Sprintf("op %s step %s (%s)", s.Op, s.Path, target))

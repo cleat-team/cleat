@@ -15,10 +15,11 @@ import (
 	cleatwasm "github.com/cleat-team/cleat/wasm"
 )
 
-// GoGuestPath and PythonGuestPath are the script guests, relative to the repository root (section 5.2).
+// GoGuestPath, PythonGuestPath and TypeScriptGuestPath are the script guests, relative to the repository root (section 5.2).
 const (
-	GoGuestPath     = "tests/hostcalls/testdata/guests/go"
-	PythonGuestPath = "tests/hostcalls/testdata/guests/python"
+	GoGuestPath         = "tests/hostcalls/testdata/guests/go"
+	PythonGuestPath     = "tests/hostcalls/testdata/guests/python"
+	TypeScriptGuestPath = "tests/hostcalls/testdata/guests/typescript"
 )
 
 var (
@@ -29,7 +30,18 @@ var (
 	pythonGuestOnce sync.Once
 	pythonGuest     []byte
 	pythonGuestErr  error
+
+	typeScriptGuestOnce sync.Once
+	typeScriptGuest     []byte
+	typeScriptGuestErr  error
 )
+
+// declaredLanguage maps an SDK's inventory name to the language its build stamps into `cleat.metadata`, for the SDKs where the two differ. A TypeScript
+// module is built by the JavaScript toolchain and declares "javascript" (packages/cleat-ts/build.sh; engine.WasmtimeLanguages), so the check below
+// compares against the mapped value; an SDK absent here declares its own name. Append-only: one key per SDK that needs one.
+var declaredLanguage = map[string]string{
+	"typescript": "javascript",
+}
 
 // RepoRoot is the root of the git worktree the runner is running in.
 func RepoRoot() (string, error) {
@@ -131,8 +143,12 @@ func CheckDeclaredLanguage(wasm []byte, sdk string) *Unmeasured {
 	if meta.Language == "" {
 		return &Unmeasured{fmt.Sprintf("the %s guest's cleat.metadata declares no language, so the leg cannot tell which SDK's guest it would run", sdk)}
 	}
-	if meta.Language != sdk {
-		return &Unmeasured{fmt.Sprintf("the %s leg's guest declares language %q, want %q: the leg would run another SDK's guest", sdk, meta.Language, sdk)}
+	want := sdk
+	if mapped, ok := declaredLanguage[sdk]; ok {
+		want = mapped
+	}
+	if meta.Language != want {
+		return &Unmeasured{fmt.Sprintf("the %s leg's guest declares language %q, want %q: the leg would run another SDK's guest", sdk, meta.Language, want)}
 	}
 	return nil
 }
@@ -151,4 +167,66 @@ func CheckLanguage(wasm []byte, sdk, abi string) *Unmeasured {
 		return &Unmeasured{fmt.Sprintf("the %s leg is a %s ABI but the guest's version word is % x, want % x: the leg would run another SDK's guest", sdk, abi, wasm[4:8], want)}
 	}
 	return nil
+}
+
+// BuildTypeScriptGuest builds the TypeScript script guest once per process with packages/cleat-ts/build.sh, as tests/typescript does, and returns the
+// core module. The entry is `run`; build.sh writes `<OUT_DIR>/workflow.wasm`. The caller gates on the toolchain by name first
+// (MissingTypeScriptTools). A failure to build, build.sh's exit 2 included, is the leg's UNMEASURED, never a pass.
+func BuildTypeScriptGuest(ctx context.Context) ([]byte, error) {
+	typeScriptGuestOnce.Do(func() {
+		root, err := RepoRoot()
+		if err != nil {
+			typeScriptGuestErr = err
+			return
+		}
+		dir, err := os.MkdirTemp("", "hostcalls-typescript-guest-")
+		if err != nil {
+			typeScriptGuestErr = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		// The source is named relative to `root` and resolved by the child against cmd.Dir, as BuildPythonGuest does, so nothing read from outside this
+		// package reaches the command line (gosec G204); the only variable argument is `dir`, a temp directory this function just created.
+		src := "./" + TypeScriptGuestPath + "/workflow.ts"
+		cmd := exec.CommandContext(ctx, "./packages/cleat-ts/build.sh", src, "run")
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "OUT_DIR="+dir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			typeScriptGuestErr = fmt.Errorf("building the TypeScript script guest in %s (run packages/cleat-ts/bootstrap.sh first): %v\n%s", root, err, out)
+			return
+		}
+		files, err := filepath.Glob(filepath.Join(dir, "*.wasm"))
+		if err != nil {
+			typeScriptGuestErr = err
+			return
+		}
+		if len(files) != 1 {
+			typeScriptGuestErr = fmt.Errorf("building the TypeScript script guest in %s produced %d .wasm files, want exactly one", root, len(files))
+			return
+		}
+		typeScriptGuest, typeScriptGuestErr = os.ReadFile(files[0])
+	})
+	return typeScriptGuest, typeScriptGuestErr
+}
+
+// MissingTypeScriptTools names what a TypeScript guest build needs and this checkout or PATH lacks, or "" when all of it is there: the package's own
+// Javy binary under `.tools/`, its bundler under `node_modules/.bin/` (both installed by packages/cleat-ts/bootstrap.sh), `cargo`, `node`, and the
+// Rust target wasm32-wasip1. It is the same set tests/typescript/typescript_build_test.go gates on, and lives here rather than in a test file because
+// scripts/check-typescript-tier.py keeps the toolchain's name out of every test file outside tests/typescript/.
+func MissingTypeScriptTools(root string) string {
+	var missing []string
+	for _, rel := range []string{".tools/javy", "node_modules/.bin/esbuild"} {
+		if _, err := os.Stat(filepath.Join(root, "packages", "cleat-ts", rel)); err != nil {
+			missing = append(missing, "packages/cleat-ts/"+rel)
+		}
+	}
+	for _, tool := range []string{"cargo", "node"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			missing = append(missing, tool)
+		}
+	}
+	if out, err := exec.Command("rustup", "target", "list", "--installed").Output(); err != nil || !strings.Contains(string(out), "wasm32-wasip1") {
+		missing = append(missing, "the Rust target wasm32-wasip1")
+	}
+	return strings.Join(missing, ", ")
 }

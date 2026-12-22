@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -861,10 +862,12 @@ func TestRunReadsOnlyResultFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	jobsData, err := json.Marshal([]map[string]any{{"jobs": []map[string]string{
-		{"name": legJobName("go"), "conclusion": "success"},
-		{"name": legJobName("python"), "conclusion": "success"},
-	}}})
+	// One successful job per required leg the fixture built a result for (f.results), so a leg a later slice makes required needs no edit here.
+	var jobs []map[string]string
+	for _, sdk := range slices.Sorted(maps.Keys(f.results)) {
+		jobs = append(jobs, map[string]string{"name": legJobName(sdk), "conclusion": "success"})
+	}
+	jobsData, err := json.Marshal([]map[string]any{{"jobs": jobs}})
 	if err != nil {
 		t.Fatal(err)
 	}

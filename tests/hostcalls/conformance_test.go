@@ -182,8 +182,21 @@ func TestHostCallConformance(t *testing.T) {
 			}
 			t.Skip("the Python guest toolchain is not installed: " + missing)
 		}
+	case "typescript":
+		// Gated like Python's: a missing toolchain fails when the job declared typescript and skips only when nobody asked for it. The probe is
+		// runner.MissingTypeScriptTools, not a helper here, because the toolchain's name stays out of test files (scripts/check-typescript-tier.py).
+		root, err := runner.RepoRoot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if missing := runner.MissingTypeScriptTools(root); missing != "" {
+			if toolchainRequired("typescript") {
+				t.Fatalf("the TypeScript guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+			}
+			t.Skip("the TypeScript guest toolchain is not installed: " + missing)
+		}
 	default:
-		t.Fatalf("UNMEASURED: %s=%s, and this slice has the Go and Python script guests (S5-S6 add the others)", envSDK, sdk)
+		t.Fatalf("UNMEASURED: %s=%s, and this slice has the Go, Python and TypeScript script guests (S5-S6 add the others)", envSDK, sdk)
 	}
 	ctx := context.Background()
 	root, err := runner.RepoRoot()
@@ -207,6 +220,8 @@ func TestHostCallConformance(t *testing.T) {
 		wasm, err = runner.BuildGoGuest(ctx)
 	case "python":
 		wasm, err = runner.BuildPythonGuest(ctx)
+	case "typescript":
+		wasm, err = runner.BuildTypeScriptGuest(ctx)
 	}
 	if err != nil {
 		t.Fatalf("UNMEASURED: %v", err)
@@ -221,12 +236,16 @@ func TestHostCallConformance(t *testing.T) {
 		t.Fatal(u)
 	}
 	env := &runner.Env{Tree: tree, SDK: sdk, Wasm: wasm}
-	if sdk == "go" {
+	if abi == "core" {
 		// ImportsOf parses core modules only, and a component imports the whole world, so it is meaningless there. Env.Imports nil already means
 		// "use the guest's own outcomes" (leg.go), which is what a component leg wants.
 		imports, err := runner.ImportsOf(wasm)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if sdk == "typescript" {
+			// A TypeScript module links the whole runtime whatever the guest calls, so its import set cannot say which bindings the guest has.
+			imports = runner.ArmImports(tree, sdk, imports)
 		}
 		env.Imports = imports
 	} else {
