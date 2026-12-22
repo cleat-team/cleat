@@ -524,13 +524,13 @@ tests/cross-language	requireCargo	1
 tests/csharp	needDocker	1
 tests/csharp	needPlatform	1
 tests/exhaustion	clusterDB	1
-tests/hostcalls	TestHostCallConformance	4
+tests/hostcalls	TestHostCallConformance	5
 tests/hostcalls/runner	TestD0RegKnownPositive	1
 tests/hostcalls/runner	TestOpTableMatchesTheSurface	1
-tests/hostcalls/runner	fromGuestSide	1
+tests/hostcalls/runner	fromGuestSide	2
 tests/hostcalls/runner	knownPositiveD0	1
 tests/hostcalls/runner	r1StopProbe	1
-tests/hostcalls/runner	raisedStepIsBracketed	1
+tests/hostcalls/runner	raisedStepIsBracketed	2
 tests/hostcalls/runner	requireCSharpGuest	1
 tests/integrity	TestPendingIntentDetection	1
 tests/integrity	TestReplayDivergenceDetection	2

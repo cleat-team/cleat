@@ -464,16 +464,19 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 //	        await_all_children or await_any_child, whose bodies call none.
 //	csharp: SleepMs, AwaitSignalsMs, AwaitChild and AwaitPromiseMs (packages/cleat-csharp/src/Bindings: HostCalls.cs, HostCalls.Signals.cs,
 //	        HostCalls.Children.cs, HostCalls.Promises.cs, each calling DispatchUpdates() on its first line). NOT AwaitAllChildren or AwaitAnyChild.
+//	typescript: sleep, waitForSignal, awaitPromise (packages/cleat-ts/index.ts) and awaitAll, awaitAny (packages/cleat-ts/groups/children.ts), each wrapping
+//	        its host call in dispatchThen. Unlike Go, await_signals polls. There is no await_child arm: `ctx.child` starts the child as well.
 //
-// Re-derive with `grep -n 'DispatchUpdates()' cleat/*.go`, `grep -n 'dispatch_updates()' python-sdk/cleat_sdk/host_calls.py` and
-// `grep -n 'DispatchUpdates();' packages/cleat-csharp/src/Bindings/*.cs`
-// (its `;` excludes the method's own definition, which is not a dispatch point). An op outside this
+// Re-derive with `grep -n 'DispatchUpdates()' cleat/*.go`, `grep -n 'dispatch_updates()' python-sdk/cleat_sdk/host_calls.py`,
+// `grep -n 'DispatchUpdates();' packages/cleat-csharp/src/Bindings/*.cs` (its `;` excludes the method's own definition, which is not a dispatch point) and
+// `grep -n 'dispatchThen(' packages/cleat-ts/index.ts packages/cleat-ts/groups/children.ts`. An op outside this
 // table gets no tolerance: a poll inside a step that should not have one is a departure, not a note. The first run of each tuple is the measurement
 // that confirms the table; a tuple that disagrees fails, and the table is not edited to match it.
 var pollingOps = map[string][]string{
-	"go":     {"sleep", "await_child", "await_all_children", "await_any_child", "await_promise"},
-	"python": {"sleep", "await_signals", "await_child", "await_promise"},
-	"csharp": {"sleep", "await_signals", "await_child", "await_promise"},
+	"go":         {"sleep", "await_child", "await_all_children", "await_any_child", "await_promise"},
+	"python":     {"sleep", "await_signals", "await_child", "await_promise"},
+	"csharp":     {"sleep", "await_signals", "await_child", "await_promise"},
+	"typescript": {"sleep", "await_signals", "await_all_children", "await_any_child", "await_promise"},
 }
 
 // dropPolls removes from observed every update poll the binding dispatches inside a step whose op is in pollingOps for this leg's SDK, and says

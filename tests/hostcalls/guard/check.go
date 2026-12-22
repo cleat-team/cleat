@@ -39,6 +39,11 @@ var permanentFor = map[string]map[string]string{
 		"core:cleat_fetch":               "wasm/hostfunctions_completeness_test.go:49",
 		"core:cleat_defer_phase":         "wasm/hostfunctions_completeness_test.go:33",
 	},
+	// TypeScript's one permanent identity: the plugin's own interrupt handler polls it and no `__cleat_*` global does, so there is no binding to measure.
+	// The cite is the host-calls.json line that records the export unbound (cleat_interrupt_requested).
+	"typescript": {
+		"core:cleat_interrupt_requested": "packages/cleat-ts/host-calls.json:62",
+	},
 }
 
 var pending = regexp.MustCompile(`^pending:\s+(.+?)\s+#([1-9][0-9]*)$`)

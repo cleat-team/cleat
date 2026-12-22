@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/cleat-team/cleat/tests/hostcalls/guard"
 )
 
 // OpRow is one op of one SDK's script guest: the public method its arm calls, spelled as the SDK spells it (section 5.2). CompositeOnly is set when the
@@ -135,6 +137,60 @@ var OpTable = map[string][]OpRow{
 		{Op: "register_update_handler", Method: "register_update_handler"},
 		{Op: "complete_update", Method: "complete_update"},
 	},
+	// TypeScript's methods are the members of `Ctx` (packages/cleat-ts/index.ts) and of the group interfaces it extends (packages/cleat-ts/groups/*.ts), spelled
+	// as the SDK spells them. scripts/sdk-host-call-coverage.py does not measure TypeScript, so CheckOpTable reports it `n/a` and
+	// TestOpTableTypeScriptRowsAreTheGuestsArms reads the guest and those interfaces instead. `callRaw` and not `call`: `call` stringifies its request, so
+	// it would re-encode the text a case names. `canonical` is json_stringify's binding and `sideEffect` is side_effect_recorded's (it asks the host for the
+	// recorded value first, cleat#4113). `sleep`, `waitForSignal` and `awaitPromise` already take milliseconds. `continue_as_new_versioned` is `continueAsNew`
+	// with a `version` option.
+	"typescript": {
+		{Op: "log", Method: "log"},
+		{Op: "now", Method: "now"},
+		{Op: "random", Method: "random"},
+		{Op: "version", Method: "version"},
+		{Op: "min_version", Method: "minVersion"},
+		{Op: "workflow_id", Method: "workflowId"},
+		{Op: "run_id", Method: "runId"},
+		{Op: "get_scope", Method: "getScope"},
+		{Op: "uuid", Method: "uuid"},
+		{Op: "json_parse", Method: "jsonParse"},
+		{Op: "json_stringify", Method: "canonical"},
+		{Op: "poll_cancellation", Method: "cancellation"},
+		{Op: "poll_signal", Method: "pollSignal"},
+		{Op: "poll_child", Method: "pollChild"},
+		{Op: "side_effect_recorded", Method: "sideEffect"},
+		{Op: "call", Method: "callRaw"},
+		{Op: "call_retry", Method: "callRetry"},
+		{Op: "call_heartbeat", Method: "callHeartbeat"},
+		{Op: "send", Method: "send"},
+		{Op: "schedule_invoke", Method: "scheduleInvoke"},
+		{Op: "signal", Method: "signalWorkflow"},
+		{Op: "child_workflow_with_options", Method: "startChildWithOptions"},
+		{Op: "create_promise", Method: "createPromise"},
+		{Op: "resolve_promise", Method: "resolvePromise"},
+		{Op: "reject_promise", Method: "rejectPromise"},
+		{Op: "run_detached", Method: "runDetached"},
+		{Op: "start_detached", Method: "startDetached"},
+		{Op: "cron_create", Method: "scheduleCron"},
+		{Op: "cron_delete", Method: "deleteCron"},
+		{Op: "cron_list", Method: "listCrons"},
+		{Op: "plugin_call", Method: "pluginCall"},
+		{Op: "plugin_call_streaming", Method: "pluginCallStreaming"},
+		{Op: "service", Method: "callRaw"},
+		{Op: "defer", Method: "defer"},
+		{Op: "sleep", Method: "sleep"},
+		{Op: "await_signals", Method: "waitForSignal"},
+		{Op: "await_all_children", Method: "awaitAll"},
+		{Op: "await_any_child", Method: "awaitAny"},
+		{Op: "await_promise", Method: "awaitPromise"},
+		{Op: "continue_as_new", Method: "continueAsNew"},
+		{Op: "continue_as_new_versioned", Method: "continueAsNew"},
+		{Op: "set_scope", Method: "setScope"},
+		{Op: "acquire_lock", Method: "acquireLock"},
+		{Op: "release_lock", Method: "releaseLock"},
+		{Op: "set_query_state", Method: "setQueryState"},
+		{Op: "register_update_handler", Method: "registerUpdateHandler"},
+	},
 	// C#'s methods are the public methods of HostCalls (the partial class over packages/cleat-csharp/src/Bindings/HostCalls*.cs), which is what
 	// scripts/sdk-host-call-coverage.py's csharp_surface() reads. Where the SDK has two spellings of one WIT function the row names the one whose arm
 	// reaches the host call with the argument as the case states it: SleepMs and not Sleep(TimeSpan), AwaitSignalsMs and AwaitPromiseMs and not their
@@ -202,6 +258,32 @@ var OpTable = map[string][]OpRow{
 // guest's comment says so), but they are not K3 rows and so declare nothing; NoArm lists the declared ones.
 var NoArm = map[string][]string{
 	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested", "continue_as_new_versioned"},
+	// TypeScript: no public member dispatches the op's own identity alone. `ctx.child` starts a child AND awaits it (so neither child_workflow nor
+	// await_child has a member that is only that call), `dispatchUpdates` polls AND completes an update (poll_update and complete_update likewise), and
+	// the plugin's interrupt handler polls the interrupt flag without any `__cleat_*` global (packages/cleat-ts/host-calls.json names none). Each is
+	// declared in the SDK's `expected_unsupported`.
+	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested"},
+}
+
+// ArmImports is ImportsOf's answer narrowed to the bindings the SDK's script guest has an arm for. A Go module links only what it calls, so its import
+// set already says which identities it can dispatch (section 5.4); a TypeScript module links the whole runtime, 55 identities whatever the guest calls, so
+// the same set would say the guest can dispatch child_workflow, await_child, poll_update, complete_update and interrupt_requested, and a stopped run
+// with no arm for one would read as "X did not enter the host" (a failure) or `unarmed` (UNMEASURED) instead of `unsupported`. NoArm names exactly those
+// ops, and TestOpTableTypeScriptRowsAreTheGuestsArms pins that the guest has no `case` for any of them, so removing their identities is the same
+// statement made from the guest's side. An SDK with no NoArm entry gets its imports back unchanged.
+func ArmImports(tree guard.Tree, sdk string, imports map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(imports))
+	for name := range imports {
+		out[name] = true
+	}
+	for _, op := range NoArm[sdk] {
+		for _, row := range tree.Calls.Calls {
+			if slices.Contains(row.Ops, op) && row.Identities.Core != "" {
+				delete(out, row.Identities.Core)
+			}
+		}
+	}
+	return out
 }
 
 // Surface is what scripts/sdk-host-call-coverage.py computes: the method surface of each SDK it measures, and the Go adapter fields that are

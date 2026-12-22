@@ -90,6 +90,37 @@ func TestDeclaredLanguageRejectsAGoGuestOnAPythonLeg(t *testing.T) {
 	}
 }
 
+// TestCheckDeclaredLanguageMapsTypeScript: a TypeScript module is built by the JavaScript toolchain and stamps "javascript", so the typescript leg
+// accepts that and refuses both "go" (another SDK's guest) and "typescript" (the inventory's name, which no build writes). The fixtures are the bare
+// 8-byte module header with a metadata section (as wasm/metadata_test.go builds them), so no toolchain is needed and nothing here can skip.
+func TestCheckDeclaredLanguageMapsTypeScript(t *testing.T) {
+	header := []byte{0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00}
+	stamped := func(language string) []byte {
+		out, err := cleatwasm.WriteMetadata(header, &cleatwasm.Metadata{Language: language})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if u := CheckDeclaredLanguage(stamped("javascript"), "typescript"); u != nil {
+		t.Errorf("the typescript leg refused a module declaring javascript: %s", u.Reason)
+	}
+	for _, language := range []string{"go", "typescript"} {
+		u := CheckDeclaredLanguage(stamped(language), "typescript")
+		if u == nil {
+			t.Errorf("the typescript leg accepted a module declaring %q", language)
+			continue
+		}
+		if !strings.Contains(u.Reason, `"`+language+`"`) || !strings.Contains(u.Reason, `"javascript"`) {
+			t.Errorf("the refusal does not name both the declared language and the wanted one: %s", u.Reason)
+		}
+	}
+	// The map is for typescript only: an SDK absent from it still has to declare its own name.
+	if u := CheckDeclaredLanguage(stamped("javascript"), "go"); u == nil {
+		t.Error("the go leg accepted a module declaring javascript: the map must not widen other SDKs")
+	}
+}
+
 // missingCSharpTools says what the C# guest's build needs and this machine lacks, or "" when it is there: docker on PATH, and a daemon that answers
 // (`cleat build --target csharp` builds in the pinned .NET SDK container). A docker that is installed and not running is as missing as one that is not.
 func missingCSharpTools() string {
