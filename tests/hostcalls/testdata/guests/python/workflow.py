@@ -361,7 +361,7 @@ def _dispatch(h, state, step, path):
     if op == "await_promise":
         # await_promise_ms, the millisecond form: await_promise() converts seconds and dispatches the same WIT function.
         result = h.await_promise_ms(
-            _string(h, state, step, "id", ""), _int(h, state, step, "timeout_ms", 0)
+            _string(h, state, step, "promise_id", ""), _int(h, state, step, "timeout_ms", 0)
         )
         if result.timed_out:
             return {"kind": "timed_out"}

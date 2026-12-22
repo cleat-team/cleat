@@ -444,3 +444,50 @@ func TestPollToleranceIsPerSDKAndPerOp(t *testing.T) {
 		t.Errorf("a poll inside a non-polling step was dropped: %q", got)
 	}
 }
+
+// TestSentinelSuspendingOpsCarryStopInG1AndHaveNoHTemplate pins the two consequences of an op suspending through the engine's suspend word:
+// its g1 token is `stop suspends` and not `suspends`, and `h` has no template for it because the engine answers the timeout word inside a host
+// drain. A sleep and the child awaits are the control: they keep `suspends` and keep their `h` template.
+func TestSentinelSuspendingOpsCarryStopInG1AndHaveNoHTemplate(t *testing.T) {
+	for _, op := range []string{"await_signals", "await_promise"} {
+		g1, _, err := G1Template(op, "r")
+		if err != nil || !slices.Contains(g1, "1.1 "+op+" stop suspends") || slices.Contains(g1, "1.1 "+op+" suspends") {
+			t.Errorf("G1Template(%s) = %q, %v; want `stop suspends`", op, g1, err)
+		}
+		if _, _, err := HTemplate(op, "r"); err == nil || !strings.Contains(err.Error(), "no h template") {
+			t.Errorf("HTemplate(%s) = %v, want a refusal by name", op, err)
+		}
+	}
+	for _, op := range []string{"sleep", "await_child", "await_all_children", "await_any_child"} {
+		g1, _, err := G1Template(op, "r")
+		if err != nil || !slices.Contains(g1, "1.1 "+op+" suspends") {
+			t.Errorf("G1Template(%s) = %q, %v; want plain `suspends`", op, g1, err)
+		}
+		if _, _, err := HTemplate(op, "r"); err != nil {
+			t.Errorf("HTemplate(%s) refused: %v", op, err)
+		}
+	}
+}
+
+// TestAnswerOfReadsTheStepsTargetNotTheUpdatePoll: a binding that polls for updates first puts a `cleat_poll_update` dispatch, answered `""`, ahead
+// of its target inside the step's bracket, and answerAt returns the first answer in the bracket. answerOf takes the target's. A step whose bracket
+// holds no dispatch of its target falls back to answerAt, which is what every step read before.
+func TestAnswerOfReadsTheStepsTargetNotTheUpdatePoll(t *testing.T) {
+	tree := loadTree(t)
+	e := &Env{Tree: tree, SDK: "go"}
+	str := func(s string) *string { return &s }
+	poll := guard.Dispatch{Kind: "dispatch", Identity: e.target("poll_update"), Answer: str("")}
+	target := guard.Dispatch{Kind: "dispatch", Identity: e.target("await_promise"), Answer: str(`"v1"`)}
+	steps := []guard.ScriptStep{{Path: "1", Op: "await_promise"}}
+	o := observation{steps: steps, tokens: guard.TokenResult{Inside: map[string][]guard.Dispatch{"1": {poll, target}}}}
+	if got := e.answerOf(o, "1"); got == nil || *got != `"v1"` {
+		t.Errorf("answerOf = %v, want the target's \"v1\"", got)
+	}
+	if got := answerAt(o, "1"); got == nil || *got != "" {
+		t.Errorf("answerAt = %v: the control no longer reads the poll's answer first, so answerOf's test proves nothing", got)
+	}
+	noTarget := observation{steps: steps, tokens: guard.TokenResult{Inside: map[string][]guard.Dispatch{"1": {poll}}}}
+	if got := e.answerOf(noTarget, "1"); got == nil || *got != "" {
+		t.Errorf("a bracket with no target dispatch must fall back to answerAt, got %v", got)
+	}
+}

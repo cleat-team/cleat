@@ -89,20 +89,45 @@ func ScaffoldScript(mode guard.Mode, x guard.Step) ([]guard.Step, error) {
 	return nil, fmt.Errorf("mode %s is not a scaffold mode", mode)
 }
 
+// sentinelSuspend is the ops whose X suspends the run by returning the engine's suspend WORD, `callSuspendSentinel`, through
+// suspendingAwaitResult (engine/signaller.go:391-396, reached by awaitSuspendOrPark, :326-349, from engine/signaller.go:197-246 and
+// engine/promises.go:297-342). The trace records that word as `stop` as well as `suspends`, on core (engine/wasmtime_hostbudget.go:224-232) and on
+// the components whose result type can carry it (`result<…, call-failure>`, python-sdk/wit/cleat.wit:212,319; engine/component_cgo.go:1273-1277),
+// so their g1 token is `1.1 X stop suspends`. A sleep and the child awaits return non-sentinel words (engine/helpers.go:64,99) and keep
+// `suspends`.
+//
+// The same function is why `h` cannot be written for them: inside a host-run drain it returns the TIMEOUT word instead (a stop raised from inside a
+// defer body would abandon the cleanup after it), the SDKs decode that as a timeout and do not unwind, and the body goes on. That is
+// ABI.md section 2.10c's O1 class, an engine answer inside a drain, and HTemplate refuses these ops by name so a case that credits D2.continue for
+// one fails loud instead of comparing against a template the engine contradicts.
+//
+// The table is derived from the engine's code, not from a run; a run that disagrees is a stop-and-file, never an edit to this table.
+var sentinelSuspend = map[string]string{
+	"await_signals": "engine/signaller.go:197,213 (suspendingAwaitResult)",
+	"await_promise": "engine/promises.go:297,324 (suspendingAwaitResult)",
+}
+
 // G1Template is `g1`'s expected sequence: a fresh first segment that suspends in X's body at 1.1. `omitted` names the steps that never open.
 //
 //	open 0, 0 defer, close 0, open 1, 1 defer, close 1, open 2, 2 service, close 2, return,
-//	open 1.0, 1.0 service, close 1.0, open 1.1, 1.1 X suspends, end suspended <reason>
+//	open 1.0, 1.0 service, close 1.0, open 1.1, 1.1 X [stop] suspends, end suspended <reason>
+//
+// X's flags are `suspends`, and `stop suspends` for the ops in sentinelSuspend (design section 3.6 writes `suspends` for every X; the departure is
+// recorded in this slice's PR body).
 func G1Template(op, reason string) (tokens, omitted []string, err error) {
 	if err := scaffoldArgs(op, reason); err != nil {
 		return nil, nil, err
+	}
+	flags := " suspends"
+	if _, sentinel := sentinelSuspend[op]; sentinel {
+		flags = " stop suspends"
 	}
 	return []string{
 		"open 0", "0 defer", "close 0",
 		"open 1", "1 defer", "close 1",
 		"open 2", "2 service", "close 2", "return",
 		"open 1.0", "1.0 service", "close 1.0",
-		"open 1.1", "1.1 " + op + " suspends",
+		"open 1.1", "1.1 " + op + flags,
 		"end suspended " + reason,
 	}, []string{"1.2", "0.0"}, nil
 }
@@ -130,6 +155,9 @@ func G2Template(op string) (tokens, omitted []string, err error) {
 func HTemplate(op, reason string) (tokens, omitted []string, err error) {
 	if err := scaffoldArgs(op, reason); err != nil {
 		return nil, nil, err
+	}
+	if cite, sentinel := sentinelSuspend[op]; sentinel {
+		return nil, nil, fmt.Errorf("op %q has no h template: inside a host-run drain the engine answers it with the timeout word and not a stop (%s), so the body goes on past it; this is ABI.md section 2.10c's O1 class and a case declares D2.continue na for it", op, cite)
 	}
 	return []string{
 		"open 0", "0 defer", "close 0",
@@ -759,7 +787,7 @@ func (e *Env) checkScaffold(t guard.Tuple, c guard.Case, o observation, handles 
 	}
 	// The one answer this script can address: its own X dispatch, whether the case keyed it at xPath or (deriving d0) at d0's X path.
 	if hasAnswer {
-		if got := answerAt(o, xPath); got == nil {
+		if got := e.answerOf(o, xPath); got == nil {
 			out = append(out, departure("answer@"+xPath, "no answer recorded for the dispatch"))
 		} else if !jsonEqual(*got, string(answer)) {
 			out = append(out, departure("answer@"+xPath, *got))

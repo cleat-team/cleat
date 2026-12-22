@@ -747,7 +747,7 @@ func (b *wasmtimeBackend) dispatchAwaitPromise(
 	payload := extractStringFromSimplePacked(packed, resp.bytes())
 	if errCode := uint16(u & 0xFFFF); errCode != 0 {
 		if r, ok := b.handler.(awaitRejectionReporter); ok && r.lastAwaitPromiseRejected() {
-			setResultAwaitOutcome(results, nresults, awaitRejected, payload)
+			setResultAwaitOutcome(results, nresults, awaitRejected, payload, b.traceDispatch())
 			return nil
 		}
 		// code 0: the packed errCode here is this call's own ("1"), not the
@@ -756,10 +756,10 @@ func (b *wasmtimeBackend) dispatchAwaitPromise(
 		return nil
 	}
 	if byte(u>>16) != 0 {
-		setResultAwaitOutcome(results, nresults, awaitTimedOut, "")
+		setResultAwaitOutcome(results, nresults, awaitTimedOut, "", b.traceDispatch())
 		return nil
 	}
-	setResultAwaitOutcome(results, nresults, awaitResolved, payload)
+	setResultAwaitOutcome(results, nresults, awaitResolved, payload, b.traceDispatch())
 	return nil
 }
 

@@ -707,7 +707,7 @@ func (g *guest) dispatch(s step, path string) outcome {
 		// "do not wait" (cleat#4144). The saturating conversion is the SDK's own AwaitPromiseMs one (cleat/runtime_promises.go:88-95), which is not an
 		// adapter field a script can call, so the arm repeats it: a timeout the Duration cannot hold is the largest Duration, which is what a Go
 		// workflow that wants "as long as possible" writes (cleat.WaitForever).
-		id, err := g.str(s, "id", "")
+		id, err := g.str(s, "promise_id", "")
 		if err != nil {
 			return raised(err)
 		}

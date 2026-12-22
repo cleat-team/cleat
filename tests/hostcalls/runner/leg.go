@@ -1133,7 +1133,7 @@ func (e *Env) checkD0(row guard.CallRow, c guard.Case, o observation, handles ma
 		out = append(out, departure("effects.service", services))
 	}
 	for path, want := range c.Want.Answer {
-		got := answerAt(o, path)
+		got := e.answerOf(o, path)
 		if got == nil {
 			out = append(out, departure("answer@"+path, "no answer recorded for the dispatch"))
 			continue
@@ -1198,6 +1198,27 @@ func firstDifferingIndex(want, got []string) int {
 		}
 	}
 	return min(len(want), len(got))
+}
+
+// answerOf is answerAt for the step's own dispatch. A K2 binding that polls for updates first (pollingOps) puts a `cleat_poll_update` dispatch inside
+// the step's bracket ahead of its target, and that poll's answer is `""`; answerAt returns the first answer in the bracket, so on such a binding it
+// read the poll's. The step's target identity (the declared op's, on this ABI) is the dispatch whose answer is X's. An op with no target on this ABI,
+// or a bracket holding no dispatch of it, falls back to answerAt, which is what every step read before.
+func (e *Env) answerOf(o observation, path string) *string {
+	for _, s := range o.steps {
+		if s.Path != path {
+			continue
+		}
+		if target := e.target(s.Op); target != "" {
+			for _, d := range o.tokens.Inside[path] {
+				if d.Kind == "dispatch" && d.Identity == target && d.Answer != nil {
+					return d.Answer
+				}
+			}
+		}
+		break
+	}
+	return answerAt(o, path)
 }
 
 // answerAt is the answer the host handed the guest for the dispatch inside step `path`, read from the trace because a stopped run writes no outcomes.
