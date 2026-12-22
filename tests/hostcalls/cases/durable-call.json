@@ -7,12 +7,14 @@
     "R.diverge",
     "D0.refused",
     "F.code0",
-    "F.code2"
+    "F.code2",
+    "L.payload.at",
+    "L.payload.over",
+    "F.code4",
+    "L.response.over",
+    "F.code7"
   ],
   "na": {
-    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
     "N.no-store": "n/a: the service caller is a constructor argument of the engine, so there is no \"no caller\" message a case could assert",
     "V.service": "n/a: any string is a valid service name; the host passes it to the caller and never refuses it",
     "V.operation": "n/a: any string is a valid operation name; the host passes it to the caller and never refuses it",
@@ -28,14 +30,14 @@
     },
     "3": {},
     "4": {
-      "na": "n/a: a durable call validates no parameter the way call_retry's max-attempts is validated, so no case can reach the bad-parameter refusal (engine/memory.go:447) through this call"
+      "produced_at": "engine/memory.go:447"
     },
     "5": {},
     "6": {
       "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a plain call has no policy"
     },
     "7": {
-      "na": "n/a: truncation needs a response larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling (wasm/adapter_component.go); no case file carries a response that large"
+      "produced_at": "engine/memory.go:354"
     },
     "8": {
       "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a call that supplies a buffer and a response that fits does not reach it"
@@ -312,6 +314,207 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "call/payload-at",
+      "why": "a `request` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `request` is the same string, compared byte for byte",
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "call",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": {
+              "$fill": "at"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.at",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        },
+        "history": [
+          {
+            "n": 0,
+            "request": {
+              "$fill": "at"
+            }
+          }
+        ]
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "call/payload-over",
+      "why": "a `request` one byte over the payload limit is refused BEFORE the host is asked, so no effect is made and no event is recorded; both ABIs answer it as a raise with code 4 (the component dispatcher's err(failed) code 4, and the core's bad-parameter word)",
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "call",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": {
+              "$fill": "over"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        },
+        {
+          "outcome": "F.code4",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 4
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "call/response-over",
+      "why": "a service answer one byte over the response ceiling (engine.MaxHostCallResponseBytes on the component, the SDK's own buffer on the core, both 2 MiB) is NOT silently cut: the call fails with code 7 (OutputTruncated) after the effect, so the service WAS asked and the guest sees a raise. The limit sets the ceiling to its own default, because no per-case lever lowers the core's compiled buffer; a smaller value would be refused on the component and answered whole on the core",
+      "steps": [
+        {
+          "op": "call",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.response.over",
+          "step": "0"
+        },
+        {
+          "outcome": "F.code7",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 7
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      },
+      "limit": {
+        "of": "response",
+        "bytes": 2097152
+      },
+      "host": {
+        "service": {
+          "svc/x": {
+            "$fill": "over"
+          }
+        }
+      }
     }
   ]
 }

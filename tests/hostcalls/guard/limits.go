@@ -15,20 +15,29 @@ const (
 	LimitResponse = "response" // engine.MaxHostCallResponseBytes, the ceiling on what a host call hands back on the component path
 )
 
-// Fill values: `{"$fill": "at"}` expands to a string of exactly Limit.Bytes bytes, `{"$fill": "over"}` to one byte more.
+// Fill values: `{"$fill": "at"}` expands to a string of exactly Limit.Bytes bytes, `{"$fill": "over"}` to one byte more. The -json forms are the same
+// sizes written as a JSON string document (the quotes count), for an argument the engine parses as JSON before it uses it (a cron's input).
 const (
-	FillAt   = "at"
-	FillOver = "over"
+	FillAt       = "at"
+	FillOver     = "over"
+	FillAtJSON   = "at-json"
+	FillOverJSON = "over-json"
 )
+
+// ValidFill says whether name is a fill the runner can expand.
+func ValidFill(name string) bool {
+	return name == FillAt || name == FillOver || name == FillAtJSON || name == FillOverJSON
+}
 
 // limitRule says what a credited L.* id needs of the case: which limit, which fill, and where the fill sits.
 var limitRules = map[string]struct {
-	of, fill string
-	service  bool // the fill sits in host.service (the host's ANSWER) rather than in the credited step's arguments
+	of      string
+	fills   []string
+	service bool // the fill sits in host.service (the host's ANSWER) rather than in the credited step's arguments
 }{
-	"L.payload.at":    {of: LimitPayload, fill: FillAt},
-	"L.payload.over":  {of: LimitPayload, fill: FillOver},
-	"L.response.over": {of: LimitResponse, fill: FillOver, service: true},
+	"L.payload.at":    {of: LimitPayload, fills: []string{FillAt, FillAtJSON}},
+	"L.payload.over":  {of: LimitPayload, fills: []string{FillOver, FillOverJSON}},
+	"L.response.over": {of: LimitResponse, fills: []string{FillOver, FillOverJSON}, service: true},
 }
 
 // checkLimit is rules G1-G5. A limit that no `$fill` reads, or a `$fill` with no limit, would run a case that measured nothing, so each is refused by name.
@@ -94,12 +103,12 @@ func (v *violations) checkLimit(label string, c Case) {
 		if rule.service {
 			fills = service
 		}
-		if !slices.Contains(fills, rule.fill) {
+		if !slices.ContainsFunc(fills, func(f string) bool { return slices.Contains(rule.fills, f) }) {
 			where := "in the credited step's arguments"
 			if rule.service {
 				where = "in host.service"
 			}
-			v.add("%s: credit %s needs a {\"$fill\": %q} %s", label, credit.Outcome, rule.fill, where)
+			v.add("%s: credit %s needs a {\"$fill\": ...} of %v %s", label, credit.Outcome, rule.fills, where)
 		}
 	}
 }
@@ -125,8 +134,8 @@ func (v *violations) fillsIn(where string, raw json.RawMessage) []string {
 		case map[string]any:
 			if fill, ok := n["$fill"]; ok {
 				name, isString := fill.(string)
-				if len(n) != 1 || !isString || (name != FillAt && name != FillOver) {
-					v.add("%s: $fill must be the object's only key, with the value %q or %q", where, FillAt, FillOver)
+				if len(n) != 1 || !isString || !ValidFill(name) {
+					v.add("%s: $fill must be the object's only key, with the value %q, %q, %q or %q", where, FillAt, FillOver, FillAtJSON, FillOverJSON)
 					return
 				}
 				out = append(out, name)

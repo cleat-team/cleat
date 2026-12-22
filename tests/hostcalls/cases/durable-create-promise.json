@@ -9,9 +9,9 @@
     "N.no-store"
   ],
   "na": {
-    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "L.payload.at": "n/a: this call's only guest-supplied string is the promise NAME, which both ABIs bound and validate as a name ([a-zA-Z0-9._-]+), so an oversize one is refused as an invalid name (V.name) and not as a payload; no argument is a payload the limit could pass or refuse",
+    "L.payload.over": "n/a: this call's only guest-supplied string is the promise NAME, which both ABIs bound and validate as a name ([a-zA-Z0-9._-]+), so an oversize one is refused as an invalid name (V.name) and not as a payload; no argument is a payload the limit could pass or refuse",
+    "L.response.over": "n/a: this call's response is a fixed-size id or a bare word, with no host-supplied variable string, so there is nothing that could exceed the response ceiling",
     "V.name": "n/a: the host refuses an invalid promise name with err(failed) code 4 rather than as a validation outcome of its own (cleat#5170; engine/python_invalid_names_e2e_test.go measures it), so no case here can observe it as a separate V outcome",
     "V.ttl-ms": "n/a: the host ignores the WIT TTL; no engine path reads it, so no case can observe it"
   },

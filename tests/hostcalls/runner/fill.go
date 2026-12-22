@@ -65,13 +65,24 @@ func expandFillNode(raw json.RawMessage, n uint32) (json.RawMessage, bool, error
 			if len(fields) != 1 || json.Unmarshal(directive, &which) != nil {
 				return raw, false, fmt.Errorf("$fill must be the object's only key and name %q or %q", guard.FillAt, guard.FillOver)
 			}
+			text := func(size int, quoted bool) json.RawMessage {
+				if quoted {
+					// A JSON string document of `size` bytes in all: the two quotes count, so the content is size-2 bytes.
+					return mustJSON(strings.Repeat(string(rune(fillByte)), size-2))
+				}
+				return mustJSON(strings.Repeat(string(rune(fillByte)), size))
+			}
 			switch which {
 			case guard.FillAt:
-				return mustJSON(strings.Repeat(string(rune(fillByte)), int(n))), true, nil
+				return text(int(n), false), true, nil
 			case guard.FillOver:
-				return mustJSON(strings.Repeat(string(rune(fillByte)), int(n)+1)), true, nil
+				return text(int(n)+1, false), true, nil
+			case guard.FillAtJSON:
+				return mustJSON(string(text(int(n), true))), true, nil
+			case guard.FillOverJSON:
+				return mustJSON(string(text(int(n)+1, true))), true, nil
 			}
-			return raw, false, fmt.Errorf("$fill %q is not %q or %q", which, guard.FillAt, guard.FillOver)
+			return raw, false, fmt.Errorf("$fill %q is not one of %q, %q, %q, %q", which, guard.FillAt, guard.FillOver, guard.FillAtJSON, guard.FillOverJSON)
 		}
 		changed := false
 		for _, k := range slices.Sorted(maps.Keys(fields)) {

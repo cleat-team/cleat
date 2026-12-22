@@ -1,0 +1,176 @@
+//go:build cgo
+
+package runner
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/tests/hostcalls/guard"
+)
+
+func decodeString(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatalf("%s is not a JSON string: %v", raw, err)
+	}
+	return s
+}
+
+// TestFillSizes: at is exactly n bytes, over is n+1, and the -json forms are the same sizes written as a JSON string document (the quotes count),
+// so a cron's input, which the engine parses as JSON, is still at or over the limit and still valid.
+func TestFillSizes(t *testing.T) {
+	for _, tc := range []struct {
+		fill string
+		size int
+		json bool
+	}{{"at", 100, false}, {"over", 101, false}, {"at-json", 100, true}, {"over-json", 101, true}} {
+		got, err := expandFills(json.RawMessage(`{"$fill":"`+tc.fill+`"}`), 100)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.fill, err)
+		}
+		s := decodeString(t, got)
+		if len(s) != tc.size {
+			t.Errorf("%s: %d bytes, want %d", tc.fill, len(s), tc.size)
+		}
+		var doc string
+		if isJSON := json.Unmarshal([]byte(s), &doc) == nil; isJSON != tc.json {
+			t.Errorf("%s: parses as a JSON string = %v, want %v", tc.fill, isJSON, tc.json)
+		}
+	}
+}
+
+// TestFillLeavesOtherBranchesAlone: a branch with no directive comes back byte for byte (the arguments carry guest numbers a re-marshal would round),
+// and a directive nested in an array or an object is replaced in place.
+func TestFillLeavesOtherBranchesAlone(t *testing.T) {
+	const untouched = `{"n": 9223372036854775807,  "s":"x"}`
+	got, err := expandFills(json.RawMessage(untouched), 8)
+	if err != nil || string(got) != untouched {
+		t.Fatalf("a branch with no $fill changed: %s %v", got, err)
+	}
+	got, err = expandFills(json.RawMessage(`{"a":[1,{"$fill":"at"}],"big":18446744073709551615}`), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		A   []json.RawMessage `json:"a"`
+		Big json.Number       `json:"big"`
+	}
+	d := json.NewDecoder(strings.NewReader(string(got)))
+	d.UseNumber()
+	if err := d.Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if decodeString(t, out.A[1]) != "aaa" || out.Big.String() != "18446744073709551615" {
+		t.Errorf("nested fill or sibling number wrong: %s", got)
+	}
+}
+
+// TestFillRefusesAMalformedDirective: a `$fill` beside another key, or naming no size the runner has, is a case error by name and never an argument.
+func TestFillRefusesAMalformedDirective(t *testing.T) {
+	for _, raw := range []string{`{"$fill":"at","x":1}`, `{"$fill":"under"}`, `{"$fill":7}`} {
+		if _, err := expandFills(json.RawMessage(raw), 4); err == nil {
+			t.Errorf("%s was accepted", raw)
+		}
+	}
+}
+
+// TestExpandCaseReachesEveryPlace: the directive is expanded in the three places a case may carry one (step arguments, the replay variant's, the raw
+// host.service block BEFORE parseHost's strict decoder would refuse it as an unknown field, and want.history), and a case with no limit is untouched.
+func TestExpandCaseReachesEveryPlace(t *testing.T) {
+	c := guard.Case{
+		Limit:  &guard.Limit{Of: guard.LimitPayload, Bytes: 5},
+		Steps:  []guard.Step{{Op: "call", Args: map[string]json.RawMessage{"request": json.RawMessage(`{"$fill":"over"}`)}}},
+		Host:   guard.Host{Service: json.RawMessage(`{"svc/x":{"$fill":"at"}}`)},
+		Replay: &guard.Replay{Steps: []guard.Step{{Op: "call", Args: map[string]json.RawMessage{"request": json.RawMessage(`{"$fill":"at"}`)}}}},
+		Want:   guard.Want{History: []map[string]json.RawMessage{{"n": json.RawMessage(`0`), "request": json.RawMessage(`{"$fill":"at"}`)}}},
+	}
+	out, err := expandCase(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeString(t, out.Steps[0].Args["request"]); got != "aaaaaa" {
+		t.Errorf("step argument = %q", got)
+	}
+	if got := decodeString(t, out.Replay.Steps[0].Args["request"]); got != "aaaaa" {
+		t.Errorf("replay step argument = %q", got)
+	}
+	if got := decodeString(t, out.Want.History[0]["request"]); got != "aaaaa" {
+		t.Errorf("want.history = %q", got)
+	}
+	if _, err := parseHost(out.Host); err != nil {
+		t.Errorf("the expanded host block no longer parses: %v", err)
+	}
+	if _, err := parseHost(c.Host); err == nil {
+		t.Error("parseHost accepted the unexpanded directive: the strict decoder is what makes expanding BEFORE it necessary, so this control means the order no longer matters")
+	}
+	if string(c.Steps[0].Args["request"]) != `{"$fill":"over"}` {
+		t.Error("expandCase edited the case it was given")
+	}
+	plain := guard.Case{Steps: []guard.Step{{Op: "call", Args: map[string]json.RawMessage{"request": json.RawMessage(`{"$fill":"over"}`)}}}}
+	if kept, err := expandCase(plain); err != nil || string(kept.Steps[0].Args["request"]) != `{"$fill":"over"}` {
+		t.Errorf("a case with no limit was expanded: %v %v", kept.Steps, err)
+	}
+}
+
+// TestSetLimitRestores: each ceiling is set for the run and put back by the returned function, including when the run panics, and an unknown limit
+// names itself and changes nothing. The panic row is the one a leaked low limit would hide behind: it would refuse every later case in the process.
+func TestSetLimitRestores(t *testing.T) {
+	for _, tc := range []struct {
+		of   string
+		ptr  *uint32
+		want uint32
+	}{{guard.LimitPayload, &engine.MaxWasmStringLen, engine.DefaultMaxWasmStringLen}, {guard.LimitResponse, &engine.MaxHostCallResponseBytes, engine.DefaultMaxHostCallResponseBytes}} {
+		before := *tc.ptr
+		restore, err := setLimit(&guard.Limit{Of: tc.of, Bytes: 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *tc.ptr != 7 {
+			t.Errorf("%s: the ceiling is %d inside the run, want 7", tc.of, *tc.ptr)
+		}
+		restore()
+		if *tc.ptr != before || before != tc.want {
+			t.Errorf("%s: %d after restore (was %d), want the default %d", tc.of, *tc.ptr, before, tc.want)
+		}
+		func() {
+			defer func() { _ = recover() }()
+			r, _ := setLimit(&guard.Limit{Of: tc.of, Bytes: 7})
+			defer r()
+			panic("the run panicked")
+		}()
+		if *tc.ptr != before {
+			t.Errorf("%s: a panicking run left the ceiling at %d", tc.of, *tc.ptr)
+		}
+	}
+	restore, err := setLimit(&guard.Limit{Of: "bogus", Bytes: 7})
+	defer restore()
+	if err == nil || !strings.Contains(err.Error(), "bogus") || engine.MaxWasmStringLen != engine.DefaultMaxWasmStringLen {
+		t.Errorf("an unknown limit: err=%v, payload ceiling %d", err, engine.MaxWasmStringLen)
+	}
+}
+
+// TestLimitCasesRunThroughTheEngineAndRestore: the at and over cases of one call run on the real engine through RunTuple, pass, and leave both ceilings
+// at their defaults. The two share one limit and differ by one byte, so the pair is the boundary measured from both sides; a limit that was never
+// set would pass `at` and ALSO accept `over`, which the over case's refusal would then fail.
+func TestLimitCasesRunThroughTheEngineAndRestore(t *testing.T) {
+	tree := loadTree(t)
+	for _, id := range []string{"call/payload-at", "call/payload-over"} {
+		got := runOne(t, tree, guard.Tuple{SDK: "go", Call: "durable-call", Case: id, Mode: "fresh"})
+		if got.Status != guard.StatusPass {
+			t.Errorf("%s: %s %q %v", id, got.Status, got.Reason, got.Failed)
+		}
+		if engine.MaxWasmStringLen != engine.DefaultMaxWasmStringLen || engine.MaxHostCallResponseBytes != engine.DefaultMaxHostCallResponseBytes {
+			t.Fatalf("%s left a ceiling set: %d, %d", id, engine.MaxWasmStringLen, engine.MaxHostCallResponseBytes)
+		}
+	}
+	// A limit the runner cannot set is UNMEASURED by name, and it has set nothing.
+	bad := editCase(t, tree, "durable-call", "call/payload-over", func(c *guard.Case) { c.Limit = &guard.Limit{Of: "bogus", Bytes: c.Limit.Bytes} })
+	got := runOne(t, bad, guard.Tuple{SDK: "go", Call: "durable-call", Case: "call/payload-over", Mode: "fresh"})
+	if got.Status != guard.StatusUnmeasured || !strings.Contains(got.Reason, "bogus") || engine.MaxWasmStringLen != engine.DefaultMaxWasmStringLen {
+		t.Errorf("an unknown limit.of: %s %q, payload ceiling %d", got.Status, got.Reason, engine.MaxWasmStringLen)
+	}
+}

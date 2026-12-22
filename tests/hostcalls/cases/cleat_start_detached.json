@@ -9,12 +9,12 @@
     "S.value",
     "R.recorded",
     "R.diverge",
-    "D0.refused"
+    "D0.refused",
+    "L.payload.at",
+    "L.payload.over"
   ],
   "na": {
-    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "n/a: this call's response is a fixed-size id or a bare word, with no host-supplied variable string, so there is nothing that could exceed the response ceiling",
     "N.no-store": "n/a: the child store is always configured by the runner (the engine mints an id and succeeds when it is not; children.go:959-961), so there is no no-store message to assert",
     "V.name": "n/a: any string is a valid workflow name; a missing definition is the store's answer, not a refused parameter",
     "V.input": "n/a: an input is opaque text; the host records and forwards it without parsing it"
@@ -180,6 +180,129 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "start-detached/payload-at",
+      "why": "a `input` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `detached_input` is the same string, compared byte for byte",
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "start_detached",
+          "args": {
+            "name": "kid",
+            "input": {
+              "$fill": "at"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.at",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": "child-kid-1"
+          }
+        ],
+        "effects": {
+          "child": [
+            "start child-kid-1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 start_detached",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        },
+        "history": [
+          {
+            "n": 0,
+            "detached_input": {
+              "$fill": "at"
+            }
+          }
+        ]
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "child": []
+        }
+      }
+    },
+    {
+      "id": "start-detached/payload-over",
+      "why": "a `input` one byte over the payload limit is refused BEFORE the host is asked, so no effect is made and no event is recorded; this call has only a core identity, whose reader answers errBadParam, a plain error word that carries no message",
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "start_detached",
+          "args": {
+            "name": "kid",
+            "input": {
+              "$fill": "over"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 start_detached",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
     }
   ]
 }

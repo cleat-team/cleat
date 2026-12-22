@@ -11,12 +11,12 @@
     "F.code2",
     "F.code4",
     "V.plugin-name",
-    "V.function-name"
+    "V.function-name",
+    "L.payload.at",
+    "L.payload.over"
   ],
   "na": {
-    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "n/a: not measured here by choice. durable-call's call/response-over measured the 2 MiB response ceiling on both ABIs (code 7, after the effect), and each further 2 MiB host answer adds about 8 MiB to the Python leg's result artifact; this call's response is written by the same path",
     "V.input": "n/a: empty input is legitimate -- plenty of plugin functions take none (engine/wasmtime_hostfuncs_plugins.go:33-35) -- so the host never refuses it and there is no validation outcome to observe"
   },
   "codes": {
@@ -382,6 +382,219 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "plugin/payload-at",
+      "why": "a `input` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `plugin_input` is the same string, compared byte for byte",
+      "host": {
+        "stores": [
+          "plugin"
+        ]
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "plugin_call",
+          "args": {
+            "plugin": "conformance",
+            "function": "echo",
+            "input": {
+              "$fill": "at"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.at",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "ok": true
+            }
+          }
+        ],
+        "effects": {
+          "plugin.call": [
+            "conformance/echo"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 plugin_call",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        },
+        "history": [
+          {
+            "n": 0,
+            "plugin_input": {
+              "$fill": "at"
+            }
+          }
+        ]
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "plugin.call": []
+        }
+      }
+    },
+    {
+      "id": "plugin/payload-over-core",
+      "why": "a `input` one byte over the payload limit is refused BEFORE the host is asked, so no effect is made and no event is recorded; the core reader answers errBadParam, a plain error word that carries no code and no message",
+      "host": {
+        "stores": [
+          "plugin"
+        ]
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "plugin_call",
+          "args": {
+            "plugin": "conformance",
+            "function": "echo",
+            "input": {
+              "$fill": "over"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "only_abi": {
+        "abis": [
+          "core"
+        ],
+        "why": "the two ABIs refuse the same oversize payload in different words (core: errBadParam; component: code 4 with text)",
+        "split": "plugin/payload-over-component"
+      },
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 plugin_call",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "plugin/payload-over-component",
+      "why": "a `input` one byte over the payload limit is refused BEFORE the host is asked, so no effect is made and no event is recorded; the component dispatcher answers err(failed) code 4 with a sentence naming the limit (engine/component_cgo.go refuseOversizeWithCallFailure)",
+      "host": {
+        "stores": [
+          "plugin"
+        ]
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "plugin_call",
+          "args": {
+            "plugin": "conformance",
+            "function": "echo",
+            "input": {
+              "$fill": "over"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "only_abi": {
+        "abis": [
+          "component"
+        ],
+        "why": "the two ABIs refuse the same oversize payload in different words (core: errBadParam; component: code 4 with text)",
+        "split": "plugin/payload-over-core"
+      },
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 4,
+            "text_contains": "over the configured limit"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 plugin_call",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
     }
   ]
 }

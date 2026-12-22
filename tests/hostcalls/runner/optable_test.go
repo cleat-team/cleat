@@ -191,3 +191,26 @@ func pythonArms(src string) map[string]string {
 	flush(len(lines))
 	return arms
 }
+
+// TestFetchArmIsPythonsAlone (cleat#5166): the `fetch` op is Python's `host_fetch` (the WIT import), not `fetch()`, which routes through
+// call("http", "fetch") and is the durable-call row's op; and Go has no fetch row and no arm, so its `core:cleat_fetch` tuples report `unsupported`
+// against the `permanent:` record. A Go arm calling a fetch method would dispatch cleat_call, a wrong identity inside the step's brackets.
+func TestFetchArmIsPythonsAlone(t *testing.T) {
+	root, err := RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(OpTable["python"], OpRow{Op: "fetch", Method: "host_fetch"}) {
+		t.Errorf("python's fetch row is not host_fetch: %v", OpTable["python"])
+	}
+	if slices.ContainsFunc(OpTable["go"], func(r OpRow) bool { return r.Op == "fetch" }) {
+		t.Error("go has a fetch row: its Fetch* methods map to cleat_call, so an arm would dispatch the wrong identity")
+	}
+	src, err := os.ReadFile(root + "/" + GoGuestPath + "/workflow.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(src), `case "fetch"`) {
+		t.Error("the Go guest has a fetch arm")
+	}
+}

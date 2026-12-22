@@ -140,7 +140,8 @@ var OpTable = map[string][]OpRow{
 // NoArm is, per SDK, the ops that deliberately have no arm because the op is a K3 call-table row whose binding does not dispatch the host call: an arm
 // would be a fabricated `ok` (section 3.4). `continue_as_new_versioned` on Go is the other kind: the binding exists, but a guest that imports it cannot
 // be instantiated (cleat#5190), so one arm would make every Go tuple UNMEASURED, and Go declares the identity in `expected_unsupported` as `pending`. Each is declared in the SDK's `expected_unsupported`. `fetch` and `defer_phase` have no arm either (the Go
-// guest's comment says so), but they are not K3 rows and so declare nothing; NoArm lists the declared ones.
+// guest's comment says so), but they are not K3 rows and so are not listed here: Go's `core:cleat_fetch` is a `permanent:` record of its own, and Python's
+// `fetch` row is `host_fetch` (the `fetch()` method routes through call("http", "fetch") and is the durable-call row's op). NoArm lists the K3 ones.
 var NoArm = map[string][]string{
 	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested", "continue_as_new_versioned"},
 }
