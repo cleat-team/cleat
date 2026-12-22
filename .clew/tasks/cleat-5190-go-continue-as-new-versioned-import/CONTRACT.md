@@ -10,7 +10,7 @@ Align the Go guest's `cleat_continue_as_new_versioned` import with the ABI and t
 
 ## Files
 
-`wasm/generator.go`, `wasm/adapter_metadata.go`, `wasm/hostfunctions_completeness_test.go`, `cleat/runtime.go`, `cleat/runtime_workflow.go`, `cleat/cleattest/cleattest.go` (only if needed), `engine/wasmtime_hostfuncs_workflow.go` and `engine/imports.go` (only if the plan moves the host instead), `ABI.md`, `tests/hostcalls/testdata/guests/go/workflow.go`, `tests/hostcalls/cases/continue-as-new-versioned.json`, `tests/hostcalls/runner/optable.go` (Go key only), `tests/hostcalls/inventory.json` (Go `continue-as-new-versioned` rows only), `tests/hostcalls/guard/check_test.go` (only if the pending/expected set needs it — S4d edited it last), `changelog.d/`, new test files (name each in the PR body).
+`wasm/generator.go`, `wasm/adapter_metadata.go`, `wasm/adapter_component.go` (the import-argument loop only), `wasm/hostfunctions_completeness_test.go`, `cleat/runtime.go`, `cleat/runtime_workflow.go`, `cleat/cleattest/cleattest.go` (only if needed), `engine/wasmtime_hostfuncs_workflow.go` and `engine/imports.go` (only if the plan moves the host instead), `ABI.md`, `tests/hostcalls/testdata/guests/go/workflow.go`, `tests/hostcalls/cases/continue-as-new-versioned.json`, `tests/hostcalls/runner/optable.go` (Go key only), `tests/hostcalls/inventory.json` (Go `continue-as-new-versioned` rows only), `tests/hostcalls/guard/check_test.go` (only if the pending/expected set needs it — S4d edited it last), `changelog.d/`, new test files (name each in the PR body).
 
 ## Parallel wave (coordinator, 2026-12-22)
 
