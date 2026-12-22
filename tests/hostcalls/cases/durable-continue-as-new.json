@@ -1,0 +1,114 @@
+{
+  "call": "durable-continue-as-new",
+  "class": "K4",
+  "requires": [
+    "R.recorded",
+    "D0.refused"
+  ],
+  "na": {
+    "S.value": "n/a: continuing as new ends the run, so no outcome list is written and no value is observed; the run's own result is the suspension the case asserts",
+    "N.no-store": "n/a: continue-as-new consults no store (engine/lifecycle.go:56-65), so there is no store whose absence a case could assert",
+    "V.input": "n/a: the next input is opaque text; the host records it and, on a replay, continues with the RECORDED one without comparing the guest's (engine/lifecycle.go:34-38)"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: continuing as new answers 0 for success, so code 0 is its ordinary answer and not a failure it can report"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: this call asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: any input is accepted, so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+    },
+    "7": {
+      "na": "n/a: continuing as new writes no response buffer, so it has no output that could truncate"
+    },
+    "8": {
+      "na": "n/a: continuing as new writes no response buffer, so it has no output write that could fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "can/suspends",
+      "why": "continue-as-new ends the run: the host records one continue_as_new event and arms the suspension `continue_as_new` (engine/lifecycle.go:56-65), so the later step is refused with the stop word and the run ends suspended with that reason. The replay re-arms the same suspension from the record (R.recorded) and ends the same way, with no new access",
+      "steps": [
+        {
+          "op": "continue_as_new",
+          "args": {
+            "input": "{\"n\":2}"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "service": []
+        },
+        "suspended": {
+          "reason_contains": "continue_as_new"
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 continue_as_new suspends",
+              "close 0",
+              "open 1",
+              "1 service stop",
+              "end suspended continue_as_new"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "can/refused-in-a-defer-segment",
+      "why": "a continuation in a defer segment is refused with the stop word before the host call is made, so the guest unwinds (cleat#4159; the dispatcher's default, engine/step_dispatcher.go:645)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "continue_as_new",
+          "args": {
+            "input": "{\"n\":2}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

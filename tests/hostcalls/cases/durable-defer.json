@@ -1,0 +1,129 @@
+{
+  "call": "durable-defer",
+  "class": "K4",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "D3.answers",
+    "D0.registration"
+  ],
+  "na": {
+    "N.no-store": "n/a: registering a defer consults no store (engine/durablecalls.go:1105-1118), so there is no store whose absence a case could assert",
+    "V.desc": "n/a: the description is a label the SDK chooses (DurableDeferFunc and defer_func pass it) and the record carries; it is not compared on a replay and the host refuses none (engine/durablecalls.go:1074-1077)"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: registering a defer answers 0 for success, so code 0 is its ordinary answer and not a failure it can report"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: this call asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: any description is accepted, so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+    },
+    "7": {
+      "na": "n/a: the answer is the short generated id, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
+    },
+    "8": {
+      "na": "n/a: the id's write cannot fail for an answer this short; the K1 cases exercise code 8"
+    }
+  },
+  "cases": [
+    {
+      "id": "defer/registers",
+      "why": "registering a defer answers its id, which the host mints from the guest step (`defer-<step>`, engine/durablecalls.go:1108), so the first registration of a run is `defer-0`; the run goes on to the later step. The replay answers the same id from the record and registers the defer again with no new access (R.recorded)",
+      "steps": [
+        {
+          "op": "defer"
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": "defer-0"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 defer",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "defer/defer-scaffold",
+      "why": "the defer rule (ABI.md section 2.10c) with a defer registration as X: in a defer segment whose stop is not armed the registration is answered and the guest goes on (D3.answers, engine/durablecalls.go:1086), and on a component, where the host runs the drain, a registration armed as the stop point is the last stoppable call and the first that is refused (D0.registration, engine/stop_at_last_stoppable.go:133-140; a core module returns from that arming at once, so the case is a component's only for that credit)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "defer"
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D3.answers",
+          "step": "x"
+        },
+        {
+          "outcome": "D0.registration",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

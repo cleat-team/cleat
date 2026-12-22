@@ -139,6 +139,11 @@ func (v *violations) checkTrace(label string, paths map[string]bool, trace Trace
 	var openOrder []string
 	omitted := make(map[string]bool)
 	stoppedBodies := make(map[string]bool)
+	// suspendedBodies are bodies a step suspended without the guest being told: the call answered an ordinary word and armed the suspension
+	// (continue-as-new, a contended set-scope), so the guest goes on and opens its next step. That step is a call the host refuses, and the trace
+	// has to say so: a later dispatch that carries no `stop` would be a fresh call made after a suspension.
+	suspendedBodies := make(map[string]bool)
+	refusedFirst := make(map[string]bool)
 	for _, path := range trace.Omitted {
 		if !paths[path] || omitted[path] {
 			v.add("%s: invalid or repeated omitted step %s", label, path)
@@ -172,6 +177,8 @@ func (v *violations) checkTrace(label string, paths map[string]bool, trace Trace
 				}
 				if stoppedBodies[bodyOf(path)] {
 					v.add("%s: step %s opened after stop in the same body", label, path)
+				} else if suspendedBodies[bodyOf(path)] {
+					refusedFirst[path] = true
 				}
 			} else if b == nil || b.closed {
 				v.add("%s: step %s has close without an unmatched open", label, path)
@@ -187,9 +194,20 @@ func (v *violations) checkTrace(label string, paths map[string]bool, trace Trace
 				v.add("%s: dispatch %q outside its bracket", label, record)
 				continue
 			}
-			if len(fields) >= 3 && (slices.Contains(fields[2:], "stop") || slices.Contains(fields[2:], "suspends")) {
+			stop := len(fields) >= 3 && slices.Contains(fields[2:], "stop")
+			if refusedFirst[path] {
+				delete(refusedFirst, path)
+				if !stop {
+					v.add("%s: step %s dispatched after an earlier step of its body suspended, and the dispatch is not refused with stop", label, path)
+				}
+			}
+			switch {
+			case stop:
 				b.stopped = true
 				stoppedBodies[bodyOf(path)] = true
+			case len(fields) >= 3 && slices.Contains(fields[2:], "suspends"):
+				b.stopped = true
+				suspendedBodies[bodyOf(path)] = true
 			}
 		}
 	}

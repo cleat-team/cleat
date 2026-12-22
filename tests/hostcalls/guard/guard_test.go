@@ -415,6 +415,19 @@ func TestTracePartitionAndStop(t *testing.T) {
 	}
 }
 
+// A step that SUSPENDS the run behind an ordinary answer (continue-as-new, a contended set-scope) does not unwind the guest, so the guest opens its next
+// step and that step's call is refused with the stop word. The rule that a body opens nothing after a stop is for a stop the guest was told about; the
+// known-positive is a later call that is NOT refused, which would be a fresh call made after a suspension. TestTracePartitionAndStop keeps the rule for a
+// stop the guest was told about.
+func TestTraceSuspendThenRefusedCall(t *testing.T) {
+	paths := map[string]bool{"0": true, "1": true}
+	var ok, bad violations
+	ok.checkTrace("fresh", paths, Trace{Sequence: strings.Split("open 0|0 continue_as_new suspends|close 0|open 1|1 service stop|end suspended continue_as_new", "|"), Omitted: []string{}})
+	assertViolations(t, ok)
+	bad.checkTrace("fresh", paths, Trace{Sequence: strings.Split("open 0|0 continue_as_new suspends|close 0|open 1|1 service|close 1|end suspended continue_as_new", "|"), Omitted: []string{}})
+	assertViolations(t, bad, "step 1 dispatched after an earlier step of its body suspended, and the dispatch is not refused with stop")
+}
+
 func TestExtractUniverse(t *testing.T) {
 	imports := []byte(`package engine
  func register() {
