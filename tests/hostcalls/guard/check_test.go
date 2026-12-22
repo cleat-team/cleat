@@ -48,12 +48,12 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 	// (neither SDK dispatches core:cleat_wait_for_event, #5181; the resumable wait's slot and re-entry are unwritable, #5183). The set is closed in
 	// both directions, so a K2 row that is neither is a regression and not an unchecked row.
 	writtenK2 := map[string]bool{
-		"durable-sleep": true,
-		"durable-await-signals": true,
-		"durable-await-child": true,
+		"durable-sleep":              true,
+		"durable-await-signals":      true,
+		"durable-await-child":        true,
 		"durable-await-all-children": true,
-		"durable-await-any-child": true,
-		"durable-await-promise": true,
+		"durable-await-any-child":    true,
+		"durable-await-promise":      true,
 	}
 	pendingK2 := map[string]string{
 		"durable-wait-for-event":           "#5181",
