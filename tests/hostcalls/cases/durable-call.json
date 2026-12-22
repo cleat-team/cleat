@@ -447,7 +447,7 @@
     },
     {
       "id": "call/response-over",
-      "why": "a service answer one byte over the response ceiling (engine.MaxHostCallResponseBytes on the component, the SDK's own buffer on the core, both 2 MiB) is NOT silently cut: the call fails with code 7 (OutputTruncated) after the effect, so the service WAS asked and the guest sees a raise. The limit sets the ceiling to its own default, because no per-case lever lowers the core's compiled buffer; a smaller value would be refused on the component and answered whole on the core",
+      "why": "a service answer one byte over the response ceiling (engine.MaxHostCallResponseBytes, 2 MiB, on the component; on the core the guest SDK's own output buffer, which starts at 64 KiB and doubles up to a 2 MiB ceiling only on a later call, so the first call is truncated at the 64 KiB floor) is NOT silently cut: the call fails with code 7 (OutputTruncated) after the effect, so the service WAS asked and the guest sees a raise. The limit sets the ceiling to its own default, because no per-case lever lowers the core's compiled buffer; a smaller value would be refused on the component and answered whole on the core",
       "steps": [
         {
           "op": "call",

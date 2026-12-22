@@ -260,7 +260,7 @@ func TestCoveredWithAKnownFailureOrNoPassingCredit(t *testing.T) {
 	f := tree.Cases[casePath("durable-version")]
 	f.Requires = append(f.Requires, "R.recorded")
 	tree.Cases[casePath("durable-version")] = f
-	assertViolations(t, CheckResults(tree, results(tuples)), "covered with no passing credit for the ID R.recorded: no case credits it")
+	assertViolations(t, CheckResults(tree, results(tuples)), "covered with no passing credit for the ID R.recorded: no case that applies on core credits it")
 }
 
 func TestUnsupportedAndFailureSurface(t *testing.T) {

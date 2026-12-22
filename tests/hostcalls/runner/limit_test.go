@@ -78,15 +78,34 @@ func TestFillRefusesAMalformedDirective(t *testing.T) {
 	}
 }
 
-// TestExpandCaseReachesEveryPlace: the directive is expanded in the three places a case may carry one (step arguments, the replay variant's, the raw
-// host.service block BEFORE parseHost's strict decoder would refuse it as an unknown field, and want.history), and a case with no limit is untouched.
+// TestFillJSONNeedsTwoBytes: a `-json` fill is a JSON string document, so its quotes alone are 2 bytes. A limit of 1 used to reach strings.Repeat with
+// a count of -1 and panic inside the run; it is an error that names the fill.
+func TestFillJSONNeedsTwoBytes(t *testing.T) {
+	for _, fill := range []string{"at-json", "over-json"} {
+		got, err := expandFills(json.RawMessage(`{"$fill":"`+fill+`"}`), 1)
+		if fill == "at-json" && (err == nil || !strings.Contains(err.Error(), "cannot make a JSON string of 1 bytes")) {
+			t.Errorf("at-json at 1 byte = %s, %v; want the named error", got, err)
+		}
+		if fill == "over-json" && err != nil {
+			t.Errorf("over-json at 1 byte is 2 bytes, the empty document, and must expand: %v", err)
+		}
+	}
+}
+
+// TestExpandCaseReachesEveryPlace: the directive is expanded in the places a case may carry one (step arguments, the replay variant's, the raw
+// host.service block BEFORE parseHost's strict decoder would refuse it as an unknown field, wake, want.answer and want.history), and a case with no
+// limit is untouched.
 func TestExpandCaseReachesEveryPlace(t *testing.T) {
 	c := guard.Case{
 		Limit:  &guard.Limit{Of: guard.LimitPayload, Bytes: 5},
 		Steps:  []guard.Step{{Op: "call", Args: map[string]json.RawMessage{"request": json.RawMessage(`{"$fill":"over"}`)}}},
 		Host:   guard.Host{Service: json.RawMessage(`{"svc/x":{"$fill":"at"}}`)},
 		Replay: &guard.Replay{Steps: []guard.Step{{Op: "call", Args: map[string]json.RawMessage{"request": json.RawMessage(`{"$fill":"at"}`)}}}},
-		Want:   guard.Want{History: []map[string]json.RawMessage{{"n": json.RawMessage(`0`), "request": json.RawMessage(`{"$fill":"at"}`)}}},
+		Want: guard.Want{
+			History: []map[string]json.RawMessage{{"n": json.RawMessage(`0`), "request": json.RawMessage(`{"$fill":"at"}`)}},
+			Answer:  map[string]json.RawMessage{"echo": json.RawMessage(`{"$fill":"at"}`)},
+		},
+		Wake: map[string]json.RawMessage{"payload": json.RawMessage(`{"$fill":"over"}`)},
 	}
 	out, err := expandCase(c)
 	if err != nil {
@@ -100,6 +119,12 @@ func TestExpandCaseReachesEveryPlace(t *testing.T) {
 	}
 	if got := decodeString(t, out.Want.History[0]["request"]); got != "aaaaa" {
 		t.Errorf("want.history = %q", got)
+	}
+	if got := decodeString(t, out.Want.Answer["echo"]); got != "aaaaa" {
+		t.Errorf("want.answer = %q", got)
+	}
+	if got := decodeString(t, out.Wake["payload"]); got != "aaaaaa" {
+		t.Errorf("wake = %q", got)
 	}
 	if _, err := parseHost(out.Host); err != nil {
 		t.Errorf("the expanded host block no longer parses: %v", err)

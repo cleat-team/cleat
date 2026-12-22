@@ -141,3 +141,19 @@ func TestCoveredIdentityIgnoresTheOtherHalf(t *testing.T) {
 		}
 	}
 }
+
+// TestCoveredIdentityNeedsACreditThatAppliesOnItsABI: a required outcome credited only by the OTHER ABI's half has no tuple on this SDK's leg and no case
+// that could produce one. The last check in checkCovered used to ask only whether ANY case credited it, so the silent pass depended on CheckTree's per-ABI
+// rule catching it elsewhere; checkCovered now stands alone. The outcome is moved onto the core half alone, so python (component) has none.
+func TestCoveredIdentityNeedsACreditThatAppliesOnItsABI(t *testing.T) {
+	tree := editRealCase(t, "fetch", func(f *CaseFile) {
+		f.Requires = append(f.Requires, "F.code2")
+		editHalf(t, f, splitCore, func(c *Case) { c.Credits = append(slices.Clone(c.Credits), Credit{Outcome: "F.code2", Step: "0"}) })
+	})
+	index := callIndex(tree)
+	var v violations
+	v.checkCovered(tree, index, "python", tree.Inventory.SDKs["python"], index.names["fetch"], "wit:fetch", Results{}, map[Tuple]TupleResult{}, map[Tuple]*LedgerEntry{})
+	if joined := strings.Join(v, "\n"); !strings.Contains(joined, "the ID F.code2: no case that applies on component credits it") {
+		t.Errorf("python's report does not name the missing component credit:\n%s", joined)
+	}
+}

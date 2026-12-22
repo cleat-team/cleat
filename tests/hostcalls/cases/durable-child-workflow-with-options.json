@@ -28,7 +28,7 @@
     },
     "3": {},
     "4": {
-      "na": "n/a: the engine refuses an unrecognised parent-close-policy with errCode 4 (engine/children.go:157-167), but neither guest can reach it: the Go SDK refuses the invalid policy client-side (cleat/runtime_children.go:38-49) and Python's binding always sends the empty default, so a shared case cannot reach it on both ABIs. the component refuses an oversize payload as err(failed) code 4 (engine/component_cgo.go refuseOversizeWithCallFailure), which this file's payload-over-component case reaches, but the core refuses the same payload with errBadParam, a plain error word that carries no code, so code 4 exists on one ABI only and a per-call code row cannot credit it (a split cannot express an outcome that exists on one ABI only); payload-over-core and payload-over-component assert each ABI's own refusal"
+      "na": "n/a: the engine refuses an unrecognised parent-close-policy with errCode 4 (engine/children.go:157-167), but neither guest can reach it: the Go SDK refuses the invalid policy client-side (cleat/runtime_children.go:38-49) and Python's binding always sends the empty default, so a shared case cannot reach it on both ABIs. The component refuses an oversize payload as err(failed) code 4 (engine/component_cgo.go refuseOversizeWithCallFailure), which this file's payload-over-component case reaches, but the core refuses the same payload with errBadParam, a plain error word that carries no code, so code 4 exists on one ABI only and a per-call code row cannot credit it (a split cannot express an outcome that exists on one ABI only); payload-over-core and payload-over-component assert each ABI's own refusal"
     },
     "5": {},
     "6": {

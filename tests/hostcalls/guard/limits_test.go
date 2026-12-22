@@ -42,7 +42,29 @@ func TestLimitControls(t *testing.T) {
 			editHalf(t, f, limitOver, func(c *Case) {
 				c.Steps = []Step{{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`), "request": json.RawMessage(`"{}"`)}}}
 			})
-		}, []string{"limit set but no $fill reads it"}},
+		}, []string{"limit set but no $fill in what the case sends"}},
+		{"G3 a limit that only the expectation reads", func(t *testing.T, f *CaseFile) {
+			editHalf(t, f, limitOver, func(c *Case) {
+				c.Steps = []Step{{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`), "request": json.RawMessage(`"{}"`)}}}
+				c.Want.History = []map[string]json.RawMessage{{"request": json.RawMessage(`{"$fill":"over"}`)}}
+			})
+		}, []string{"limit set but no $fill in what the case sends"}},
+		{"G1 a one-byte limit for a JSON-string fill", func(t *testing.T, f *CaseFile) {
+			editHalf(t, f, limitOver, func(c *Case) {
+				c.Limit = &Limit{Of: "payload", Bytes: 1}
+				c.Steps = []Step{{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`), "request": json.RawMessage(`{"$fill":"over-json"}`)}}}
+			})
+		}, []string{"limit.bytes 1 is too small for a"}},
+		{"G4 a malformed fill in want.answer is read like any other", func(t *testing.T, f *CaseFile) {
+			editHalf(t, f, limitOver, func(c *Case) {
+				c.Want.Answer = map[string]json.RawMessage{"echo": json.RawMessage(`{"$fill":"under"}`)}
+			})
+		}, []string{"want.answer.echo: $fill must be the object's only key"}},
+		{"G4 a malformed fill in wake is read like any other", func(t *testing.T, f *CaseFile) {
+			editHalf(t, f, limitOver, func(c *Case) {
+				c.Wake = map[string]json.RawMessage{"payload": json.RawMessage(`{"$fill":"under"}`)}
+			})
+		}, []string{"wake.payload: $fill must be the object's only key"}},
 		{"G4 a fill that names no size", func(t *testing.T, f *CaseFile) {
 			editHalf(t, f, limitOver, func(c *Case) {
 				c.Steps = []Step{{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`), "request": json.RawMessage(`{"$fill":"under"}`)}}}

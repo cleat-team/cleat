@@ -43,13 +43,13 @@ var limitRules = map[string]struct {
 // checkLimit is rules G1-G5. A limit that no `$fill` reads, or a `$fill` with no limit, would run a case that measured nothing, so each is refused by name.
 func (v *violations) checkLimit(label string, c Case) {
 	stepFills := make(map[string][]string) // by step path
-	var all []string
+	var sent []string                      // every fill the case sends: step arguments, the service answer, wake
 	collect := func(prefix string, steps []Step) {
 		walkSteps(steps, prefix, func(path string, step Step) {
 			for _, key := range slices.Sorted(maps.Keys(step.Args)) {
 				fills := v.fillsIn(label+" step "+path+" arg "+key, step.Args[key])
 				stepFills[path] = append(stepFills[path], fills...)
-				all = append(all, fills...)
+				sent = append(sent, fills...)
 			}
 		})
 	}
@@ -58,14 +58,22 @@ func (v *violations) checkLimit(label string, c Case) {
 		collect("replay ", c.Replay.Steps)
 	}
 	service := v.fillsIn(label+" host.service", c.Host.Service)
-	all = append(all, service...)
+	sent = append(sent, service...)
+	// wake is what the case SENDS the run, so it counts with the steps and the service answer; want.answer is what the case ASSERTS, so it counts with
+	// want.history. Both are expanded by the runner, and a `$fill` in either is read like any other.
+	for _, key := range slices.Sorted(maps.Keys(c.Wake)) {
+		sent = append(sent, v.fillsIn(label+" wake."+key, c.Wake[key])...)
+	}
 	var history []string
 	for i, row := range c.Want.History {
 		for _, field := range slices.Sorted(maps.Keys(row)) {
 			history = append(history, v.fillsIn(fmt.Sprintf("%s want.history.%d.%s", label, i, field), row[field])...)
 		}
 	}
-	all = append(all, history...)
+	asserted := slices.Clone(history)
+	for _, key := range slices.Sorted(maps.Keys(c.Want.Answer)) {
+		asserted = append(asserted, v.fillsIn(label+" want.answer."+key, c.Want.Answer[key])...)
+	}
 	if c.Limit != nil {
 		limit := *c.Limit
 		switch limit.Of {
@@ -83,10 +91,15 @@ func (v *violations) checkLimit(label string, c Case) {
 		if limit.Bytes == 0 {
 			v.add("%s: limit.bytes must be above 0", label)
 		}
-		if len(all) == 0 {
-			v.add("%s: limit set but no $fill reads it, so the case measures nothing the default limit would not", label)
+		// A `-json` fill is a JSON string document: the two quotes alone are 2 bytes, so a size under 2 has none (the runner refuses it by name too).
+		if limit.Bytes < 2 && slices.ContainsFunc(append(slices.Clone(sent), asserted...), func(f string) bool { return f == FillAtJSON || f == FillOverJSON }) {
+			v.add("%s: limit.bytes %d is too small for a %q or %q fill, which is a JSON string and needs 2 bytes for its quotes", label, limit.Bytes, FillAtJSON, FillOverJSON)
 		}
-	} else if len(all) != 0 {
+		// A fill that only the expectation holds sizes nothing the run sends, so the limit would be set and never reached.
+		if len(sent) == 0 {
+			v.add("%s: limit set but no $fill in what the case sends (step arguments, host.service, wake) reads it, so the case measures nothing the default limit would not", label)
+		}
+	} else if len(sent)+len(asserted) != 0 {
 		v.add("%s: $fill needs a limit block to size it", label)
 	}
 	for _, credit := range c.Credits {

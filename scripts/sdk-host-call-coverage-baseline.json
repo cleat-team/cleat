@@ -7,7 +7,7 @@
   "python": {
     "covered": 69,
     "surface": 69,
-    "executed": 46
+    "executed": 47
   },
   "rust": {
     "covered": 60,

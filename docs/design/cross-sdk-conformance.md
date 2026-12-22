@@ -324,7 +324,7 @@ Legend. A real file has a credit for every ID in `requires` and a key in `codes`
 **A case file carries no targets.** The identity each op must dispatch on each ABI is derived from the call table: the op is in exactly one
 row's `ops`, and its target on ABI `a` is that row's identity on `a` (section 3.8). `requires`, `na` and `codes` are section 3.2. The call's class must equal its call-table row's; its step spec and D slot are **not** in the
 case file, they are in that row (section 3.8). `host` selects stores
-and scripts service responses and failures. `want.effects` names, per effect boundary, the accesses the run must make, in order. **`limit`** (`{"of": "payload"|"response", "bytes": N}`) sets one engine ceiling for the case's whole run (section 3.7), and a **`{"$fill": "at"|"over"|"at-json"|"over-json"}`** object stands for a string of exactly `bytes` or `bytes+1` bytes (the `-json` forms are the same sizes written as a JSON string document, for an argument the engine parses, such as a cron's `input`). It is legal in step arguments, in the raw `host.service` block and in `want.history`, and is expanded once, before anything else reads the case, so `parseHost`'s strict decoder and every later reader see only literals. `host.stores` also takes `no-promise-store`, which leaves the promise store out so the engine answers with its no-store refusal; a case that stores nothing a call could refuse on has no such spelling (the child store has none, because no call that credits `N.no-store` refuses on it: a child start with no store succeeds with a minted id). `replay` is
+and scripts service responses and failures. `want.effects` names, per effect boundary, the accesses the run must make, in order. **`limit`** (`{"of": "payload"|"response", "bytes": N}`) sets one engine ceiling for the case's whole run (section 3.7), and a **`{"$fill": "at"|"over"|"at-json"|"over-json"}`** object stands for a string of exactly `bytes` or `bytes+1` bytes (the `-json` forms are the same sizes written as a JSON string document, for an argument the engine parses, such as a cron's `input`). It is legal in step arguments, in the raw `host.service` block, in `wake` and in `want.answer` and `want.history`, and is expanded once, before anything else reads the case, so `parseHost`'s strict decoder and every later reader see only literals. `host.stores` also takes `no-promise-store`, which leaves the promise store out so the engine answers with its no-store refusal; a case that stores nothing a call could refuse on has no such spelling (the child store has none, because no call that credits `N.no-store` refuses on it: a child start with no store succeeds with a minted id). `replay` is
 section 3.5. Step paths are strings: `"0"`, `"1"` for top-level steps, `"1.2"` for the third step of the body registered by step 1, and
 `"x"` for the call under test in a scaffold (below).
 
@@ -530,10 +530,11 @@ SDK's binding source**, with the command in the reason, and never copied from a 
   delete the entry"), so the map only shrinks, as the ledger does (section 7.5);
 - an identity in `expected_unsupported` must be `listed` in the same SDK's inventory with a `pending:` reason carrying the **same** issue
   number, or with a `permanent:` reason of the same text under that SDK's `permanentFor` allowlist (a tree row, section 6.1), so an expected gap
-  is never also a coverage claim. S8's predicate counts each `pending:` entry as blocking promotion; a permanent entry does not, and for the four
-  identities with tuples cannot hide a binding (the stale rule above fails a tuple of a declared identity whose status is not `unsupported`) —
-  `fetch` and `defer_phase` have no tuples until S3/S4; their compensating controls until then are `notDeclaredForGo` and
-  `sdkUnreachedBaseline` (amended by cleat#5125).
+  is never also a coverage claim. S8's predicate counts each `pending:` entry as blocking promotion; a permanent entry does not, and for an identity
+  with tuples cannot hide a binding (the stale rule above fails a tuple of a declared identity whose status is not `unsupported`). `fetch` has
+  tuples since its case file (cleat#5166), so Go's permanent `core:cleat_fetch` is under that rule: deleting the record turns Go's fetch tuples into
+  `unexpected unsupported`, measured when the row was flipped. `defer_phase` alone has no tuples (its row is `pending` on cleat#5192); its compensating controls until then are
+  `notDeclaredForGo` and `sdkUnreachedBaseline` (amended by cleat#5125).
 
 **Go's are read already, and the tree records them.** `notDeclaredForGo` (`wasm/hostfunctions_completeness_test.go:18`) lists the host
 calls the engine registers that no Go `HostCalls` method reaches, each with its reason, and a test there fails if an entry goes stale.
@@ -782,7 +783,8 @@ erroring or panicking run puts it back; the restore is tested by running a panic
 (`engine/memory.go:94`). Since `5f9aa4bf` (cleat#4130) it bounds every component dispatcher as well as the core-module paths, and `a71357ff`
 (cleat#4132) raised the response side to the same ceiling. **Which variable bounds which side is not one answer.** Requests, on both ABIs:
 `MaxWasmStringLen`. Responses: `engine.MaxHostCallResponseBytes` on the component, and on the core the SDK's own compiled output buffer, which no case
-can lower; "the same ceiling" is a shared **value** (2 MiB), not a shared variable. Both ceilings are read at call time, so setting one per run reaches
+can lower: Go's starts at 64 KiB and doubles up to 2 MiB only on a later call (`wasm/adapter_component.go`), so a first answer over the ceiling is cut
+at the floor and reported as code 7 all the same. "The same ceiling" is a shared **value** (2 MiB), not a shared variable. Both ceilings are read at call time, so setting one per run reaches
 the guest. A case may only LOWER a limit (`limit.bytes` is at most the default), and a case at the default sets nothing different while still being
 restored. The size IDs and what each asserts:
 
@@ -1390,7 +1392,7 @@ leg's, S7a the aggregate command's.
 | **S1-S5, one broken split each** (`guard/splits_test.go`): a split whose ops the call table already bears out; a sibling that does not name it back, is absent, or overlaps its ABIs; halves that run different probes; halves that want the same answer; halves that credit different outcomes | each rule's own text, and for the rejected ones also "required outcome L.payload.over has no credit in a case that applies on core", so a rejected half is shown to earn no credit | cleat#5166 |
 | the real fetch file, unedited | clean, and each half is in E of the ABI it names and not the other's | cleat#5166 |
 | **P-agg**: `checkCovered` over a covered identity whose file carries a split | each SDK's missing-tuple report names its own half and not the other's | cleat#5166 |
-| **G1-G5, one broken limit each** (`guard/limits_test.go`): an unknown `limit.of`; zero bytes; a limit above its default; a `$fill` with no limit; a limit no `$fill` reads; a `$fill` naming no size; an `over` credit whose fill is the `at` size; an `at` credit with no fill in `want.history` (it would assert only that the call was accepted); a response credit whose fill is in the step and not `host.service` | each rule's own text | cleat#5164 |
+| **G1-G5, one broken limit each** (`guard/limits_test.go`): an unknown `limit.of`; zero bytes; a limit above its default; a `$fill` with no limit; a limit no `$fill` in what the case sends reads (a fill only in `want.history` or `want.answer` sizes nothing it sends); a one-byte limit with a `-json` fill (its quotes alone are 2 bytes); a `$fill` naming no size; an `over` credit whose fill is the `at` size; an `at` credit with no fill in `want.history` (it would assert only that the call was accepted); a response credit whose fill is in the step and not `host.service` | each rule's own text | cleat#5164 |
 | `limit` or `only_abi.split` with an unknown key inside | `unknown field` (the strict decoder) | cleat#5164 |
 | the runner: a `limit` restored after a normal return, a panic and an unknown `of`; `$fill` sizes at, over and the `-json` forms; a `$fill` in args, the replay variant, `host.service` and `want.history`; the real durable-call at and over cases run on the engine and leave both ceilings at their defaults | `runner/limit_test.go` | cleat#5164 |
 | an op named in two rows' `ops` (`service` in `durable-call` and in `durable-send`) | op `service` is in two rows | S1b-1 |

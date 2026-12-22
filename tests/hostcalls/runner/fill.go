@@ -65,24 +65,40 @@ func expandFillNode(raw json.RawMessage, n uint32) (json.RawMessage, bool, error
 			if len(fields) != 1 || json.Unmarshal(directive, &which) != nil {
 				return raw, false, fmt.Errorf("$fill must be the object's only key and name %q or %q", guard.FillAt, guard.FillOver)
 			}
-			text := func(size int, quoted bool) json.RawMessage {
+			text := func(size int, quoted bool) (json.RawMessage, error) {
 				if quoted {
-					// A JSON string document of `size` bytes in all: the two quotes count, so the content is size-2 bytes.
-					return mustJSON(strings.Repeat(string(rune(fillByte)), size-2))
+					// A JSON string document of `size` bytes in all: the two quotes count, so the content is size-2 bytes. A size under 2 has no such
+					// document, and strings.Repeat would panic on the negative count.
+					if size < 2 {
+						return nil, fmt.Errorf("$fill %q cannot make a JSON string of %d bytes: the quotes alone are 2", which, size)
+					}
+					return mustJSON(strings.Repeat(string(rune(fillByte)), size-2)), nil
 				}
-				return mustJSON(strings.Repeat(string(rune(fillByte)), size))
+				return mustJSON(strings.Repeat(string(rune(fillByte)), size)), nil
 			}
+			var size int
+			var quoted bool
 			switch which {
 			case guard.FillAt:
-				return text(int(n), false), true, nil
+				size = int(n)
 			case guard.FillOver:
-				return text(int(n)+1, false), true, nil
+				size = int(n) + 1
 			case guard.FillAtJSON:
-				return mustJSON(string(text(int(n), true))), true, nil
+				size, quoted = int(n), true
 			case guard.FillOverJSON:
-				return mustJSON(string(text(int(n)+1, true))), true, nil
+				size, quoted = int(n)+1, true
+			default:
+				return raw, false, fmt.Errorf("$fill %q is not one of %q, %q, %q, %q", which, guard.FillAt, guard.FillOver, guard.FillAtJSON, guard.FillOverJSON)
 			}
-			return raw, false, fmt.Errorf("$fill %q is not one of %q, %q, %q, %q", which, guard.FillAt, guard.FillOver, guard.FillAtJSON, guard.FillOverJSON)
+			doc, err := text(size, quoted)
+			if err != nil {
+				return raw, false, err
+			}
+			if quoted {
+				// The -json forms are a JSON document carried inside a string argument, so the document is itself encoded once more.
+				doc = mustJSON(string(doc))
+			}
+			return doc, true, nil
 		}
 		changed := false
 		for _, k := range slices.Sorted(maps.Keys(fields)) {
@@ -129,8 +145,8 @@ func expandStepFills(steps []guard.Step, n uint32) ([]guard.Step, error) {
 	return out, nil
 }
 
-// expandCase returns the case with every `$fill` replaced by the literal it stands for, in the three places the design allows one: step arguments
-// (the fresh script and the replay variant's), the raw host.service block, and want.history. Done ONCE, before anything reads the case, so every
+// expandCase returns the case with every `$fill` replaced by the literal it stands for, in the places the design allows one: step arguments
+// (the fresh script and the replay variant's), the raw host.service block, wake, want.answer and want.history. Done ONCE, before anything reads the case, so every
 // later reader (parseHost's strict decoder, the scaffold builders, checkHistory) sees only literals and none of them learns the directive.
 // A case with no limit is returned as it came.
 func expandCase(c guard.Case) (guard.Case, error) {
@@ -163,6 +179,21 @@ func expandCase(c guard.Case) (guard.Case, error) {
 			}
 		}
 		c.Want.History = history
+	}
+	for _, field := range []struct {
+		name string
+		m    *map[string]json.RawMessage
+	}{{"wake", &c.Wake}, {"want.answer", &c.Want.Answer}} {
+		if *field.m == nil {
+			continue
+		}
+		expanded := make(map[string]json.RawMessage, len(*field.m))
+		for k, v := range *field.m {
+			if expanded[k], err = expandFills(v, n); err != nil {
+				return c, fmt.Errorf("%s.%s: %w", field.name, k, err)
+			}
+		}
+		*field.m = expanded
 	}
 	return c, nil
 }
