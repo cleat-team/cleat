@@ -1080,14 +1080,14 @@
       },
       "ambient": {
         "outside": {
-          "core:cleat_defer_phase": "the entry wrapper runs run_deferred() before it reports, and run_deferred tells the host the drain has begun and ended with cleat_defer_phase(1) then (0) (crates/cleat-sdk/src/defer.rs set_defer_phase guard), after the script's return bracket and outside every step",
-          "core:cleat_json_stringify": "the #[cleat_entry] wrapper normalises the workflow's result through the host's json_stringify before it writes it (crates/cleat-macro/src/entry.rs), after the guest's return bracket and the defer drain, outside every step"
+          "core:cleat_defer_phase": "the entry wrapper runs run_deferred() before it reports, and run_deferred tells the host the drain has begun and ended with cleat_defer_phase(1) then (0) (crates/cleat-sdk/src/defer.rs:170-174, host_calls.rs:581-584), after the script's return bracket and outside every step",
+          "core:cleat_json_stringify": "the #[cleat_entry] wrapper normalises the workflow's result through the host's json_stringify before it writes it (crates/cleat-macro/src/entry.rs:263), after the guest's return bracket and the defer drain, outside every step"
         },
         "in_step": {
           "side_effect_recorded": [
             {
               "op": "@side-effect",
-              "reason": "HostCalls.side_effect_with asks cleat_side_effect_recorded first and, on a fresh run, then writes the value with cleat_side_effect inside the same step (crates/cleat-sdk/src/host_calls.rs side_effect_with, cleat#4113)"
+              "reason": "HostCalls.side_effect_with asks cleat_side_effect_recorded first and, on a fresh run, then writes the value with cleat_side_effect inside the same step (crates/cleat-sdk/src/host_calls.rs:2831-2836 side_effect_with, cleat#4113)"
             }
           ]
         }
