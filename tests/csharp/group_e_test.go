@@ -223,28 +223,6 @@ func TestCSharpGroupESleepIsADispatchPoint(t *testing.T) {
 
 // ---- the low-level calls --------------------------------------------------------------------------------------------------------
 
-func TestCSharpGroupEPollUpdateReturnsTheEnvelopeAndEmptyWhenNothingIsPending(t *testing.T) {
-	store := newFakeUpdateStore()
-	empty := mustFinish(t, runConformanceEntry(t, "e_poll_update", entryRun{Options: withUpdates(store)}))
-	if empty["envelope"] != "" {
-		t.Errorf("nothing pending, but poll returned %v", empty["envelope"])
-	}
-	store.add("echo", `{"a":1}`)
-	got := mustFinish(t, runConformanceEntry(t, "e_poll_update", entryRun{Options: withUpdates(store)}))
-	var env struct {
-		Name      string `json:"name"`
-		Payload   string `json:"payload"`
-		RequestID string `json:"request_id"`
-	}
-	raw, _ := got["envelope"].(string)
-	if err := json.Unmarshal([]byte(raw), &env); err != nil {
-		t.Fatalf("poll did not return an envelope: %q: %v", raw, err)
-	}
-	if env.Name != "echo" || env.Payload != `{"a":1}` || env.RequestID == "" {
-		t.Errorf("envelope = %+v, want name echo, the payload verbatim and a non-empty request id", env)
-	}
-}
-
 func TestCSharpGroupECompleteUpdateSettlesAndAnEmptyResultStillResolves(t *testing.T) {
 	store := newFakeUpdateStore()
 	store.add("echo", "x")

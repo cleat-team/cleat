@@ -146,6 +146,79 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "poll-update/nothing-pending",
+      "why": "with an update store and no pending request the poll answers the empty string, which every guest maps to not_found, and records NOTHING (RecordsNothing(pollNothingPending), engine/updater.go:179, :185). The replay finds the NEXT call's record at the poll's step, which a poll answers with nothing found without consuming it and without reading the store (ForeignFirst, engine/updater.go:96-100, :133), so the replayed effects hold no read: the answer is the same not_found, reached without the record that the delivering row's replay serves",
+      "host": {
+        "stores": [
+          "update"
+        ]
+      },
+      "steps": [
+        {
+          "op": "poll_update"
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "not_found"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "update.pending": [
+            "w"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 poll_update",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "update": [],
+          "service": []
+        }
+      }
     }
   ]
 }
