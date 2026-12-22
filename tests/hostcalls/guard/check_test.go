@@ -62,6 +62,7 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 	// The K4 lifecycle calls (S4d). WORK IN PROGRESS: a K4 row not yet written may still read the generic slice pending; the last commit of S4d
 	// removes this tolerance and closes the set the way K2's is.
 	writtenK4 := map[string]bool{
+		"set-scope":                       true,
 		"durable-defer":                   true,
 		"durable-continue-as-new":         true,
 		"set-query-state":                 true,

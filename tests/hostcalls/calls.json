@@ -505,7 +505,7 @@
       "ops": ["set_scope"],
       "step": "set_scope",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "side-effect",
