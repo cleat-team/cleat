@@ -14,6 +14,7 @@ import (
 
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"
+	cleatwasm "github.com/cleat-team/cleat/wasm"
 )
 
 // S0 is the pinned start instant of every run, in Unix milliseconds. It is the workflow's start time and the engine clock (plus the run's wake
@@ -23,7 +24,8 @@ const S0 = int64(4102444800000)
 
 // Input is one execution.
 type Input struct {
-	// Entry is the exported function to run; the script guests export `run`.
+	// Entry is the exported function to run; the Go and Python script guests export `run`. Empty means defaultEntry(the module): `run`, or the
+	// C# guest's `conformance_script`, which is one of several entries in one component and is chosen by name.
 	Entry string
 	// Args is the JSON input; Nonce is the one the guest's brackets carry.
 	Args  json.RawMessage
@@ -141,7 +143,7 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 		in.Plugins.Log = in.Log
 	}
 	if in.Entry == "" {
-		in.Entry = "run"
+		in.Entry = defaultEntry(wasm)
 	}
 	if in.Args == nil {
 		in.Args = json.RawMessage(`{}`)
@@ -206,6 +208,22 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 		out.Err = runErr.Error()
 	}
 	return out, nil
+}
+
+// CSharpEntry is the C# script guest's entry name. The C# conformance project is ONE component holding every Group*.cs entry beside this one, so the
+// engine must be told which to run (it folds the name into `__cleat_entry__`, engine/component_cgo.go); the Go and Python guests have one entry each,
+// named `run`.
+const CSharpEntry = "conformance_script"
+
+// defaultEntry is the entry a module is run through when the Input names none. It reads the module's own `cleat.metadata` language stamp, the
+// same one CheckDeclaredLanguage reads, and answers CSharpEntry for `csharp`; anything else, including bytes with no stamp (a core WAT test module)
+// or none that parse, is `run`, which is what every runner path used before C# had a leg. Every path reaches this one line -- tuples, the bracket
+// probe, d0, d0reg, the wake pair and the replay fixtures all go through Run -- so no caller threads an entry name.
+func defaultEntry(wasm []byte) string {
+	if meta, err := cleatwasm.ReadMetadata(wasm); err == nil && meta.Language == "csharp" {
+		return CSharpEntry
+	}
+	return "run"
 }
 
 // workflowID is the id the engine runs under. The chain is the case's own id, else the promise store's (which is where every run took it from before

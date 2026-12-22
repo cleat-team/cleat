@@ -244,6 +244,51 @@ jobs:
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
+  # The C# leg (cleat#4193 S6a). The C# script guest builds with `cleat build --target csharp`, which runs the pinned .NET SDK in a docker
+  # container, so this leg declares `csharp` (a missing docker daemon is a failure, not a skip) as csharp-tier2.yml does, and sets up
+  # exactly what that workflow sets up: checkout, setup-go and the wasmtime library. No wasm-tools and no Python: neither is a toolchain of this
+  # guest. NOT csharp-arm64: this runner cannot execute arm64 images.
+  # ---------------------------------------------------------------------------
+  hostcalls-csharp:
+    name: hostcalls (csharp)
+    needs: [edit-gate]
+    if: ${{ !cancelled() && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare the wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+      - name: Run the C# leg
+        env:
+          CLEAT_HOSTCALLS_SDK: csharp
+          CLEAT_REQUIRE_TOOLCHAINS: csharp
+          CLEAT_HOSTCALLS_RESULTS: ${{ runner.temp }}/results-csharp.json
+        run: |
+          set -o pipefail
+          go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-csharp.json
+      - name: Check the C# leg's skip budget
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        run: bash scripts/check-skip-budget.sh hostcalls/csharp hostcalls-csharp.json
+      - name: Collect this leg's artifact
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/hostcalls-csharp"
+          cp hostcalls-csharp.json "$RUNNER_TEMP/hostcalls-csharp/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/results-csharp.json" "$RUNNER_TEMP/hostcalls-csharp/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hostcalls-results-csharp
+          path: ${{ runner.temp }}/hostcalls-csharp
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
   # The aggregate cannot be skipped: `if: always()` and `needs:` on every leg, so it runs after a leg fails or is
   # cancelled. Section 7.4 step 5, in order: this run attempt's job conclusions by name, the expected set recomputed,
   # every artifact reconciled tuple by tuple, and ONLY THEN guard.CheckTree and guard.CheckResults over O.
@@ -260,7 +305,7 @@ jobs:
   # ---------------------------------------------------------------------------
   hostcalls-aggregate:
     name: hostcalls aggregate
-    needs: [edit-gate, hostcalls-go, hostcalls-python]
+    needs: [edit-gate, hostcalls-go, hostcalls-python, hostcalls-csharp]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15

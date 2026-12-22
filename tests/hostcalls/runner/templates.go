@@ -438,13 +438,18 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 //	        (cleat/runtime_signals.go:282-287): the arm calls it on purpose, because AwaitSignals refuses a timeout under 1 ms without a host call.
 //	python: sleep_ms, await_signals_ms, await_child and await_promise_ms (python-sdk/cleat_sdk/host_calls.py:2050,2315,2516,2754). NOT
 //	        await_all_children or await_any_child, whose bodies call none.
+//	csharp: SleepMs, AwaitSignalsMs, AwaitChild and AwaitPromiseMs (packages/cleat-csharp/src/Bindings: HostCalls.cs, HostCalls.Signals.cs,
+//	        HostCalls.Children.cs, HostCalls.Promises.cs, each calling DispatchUpdates() on its first line). NOT AwaitAllChildren or AwaitAnyChild.
 //
-// Re-derive with `grep -n 'DispatchUpdates()' cleat/*.go` and `grep -n 'dispatch_updates()' python-sdk/cleat_sdk/host_calls.py`. An op outside this
+// Re-derive with `grep -n 'DispatchUpdates()' cleat/*.go`, `grep -n 'dispatch_updates()' python-sdk/cleat_sdk/host_calls.py` and
+// `grep -n 'DispatchUpdates();' packages/cleat-csharp/src/Bindings/*.cs`
+// (its `;` excludes the method's own definition, which is not a dispatch point). An op outside this
 // table gets no tolerance: a poll inside a step that should not have one is a departure, not a note. The first run of each tuple is the measurement
 // that confirms the table; a tuple that disagrees fails, and the table is not edited to match it.
 var pollingOps = map[string][]string{
 	"go":     {"sleep", "await_child", "await_all_children", "await_any_child", "await_promise"},
 	"python": {"sleep", "await_signals", "await_child", "await_promise"},
+	"csharp": {"sleep", "await_signals", "await_child", "await_promise"},
 }
 
 // dropPolls removes from observed every update poll the binding dispatches inside a step whose op is in pollingOps for this leg's SDK, and says
