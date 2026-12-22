@@ -92,6 +92,26 @@ def java_surface() -> set[str]:
     )
 
 
+# The strict C# member pattern: a public method of the partial class HostCalls (members at four-space indent, the file-scoped namespace puts
+# nothing outside the type at that indent). The return type admits `<...>`, `?`, `[]`, `.` and a tuple `( ... )`; the NAME is followed by an
+# OPTIONAL `<...>` generic list, because a generic method is `public T Name<T>(`, and requiring the paren straight after the name excluded every one
+# of them -- the Rust `pub fn name<T>(` blind spot (3.406). Declarations that are not methods (`public sealed record`, `public const`, `public enum`)
+# start with a keyword the negative lookahead refuses; a property (`public (string A, string B)? UpdateCaller()` is a method, `public X Y { get; }`
+# is not) has no `(` after its name.
+_CSHARP_MEMBER = re.compile(
+    r"^    public (?:static )?(?!(?:sealed|readonly|record|class|const|enum|struct|interface)\b)"
+    r"(?:\([^)]*\)|[\w.]+)(?:<[^()]*?>)?\??(?:\[\])?\s+([A-Za-z_]\w*)\s*(?:<[^()>]*>)?\(",
+    re.M,
+)
+CSHARP_BINDINGS = "packages/cleat-csharp/src/Bindings/HostCalls*.cs"
+
+
+def csharp_surface() -> set[str]:
+    """The public methods of the C# SDK's `HostCalls`, a partial class spread over the ten `HostCalls*.cs` files. Overloads collapse to one name."""
+    src = "\n".join(_read(p) for p in sorted(_files([CSHARP_BINDINGS])))
+    return set(_CSHARP_MEMBER.findall(src))
+
+
 # The call pattern below ends `\s*\(`, so it does not match a call that carries
 # an explicit type-argument list between the method name and the paren --
 # `h.cleat_call_with_retry::<Value, Value>(..)` in Rust. Measured 2026-09-05 against a loosened pattern over every
@@ -128,6 +148,15 @@ SDKS = {
         java_surface,
         ["examples/java-workflow/**/*.java", "examples/saga-java-port/**/*.java", "tests/plugin-harness/testdata/javaworkflow/**/*.java", "crates/cleat-java/src/test/java/cleat/AllHostCallsCompileTest.java"],
         lambda n: rf"\b(?:h|host|hc)\.{n}\s*\(",
+    ),
+    # C# (cleat#4193 S6a). The ONLY fixture is the conformance suite's own script guest, so the Group*.cs entries the migration children retire
+    # cannot move `covered`: a retirement that removed the one call site of a method would otherwise redden Lint from an unrelated PR.
+    # The pattern does not admit `h.Name<T, U>(...)`: the guest calls the plain PluginCall overload, and a turbofish-style call is exactly
+    # the miss the Rust note above records, so the guest keeps to the plain form.
+    "csharp": (
+        csharp_surface,
+        ["packages/cleat-csharp/conformance/ConformanceScript*.cs"],
+        lambda n: rf"\bh\.{n}\s*\(",
     ),
 }
 
@@ -293,6 +322,27 @@ def self_test() -> int:
         got = _top_level_selects(pattern, name)
         ok = got == want
         print(f"  {'ok  ' if ok else 'FAIL'} -run {label}" + ("" if ok else f"  -> selects({pattern!r}, {name!r}) = {got}, go test says {want}"))
+        bad += 0 if ok else 1
+    # The C# surface extractor's known-positives (cleat#4193 S6a). The Rust `pub fn name<T>(` blind spot made a surface SMALLER, which reads as
+    # higher coverage, so each case is a shape the strict pattern must FIND, and the first is the real file with every non-generic spelling of
+    # one name removed in memory, so the name is found only through its generic form.
+    real = "\n".join(_read(p) for p in sorted(_files([CSHARP_BINDINGS])))
+    stripped = re.sub(r"^    public string PluginCall\(.*$", "", real, flags=re.M)
+    cs_cases = [
+        ("a generic-only member of the real file (PluginCall<TRequest, TResponse>)", stripped, "PluginCall", True),
+        ("negative control: the same file with the generic spelling removed too", re.sub(r"^    public TResponse PluginCall<.*$", "", stripped, flags=re.M), "PluginCall", False),
+        ("a synthetic generic-only method", "    public T OnlyGeneric<T>(int x)\n", "OnlyGeneric", True),
+        ("a tuple return", "    public (string A, bool B) TupleRet()\n", "TupleRet", True),
+        ("a nullable tuple return", "    public (string A, string B)? NullableTuple()\n", "NullableTuple", True),
+        ("a generic list return", "    public IReadOnlyList<ChildResult> Listed(IReadOnlyList<string> ids)\n", "Listed", True),
+        ("negative control: a record declaration is not a method", "    public sealed record NotAMethod(int X);\n", "NotAMethod", False),
+        ("negative control: an internal method is not public surface", "    internal static void NotPublic(bool on)\n", "NotPublic", False),
+        ("negative control: a constant is not a method", "    public const ulong NotACall = 1;\n", "NotACall", False),
+    ]
+    for label, text, name, want in cs_cases:
+        got_names = set(_CSHARP_MEMBER.findall(text))
+        ok = (name in got_names) == want
+        print(f"  {'ok  ' if ok else 'FAIL'} csharp surface: {label}" + ("" if ok else f"  -> found {sorted(got_names)[:6]}"))
         bad += 0 if ok else 1
     if bad:
         print(f"{bad} self-test case(s) failed: --check cannot be trusted", file=sys.stderr)
@@ -547,6 +597,15 @@ EXECUTED = {
             "globs": ["tests/hostcalls/testdata/guests/python/*.py"],
             "test": "TestHostCallConformance",
             "why": "the conformance suite's Python script guest, built by runner.BuildPythonGuest and run tuple by tuple",
+        },
+    ],
+    "csharp": [
+        {
+            # The conformance suite's own C# script guest (design section 5.2, cleat#4193 S6a). Not Group*.cs: those are driven by tests/csharp,
+            # which this table does not name, and the migration children retire them.
+            "globs": ["packages/cleat-csharp/conformance/ConformanceScript*.cs"],
+            "test": "TestHostCallConformance",
+            "why": "the conformance suite's C# script guest, built by runner.BuildCSharpGuest and run tuple by tuple",
         },
     ],
     "rust": [
@@ -838,6 +897,13 @@ LOOSE = {
         "crates/cleat-java/src/main/java/cleat/HostCalls.java",
         r"^    public\s+(?:static\s+)?[\w<>,\[\]\.\s]+?\s+([a-zA-Z][A-Za-z0-9]*)\s*\(",
     ),
+    # C#: a glob, because HostCalls is a partial class over ten files. Over-matches on purpose: any `public` member at four-space indent whose
+    # text up to a `(` (or a `<...>(` generic list) holds no `=`, `;` or `{`, the identifier just before that paren. The capture is anchored to the
+    # identifier next to the paren: the naive `public ... (\w+)\s*\(` returned `IReadOnlyList` for a method returning a generic list.
+    "csharp": (
+        CSHARP_BINDINGS,
+        r"^\s{4}public\b[^=;{]*?([A-Za-z_]\w*)\s*(?:<[^()]*?>)?\s*\(",
+    ),
 }
 
 
@@ -850,11 +916,11 @@ def check_surface_extraction() -> list[str]:
     """Each strict extractor must see everything a looser parse of the same file sees."""
     problems = []
     for sdk, (path, pattern) in LOOSE.items():
-        f = ROOT / path
-        if not f.exists():
+        files = _files([path])
+        if not files:
             problems.append(f"{sdk}: {path} is missing; the surface scan has nothing to read")
             continue
-        loose = set(re.findall(pattern, _read(f), re.M)) - _LOOSE_KEYWORDS
+        loose = set(re.findall(pattern, "\n".join(_read(f) for f in sorted(files)), re.M)) - _LOOSE_KEYWORDS
         strict = SDKS[sdk][0]()
         missed = loose - strict
         if missed:

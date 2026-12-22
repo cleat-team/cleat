@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -861,10 +862,13 @@ func TestRunReadsOnlyResultFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	jobsData, err := json.Marshal([]map[string]any{{"jobs": []map[string]string{
-		{"name": legJobName("go"), "conclusion": "success"},
-		{"name": legJobName("python"), "conclusion": "success"},
-	}}})
+	// One job per required leg, from the fixture itself: this test said go and python by name until the C# leg became required (cleat#4193 S6a),
+	// and a hardcoded list reads every leg added since as "no such job in this run attempt".
+	var jobs []map[string]string
+	for _, name := range slices.Sorted(maps.Keys(f.jobs)) {
+		jobs = append(jobs, map[string]string{"name": name, "conclusion": f.jobs[name]})
+	}
+	jobsData, err := json.Marshal([]map[string]any{{"jobs": jobs}})
 	if err != nil {
 		t.Fatal(err)
 	}

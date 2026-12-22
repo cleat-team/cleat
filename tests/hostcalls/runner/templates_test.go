@@ -423,6 +423,13 @@ func TestPollToleranceIsPerSDKAndPerOp(t *testing.T) {
 		{"python", "await_promise", true},
 		{"python", "await_all_children", false},
 		{"python", "await_any_child", false},
+		// C#'s four dispatch points are the same four as Python's (HostCalls.cs, .Signals.cs, .Children.cs, .Promises.cs call DispatchUpdates() first).
+		{"csharp", "sleep", true},
+		{"csharp", "await_signals", true},
+		{"csharp", "await_child", true},
+		{"csharp", "await_promise", true},
+		{"csharp", "await_all_children", false},
+		{"csharp", "await_any_child", false},
 		{"go", "call", false},
 	} {
 		e := &Env{Tree: tree, SDK: tc.sdk}
