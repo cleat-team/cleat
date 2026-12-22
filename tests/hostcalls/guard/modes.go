@@ -136,7 +136,7 @@ func bodyOf(path string) string {
 
 // guestRunsOnAfterSuspension names the ops whose `suspends` leaves the guest running: the call answers an ordinary word, the host arms the
 // suspension, and the guest opens its next step, which the host refuses with the stop word (continue-as-new, engine/lifecycle.go; a contended
-// set-scope, engine/scope.go). Every other `suspends` is a wait that unwinds the guest at the call: no later call is made (design section 3.2).
+// set-scope outside a defer drain, engine/scope.go; inside one it answers the stop word, cleat#5191). Every other `suspends` is a wait that unwinds the guest at the call: no later call is made (design section 3.2).
 var guestRunsOnAfterSuspension = map[string]bool{"continue_as_new": true, "continue_as_new_versioned": true, "set_scope": true}
 
 func (v *violations) checkTrace(label string, paths map[string]bool, trace Trace) {

@@ -467,7 +467,7 @@
       "identities": {"wit": "get-scope", "core": "cleat_get_scope"},
       "ops": ["get_scope"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/scope.go:278"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/scope.go:286"},
       "cases": "required"
     },
     {

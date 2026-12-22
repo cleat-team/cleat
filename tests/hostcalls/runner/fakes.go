@@ -418,6 +418,14 @@ func (s *LockStore) SetHeld(key, holder string) {
 	s.held[key] = holder
 }
 
+// freeHeld removes key as the other workflow's release would, before the replay: it is a wake settlement, not a guest write, so it records no access.
+// It is unexported because the dead-export scan counts tests/ as production (see SetHeld).
+func (s *LockStore) freeHeld(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.held, key)
+}
+
 // Holder reports the holder of a key, for a test that reads the store back. It records no access.
 func (s *LockStore) Holder(key string) (string, bool) {
 	s.mu.Lock()

@@ -27,7 +27,7 @@
       "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
     },
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
     },
     "7": {
       "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
@@ -39,7 +39,7 @@
   "cases": [
     {
       "id": "get-scope/value",
-      "why": "outside a virtual object the scope is unset and both strings are empty (engine/scope.go:278-285); set-scope (K4) is the call that sets one",
+      "why": "outside a virtual object the scope is unset and both strings are empty (engine/scope.go:286-293); set-scope (K4) is the call that sets one",
       "steps": [
         {
           "op": "get_scope"
