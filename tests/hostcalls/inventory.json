@@ -727,7 +727,7 @@
           "side_effect_recorded": [
             {
               "op": "@side-effect",
-              "reason": "HostCalls.side_effect asks durable-side-effect-recorded first and, on a fresh run, then writes the value with durable-side-effect inside the same step (python-sdk/cleat_sdk/host_calls.py:3464-3517, cleat#4113)"
+              "reason": "HostCalls.side_effect asks durable-side-effect-recorded first and, on a fresh run, then writes the value with durable-side-effect inside the same step (python-sdk/cleat_sdk/host_calls.py:3496-3549, cleat#4113)"
             }
           ]
         }
@@ -819,8 +819,7 @@
           "status": "covered"
         },
         "wit:durable-poll-update": {
-          "status": "listed",
-          "reason": "pending: a component cannot see the poll's frontier refusal, which answers an empty string and runs on (ABI.md:1260) #5145"
+          "status": "covered"
         },
         "wit:durable-random": {
           "status": "covered"

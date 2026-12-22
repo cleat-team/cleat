@@ -121,3 +121,15 @@ func hostCallHandle(name string) (list, ok bool) {
 	}
 	return false, false
 }
+
+// recordWordCodeOnOK is recordWordCode for a callback that finishes through setResultCallOutcome: the word's low 32 bits are
+// recorded only when the outcome is ok (neither suspended nor failed). For a component, abi_code is the code of the returned
+// call-failure on a refusal and, for the callbacks that answer a status word on success, that word's code; a failed
+// simple-layout word's low byte is an errCode, not a call-error code, so recording it there would overwrite the 0
+// (unclassified) setResultCallOutcome wrote. A stop records `stop` and no code (cleat#5145 review).
+func (d *hostCallDispatch) recordWordCodeOnOK(out callOutcome, word uint64) {
+	if out.suspended || out.failed {
+		return
+	}
+	d.recordWordCode(word)
+}

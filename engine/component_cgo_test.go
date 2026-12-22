@@ -871,16 +871,114 @@ func TestDispatchPluginCall(t *testing.T) {
 	wantCallOutcome(t, resultPtr, "ok", 15, 0)
 }
 
-func TestDispatchSetScope(t *testing.T) {
-	b := &wasmtimeBackend{handler: &mockHostHandler{fill: 12, ret: packStrLen(12)}}
-	strPtr, _, freeArgs := cgotestMakeStrArgs("type", "key")
-	defer freeArgs()
-	resultPtr := cgotestAllocResult()
-	if err := b.cgotestDispatchStr(7, strPtr, 2, resultPtr); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+// TestDispatchSetScopeMapsEachPackedWordToItsOwnCase is cleat#5145's set-scope half, the twin of
+// TestDispatchCreatePromiseMapsEachPackedWordToItsOwnCase. set-scope was `-> string`, decoded with
+// extractStringFromSimplePacked, which reads the length and nothing else: a defer-segment refusal arrived as "" (also the
+// previous scope of a run's FIRST set-scope), a store failure (errCode 1, length 0) as "", and a replay divergence as the
+// divergence message used AS the previous scope.
+func TestDispatchSetScopeMapsEachPackedWordToItsOwnCase(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		handler     HostHandler
+		wantKind    string
+		wantPayload int
+	}{
+		{"a previous scope", &mockHostHandler{fill: 12, ret: packSimpleResult(0, 12)}, "ok", 12},
+		{"no previous scope", &mockHostHandler{ret: packSimpleResult(0, 0)}, "ok", 0},
+		// The store-failure word: errCode 1 and no message. It is the case that was indistinguishable from "".
+		{"store failure", &mockHostHandler{ret: packSimpleResult(1, 0)}, "failed", 0},
+		// A replay divergence is the same errCode with a message: the guest must see it as err(failed), never as a scope.
+		{"replay divergence", &mockHostHandler{fill: 30, ret: packSimpleResult(1, 30)}, "failed", 30},
+		{"defer-segment stop", &mockHostHandler{ret: callSuspendSentinel}, "suspended", 0},
+	} {
+		b := &wasmtimeBackend{handler: c.handler}
+		strPtr, _, freeArgs := cgotestMakeStrArgs("type", "key")
+		resultPtr := cgotestAllocResult()
+		if err := b.cgotestDispatchStr(7, strPtr, 2, resultPtr); err != nil {
+			freeArgs()
+			t.Fatalf("%s: unexpected error: %v", c.name, err)
+		}
+		freeArgs()
+		kind, payload, code := cgotestReadCallOutcome(resultPtr)
+		if kind != c.wantKind {
+			t.Errorf("%s: case = %q, want %q (an empty case means the dispatcher wrote something that is not a result<string, call-failure>)",
+				c.name, kindOrNotAResult(kind), c.wantKind)
+		}
+		if len(payload) != c.wantPayload {
+			t.Errorf("%s: payload is %d bytes, want %d", c.name, len(payload), c.wantPayload)
+		}
+		if code != 0 {
+			t.Errorf("%s: call-error code = %d, want 0 (this layout carries no classification)", c.name, code)
+		}
 	}
-	if !cgotestHasResultString(resultPtr) {
-		t.Error("expected non-nil string result")
+}
+
+// TestDispatchSetScopeRefusesAnInvalidNameAsACallFailure: the name refusals used to TRAP (a bare string has no err case),
+// which loses a defer segment's remaining cleanup. Each is now err(failed) with code 4, and the handler is not called, so
+// no scope is taken and no event recorded. Both arguments are tried, because each has its own refusal site.
+func TestDispatchSetScopeRefusesAnInvalidNameAsACallFailure(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		args      []string
+		wantParam string
+	}{
+		{"object type", []string{"bad type!", "key"}, "objType"},
+		{"instance key", []string{"type", "bad key!"}, "instKey"},
+	} {
+		h := &mockHostHandler{}
+		b := &wasmtimeBackend{handler: h}
+		strPtr, _, freeArgs := cgotestMakeStrArgs(c.args...)
+		resultPtr := cgotestAllocResult()
+		if err := b.cgotestDispatchStr(7, strPtr, 2, resultPtr); err != nil {
+			freeArgs()
+			t.Fatalf("%s: an invalid name trapped (%v); a result-returning import must reach the guest as err(failed)", c.name, err)
+		}
+		freeArgs()
+		kind, payload, code := cgotestReadCallOutcome(resultPtr)
+		if kind != "failed" || code != 4 {
+			t.Fatalf("%s: result is %q with code %d, want failed with code 4 (invalid request)", c.name, kindOrNotAResult(kind), code)
+		}
+		if !strings.Contains(payload, "is not a valid name") || !strings.Contains(payload, c.wantParam) {
+			t.Errorf("%s: payload %q does not carry the refusal naming %s", c.name, payload, c.wantParam)
+		}
+		if len(h.calls) != 0 {
+			t.Errorf("%s: the handler ran (%v) after a refused name", c.name, h.calls)
+		}
+	}
+}
+
+// TestDispatchPollUpdateMapsEachPackedWordToItsOwnCase is cleat#5145's poll-update half. The delivery word is
+// updateFoundFlag | n<<32, whose low BYTE is zero, so it must read as ok(envelope) and not as a failure; "nothing pending" is the
+// word 0 and is ok(""). The errCode row is not a word the host produces (pollUpdateStep answers 0, a delivery or the sentinel), so
+// it is covered here with a stub handler and nowhere end to end.
+func TestDispatchPollUpdateMapsEachPackedWordToItsOwnCase(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		handler     HostHandler
+		wantKind    string
+		wantPayload int
+	}{
+		{"nothing pending", &mockHostHandler{ret: 0}, "ok", 0},
+		{"a delivery", &mockHostHandler{fill: 9, ret: int64(uint64(9)<<32 | uint64(updateFoundFlag))}, "ok", 9},
+		{"a host refusal", &mockHostHandler{fill: 6, ret: packSimpleResult(1, 6)}, "failed", 6},
+		{"defer-segment stop", &mockHostHandler{ret: callSuspendSentinel}, "suspended", 0},
+	} {
+		b := &wasmtimeBackend{handler: c.handler}
+		resultPtr := cgotestAllocResult()
+		if err := b.cgotestDispatchStr(31, nil, 0, resultPtr); err != nil {
+			t.Fatalf("%s: unexpected error: %v", c.name, err)
+		}
+		kind, payload, code := cgotestReadCallOutcome(resultPtr)
+		if kind != c.wantKind {
+			t.Errorf("%s: case = %q, want %q (an empty case means the dispatcher wrote something that is not a result<string, call-failure>)",
+				c.name, kindOrNotAResult(kind), c.wantKind)
+		}
+		if len(payload) != c.wantPayload {
+			t.Errorf("%s: payload is %d bytes, want %d", c.name, len(payload), c.wantPayload)
+		}
+		if code != 0 {
+			t.Errorf("%s: call-error code = %d, want 0 (this layout carries no classification)", c.name, code)
+		}
 	}
 }
 

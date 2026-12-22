@@ -71,16 +71,6 @@ const (
 	// wire-format gap rather than an SDK one: closing it is a WIT change, as for
 	// python-sdk's delete_cron (3.201).
 	reasonWitReturnsNothing exemptReason = "wit-returns-nothing"
-
-	// reasonWitReturnsAPlainString: the WIT function returns a bare string, which
-	// is neither result<string, call-failure> nor a 64-bit scalar, so a component
-	// guest receives a refusal as an empty string. The refused call has no effect
-	// and every later call that needs its answer (an empty previous scope) is
-	// refused in its own right, so the host's guarantee holds; what is lost is the
-	// guest's chance to unwind at the call itself. Closing it is a WIT change, the
-	// same one the durable-defer redesign makes for that call. CreatePromise
-	// carried this reason until cleat#5170 typed its WIT function.
-	reasonWitReturnsAPlainString exemptReason = "wit-returns-a-plain-string"
 )
 
 // stopSurface declares, for one host stop site, which Go adapters and which WIT
@@ -211,9 +201,9 @@ var stopSurfaces = map[string]stopSurface{
 		witWhy:   reasonWitReturnsNothing,
 	},
 	// The cleat#4079 audit. Go's adapters are guarded; Java and Rust carry the
-	// check. CreatePromise's WIT function now returns result<string, call-failure>
-	// (cleat#5170), so a component guest receives the stop; SetScope's still
-	// returns a plain string.
+	// check. CreatePromise's WIT function returns result<string, call-failure>
+	// (cleat#5170), and SetScope's does too (cleat#5145), so a component guest
+	// receives the stop at both.
 	"CreatePromise": {
 		adapters: []string{"CreatePromise"},
 		wit:      []string{"durable-create-promise"},
@@ -221,7 +211,7 @@ var stopSurfaces = map[string]stopSurface{
 	// Keyed by SetScope, the method that goes through step (the refusal is the dispatcher's, cleat#4211); it is also the Go adapter.
 	"SetScope": {
 		adapters: []string{"SetScope"},
-		witWhy:   reasonWitReturnsAPlainString,
+		wit:      []string{"set-scope"},
 	},
 	// Keyed by DurableCall, the method that goes through step: the refusal is the dispatcher's (cleat#4152, G3), and the method is also the Go adapter.
 	"DurableCall": {
@@ -301,15 +291,15 @@ var stopSurfaces = map[string]stopSurface{
 	// promise. A defer segment exists to run a terminated workflow's cleanup,
 	// not to service new requests.
 	//
-	// No WIT yet: updates are implemented for the core-ABI SDKs first, so a
-	// component guest cannot call either function and there is no signature to
-	// carry the refusal. That is reasonNotInTheComponentWorld rather than an
-	// oversight -- when the Python component path gains them, both need a WIT
-	// declaration and, if it returns a scalar, a `py` entry.
+	// DurablePollUpdate's WIT function returns result<string, call-failure>
+	// (cleat#5145), so a component guest receives the stop. DurableCompleteUpdate
+	// below still carries reasonNotInTheComponentWorld, which is stale: the WIT
+	// declares durable-complete-update (-> u64), so it has a signature and wants
+	// a `py` entry rather than that reason. Left as found; this change closes
+	// only the two string callbacks.
 	"DurablePollUpdate": {
 		adapters: []string{"PollUpdate"},
-		wit:      nil,
-		witWhy:   reasonNotInTheComponentWorld,
+		wit:      []string{"durable-poll-update"},
 	},
 	"DurableCompleteUpdate": {
 		adapters: []string{"CompleteUpdate"},

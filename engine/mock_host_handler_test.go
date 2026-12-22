@@ -230,7 +230,7 @@ func (h *mockHostHandler) RegisterUpdateHandler(ctx context.Context, m api.Modul
 
 func (h *mockHostHandler) DurablePollUpdate(ctx context.Context, m api.Module, outPtr, outMaxLen uint32) int64 {
 	h.fillResponse(ctx, m, outPtr, outMaxLen)
-	return 0
+	return h.ret
 }
 
 func (h *mockHostHandler) DurableCompleteUpdate(ctx context.Context, m api.Module, requestID, result, errMsg string) int64 {

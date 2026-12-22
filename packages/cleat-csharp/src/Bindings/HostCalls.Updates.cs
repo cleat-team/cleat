@@ -63,7 +63,25 @@ public sealed partial class HostCalls
     /// there is none. Low level: prefer <see cref="DispatchUpdates"/>. Delivery is durable, so an update returned here is recorded
     /// as delivered whether or not it is completed.
     /// </summary>
-    public string PollUpdate() => IDurableHandlersImports.DurablePollUpdate();
+    /// <remarks>
+    /// The import returns <c>result&lt;string, call-failure&gt;</c> since 0.8.0 (cleat#5145). Typed <c>-&gt; string</c>, a poll refused in a
+    /// defer segment arrived as the empty string, which means "nothing pending", so the guest ran on past it; and a raw
+    /// <c>WitException</c> would have killed a defer segment's cleanup rather than unwinding it.
+    /// </remarks>
+    /// <exception cref="CleatSuspendException">The engine stopped the workflow (a poll refused in a defer segment, or after the run
+    /// suspended). Nothing was delivered.</exception>
+    /// <exception cref="CleatCallException">The host refused the poll. It does not produce this today.</exception>
+    public string PollUpdate()
+    {
+        try
+        {
+            return IDurableHandlersImports.DurablePollUpdate();
+        }
+        catch (WitException e) when (e.Value is IOutcomesImports.CallFailure f)
+        {
+            throw Translate("handlers", "poll_update", f);
+        }
+    }
 
     /// <summary>
     /// Records an update handler's outcome and settles the caller's promise. A non-empty <paramref name="error"/> rejects; an empty

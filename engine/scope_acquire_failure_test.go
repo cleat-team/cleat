@@ -8,10 +8,10 @@ import (
 
 // A failed scope acquisition must stop the workflow, not return to it.
 //
-// cleat#1062. cleat_set_scope packs an errCode that no SDK decodes: Rust binds
+// cleat#1062. cleat_set_scope packs an errCode that no core-ABI SDK decoded: Rust binds
 // it as `_err_code`, AssemblyScript reads only `decoded.extra`, Java ignores
-// the result entirely and returns its own `_scopePrefix`, Python's import is a
-// stub, and Go discards it to match Rust. So the store-failure branch of
+// the result entirely and returns its own `_scopePrefix`, and Go discards it
+// to match Rust (the component path reads it since cleat#5145). So the store-failure branch of
 // freshSetScope (still the name of the method that arms the suspension) returned errCode 1 into five discards and the guest ran on
 // believing it held the concurrency key -- the mutual-exclusion violation of
 // the guarantee scope exists to provide.
@@ -63,8 +63,8 @@ func TestSetScopeStoreFailureSuspends(t *testing.T) {
 		t.Errorf("a scope that was not acquired must not be held, got %v", s.heldScopes)
 	}
 
-	// errCode 1 stays on the wire. Nothing reads it today, and this pins that
-	// the fix did not change the ABI while adding the host-side refusal.
+	// errCode 1 stays on the wire. Only the component path reads it (cleat#5145), and this pins
+	// that the fix did not change the ABI while adding the host-side refusal.
 	if errCode := uint32(result & 0xFFFFFFFF); errCode != 1 {
 		t.Errorf("expected errCode 1 preserved on the store-failure path, got %d", errCode)
 	}

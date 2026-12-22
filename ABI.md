@@ -1198,6 +1198,11 @@ optional `"caller"` key, always the last key, present only when the update has a
 recorded caller** (cleat#4514). One buffer rather than three out-params: three
 lengths plus a found flag do not fit an `i64` alongside each other.
 
+On the component path the WIT import `durable-poll-update` returns
+`result<string, call-failure>` since 0.8.0 (cleat#5145, 2.26c): a poll refused in a defer segment
+is `err(suspended)`, not the empty string that means "nothing pending". The packed word above is
+unchanged.
+
 `caller` is opaque JSON the host writes, and a guest that does not know it
 **must ignore it**. In this release its value is an object `{"sub":"<subject>"}`
 — the authenticated subject the edge resolved when the request arrived (`key:<id>`
@@ -1255,39 +1260,48 @@ a missing one.
 |---|---|
 | 0-31 | `errCode` — 0 = success |
 
-#### 2.26c A component guest cannot observe a status code on a string or variant callback, and `durable-poll-update`'s refusal does not stop it
+#### 2.26c A component guest cannot observe a status code on a string or variant callback; `durable-poll-update` and `set-scope` return `result<string, call-failure>` (cleat#5145)
 
-This is a **partly closed departure produced by the engine**, tracked by #5145. The conformance
-trace now records the packed status word a component's string and variant callbacks return
-(`engine/hostcalltrace_wasmtime.go`, `recordWordCode`), so it reports the same `abi_code` the core
-ABI decodes for exactly three identities: `cleat_poll_cancellation`'s cancelled bit (`code=1`),
-`cleat_poll_update`'s update-found bit (`code=256`) and `cleat_side_effect_recorded`'s "nothing
-recorded" status (`code=2`). Those three are the string- and variant-returning callbacks with a
-conformance case that answer a nonzero low word on success. **Two further identities still report no
-`abi_code` on the component leg, and this is recorded rather than measured**: a timed-out
-`cleat_await_promise` packs its timed-out flag at bit 16 (the core leg's `layoutSimple` reports
-`code=65536`), and an acquired `cleat_acquire_lock` packs its acquired flag at bit 8 (reported as
-`code=256` — that callback returns `s64`, so it would be a different fix from the three above, through
-`setResultS64` rather than `recordWordCode`). Neither has a tuple on this tree, and the derivation is
-written out on `recordWordCode`. `cleat_poll_signal` is not a gap in this sense: it builds its found
-bit inline with no step spec, so the core leg has no code to be equal to. What the guest is handed is
-unchanged — a string or a variant with no code field — and the information those bits carry is
-available to it in another form (an empty reason, an empty envelope, the `not-recorded` variant). The
-departure itself, and the guest-facing half, were
-measured on the Python conformance leg (cleat#4193 slice S2) on 2026-12-18, base `4ba058fb`. The
-trace half was measured on 2026-12-19 by running the Python leg on the branch carrying the change
+The refusal half is CLOSED in 0.8.0 and the status-code half is closed on the trace, with one stated
+gap. **Refusal.** `durable-poll-update` and `set-scope` were `string` on the component path, and the
+dispatchers decoded only the length (`engine/component_callbacks.go`, `dispatchPollUpdate` and
+`dispatchSetScope`). A poll or a set-scope refused in a defer segment therefore arrived as the empty
+string: for a poll that reads as "nothing pending", for a set-scope it is what a run's first set-scope
+returns, and the guest ran on instead of unwinding. A `set-scope` store failure (`errCode` 1, no
+message) arrived as `""` and a replay divergence as the divergence message used as the previous scope.
+Both imports now return `result<string, call-failure>` and both dispatchers finish through
+`setResultCallOutcome`, as `durable-create-promise` does (2.26d). The packed word and the core/Go
+ABI are unchanged. A bad `obj-type` or `inst-key` is `err(failed)` with code 4 rather than a trap. A
+component built before 0.8.0 is refused at the call, by name, before the host runs. A `set-scope`
+contended key is still `ok(previous)` with an end-of-segment suspend (cleat#3916 stays open), and a
+store failure still suspends the run: the armed suspension wins over whatever the guest does with the
+now-visible `err(failed)`. The host produces no `err(failed)` for `durable-poll-update` today; the
+case exists in the type, and is covered by a dispatcher unit test with a stub handler and by no
+end-to-end test.
+
+**Status code.** The conformance trace records the packed status word a component's string and
+variant callbacks return on success (`engine/hostcalltrace_wasmtime.go`, `recordWordCode`), so it
+reports the same `abi_code` the core ABI decodes for exactly three identities:
+`cleat_poll_cancellation`'s cancelled bit (`code=1`), `cleat_poll_update`'s update-found bit
+(`code=256`) and `cleat_side_effect_recorded`'s "nothing recorded" status (`code=2`). **Two further
+identities still report no `abi_code` on the component leg, and this is recorded rather than
+measured**: a timed-out `cleat_await_promise` packs its timed-out flag at bit 16 (the core leg's
+`layoutSimple` reports `code=65536`), and an acquired `cleat_acquire_lock` packs its acquired flag at
+bit 8 (reported as `code=256` — that callback returns `s64`, so it would be a different fix from the
+three above, through `setResultS64` rather than `recordWordCode`). Neither has a tuple on this tree,
+and the derivation is written out on `recordWordCode`. `cleat_poll_signal` is not a gap in this
+sense: it builds its found bit inline with no step spec, so the core leg has no code to be equal to.
+The trace half was measured on 2026-12-19 by running the Python leg on the branch carrying the change
 (componentize-py 0.25.1 installed from `python-sdk/componentize-py-requirements.txt`, wasm-tools on
 PATH, `CLEAT_HOSTCALLS_SDK=python CLEAT_REQUIRE_TOOLCHAINS=python go test -count=1 ./tests/hostcalls/...`):
 exit 0, the five affected tuples green; with the three `recordWordCode` calls reverted on the same
-tree, those five tuples are red and the leg exits 1. **The design's own definition has not been
-corrected**: `docs/design/cross-sdk-conformance.md`'s trace table (its section 5.4) still says a component's `abi_code` is "the
-`code` of the returned `call-failure`", which a successful string or variant callback now exceeds.
-That correction belongs with #5145 or a design-doc PR, not with the slice that added the trace.
-Separately, when `cleat_poll_update` is refused in a defer segment, a component is answered with the
-empty string, which a guest reads as "nothing pending": it runs on instead of unwinding, so the
-refusal never reaches it. That is still engine behaviour, not an SDK's. The conformance ledger
-records **one** affected tuple as a recorded departure under #5145 — `durable-poll-update`'s
-`poll-update/refused-in-a-defer-segment` d0 — until the refusal half of the engine change lands.
+tree, those five tuples are red and the leg exits 1. The design's own definition of a component's
+`abi_code` (`docs/design/cross-sdk-conformance.md`, the trace table of its section 5.4) was corrected
+by cleat#5145 to say "the `code` of a returned `call-failure`, or the success word's code for those
+three callbacks".
+
+The conformance ledger carries no departure under #5145: the one tuple it recorded,
+`durable-poll-update`'s `poll-update/refused-in-a-defer-segment` d0, passes on the Python leg.
 
 #### 2.26d `durable-create-promise` returns `result<string, call-failure>` (cleat#5170)
 
@@ -1437,6 +1451,10 @@ Set the virtual object scope for the current workflow execution.
 |---|---|
 | 0-31 | `errCode` — 0 = success |
 | 32-63 | `prevScopeLen` — bytes written to previous scope buffer |
+
+On the component path the WIT import `set-scope` returns `result<string, call-failure>` since
+0.8.0 (cleat#5145, 2.26c): a set-scope refused in a defer segment is `err(suspended)`, and a store
+failure, replay divergence or invalid name is `err(failed)`. The packed word above is unchanged.
 
 #### 2.39 `cleat_get_scope`
 

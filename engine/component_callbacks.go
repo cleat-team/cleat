@@ -1022,12 +1022,18 @@ func (b *wasmtimeBackend) dispatchRegisterQueryHandler(
 // durable-messaging interface
 // ---------------------------------------------------------------------------
 
-// dispatchPollUpdate handles () -> string.
+// dispatchPollUpdate handles () -> result<string, call-failure>.
 //
-// The component signature returns the envelope directly rather than writing
-// into a guest buffer, so "nothing pending" is the empty string. A component
-// guest therefore cannot misread a not-found as a delivery, which is the same
-// property the result<> calls have.
+// This was `-> string`, decoded with extractStringFromSimplePacked, which reads
+// the length field and nothing else (cleat#5145, measured on a real Python
+// guest): a poll refused in a defer segment (pollUpdateStep's sentinel) arrived
+// as the empty string, which the SDK reads as "nothing pending", so the guest ran
+// on instead of unwinding. It now finishes through setResultCallOutcome, as
+// dispatchCreatePromise does: simpleLayout gives the sentinel for suspended,
+// failed{code: 0} for a nonzero errCode, and ok(envelope) otherwise, where the
+// empty string still means nothing is pending. found=false packs as 0 and a
+// delivery as updateFoundFlag|len<<32, so neither reads as a failure. The packed
+// word and the core/Go ABI (ABI.md 2.26c) are unchanged.
 func (b *wasmtimeBackend) dispatchPollUpdate(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -1037,11 +1043,12 @@ func (b *wasmtimeBackend) dispatchPollUpdate(
 	}
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.DurablePollUpdate(respCtx, nil, 0, hostCallResponseLimit())
-	// found=false packs as 0, and extractStringFromSimplePacked then yields "".
-	envelope := extractStringFromSimplePacked(packed, resp.bytes())
 	trace := b.traceDispatch()
-	trace.recordWordCode(uint64(packed))
-	setResultString(results, nresults, envelope, trace)
+	out := decodeCallOutcome(packed, resp.bytes(), simpleLayout)
+	setResultCallOutcome(results, nresults, out, trace)
+	// Success only: abi_code is the returned call-failure's code on a refusal and the status word's code on success (a failed
+	// word's low byte is an errCode, not a call-error code); a stop records `stop` and no code (cleat#5145 review).
+	trace.recordWordCodeOnOK(out, uint64(packed))
 	return nil
 }
 
@@ -1264,7 +1271,18 @@ func (b *wasmtimeBackend) dispatchReleaseLock(
 // durable-scope interface
 // ---------------------------------------------------------------------------
 
-// dispatchSetScope handles (string,string) -> string.
+// dispatchSetScope handles (string,string) -> result<string, call-failure>.
+//
+// This was `-> string`, decoded with extractStringFromSimplePacked, which reads the length field and nothing else
+// (cleat#5145; read from the code, the same defect as poll-update's, which was measured): a set-scope refused in a
+// defer segment arrived as the empty string,
+// which is also what the first set-scope of a run returns, so the guest ran on
+// with a scope it never held. A concurrency-key store failure and a replay
+// divergence (both errCode 1) arrived as "" and as the divergence message used
+// as the previous scope. It now finishes through setResultCallOutcome, as
+// dispatchCreatePromise does, and a bad name is err(failed) code 4 rather than a
+// trap. The packed word and the core/Go ABI are unchanged. Its success word has a
+// zero low byte and no code to record, so no recordWordCode.
 func (b *wasmtimeBackend) dispatchSetScope(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -1274,18 +1292,18 @@ func (b *wasmtimeBackend) dispatchSetScope(
 	}
 	objType, ok := readOptionalNameArg(args, 0, nargs)
 	if !ok {
-		return b.refuseNameWithoutAResult("set-scope", "objType", results, nresults)
+		return b.refuseNameWithCallFailure(results, nresults, "set-scope", "objType")
 	}
 	instKey, ok := readOptionalNameArg(args, 1, nargs)
 	if !ok {
-		return b.refuseNameWithoutAResult("set-scope", "instKey", results, nresults)
+		return b.refuseNameWithCallFailure(results, nresults, "set-scope", "instKey")
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.SetScope(respCtx, nil, objType, instKey, 0, hostCallResponseLimit())
-	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response, b.traceDispatch())
+	setResultCallOutcome(results, nresults,
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 

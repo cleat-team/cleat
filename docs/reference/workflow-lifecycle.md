@@ -673,6 +673,12 @@ engine can refuse, the guest's defers run, and `FinalizeDeferPhase` applies the 
   `set_query_state`, `set_scope`, `poll_update` or `delete_cron` stops at the previous stop point and skips those events
   (they are recorded, not replayed). `create_promise` was in that list until its WIT import was typed
   `result<string, call-failure>`: a component guest now receives the refusal, so a create is a stop point.
+  `set_scope` and `poll_update` are typed the same way since cleat#5145, so a component guest now receives their
+  refusals too (a Python guest raises `SuspendSentinel`, a C# guest `CleatSuspendException`), but neither is a stop
+  point. `poll_update`'s `update_received` event doubles as the delivery event, which no call of the guest refuses.
+  `set_scope` is left out on purpose: making it one moves where a killed run's segment cuts, which needs the same
+  recipe `create_promise` took (a stop point and a pre-upgrade operator query, cleat#4285), and the typing change does
+  not ask for it. Leaving an event out is the safe direction.
   `delete_cron` is refused by the host in a segment, but its component function returns nothing, so a component guest
   cannot be told to stop at it: it would carry on past the refused call and back into the loop the kill interrupted.
   `TestEveryHostStopSiteIsClassifiedForTheStoppableSet` keeps this list in step with the host.

@@ -9,9 +9,9 @@ import (
 // The gated milestone is the one the tree is at: `.github/workflows/hostcalls.yml` is tracked, which is the switch
 // (design section 6.4). S7a set Go's and Python's legs `required`. S3b wrote 13 K1 case files and S3c four more
 // (durable-schedule-cron, durable-list-crons, plugin-call, plugin-call-streaming), flipping each row to `required`
-// and covering the K1 and K3 identities for Go and Python -- except Go's four permanent K3 records, Python's
-// `durable-poll-update`, whose frontier refusal is still an open departure (#5145), and the three K1 rows below that
-// no legal case can be written for yet. S4c wrote the six K2 waits that have a reachable binding on both SDKs; the two
+// and covering the K1 and K3 identities for Go and Python -- except Go's four permanent K3 records and the three K1
+// rows below that no legal case can be written for yet. (Python's `durable-poll-update` was a fourth exception, an open
+// departure on its frontier refusal, until cleat#5145 typed the import.) S4c wrote the six K2 waits that have a reachable binding on both SDKs; the two
 // that do not stay pending on the issue that says why. K4 is still pending, and K5 stays permanently unreachable.
 //
 // N.no-store is CREDITED for the first time here (plugin/no-registry, stream/no-registry, cron/no-store), and the

@@ -128,6 +128,27 @@ public static class GroupE
     public static JsonNode PollUpdate(HostCalls h, JsonElement input)
         => new JsonObject { ["envelope"] = h.PollUpdate() };
 
+    /// <summary>
+    /// Polls inside a defer segment's body (cleat#5145). The host refuses the poll with the stop, which must unwind the guest (a
+    /// <see cref="CleatSuspendException"/>, never caught here) so the defer body still runs. Before the change the refusal arrived as the
+    /// empty string, which means "nothing pending", and the guest ran on. The defer body names what the guest had done in the OPERATION
+    /// of its call (<c>saw-polled</c> only if the guest ran on past the poll), as b_create_promise_after_defer does.
+    /// </summary>
+    [CleatEntry("e_poll_update_after_defer")]
+    public static JsonNode PollUpdateAfterDefer(HostCalls h, JsonElement input)
+    {
+        var effects = new System.Collections.Generic.List<string>();
+        h.Defer("cleanup", () => { h.Call("svc", "saw-" + string.Join("-", effects), "{}"); });
+        try
+        {
+            var envelope = h.PollUpdate();
+            effects.Add("polled");  // unreachable in a segment: the poll is refused with a stop
+            h.Call("svc", "after", "{}");
+            return new JsonObject { ["envelope"] = envelope };
+        }
+        catch (CleatCallException e) { return Raised(e); }
+    }
+
     [CleatEntry("e_complete_update")]
     public static JsonNode CompleteUpdate(HostCalls h, JsonElement input)
     {

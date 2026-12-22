@@ -82,15 +82,21 @@ func TestPythonGuestBuiltBeforeCreatePromiseOutcomeIsRefusedByNameAndBeforeTheCr
 	}
 }
 
-// copyPre080CreatePromiseSDK copies python-sdk into a temp dir and reverts
-// durable-create-promise to its pre-0.8.0 `-> string`. The replacement is
-// asserted, so a refactor that moves the text fails here instead of silently
-// building a NEW-shape component and testing nothing.
-//
-// The copied host_calls.py is left as it is: `_call_or_raise` on a bare string
-// returns it unchanged, so it binds the old generated import without complaint,
-// and the host refuses before any of it runs.
+// copyPre080CreatePromiseSDK is copyPythonSDKWithOneSignatureReverted for durable-create-promise.
 func copyPre080CreatePromiseSDK(t *testing.T, sdkRoot string) string {
+	t.Helper()
+	return copyPythonSDKWithOneSignatureReverted(t, sdkRoot,
+		"durable-create-promise: func(\n        name: string,\n        ttl-ms: u64,\n    ) -> result<string, call-failure>;",
+		"durable-create-promise: func(\n        name: string,\n        ttl-ms: u64,\n    ) -> string;")
+}
+
+// copyPythonSDKWithOneSignatureReverted copies python-sdk into a temp dir and rewrites one WIT signature to its pre-0.8.0 `-> string`
+// form. The replacement is asserted to match exactly once, so a refactor that moves the text fails here instead of silently building a
+// NEW-shape component and testing nothing.
+//
+// The copied host_calls.py is left as it is: `_call_or_raise` on a bare string returns it unchanged, so it binds the old generated
+// import without complaint, and the host refuses before any of it runs.
+func copyPythonSDKWithOneSignatureReverted(t *testing.T, sdkRoot, newSig, oldSig string) string {
 	t.Helper()
 	dst := filepath.Join(t.TempDir(), "python-sdk")
 	for _, dir := range []string{"cleat_sdk", "wit", "scripts", "examples"} {
@@ -102,10 +108,8 @@ func copyPre080CreatePromiseSDK(t *testing.T, sdkRoot string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const newSig = "durable-create-promise: func(\n        name: string,\n        ttl-ms: u64,\n    ) -> result<string, call-failure>;"
-	const oldSig = "durable-create-promise: func(\n        name: string,\n        ttl-ms: u64,\n    ) -> string;"
 	if strings.Count(string(wit), newSig) != 1 {
-		t.Fatal("cleat.wit no longer contains the new durable-create-promise signature in the expected form")
+		t.Fatalf("cleat.wit no longer contains the signature in the expected form, exactly once:\n%s", newSig)
 	}
 	writeFile(t, witPath, strings.Replace(string(wit), newSig, oldSig, 1))
 	return dst

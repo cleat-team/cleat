@@ -71,10 +71,10 @@ var stopSiteNotStoppable = map[string]string{
 	"DeleteCron": "the host refuses it in a segment (cleat#4083), but its WIT function returns nothing (reasonWitReturnsNothing in " +
 		"stopSurfaces), so a component guest never receives the stop and carries on past the refused call, back into the loop the kill " +
 		"interrupted",
-	"SetScope": "the host refuses it in a segment (cleat#4091), but its WIT function returns a plain string " +
-		"(reasonWitReturnsAPlainString in stopSurfaces), so a component guest cannot be told to stop at it. CreatePromise carried " +
-		"this same reason until cleat#5170 typed durable-create-promise, which is the one entry here that a mechanism could not " +
-		"have retired",
+	"SetScope": "the host refuses it in a segment (cleat#4091) and its WIT function returns result<string, call-failure> since " +
+		"cleat#5145, so a component guest CAN be told to stop at it. It is left out of the stop points on purpose: widening them moves " +
+		"where a killed run's segment cuts, which needs the cleat#5170 recipe (a stop point and a pre-upgrade operator query, " +
+		"cleat#4285) and is not what the typing change asks for. Leaving it out is the safe direction",
 	"DurableCompleteUpdate": "no WIT function (reasonNotInTheComponentWorld in stopSurfaces): a component guest cannot call it, so " +
 		"it cannot be stopped at it and its event cannot appear in a component's history",
 	"AwaitPromise": "an await of a promise only reads, so a cleanup has no effect of it to see; its refusal is a suspension " +

@@ -185,14 +185,14 @@ func (s *execSession) freshSetScope(c *stepCtx, a scopeAttempt) int64 {
 	case a.storeErr != nil:
 		// Suspend, exactly as the contention case below does.
 		//
-		// The errCode this returns is decoded by no SDK -- Rust names it
-		// `_err_code`, AssemblyScript reads only `decoded.extra`, Java
-		// ignores the result and returns its own `_scopePrefix`, Python's
-		// import is a stub, and Go discards it to match Rust (cleat#1062).
-		// So until this line, a store failure returned to the guest as an
+		// The errCode this returns was decoded by no core-ABI SDK -- Rust names
+		// it `_err_code`, AssemblyScript reads only `decoded.extra`, Java
+		// ignores the result, and Go discards it to match Rust (cleat#1062). So
+		// until this line, a store failure returned to the guest as an
 		// ordinary success and the workflow ran on believing it held the
 		// key -- a mutual-exclusion violation of the one guarantee scope
-		// exists to provide.
+		// exists to provide. The component path reads it since cleat#5145
+		// (err(failed) code 0); the armed suspension below still wins.
 		//
 		// Reporting it through the return value cannot fix that on its
 		// own: it makes the guarantee contingent on five SDKs each

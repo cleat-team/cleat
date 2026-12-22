@@ -81,9 +81,41 @@ func TestComponentCallbacksRecordTheirSuccessCode(t *testing.T) {
 	})
 }
 
+// A failed poll-update keeps the call-failure's code 0 on the trace (cleat#5145 review; the successor of mutant M4, which
+// left recordWordCode unguarded and after setResultCallOutcome). abi_code for a component is the code of the returned
+// call-failure on a refusal, and the word's low byte there is an errCode, not a call-error code: recording the word would
+// overwrite the 0 with 1. The host produces no failed poll-update word, so pollUpdateStep.Fresh is swapped for this one
+// test to answer the same word the "a host refusal" row of TestDispatchPollUpdateMapsEachPackedWordToItsOwnCase uses
+// (packSimpleResult(1, 6)); it records the update_received the spec requires and returns that word.
+func TestFailedPollUpdateKeepsTheCallFailureCodeZeroOnTheTrace(t *testing.T) {
+	saved := pollUpdateStep.Fresh
+	defer func() { pollUpdateStep.Fresh = saved }()
+	pollUpdateStep.Fresh = func(c *stepCtx) int64 {
+		c.Record(EventRecord{
+			Step:              c.s.stepCount,
+			EventType:         EventTypeUpdateReceived,
+			UpdateHandlerName: "h",
+			UpdatePayload:     "{}",
+			UpdateRequestID:   "u3:1:h1:p",
+		})
+		return packSimpleResult(1, 6)
+	}
+	b, events := wordCodeBackend(t, WithUpdateStore(&fakeUpdateStore{}))
+	dispatchWordCode(t, b, cbTypePollUpdate, "durable-poll-update")
+	e := traceEvent(t, *events, "wit:durable-poll-update")
+	if e.ABICode == nil || *e.ABICode != 0 || !e.FlagSources.ABICode {
+		var got any = "nil"
+		if e.ABICode != nil {
+			got = *e.ABICode
+		}
+		t.Fatalf("abi_code = %v, flag_sources.abi_code = %v, want 0 and true: a refusal's abi_code is the call-failure's code 0, not the word's errCode", got, e.FlagSources.ABICode)
+	}
+}
+
 // The stop sentinel is not a code, and the core leg is the authority for that: it records `stop` and returns BEFORE its
 // own setCode for exactly this word (engine/wasmtime_hostbudget.go). Recording it here would put code=2147483648 beside
-// `refused` on the one d0 tuple that is a recorded departure.
+// `refused` on every d0 tuple whose call answers the sentinel through one of these callbacks (poll-update's was a recorded
+// departure until cleat#5145 typed it).
 //
 // The known-positive is in the test: the unguarded setter DOES record the same value, so the assertion above is about
 // the guard rather than about a field nothing writes.
