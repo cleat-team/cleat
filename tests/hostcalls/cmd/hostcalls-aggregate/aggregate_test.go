@@ -862,10 +862,11 @@ func TestRunReadsOnlyResultFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// One successful job per required leg the fixture built a result for (f.results), so a leg a later slice makes required needs no edit here.
+	// One job per required leg, from the fixture itself: this test said go and python by name until the C# leg became required (cleat#4193 S6a),
+	// and a hardcoded list reads every leg added since as "no such job in this run attempt".
 	var jobs []map[string]string
-	for _, sdk := range slices.Sorted(maps.Keys(f.results)) {
-		jobs = append(jobs, map[string]string{"name": legJobName(sdk), "conclusion": "success"})
+	for _, name := range slices.Sorted(maps.Keys(f.jobs)) {
+		jobs = append(jobs, map[string]string{"name": name, "conclusion": f.jobs[name]})
 	}
 	jobsData, err := json.Marshal([]map[string]any{{"jobs": jobs}})
 	if err != nil {

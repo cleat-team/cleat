@@ -2,7 +2,7 @@
   "sdks": {
     "csharp": {
       "abi": "component",
-      "leg": "pending: S6 supply the csharp conformance guest and required leg #4193",
+      "leg": "required",
       "failure_surface": [
         "code",
         "retryable",
@@ -13,211 +13,186 @@
       "identities": {
         "wit:continue-as-new-versioned": {
           "status": "listed",
-          "reason": "pending: S6 will measure continue-as-new-versioned through the csharp script guest #4193"
+          "reason": "pending: HostCalls.ContinueAsNew(input, newVersion) never returns (it throws the suspension), so the can/suspends trace ends at the call where Go and Python continue to the next step #5203"
         },
         "wit:durable-acquire-lock": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-acquire-lock through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-await-all-children": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-await-all-children through the csharp script guest #4193"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await (issue #5185) #4537"
         },
         "wit:durable-await-any-child": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-await-any-child through the csharp script guest #4193"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await (issue #5185) #4537"
         },
         "wit:durable-await-child": {
           "status": "listed",
           "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #4537"
         },
         "wit:durable-await-promise": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-await-promise through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-await-signals": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-await-signals through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-call": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-call through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-call-heartbeat": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-call-heartbeat through the csharp script guest #4193"
+          "reason": "pending: HostCalls.CallWithHeartbeat refuses an interval under one millisecond before the host call, so the host's code-4 refusal (heartbeat/invalid-interval) is unreachable #5205"
         },
         "wit:durable-call-retry": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-call-retry through the csharp script guest #4193"
+          "reason": "pending: HostCalls.CallWithRetry refuses a policy with no attempts before the host call, so the host's code-4 refusal (retry/max-attempts-refused) is unreachable #5205"
         },
         "wit:durable-child-workflow": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-child-workflow through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-child-workflow-with-options": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-child-workflow-with-options through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-complete-update": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-complete-update through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-continue-as-new": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-continue-as-new through the csharp script guest #4193"
+          "reason": "pending: HostCalls.ContinueAsNew never returns (it throws the suspension), so the can/suspends trace ends at the call where Go and Python continue to the next step #5203"
         },
         "wit:durable-create-promise": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-create-promise through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-defer": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-defer through the csharp script guest #4193"
+          "reason": "pending: HostCalls.Defer returns void, so the id the host minted for the registration (S.value, defer-0) is not observable #5204"
         },
         "wit:durable-defer-phase": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-defer-phase through the csharp script guest #4193"
+          "reason": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206"
         },
         "wit:durable-delete-cron": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-delete-cron through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-list-crons": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-list-crons through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-log": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-log through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-min-version": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-min-version through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-now": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-now through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-poll-cancellation": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-poll-cancellation through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-poll-child": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-poll-child through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-poll-signal": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-poll-signal through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-poll-update": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-poll-update through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-random": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-random through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-register-query-handler": {
           "status": "listed",
-          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
+          "reason": "permanent: the C# SDK deliberately has no register-query-handler binding; tests/csharp/unbound.d/e.txt lists it as a permanent entry (docs/determinism.md, \"Why there is no RegisterQueryHandler\"): use set-query-state"
         },
         "wit:durable-register-update-handler": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-register-update-handler through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-reject-promise": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-reject-promise through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-release-lock": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-release-lock through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-resolve-promise": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-resolve-promise through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-run-detached": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-run-detached through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-run-id": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-run-id through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-schedule-cron": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-schedule-cron through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-schedule-invoke": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-schedule-invoke through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-send": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-send through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-signal-workflow": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-signal-workflow through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-sleep": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-sleep through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-version": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-version through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-wait-for-event": {
           "status": "listed",
-          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event without a C# binding #4193"
+          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event without a C# binding #5202"
         },
         "wit:durable-wait-for-event-resumable": {
           "status": "listed",
-          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event-resumable without a C# binding #4193"
+          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event-resumable without a C# binding #5202"
         },
         "wit:durable-workflow-id": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-workflow-id through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:fetch": {
           "status": "listed",
-          "reason": "pending: S6 will measure fetch through the csharp script guest #4193"
+          "reason": "pending: a required fetch row cannot be declared until only_abi can restrict a both-ABI row #5166"
         },
         "wit:get-scope": {
-          "status": "listed",
-          "reason": "pending: S6 will measure get-scope through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:plugin-call": {
-          "status": "listed",
-          "reason": "pending: S6 will measure plugin-call through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:plugin-call-streaming": {
-          "status": "listed",
-          "reason": "pending: S6 will measure plugin-call-streaming through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:set-query-state": {
-          "status": "listed",
-          "reason": "pending: S6 will measure set-query-state through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:set-scope": {
-          "status": "listed",
-          "reason": "pending: S6 will measure set-scope through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:side-effect": {
           "status": "listed",
-          "reason": "pending: S6 will measure side-effect through the csharp script guest #4193"
+          "reason": "pending: the side-effect row is pending on every SDK (no case file, and its S.value and R.recorded credits are unearnable on a replay through a composite binding); C# binds the direct write publicly as HostCalls.SideEffect(string), which no case can call until the row is #5169"
         },
         "wit:side-effect-recorded": {
-          "status": "listed",
-          "reason": "pending: S6 will measure side-effect-recorded through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:uuid": {
-          "status": "listed",
-          "reason": "pending: S6 will measure uuid through the csharp script guest #4193"
+          "status": "covered"
+        }
+      },
+      "ambient": {
+        "outside": {
+          "wit:durable-defer-phase": "the entry wrapper drains the defer table after the guest's return bracket (EntryHost.Run, DeferTable.Drain), and the drain tells the host it has begun and ended with durable-defer-phase(true) then (false) (packages/cleat-csharp/src/Runtime/DeferTable.cs); both land after the return bracket, outside every step"
+        },
+        "in_step": {
+          "side_effect_recorded": [
+            {
+              "op": "@side-effect",
+              "reason": "HostCalls.SideEffect(Func<string>) asks durable-side-effect-recorded first and, on a fresh run, then writes the value with durable-side-effect inside the same step (packages/cleat-csharp/src/Bindings/HostCalls.G.cs:117-130, cleat#4113)"
+            }
+          ]
         }
       }
     },

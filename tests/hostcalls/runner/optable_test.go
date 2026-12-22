@@ -421,3 +421,159 @@ func TestArmImportsDropsExactlyTheNoArmIdentities(t *testing.T) {
 		t.Errorf("an SDK with no NoArm entry must keep every import, got %v", got)
 	}
 }
+
+// TestOpTableRowsAreTheCSharpGuestsArms: every C# op the table lists has a `case "<op>":` arm in the C# guest, and that arm calls the table's method with
+// an `h.<Method>(` call -- the pattern scripts/sdk-host-call-coverage.py reads for C#. The two `ContinueAsNew` rows are one method name, so the call's
+// arity is what tells them apart: the versioned arm's call carries a top-level comma and the plain one does not, and a table that names the same
+// method twice could otherwise be satisfied by one arm calling the 1-argument overload for both.
+func TestOpTableRowsAreTheCSharpGuestsArms(t *testing.T) {
+	root, err := RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(root, "packages", "cleat-csharp", "conformance", "ConformanceScript*.cs"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no ConformanceScript*.cs in packages/cleat-csharp/conformance (err=%v): the C# guest is not there", err)
+	}
+	slices.Sort(files)
+	var all strings.Builder
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all.Write(src)
+		all.WriteString("\n")
+	}
+	arms := csharpArms(all.String())
+	for _, row := range OpTable["csharp"] {
+		body, ok := arms[row.Op]
+		if !ok {
+			t.Errorf("op %s has no `case %q:` arm in the C# guest", row.Op, row.Op)
+			continue
+		}
+		if !strings.Contains(body, "h."+row.Method+"(") {
+			t.Errorf("op %s's arm does not call h.%s", row.Op, row.Method)
+		}
+	}
+	for _, op := range NoArm["csharp"] {
+		if _, ok := arms[op]; ok {
+			t.Errorf("op %s must have no arm in the C# guest (section 3.4), and the guest has one", op)
+		}
+	}
+	plain, versioned := arms["continue_as_new"], arms["continue_as_new_versioned"]
+	if n := csharpCallArity(plain, "h.ContinueAsNew("); n != 1 {
+		t.Errorf("the continue_as_new arm calls h.ContinueAsNew with %d top-level argument(s), want 1 (the plain overload)", n)
+	}
+	if n := csharpCallArity(versioned, "h.ContinueAsNew("); n != 2 {
+		t.Errorf("the continue_as_new_versioned arm calls h.ContinueAsNew with %d top-level argument(s), want 2 (the versioned overload)", n)
+	}
+}
+
+// TestLastCSharpArmStopsAtSwitchEnd: the last `case` ends at the close of its switch, not at the end of the file, so a call after the switch cannot
+// satisfy the last arm's method check (the python arm scanner's round-2 lesson, for C#).
+func TestLastCSharpArmStopsAtSwitchEnd(t *testing.T) {
+	src := "        switch (op)\n" +
+		"        {\n" +
+		"            case \"first\":\n" +
+		"                return Ok(h.First());\n" +
+		"            // case \"commented\": h.Nope();\n" +
+		"            case \"last\":\n" +
+		"                return Ok(h.Last(1, 2));\n" +
+		"        }\n" +
+		"        return Later(h.Later());\n"
+	arms := csharpArms(src)
+	body, ok := arms["last"]
+	if !ok || !strings.Contains(body, "h.Last(") {
+		t.Fatalf("last arm missing or without its call: %q (ok=%v)", body, ok)
+	}
+	if strings.Contains(body, "h.Later(") {
+		t.Errorf("last arm ran past the end of its switch: %q", body)
+	}
+	if strings.Contains(arms["first"], "h.Nope(") {
+		t.Errorf("a commented-out case's call satisfied the previous arm: %q", arms["first"])
+	}
+	if n := csharpCallArity(body, "h.Last("); n != 2 {
+		t.Errorf("csharpCallArity(h.Last(1, 2)) = %d, want 2", n)
+	}
+	if n := csharpCallArity("h.F(a(b, c), \"x,y\")", "h.F("); n != 2 {
+		t.Errorf("csharpCallArity ignored nesting or a string: got %d, want 2", n)
+	}
+}
+
+var csharpCaseLabel = regexp.MustCompile(`^\s*case "([A-Za-z0-9_]+)":`)
+
+// csharpArms splits the guest's dispatch switch on its `case "<op>":` labels, mapping each op to the text of its arm with comment-only lines dropped.
+// An arm runs to the next label, to `default:`, or to the line that closes the switch (the first line at eight spaces of indent that is a bare `}`),
+// so a method search inside an arm cannot be satisfied by a call in another arm, after the switch, or in a comment.
+func csharpArms(src string) map[string]string {
+	arms := map[string]string{}
+	var (
+		op   string
+		body strings.Builder
+	)
+	flush := func() {
+		if op != "" {
+			arms[op] = body.String()
+		}
+		op = ""
+		body.Reset()
+	}
+	for _, line := range strings.SplitAfter(src, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		if m := csharpCaseLabel.FindStringSubmatch(line); m != nil {
+			flush()
+			op = m[1]
+			continue
+		}
+		if op == "" {
+			continue
+		}
+		if trimmed == "default:" || strings.TrimRight(line, "\r\n") == "        }" {
+			flush()
+			continue
+		}
+		body.WriteString(line)
+	}
+	flush()
+	return arms
+}
+
+// csharpCallArity counts the top-level arguments of the first call to prefix (which ends in its open paren) in body, ignoring commas inside nested
+// parentheses, brackets, braces and string literals. 0 means no such call.
+func csharpCallArity(body, prefix string) int {
+	i := strings.Index(body, prefix)
+	if i < 0 {
+		return 0
+	}
+	depth, args, inString, seen := 1, 1, false, false
+	for _, r := range body[i+len(prefix):] {
+		switch {
+		case inString:
+			if r == '"' {
+				inString = false
+			}
+		case r == '"':
+			inString, seen = true, true
+		case r == '(' || r == '[' || r == '{':
+			depth++
+			seen = true
+		case r == ')' || r == ']' || r == '}':
+			depth--
+			if depth == 0 {
+				if !seen {
+					return 0
+				}
+				return args
+			}
+		case r == ',' && depth == 1:
+			args++
+		case r != ' ' && r != '\n' && r != '\t':
+			seen = true
+		}
+	}
+	return 0
+}

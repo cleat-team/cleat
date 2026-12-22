@@ -25,8 +25,9 @@ type OpRow struct {
 	Reason        string
 }
 
-// OpTable is keyed by SDK. Go, Python, Rust and Java are checked against their `<sdk>_surface()` in scripts/sdk-host-call-coverage.py; TypeScript and
-// C# are reported `n/a` by name, because that script does not measure them. S4 and S5 add rows here.
+// OpTable is keyed by SDK. Go, Python, Rust, Java and C# are checked against their `<sdk>_surface()` in scripts/sdk-host-call-coverage.py; TypeScript
+// is reported `n/a` by name, because that script does not measure it. (C# was `n/a` until cleat#4193 S6a gave the script a csharp_surface().)
+// S4 and S5 add rows here.
 var OpTable = map[string][]OpRow{
 	"go": {
 		{Op: "log", Method: "DurableLog"},
@@ -189,6 +190,65 @@ var OpTable = map[string][]OpRow{
 		{Op: "release_lock", Method: "releaseLock"},
 		{Op: "set_query_state", Method: "setQueryState"},
 		{Op: "register_update_handler", Method: "registerUpdateHandler"},
+	},
+	// C#'s methods are the public methods of HostCalls (the partial class over packages/cleat-csharp/src/Bindings/HostCalls*.cs), which is what
+	// scripts/sdk-host-call-coverage.py's csharp_surface() reads. Where the SDK has two spellings of one WIT function the row names the one whose arm
+	// reaches the host call with the argument as the case states it: SleepMs and not Sleep(TimeSpan), AwaitSignalsMs and AwaitPromiseMs and not their
+	// TimeSpan forms (which only convert), and AcquireLock, which has only the TimeSpan form (the arm passes TimeSpan.FromMilliseconds(ttl_ms), and the
+	// SDK rounds a whole millisecond back up to itself). `side_effect_recorded` is not composite-only (see python): the row names SideEffect, whose
+	// Func<string> overload asks the host's recorded lookup first (HostCalls.G.cs). `continue_as_new` and `continue_as_new_versioned` are two overloads
+	// of ONE method name, told apart by their arity: the arm test checks the two-argument call. `defer_phase` has no row (the SDK's SetDeferPhase is
+	// internal). `start_detached` has no row because it is a core-only identity (`cleat_start_detached`, no WIT identity) the component leg never
+	// runs, so it needs no declaration or arm here; `fetch` has no row yet because its call-table row is pending on cleat#5166 (`HostCalls.Fetch` is
+	// public and dispatches; no tuple exists to drive an arm).
+	"csharp": {
+		{Op: "log", Method: "Log"},
+		{Op: "now", Method: "Now"},
+		{Op: "random", Method: "Random"},
+		{Op: "version", Method: "Version"},
+		{Op: "min_version", Method: "MinVersion"},
+		{Op: "workflow_id", Method: "WorkflowId"},
+		{Op: "run_id", Method: "RunId"},
+		{Op: "get_scope", Method: "GetScope"},
+		{Op: "uuid", Method: "Uuid"},
+		{Op: "poll_cancellation", Method: "PollCancellation"},
+		{Op: "poll_signal", Method: "PollSignal"},
+		{Op: "poll_update", Method: "PollUpdate"},
+		{Op: "poll_child", Method: "PollChild"},
+		{Op: "side_effect_recorded", Method: "SideEffect"},
+		{Op: "call", Method: "Call"},
+		{Op: "call_retry", Method: "CallWithRetry"},
+		{Op: "call_heartbeat", Method: "CallWithHeartbeat"},
+		{Op: "send", Method: "Send"},
+		{Op: "schedule_invoke", Method: "ScheduleInvoke"},
+		{Op: "signal", Method: "SignalWorkflow"},
+		{Op: "child_workflow", Method: "ChildWorkflow"},
+		{Op: "child_workflow_with_options", Method: "ChildWorkflowWithOptions"},
+		{Op: "create_promise", Method: "CreatePromise"},
+		{Op: "resolve_promise", Method: "ResolvePromise"},
+		{Op: "reject_promise", Method: "RejectPromise"},
+		{Op: "run_detached", Method: "RunDetached"},
+		{Op: "cron_create", Method: "ScheduleCron"},
+		{Op: "cron_delete", Method: "DeleteCron"},
+		{Op: "cron_list", Method: "ListCrons"},
+		{Op: "plugin_call", Method: "PluginCall"},
+		{Op: "plugin_call_streaming", Method: "PluginCallStreaming"},
+		{Op: "service", Method: "Call"},
+		{Op: "defer", Method: "Defer"},
+		{Op: "sleep", Method: "SleepMs"},
+		{Op: "await_signals", Method: "AwaitSignalsMs"},
+		{Op: "await_child", Method: "AwaitChild"},
+		{Op: "await_all_children", Method: "AwaitAllChildren"},
+		{Op: "await_any_child", Method: "AwaitAnyChild"},
+		{Op: "await_promise", Method: "AwaitPromiseMs"},
+		{Op: "continue_as_new", Method: "ContinueAsNew"},
+		{Op: "continue_as_new_versioned", Method: "ContinueAsNew"},
+		{Op: "set_scope", Method: "SetScope"},
+		{Op: "acquire_lock", Method: "AcquireLock"},
+		{Op: "release_lock", Method: "ReleaseLock"},
+		{Op: "set_query_state", Method: "SetQueryState"},
+		{Op: "register_update_handler", Method: "RegisterUpdateHandler"},
+		{Op: "complete_update", Method: "CompleteUpdate"},
 	},
 }
 

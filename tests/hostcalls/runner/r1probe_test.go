@@ -27,7 +27,7 @@ import (
 func TestR1StopProbe(t *testing.T) {
 	ctx := context.Background()
 	tree := loadTree(t)
-	for _, sdk := range []string{"go", "python"} {
+	for _, sdk := range []string{"go", "python", "csharp"} {
 		t.Run(sdk, func(t *testing.T) {
 			r1StopProbe(t, ctx, tree, sdk)
 		})
@@ -50,15 +50,22 @@ func r1StopProbe(t *testing.T, ctx context.Context, tree guard.Tree, sdk string)
 		if wasm, err = BuildGoGuest(ctx); err != nil {
 			t.Fatalf("building the Go script guest: %v", err)
 		}
-	case "python":
-		if missing := missingPythonTools(); missing != "" {
-			if toolchainRequired("python") {
-				t.Fatalf("the Python guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+	case "python", "csharp":
+		if sdk == "csharp" {
+			requireCSharpGuest(t)
+			if wasm, err = BuildCSharpGuest(ctx); err != nil {
+				t.Fatalf("building the C# script guest: %v", err)
 			}
-			t.Skip("the Python guest toolchain is not installed: " + missing)
-		}
-		if wasm, err = BuildPythonGuest(ctx); err != nil {
-			t.Fatalf("building the Python script guest: %v", err)
+		} else {
+			if missing := missingPythonTools(); missing != "" {
+				if toolchainRequired("python") {
+					t.Fatalf("the Python guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+				}
+				t.Skip("the Python guest toolchain is not installed: " + missing)
+			}
+			if wasm, err = BuildPythonGuest(ctx); err != nil {
+				t.Fatalf("building the Python script guest: %v", err)
+			}
 		}
 		root, err := RepoRoot()
 		if err != nil {
