@@ -302,7 +302,7 @@ func CheckResults(t Tree, o []Results) []string {
 		slices.Sort(ids)
 		for _, id := range ids {
 			if row, ok := byIdentity[sdk.ABI][id]; ok {
-				v.checkCovered(t, sdkName, sdk, row, id, r, byTuple, entries)
+				v.checkCovered(t, index, sdkName, sdk, row, id, r, byTuple, entries)
 			}
 		}
 	}
@@ -396,7 +396,7 @@ func creditedStep(file CaseFile, tuple Tuple, path string) bool {
 }
 
 // checkCovered requires, for a covered identity, that each required outcome ID has every tuple its credits derive passing with evidence.
-func (v *violations) checkCovered(t Tree, sdkName string, sdk SDK, row CallRow, id string, r Results, byTuple map[Tuple]TupleResult, entries map[Tuple]*LedgerEntry) {
+func (v *violations) checkCovered(t Tree, index indexedCalls, sdkName string, sdk SDK, row CallRow, id string, r Results, byTuple map[Tuple]TupleResult, entries map[Tuple]*LedgerEntry) {
 	file, ok := t.Cases[casePath(row.Call)]
 	if !ok {
 		return
@@ -407,6 +407,13 @@ func (v *violations) checkCovered(t Tree, sdkName string, sdk SDK, row CallRow, 
 		}
 		var known, missing, noEvidence []string
 		for _, c := range file.Cases {
+			// A case that does not apply on this SDK's ABI (one half of a split, or any only_abi case) derives no tuple on its leg, so the leg's
+			// results cannot hold one. ExpectedSet filters the same way; without this a covered identity would report the OTHER half's tuples as
+			// "not in O".
+			var scratch violations
+			if !scratch.caseTargets(file.Call+" case "+c.ID, row, c, index)[sdk.ABI] {
+				continue
+			}
 			for _, credit := range c.Credits {
 				if credit.Outcome != outcome {
 					continue

@@ -459,7 +459,7 @@
       "ops": ["fetch"],
       "step": "fetch",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: no legal case until only_abi can restrict a both-ABI row #5166"
+      "cases": "required"
     },
     {
       "call": "get-scope",

@@ -862,8 +862,7 @@
           "status": "covered"
         },
         "wit:fetch": {
-          "status": "listed",
-          "reason": "pending: a required fetch row cannot be declared until only_abi can restrict a both-ABI row #5166"
+          "status": "covered"
         },
         "wit:get-scope": {
           "status": "covered"

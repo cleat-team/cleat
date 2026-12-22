@@ -654,6 +654,17 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 	if !ok {
 		return unmeasured(fmt.Sprintf("tuple %s names no case of tests/hostcalls/cases/%s.json", t, t.Call))
 	}
+	// A case that names a limit sizes its run: the `$fill` directives become literals, and the engine ceiling is set for the whole tuple (the fresh run,
+	// its replay and a scaffold's runs alike) and restored when RunTuple returns by ANY path.
+	c, err := expandCase(c)
+	if err != nil {
+		return unmeasured(err.Error())
+	}
+	restore, err := setLimit(c.Limit)
+	if err != nil {
+		return unmeasured(err.Error())
+	}
+	defer restore()
 	nonce := Nonce(t)
 	// freshSteps is the case's own script; steps is the script this tuple runs, which the replay variant replaces when the case states one
 	// (section 3.5). The two are kept apart because the fresh half of a replay tuple always runs freshSteps: a run observed against a script it
@@ -693,7 +704,7 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 	default:
 		return unmeasured(fmt.Sprintf("mode %s is not one the runner has (fresh, replay, wake, d0, g1, g2, h, d0reg)", t.Mode))
 	}
-	freshSteps, _, err := substituteHandles(freshSteps, c.ID, seedNames(c.Host))
+	freshSteps, _, err = substituteHandles(freshSteps, c.ID, seedNames(c.Host))
 	if err != nil {
 		return unmeasured(err.Error())
 	}

@@ -113,6 +113,7 @@ var OpTable = map[string][]OpRow{
 		{Op: "cron_create", Method: "schedule_cron"},
 		{Op: "cron_delete", Method: "delete_cron"},
 		{Op: "cron_list", Method: "list_crons"},
+		{Op: "fetch", Method: "host_fetch"},
 		{Op: "plugin_call", Method: "plugin_call"},
 		{Op: "plugin_call_streaming", Method: "plugin_call_streaming"},
 		{Op: "service", Method: "call"},

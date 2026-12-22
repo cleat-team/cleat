@@ -80,7 +80,15 @@ func (v *violations) caseTargets(label string, row CallRow, c Case, index indexe
 	if len(targets) == 0 && row.Call != "" {
 		v.add("%s: case has no applicable ABI", label)
 	}
-	if c.OnlyABI != nil {
+	if c.OnlyABI != nil && c.OnlyABI.Split != "" {
+		// A split half is narrowed to the ABIs it declares. checkSplits (splits.go) is what certifies it, so none of the call-table refusals below
+		// apply: the table cannot bear a split out, which is the whole reason the declaration exists.
+		for abi := range targets {
+			if !declared[abi] {
+				delete(targets, abi)
+			}
+		}
+	} else if c.OnlyABI != nil {
 		if len(targets) == initialCount {
 			v.add("%s: only_abi is redundant; all ops target every ABI of the call", label)
 		}
