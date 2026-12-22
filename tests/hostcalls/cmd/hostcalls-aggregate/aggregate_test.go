@@ -146,9 +146,15 @@ func (f *fixture) evidence(tuple guard.Tuple) ([]guard.StepResult, []guard.Dispa
 	}
 	type scripted struct{ path, op string }
 	var steps []scripted
-	if tuple.Mode == "d0" && len(c.Steps) != 0 {
+	switch {
+	case tuple.Mode == "d0" && len(c.Steps) != 0:
 		steps = append(steps, scripted{"1", c.Steps[0].Op})
-	} else {
+	case (tuple.Mode == "g1" || tuple.Mode == "g2" || tuple.Mode == "h" || tuple.Mode == "d0reg") && len(c.Steps) != 0:
+		// The scaffold modes run X where the template puts it (design section 3.6): step 1.1 inside the registration for g1, g2 and h, and the
+		// registration itself, step 1, for d0reg. A credit's `x` names that path, so a fixture that stopped at the case's own steps would report every
+		// D1/D2 credit as "step 1.1 was not run". guard.CreditPath is the guard's own answer, so the fixture cannot drift from it.
+		steps = append(steps, scripted{guard.CreditPath(tuple.Mode, "x"), c.Steps[0].Op})
+	default:
 		script := c.Steps
 		if tuple.Mode == "replay" && c.Replay != nil && c.Replay.Steps != nil {
 			script = c.Replay.Steps

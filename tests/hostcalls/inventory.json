@@ -244,24 +244,19 @@
           "reason": "pending: S1b-2, S3 and S4 will measure cleat_acquire_lock through the go script guest #4193"
         },
         "core:cleat_await_all_children": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_await_all_children through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_any_child": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_await_any_child through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_child": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_await_child through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_promise": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_await_promise through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_signals": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_await_signals through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_call": {
           "status": "covered"
@@ -407,8 +402,7 @@
           "status": "covered"
         },
         "core:cleat_sleep": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_sleep through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_start_detached": {
           "status": "covered"
@@ -422,11 +416,11 @@
         },
         "core:cleat_wait_for_event": {
           "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_wait_for_event through the go script guest #4193"
+          "reason": "pending: no public binding on Go dispatches core:cleat_wait_for_event; the public WaitForEvent dispatches the resumable import first #5181"
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_wait_for_event_resumable through the go script guest #4193"
+          "reason": "pending: the row declares D3.answers but its export refuses first (inline gate), and no code-9 re-entry is reachable through the runner #5183"
         },
         "core:cleat_workflow_id": {
           "status": "covered"
@@ -749,23 +743,21 @@
         },
         "wit:durable-await-all-children": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-await-all-children through the python script guest #4193"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await (issue #5185) #4537"
         },
         "wit:durable-await-any-child": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-await-any-child through the python script guest #4193"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await (issue #5185) #4537"
         },
         "wit:durable-await-child": {
           "status": "listed",
           "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #4537"
         },
         "wit:durable-await-promise": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-await-promise through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-await-signals": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-await-signals through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-call": {
           "status": "covered"
@@ -870,19 +862,18 @@
           "status": "covered"
         },
         "wit:durable-sleep": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-sleep through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-version": {
           "status": "covered"
         },
         "wit:durable-wait-for-event": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-wait-for-event through the python script guest #4193"
+          "reason": "pending: no public binding on Python dispatches durable-wait-for-event outside an update handler, which the runner does not execute #5181"
         },
         "wit:durable-wait-for-event-resumable": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-wait-for-event-resumable through the python script guest #4193"
+          "reason": "pending: the row declares D3.answers but its export refuses first (inline gate), and no code-9 re-entry is reachable through the runner #5183"
         },
         "wit:durable-workflow-id": {
           "status": "covered"

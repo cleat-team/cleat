@@ -399,3 +399,95 @@ func TestCompareScaffoldPollTolerance(t *testing.T) {
 		t.Errorf("a repeated target was tolerated: %+v", got)
 	}
 }
+
+// TestPollToleranceIsPerSDKAndPerOp pins the fourth condition (pollingOps): the poll is dropped only inside a step whose op's binding dispatches
+// one on this SDK. Go's DurableAwaitSignals has no dispatch point and Python's await_all_children has none, so a poll inside either is a departure
+// and not a note; the same op on the other SDK is where it is expected. The table is read from the bindings, and a run that disagrees fails
+// rather than editing it.
+func TestPollToleranceIsPerSDKAndPerOp(t *testing.T) {
+	tree := loadTree(t)
+	const poll = "core:cleat_poll_update"
+	for _, tc := range []struct {
+		sdk, op string
+		dropped bool
+	}{
+		{"go", "sleep", true},
+		{"go", "await_child", true},
+		{"go", "await_all_children", true},
+		{"go", "await_any_child", true},
+		{"go", "await_promise", true},
+		{"go", "await_signals", false},
+		{"python", "sleep", true},
+		{"python", "await_signals", true},
+		{"python", "await_child", true},
+		{"python", "await_promise", true},
+		{"python", "await_all_children", false},
+		{"python", "await_any_child", false},
+		{"go", "call", false},
+	} {
+		e := &Env{Tree: tree, SDK: tc.sdk}
+		pollID := e.target("poll_update")
+		observed := []string{"open 1", "1 !" + pollID, "1 " + tc.op + " suspends"}
+		got, notes := e.dropPolls(observed, []guard.ScriptStep{{Path: "1", Op: tc.op}})
+		if tc.dropped != (len(got) == 2 && len(notes) == 1) {
+			t.Errorf("%s %s: dropped=%v, want %v (kept %q, notes %q)", tc.sdk, tc.op, !tc.dropped, tc.dropped, got, notes)
+		}
+		if !tc.dropped && !slices.Equal(got, observed) {
+			t.Errorf("%s %s: a poll at a non-polling op was altered: %q", tc.sdk, tc.op, got)
+		}
+	}
+	// A poll at a path whose step is not the polling one is kept, whatever the op elsewhere in the script.
+	e := &Env{Tree: tree, SDK: "go"}
+	got, _ := e.dropPolls([]string{"open 0", "0 !" + poll, "0 service", "close 0", "open 1", "1 sleep suspends"},
+		[]guard.ScriptStep{{Path: "0", Op: "service"}, {Path: "1", Op: "sleep"}})
+	if !slices.Contains(got, "0 !"+poll) {
+		t.Errorf("a poll inside a non-polling step was dropped: %q", got)
+	}
+}
+
+// TestSentinelSuspendingOpsCarryStopInG1AndHaveNoHTemplate pins the two consequences of an op suspending through the engine's suspend word:
+// its g1 token is `stop suspends` and not `suspends`, and `h` has no template for it because the engine answers the timeout word inside a host
+// drain. A sleep and the child awaits are the control: they keep `suspends` and keep their `h` template.
+func TestSentinelSuspendingOpsCarryStopInG1AndHaveNoHTemplate(t *testing.T) {
+	for _, op := range []string{"await_signals", "await_promise"} {
+		g1, _, err := G1Template(op, "r")
+		if err != nil || !slices.Contains(g1, "1.1 "+op+" stop suspends") || slices.Contains(g1, "1.1 "+op+" suspends") {
+			t.Errorf("G1Template(%s) = %q, %v; want `stop suspends`", op, g1, err)
+		}
+		if _, _, err := HTemplate(op, "r"); err == nil || !strings.Contains(err.Error(), "no h template") {
+			t.Errorf("HTemplate(%s) = %v, want a refusal by name", op, err)
+		}
+	}
+	for _, op := range []string{"sleep", "await_child", "await_all_children", "await_any_child"} {
+		g1, _, err := G1Template(op, "r")
+		if err != nil || !slices.Contains(g1, "1.1 "+op+" suspends") {
+			t.Errorf("G1Template(%s) = %q, %v; want plain `suspends`", op, g1, err)
+		}
+		if _, _, err := HTemplate(op, "r"); err != nil {
+			t.Errorf("HTemplate(%s) refused: %v", op, err)
+		}
+	}
+}
+
+// TestAnswerOfReadsTheStepsTargetNotTheUpdatePoll: a binding that polls for updates first puts a `cleat_poll_update` dispatch, answered `""`, ahead
+// of its target inside the step's bracket, and answerAt returns the first answer in the bracket. answerOf takes the target's. A step whose bracket
+// holds no dispatch of its target falls back to answerAt, which is what every step read before.
+func TestAnswerOfReadsTheStepsTargetNotTheUpdatePoll(t *testing.T) {
+	tree := loadTree(t)
+	e := &Env{Tree: tree, SDK: "go"}
+	str := func(s string) *string { return &s }
+	poll := guard.Dispatch{Kind: "dispatch", Identity: e.target("poll_update"), Answer: str("")}
+	target := guard.Dispatch{Kind: "dispatch", Identity: e.target("await_promise"), Answer: str(`"v1"`)}
+	steps := []guard.ScriptStep{{Path: "1", Op: "await_promise"}}
+	o := observation{steps: steps, tokens: guard.TokenResult{Inside: map[string][]guard.Dispatch{"1": {poll, target}}}}
+	if got := e.answerOf(o, "1"); got == nil || *got != `"v1"` {
+		t.Errorf("answerOf = %v, want the target's \"v1\"", got)
+	}
+	if got := answerAt(o, "1"); got == nil || *got != "" {
+		t.Errorf("answerAt = %v: the control no longer reads the poll's answer first, so answerOf's test proves nothing", got)
+	}
+	noTarget := observation{steps: steps, tokens: guard.TokenResult{Inside: map[string][]guard.Dispatch{"1": {poll}}}}
+	if got := e.answerOf(noTarget, "1"); got == nil || *got != "" {
+		t.Errorf("a bracket with no target dispatch must fall back to answerAt, got %v", got)
+	}
+}

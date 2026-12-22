@@ -60,6 +60,15 @@ var OpTable = map[string][]OpRow{
 		{Op: "plugin_call_streaming", Method: "PluginCallStreaming"},
 		{Op: "service", Method: "DurableCall"},
 		{Op: "defer", Method: "DurableDeferFunc"},
+		// The K2 waits. Each method is the one whose arm reaches the host call with the argument as the case states it: DurableAwaitSignals and not
+		// AwaitSignals (which refuses a timeout under 1 ms without a host call, cleat#1331), DurableSleepMs and not the Duration form (which only
+		// forwards to it). AwaitPromise is the adapter field; AwaitPromiseMs is a method on the implementation only, so a script cannot call it.
+		{Op: "sleep", Method: "DurableSleepMs"},
+		{Op: "await_signals", Method: "DurableAwaitSignals"},
+		{Op: "await_child", Method: "AwaitChild"},
+		{Op: "await_all_children", Method: "AwaitAllChildren"},
+		{Op: "await_any_child", Method: "AwaitAnyChild"},
+		{Op: "await_promise", Method: "AwaitPromise"},
 	},
 	// Python's methods are the public methods of cleat_sdk.host_calls.HostCalls, which is what scripts/sdk-host-call-coverage.py's
 	// python_surface() reads. `side_effect_recorded` is not composite-only here: that declaration exists because Go's surface subtracts
@@ -97,6 +106,13 @@ var OpTable = map[string][]OpRow{
 		{Op: "plugin_call_streaming", Method: "plugin_call_streaming"},
 		{Op: "service", Method: "call"},
 		{Op: "defer", Method: "defer_func"},
+		// The K2 waits, in their millisecond forms where the SDK has both: the seconds-based twins dispatch the same WIT function.
+		{Op: "sleep", Method: "sleep_ms"},
+		{Op: "await_signals", Method: "await_signals_ms"},
+		{Op: "await_child", Method: "await_child"},
+		{Op: "await_all_children", Method: "await_all_children"},
+		{Op: "await_any_child", Method: "await_any_child"},
+		{Op: "await_promise", Method: "await_promise_ms"},
 	},
 }
 

@@ -1461,9 +1461,17 @@ const (
 // setResultAwaitOutcome writes `ok(await-outcome.<kind>(payload))` into the
 // first result slot. The error cases of `result<await-outcome, call-failure>`
 // go through setResultCallOutcome, which builds the same err half.
-func setResultAwaitOutcome(results *C.wasmtime_component_val_t, nresults C.size_t, kind awaitOutcomeKind, payload string) {
+//
+// trace is the dispatch's trace record, or nil. The payload is what the host hands the guest for a resolved or rejected promise and is recorded as
+// the dispatch's answer, as setResultString records a string answer: the core ABI records the same text (the string the host writes to the
+// guest's output buffer), and without this a component dispatch of this import has no answer for the conformance runner to compare (cleat#4193).
+// A timed-out promise hands the guest no payload, so it records none.
+func setResultAwaitOutcome(results *C.wasmtime_component_val_t, nresults C.size_t, kind awaitOutcomeKind, payload string, trace *hostCallDispatch) {
 	if int(nresults) < 1 {
 		return
+	}
+	if trace != nil && kind != awaitTimedOut {
+		trace.setAnswer(payload)
 	}
 	r := (*C.wasmtime_component_val_t)(unsafe.Pointer(results))
 	if kind == awaitTimedOut {

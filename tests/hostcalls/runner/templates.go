@@ -89,20 +89,45 @@ func ScaffoldScript(mode guard.Mode, x guard.Step) ([]guard.Step, error) {
 	return nil, fmt.Errorf("mode %s is not a scaffold mode", mode)
 }
 
+// sentinelSuspend is the ops whose X suspends the run by returning the engine's suspend WORD, `callSuspendSentinel`, through
+// suspendingAwaitResult (engine/signaller.go:391-396, reached by awaitSuspendOrPark, :326-349, from engine/signaller.go:197-246 and
+// engine/promises.go:297-342). The trace records that word as `stop` as well as `suspends`, on core (engine/wasmtime_hostbudget.go:224-232) and on
+// the components whose result type can carry it (`result<…, call-failure>`, python-sdk/wit/cleat.wit:212,319; engine/component_cgo.go:1273-1277),
+// so their g1 token is `1.1 X stop suspends`. A sleep and the child awaits return non-sentinel words (engine/helpers.go:64,99) and keep
+// `suspends`.
+//
+// The same function is why `h` cannot be written for them: inside a host-run drain it returns the TIMEOUT word instead (a stop raised from inside a
+// defer body would abandon the cleanup after it), the SDKs decode that as a timeout and do not unwind, and the body goes on. That is
+// ABI.md section 2.10c's O1 class, an engine answer inside a drain, and HTemplate refuses these ops by name so a case that credits D2.continue for
+// one fails loud instead of comparing against a template the engine contradicts.
+//
+// The table is derived from the engine's code, not from a run; a run that disagrees is a stop-and-file, never an edit to this table.
+var sentinelSuspend = map[string]string{
+	"await_signals": "engine/signaller.go:197,213 (suspendingAwaitResult)",
+	"await_promise": "engine/promises.go:297,324 (suspendingAwaitResult)",
+}
+
 // G1Template is `g1`'s expected sequence: a fresh first segment that suspends in X's body at 1.1. `omitted` names the steps that never open.
 //
 //	open 0, 0 defer, close 0, open 1, 1 defer, close 1, open 2, 2 service, close 2, return,
-//	open 1.0, 1.0 service, close 1.0, open 1.1, 1.1 X suspends, end suspended <reason>
+//	open 1.0, 1.0 service, close 1.0, open 1.1, 1.1 X [stop] suspends, end suspended <reason>
+//
+// X's flags are `suspends`, and `stop suspends` for the ops in sentinelSuspend (design section 3.6 writes `suspends` for every X; the departure is
+// recorded in this slice's PR body).
 func G1Template(op, reason string) (tokens, omitted []string, err error) {
 	if err := scaffoldArgs(op, reason); err != nil {
 		return nil, nil, err
+	}
+	flags := " suspends"
+	if _, sentinel := sentinelSuspend[op]; sentinel {
+		flags = " stop suspends"
 	}
 	return []string{
 		"open 0", "0 defer", "close 0",
 		"open 1", "1 defer", "close 1",
 		"open 2", "2 service", "close 2", "return",
 		"open 1.0", "1.0 service", "close 1.0",
-		"open 1.1", "1.1 " + op + " suspends",
+		"open 1.1", "1.1 " + op + flags,
 		"end suspended " + reason,
 	}, []string{"1.2", "0.0"}, nil
 }
@@ -130,6 +155,9 @@ func G2Template(op string) (tokens, omitted []string, err error) {
 func HTemplate(op, reason string) (tokens, omitted []string, err error) {
 	if err := scaffoldArgs(op, reason); err != nil {
 		return nil, nil, err
+	}
+	if cite, sentinel := sentinelSuspend[op]; sentinel {
+		return nil, nil, fmt.Errorf("op %q has no h template: inside a host-run drain the engine answers it with the timeout word and not a stop (%s), so the body goes on past it; this is ABI.md section 2.10c's O1 class and a case declares D2.continue na for it", op, cite)
 	}
 	return []string{
 		"open 0", "0 defer", "close 0",
@@ -371,19 +399,7 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 	if i := slices.Index(observed, "open "+xPath); i >= 0 && (i+1 >= len(observed) || !strings.HasPrefix(observed[i+1], xPath+" ")) {
 		return D0Verdict{Status: "unmeasured", Reasons: []string{fmt.Sprintf("X did not enter the host: `open %s` is followed by nothing inside step %s", xPath, xPath)}}
 	}
-	var notes []string
-	pollIdentity := e.target("poll_update")
-	if pollIdentity != "" {
-		kept := make([]string, 0, len(observed))
-		for _, tok := range observed {
-			if toleratedPoll(tok, xPath, xOp, pollIdentity) {
-				notes = append(notes, fmt.Sprintf("tolerated `%s`: the update poll the binding dispatches inside X's bracket at step %s", tok, xPath))
-				continue
-			}
-			kept = append(kept, tok)
-		}
-		observed = kept
-	}
+	observed, notes := e.dropPolls(observed, []guard.ScriptStep{{Path: xPath, Op: xOp}})
 	var reasons []string
 	want, got := slices.Clone(template), slices.Clone(observed)
 	for i, tok := range want {
@@ -414,7 +430,51 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 	return D0Verdict{Status: "pass", Notes: notes}
 }
 
-// toleratedPoll applies CompareScaffold's three conditions to one observed token.
+// pollingOps is, per SDK, the K2 ops whose binding calls the update dispatch point before it reaches the host call, so a `cleat_poll_update`
+// dispatch lands inside that op's own bracket. It is READ from each binding, per op and per SDK, and the two SDKs differ:
+//
+//	go:     DurableSleepMs (cleat/runtime_workflow.go:22), AwaitChild, AwaitAllChildren, AwaitAnyChild (cleat/runtime_children.go:59,67,75) and
+//	        AwaitPromise (cleat/runtime_promises.go:65). NOT DurableAwaitSignals, which has no dispatch point
+//	        (cleat/runtime_signals.go:282-287): the arm calls it on purpose, because AwaitSignals refuses a timeout under 1 ms without a host call.
+//	python: sleep_ms, await_signals_ms, await_child and await_promise_ms (python-sdk/cleat_sdk/host_calls.py:2031,2296,2497,2735). NOT
+//	        await_all_children or await_any_child, whose bodies call none.
+//
+// Re-derive with `grep -n 'DispatchUpdates()' cleat/*.go` and `grep -n 'dispatch_updates()' python-sdk/cleat_sdk/host_calls.py`. An op outside this
+// table gets no tolerance: a poll inside a step that should not have one is a departure, not a note. The first run of each tuple is the measurement
+// that confirms the table; a tuple that disagrees fails, and the table is not edited to match it.
+var pollingOps = map[string][]string{
+	"go":     {"sleep", "await_child", "await_all_children", "await_any_child", "await_promise"},
+	"python": {"sleep", "await_signals", "await_child", "await_promise"},
+}
+
+// dropPolls removes from observed every update poll the binding dispatches inside a step whose op is in pollingOps for this leg's SDK, and says
+// which ones it dropped. steps is each step the comparison may find a poll inside, as path and op. It is the one tolerance the scaffold
+// comparison, the d0 comparison and the fresh/replay/wake trace comparison share: a case's want.trace is one literal for both legs, and the poll is
+// per SDK and per op, so no shared sequence could hold it.
+func (e *Env) dropPolls(observed []string, steps []guard.ScriptStep) ([]string, []string) {
+	pollIdentity := e.target("poll_update")
+	if pollIdentity == "" {
+		return observed, nil
+	}
+	var notes []string
+	kept := make([]string, 0, len(observed))
+	for _, tok := range observed {
+		dropped := false
+		for _, s := range steps {
+			if slices.Contains(pollingOps[e.SDK], s.Op) && toleratedPoll(tok, s.Path, s.Op, pollIdentity) {
+				notes = append(notes, fmt.Sprintf("tolerated `%s`: the update poll the binding dispatches inside X's bracket at step %s", tok, s.Path))
+				dropped = true
+				break
+			}
+		}
+		if !dropped {
+			kept = append(kept, tok)
+		}
+	}
+	return kept, notes
+}
+
+// toleratedPoll applies CompareScaffold's three conditions to one observed token; the fourth, that the step's op polls at all, is dropPolls's.
 func toleratedPoll(tok, xPath, xOp, pollIdentity string) bool {
 	if !strings.HasPrefix(tok, xPath+" ") {
 		return false
@@ -727,7 +787,7 @@ func (e *Env) checkScaffold(t guard.Tuple, c guard.Case, o observation, handles 
 	}
 	// The one answer this script can address: its own X dispatch, whether the case keyed it at xPath or (deriving d0) at d0's X path.
 	if hasAnswer {
-		if got := answerAt(o, xPath); got == nil {
+		if got := e.answerOf(o, xPath); got == nil {
 			out = append(out, departure("answer@"+xPath, "no answer recorded for the dispatch"))
 		} else if !jsonEqual(*got, string(answer)) {
 			out = append(out, departure("answer@"+xPath, *got))

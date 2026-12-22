@@ -38,6 +38,22 @@ func TestD0TemplatesPinned(t *testing.T) {
 	}
 }
 
+// D0.suspends ends the run with the call's OWN reason, not the frontier refusal's: a sleep leaves `cleat_sleep(<n>ms)`. D0TemplateFor takes it,
+// and every other slot keeps d0End whatever reason it is handed, so a refused or answered X cannot be given a suspension's terminal token.
+func TestD0TemplateForDerivesTheSuspendsReason(t *testing.T) {
+	got, omitted, err := D0TemplateFor(slot("D0.suspends", "no-refusal"), "sleep", "cleat_sleep(60000ms)")
+	want := []string{"open 0", "0 defer", "close 0", "open 1", "1 sleep suspends", "drain host", "open 0.0", "0.0 service", "close 0.0", "end suspended cleat_sleep(60000ms)"}
+	if err != nil || !slices.Equal(got, want) || !slices.Equal(omitted, []string{"2"}) {
+		t.Errorf("%q omitted %q, %v; want %q", got, omitted, err, want)
+	}
+	for _, id := range []string{"D0.refused", "D3.answers"} {
+		tokens, _, err := D0TemplateFor(slot(id, "spec-default"), "call", "cleat_sleep(60000ms)")
+		if err != nil || tokens[len(tokens)-1] != d0End {
+			t.Errorf("%s took a reason it must not: %q, %v", id, tokens, err)
+		}
+	}
+}
+
 var callSources = map[string]string{"1": "core:cleat_call", "2": "core:cleat_call", "0.0": "core:cleat_call"}
 
 func TestD0RunningPastTheStop(t *testing.T) {

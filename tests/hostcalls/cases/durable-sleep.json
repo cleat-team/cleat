@@ -1,0 +1,283 @@
+{
+  "call": "durable-sleep",
+  "class": "K2",
+  "requires": [
+    "R.recorded",
+    "U.wait",
+    "R.wake",
+    "D0.suspends",
+    "D1.stop",
+    "D1.wake",
+    "D2.continue",
+    "L.timeout.zero",
+    "L.timeout.max"
+  ],
+  "na": {
+    "S.value": "n/a: a sleep returns nothing (cleat/runtime_workflow.go:15,19), so there is no value to state",
+    "L.timeout.neg": "UNMEASURED, not inapplicable: a negative duration is a case a sleep takes, and Go completes it at once (engine/durablecalls.go:991-996) while Python's sleep_ms hands the raw int to the WIT u64 import and traps (OverflowError in wit_dylib_pop_u64, measured 2026-12-21). The case is held back until cleat#5186 clamps it; shipping it would be a tier-1 departure the contract allows no entry for",
+    "L.timeout.wrap": "n/a: a sleep takes a duration, not a timeout; the wrapped-timeout row is filed for the waits that have one (issue #5182)",
+    "N.no-store": "n/a: a sleep reads no store, so there is no store whose absence a case could assert",
+    "V.duration-ms": "n/a: any duration is accepted; a huge one is clamped by clampGuestMs and zero completes at once, so the host refuses nothing"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: a sleep answers a word that carries no call classification, so no case can make the engine pack code 0 through it"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: a sleep asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: any duration is accepted (a huge one is clamped by clampGuestMs, not refused), so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a sleep has no policy"
+    },
+    "7": {
+      "na": "n/a: a sleep writes no response buffer, so it has no output that could truncate"
+    },
+    "8": {
+      "na": "n/a: a sleep writes no response buffer, so it has no output write that could fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "sleep/zero-completes-and-replays",
+      "why": "a sleep of zero ms completes at once: the deadline is the workflow's own start time and the real clock is not before it (engine/durablecalls.go:991-996), so the run does not suspend and the later step runs. The replay answers the sleep from the record, emits no second one and does not suspend (R.recorded, design 3.5: the call finished in the fresh run). Zero is the boundary L.timeout.zero names for a duration",
+      "steps": [
+        {
+          "op": "sleep",
+          "args": {
+            "duration_ms": 0
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        },
+        {
+          "outcome": "L.timeout.zero",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 sleep",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "sleep/max-duration-suspends",
+      "why": "the largest representable duration is a sleep that SUSPENDS, carrying that duration: the host clamps it (clampGuestMs, cleat#4105) rather than wrapping it negative, which would complete the sleep at once (L.timeout.max, cleat#4144). A replay of that run suspends again with no new access",
+      "steps": [
+        {
+          "op": "sleep",
+          "args": {
+            "duration_ms": 9223372036854775807
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.max",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "service": []
+        },
+        "suspended": {
+          "reason_contains": "cleat_sleep("
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 sleep suspends",
+              "end suspended cleat_sleep(9223372036854775807ms)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": [
+              "1"
+            ]
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "sleep/wake",
+      "why": "the sleep suspends, nothing after it runs (U.wait), and a clock an hour on completes it: the replay answers the sleep and runs the later step once (R.wake). cross-sdk-conformance.md section 3.5",
+      "steps": [
+        {
+          "op": "sleep",
+          "args": {
+            "duration_ms": 60000
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "U.wait",
+          "step": "0"
+        },
+        {
+          "outcome": "R.wake",
+          "step": "0"
+        }
+      ],
+      "wake": {
+        "advance_clock": {
+          "ms": 3600000
+        }
+      },
+      "want": {
+        "effects": {
+          "service": []
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 sleep suspends",
+              "end suspended cleat_sleep(60000ms)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "wake": {
+            "sequence": [
+              "open 0",
+              "0 sleep",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "wake",
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        }
+      }
+    },
+    {
+      "id": "sleep/defer-scaffold",
+      "why": "the defer rule (ABI.md section 2.10c) with a sleep as the suspending body call: D0.suspends in a defer segment, and the guest drain stops (D1.stop), the wake finishes (D1.wake) and the host drain continues (D2.continue)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "sleep",
+          "args": {
+            "duration_ms": 60000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.suspends",
+          "step": "x"
+        },
+        {
+          "outcome": "D1.stop",
+          "step": "x"
+        },
+        {
+          "outcome": "D1.wake",
+          "step": "x"
+        },
+        {
+          "outcome": "D2.continue",
+          "step": "x"
+        }
+      ],
+      "wake": {
+        "advance_clock": {
+          "ms": 3600000
+        }
+      }
+    }
+  ]
+}

@@ -955,7 +955,7 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		if u := Unrecorded(effects); len(u) != 0 {
 			return unmeasured(strings.Join(u, "; "))
 		}
-		tr.Failed = append(tr.Failed, e.checkWant(t, c, fresh, primary, effects, handles)...)
+		tr.Failed = append(tr.Failed, e.checkWant(t, c, steps, fresh, primary, effects, handles)...)
 	}
 	if surface := e.failureSurface(primary); len(surface) != 0 {
 		tr.Failed = append(tr.Failed, surface...)
@@ -1105,12 +1105,21 @@ func (e *Env) failureSurface(o observation) []guard.Departure {
 func (e *Env) checkD0(row guard.CallRow, c guard.Case, o observation, handles map[string][]string) []guard.Departure {
 	var out []guard.Departure
 	x := c.Steps[0].Op
-	template, _, err := D0Template(*row.DSlot, x)
+	// A D0.suspends call ends the run with its own reason, so the terminal token is derived the way the g1 template's is (ReasonOf), from the step.
+	reason := ""
+	if row.DSlot.ID == "D0.suspends" {
+		var err error
+		if reason, err = ReasonOf(e.SDK, x, c.Steps[0], nil); err != nil {
+			return []guard.Departure{departure("trace", "UNMEASURED: "+err.Error())}
+		}
+	}
+	template, _, err := D0TemplateFor(*row.DSlot, x, reason)
 	if err != nil {
 		return []guard.Departure{departure("trace", err.Error())}
 	}
 	identity := map[string]string{"0": e.target("defer"), "1": e.target(x), "2": e.target("service"), "0.0": e.target("service")}
-	verdict := CompareD0(template, o.tokens.Tokens, identity, e.Sources)
+	observed, _ := e.dropPolls(o.tokens.Tokens, []guard.ScriptStep{{Path: d0XPath, Op: x}})
+	verdict := CompareD0(template, observed, identity, e.Sources)
 	switch verdict.Status {
 	case "fail":
 		out = append(out, departure("trace", verdict.Difference))
@@ -1124,7 +1133,7 @@ func (e *Env) checkD0(row guard.CallRow, c guard.Case, o observation, handles ma
 		out = append(out, departure("effects.service", services))
 	}
 	for path, want := range c.Want.Answer {
-		got := answerAt(o, path)
+		got := e.answerOf(o, path)
 		if got == nil {
 			out = append(out, departure("answer@"+path, "no answer recorded for the dispatch"))
 			continue
@@ -1189,6 +1198,27 @@ func firstDifferingIndex(want, got []string) int {
 		}
 	}
 	return min(len(want), len(got))
+}
+
+// answerOf is answerAt for the step's own dispatch. A K2 binding that polls for updates first (pollingOps) puts a `cleat_poll_update` dispatch inside
+// the step's bracket ahead of its target, and that poll's answer is `""`; answerAt returns the first answer in the bracket, so on such a binding it
+// read the poll's. The step's target identity (the declared op's, on this ABI) is the dispatch whose answer is X's. An op with no target on this ABI,
+// or a bracket holding no dispatch of it, falls back to answerAt, which is what every step read before.
+func (e *Env) answerOf(o observation, path string) *string {
+	for _, s := range o.steps {
+		if s.Path != path {
+			continue
+		}
+		if target := e.target(s.Op); target != "" {
+			for _, d := range o.tokens.Inside[path] {
+				if d.Kind == "dispatch" && d.Identity == target && d.Answer != nil {
+					return d.Answer
+				}
+			}
+		}
+		break
+	}
+	return answerAt(o, path)
 }
 
 // answerAt is the answer the host handed the guest for the dispatch inside step `path`, read from the trace because a stopped run writes no outcomes.
@@ -1257,10 +1287,10 @@ func stripCodeFlag(tok string) string {
 	return strings.Join(kept, " ")
 }
 
-// checkWant evaluates want.* of a fresh, replay or wake tuple. primary is the run the tuple is about; fresh is the fresh run of the same tuple (the
+// checkWant evaluates want.* of a fresh, replay or wake tuple. steps is the script the tuple ran (the replay variant's when the case states one). primary is the run the tuple is about; fresh is the fresh run of the same tuple (the
 // same observation for a fresh tuple); effects is the block effectsOf chose for the tuple's mode, never nil; handles is what substituteHandles
 // substituted per step path.
-func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation, effects guard.Effects, handles map[string][]string) []guard.Departure {
+func (e *Env) checkWant(t guard.Tuple, c guard.Case, steps []guard.Step, fresh, primary observation, effects guard.Effects, handles map[string][]string) []guard.Departure {
 	var out []guard.Departure
 	mode := t.Mode
 	if trace, ok := c.Want.Trace[mode]; ok {
@@ -1271,11 +1301,16 @@ func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation,
 		for _, msg := range errs {
 			out = append(out, departure("trace", msg))
 		}
-		if d := firstTraceDifference(want, primary.tokens.Tokens); d != "" {
+		// The update poll a K2 binding dispatches inside its own step is per SDK and per op, and this sequence is one literal for both legs, so the
+		// comparison drops it (pollingOps). It is silent on a pass: checkWant has no note channel (results.go), and no want.trace names the poll.
+		observed, _ := e.dropPolls(primary.tokens.Tokens, flatten(steps))
+		if d := firstTraceDifference(want, observed); d != "" {
 			out = append(out, departure("trace", d))
 		}
 	}
-	if len(c.Want.Outcomes) != 0 {
+	// A wake case's fresh half is the stopped run: it ends suspended with no outcomes. The outcomes a wake case states are the wake's (the resumed
+	// wait's answer, section 3.5), so the fresh tuple does not compare them; want.trace.fresh asserts that half's suspension.
+	if len(c.Want.Outcomes) != 0 && !(mode == "fresh" && c.Replay != nil && c.Replay.Expect == string(Wake) && primary.obs.Suspension != nil) {
 		out = append(out, e.checkOutcomes(c, fresh, primary, mode)...)
 	}
 	out = append(out, checkHandleIn(c.ID, primary, handles)...)
