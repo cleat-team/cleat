@@ -1,0 +1,230 @@
+{
+  "call": "set-scope",
+  "class": "K4",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "U.busy",
+    "D0.refused"
+  ],
+  "na": {
+    "D1.stop": "departs (#5191): MEASURED 2026-12-22 on both legs (Go and Python, identical): a contended set_scope is answered with an ordinary word and not a stop (engine/scope.go:221-225), so the guest's drain does not stop at it. The g1 tuple reads `1.1 set_scope suspends, close 1.1, open 1.2, 1.2 service, close 1.2, open 0.0, 0.0 service, close 0.0, end suspended virtual object scope vo:order:o-1 held by another workflow`, where a stopping call reads `1.1 X suspends, end suspended ...`; ABI.md:701 makes the trigger the signal reaching the drain loop, and none does here (issue #5191)",
+    "D1.wake": "departs (#5191): MEASURED 2026-12-22 on both legs: there is no stop to wake from. A contended set_scope is answered with an ordinary word and not a stop (engine/scope.go:221-225), so the guest's drain does not stop at it and the g1 tuple runs 1.2 and 0.0 past the call (issue #5191)",
+    "D2.continue": "departs (#5191): MEASURED 2026-12-22 on both legs: inside a host-run drain a contended set_scope is answered with the same ordinary word, the drain runs 1.2 and 0.0 past it and ends suspended on the busy scope, so there is no suspend-then-continue sequence to state; the h tuple reads `1.1 set_scope suspends, close 1.1, open 1.2, 1.2 service, ..., open 0.0, 0.0 service` (issue #5191)",
+    "N.no-store": "n/a: with no concurrency-key store a scope is taken as if acquired (engine/scope.go:137-139,160-176), which is the answer of an uncontended store, so no case can tell a missing store from a free one",
+    "V.obj-type": "n/a: any object type is accepted and becomes part of the key `vo:<type>:<instance>` (engine/scope.go:44); both names empty is the clear call (engine/scope.go:30-38) and the host refuses no string",
+    "V.inst-key": "n/a: any instance key is accepted and becomes part of the key `vo:<type>:<instance>` (engine/scope.go:44); both names empty is the clear call (engine/scope.go:30-38) and the host refuses no string"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the answer of a taken scope AND of a contended one (the suspension, not the code, says it was refused), not a failure the call reports"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: this call asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: any object type and instance key are accepted, so nothing produces code 4 here on either ABI"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+    },
+    "7": {
+      "na": "n/a: set-scope writes the previous scope into a buffer the engine sizes, so the oversized-output cases are the K1 L.response.over ones"
+    },
+    "8": {
+      "na": "n/a: the previous scope's write cannot fail for a value this short; the K1 cases exercise code 8"
+    }
+  },
+  "cases": [
+    {
+      "id": "scope/two-scopes",
+      "why": "set-scope answers the PREVIOUS scope in the host's own spelling (`vo:<type>:<instance>:`, engine/scope.go:25-26), and the first scope of a run has none: step 0 answers the empty string and step 1, switching to another instance, answers the first one's. With no concurrency-key store the scope is taken as if acquired. The replay answers both from the records and runs the later step again with no new access (R.recorded)",
+      "steps": [
+        {
+          "op": "set_scope",
+          "args": {
+            "object_type": "order",
+            "instance_key": "o-1"
+          }
+        },
+        {
+          "op": "set_scope",
+          "args": {
+            "object_type": "order",
+            "instance_key": "o-2"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "1"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": ""
+          },
+          {
+            "kind": "ok",
+            "value": "vo:order:o-1:"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 set_scope",
+              "close 0",
+              "open 1",
+              "1 set_scope",
+              "close 1",
+              "open 2",
+              "2 service",
+              "close 2",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "scope/busy",
+      "why": "a virtual object another workflow holds is BUSY: the host arms the suspension `virtual object scope vo:order:o-1 held by another workflow` and answers an ordinary word (engine/scope.go:221-225), so the call returns, the guest goes on, and its next call is refused with the stop word: nothing after the scope runs (U.busy). The seed is keyed on the scope this very step takes, which the engine reads as `vo:order:o-1` (scopeKeyOf, engine/scope.go:44); a seed on any other key leaves the run uncontended. A clock an hour on replays the failed attempt as a prefix, finds the key still held and suspends again: still busy, no wake",
+      "host": {
+        "seed": {
+          "lock:vo:order:o-1": {
+            "holder": "self"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "set_scope",
+          "args": {
+            "object_type": "order",
+            "instance_key": "o-1"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "U.busy",
+          "step": "0"
+        }
+      ],
+      "wake": {
+        "advance_clock": {
+          "ms": 3600000
+        }
+      },
+      "want": {
+        "effects": {
+          "lock": [
+            "acquire vo:order:o-1"
+          ],
+          "service": []
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 set_scope suspends",
+              "close 0",
+              "open 1",
+              "1 service stop",
+              "end suspended virtual object scope vo:order:o-1 held by another workflow"
+            ],
+            "omitted": []
+          },
+          "wake": {
+            "sequence": [
+              "open 0",
+              "0 set_scope suspends",
+              "close 0",
+              "open 1",
+              "1 service stop",
+              "end suspended virtual object scope vo:order:o-1 held by another workflow"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "wake",
+        "effects": {
+          "lock": [
+            "acquire vo:order:o-1"
+          ],
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "scope/refused-in-a-defer-segment",
+      "why": "taking a scope writes a 24-hour row to the concurrency-key store, so a defer segment refuses it with the stop word and the guest unwinds (the dispatcher's default, engine/step_dispatcher.go:645; engine/scope.go:53-61)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "set_scope",
+          "args": {
+            "object_type": "order",
+            "instance_key": "o-1"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

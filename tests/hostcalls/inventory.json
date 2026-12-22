@@ -231,6 +231,7 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
+        "core:cleat_continue_as_new_versioned": "pending: the generated Go import is (i32 i32 i64) where the host registers (i32 i32 i32), so a Go guest that calls ContinueAsNewWithVersion cannot be instantiated #5190",
         "core:cleat_defer_phase": "permanent: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete",
         "core:cleat_fetch": "permanent: the Go SDK's Fetch* methods map to cleat_call (wasm/usage.go, \"Fetch / HTTP methods\")",
         "core:cleat_interrupt_requested": "permanent: optional soft-kill poll; no Go SDK binding, so Go keeps the hard kill",
@@ -240,8 +241,7 @@
       },
       "identities": {
         "core:cleat_acquire_lock": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_acquire_lock through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_all_children": {
           "status": "covered"
@@ -278,23 +278,20 @@
           "reason": "pending: runtime completion handshake is generated around the workflow entry #4193"
         },
         "core:cleat_complete_update": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_complete_update through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_continue_as_new": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_continue_as_new through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_continue_as_new_versioned": {
           "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_continue_as_new_versioned through the go script guest #4193"
+          "reason": "pending: the generated Go import is (i32 i32 i64) where the host registers (i32 i32 i32), so a Go guest that calls ContinueAsNewWithVersion cannot be instantiated #5190"
         },
         "core:cleat_create_promise": {
           "status": "covered"
         },
         "core:cleat_defer": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_defer through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_defer_phase": {
           "status": "listed",
@@ -359,15 +356,13 @@
           "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
         },
         "core:cleat_register_update_handler": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_register_update_handler through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_reject_promise": {
           "status": "covered"
         },
         "core:cleat_release_lock": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_release_lock through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_resolve_promise": {
           "status": "covered"
@@ -388,8 +383,7 @@
           "status": "covered"
         },
         "core:cleat_set_scope": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure cleat_set_scope through the go script guest #4193"
+          "status": "covered"
         },
         "core:cleat_side_effect": {
           "status": "listed",
@@ -432,8 +426,7 @@
           "status": "covered"
         },
         "core:set_query_state": {
-          "status": "listed",
-          "reason": "pending: S1b-2, S3 and S4 will measure set_query_state through the go script guest #4193"
+          "status": "covered"
         }
       },
       "method_surface": {
@@ -734,12 +727,10 @@
       },
       "identities": {
         "wit:continue-as-new-versioned": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure continue-as-new-versioned through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-acquire-lock": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-acquire-lock through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-await-all-children": {
           "status": "listed",
@@ -775,23 +766,20 @@
           "status": "covered"
         },
         "wit:durable-complete-update": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-complete-update through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-continue-as-new": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-continue-as-new through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-create-promise": {
           "status": "covered"
         },
         "wit:durable-defer": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-defer through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-defer-phase": {
           "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-defer-phase through the python script guest #4193"
+          "reason": "pending: Python binds it only as the module function _import_cleat_defer_phase, which the entry wrapper calls; HostCalls has no method an arm can call #5192"
         },
         "wit:durable-delete-cron": {
           "status": "listed",
@@ -829,15 +817,13 @@
           "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
         },
         "wit:durable-register-update-handler": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-register-update-handler through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-reject-promise": {
           "status": "covered"
         },
         "wit:durable-release-lock": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure durable-release-lock through the python script guest #4193"
+          "status": "covered"
         },
         "wit:durable-resolve-promise": {
           "status": "covered"
@@ -891,12 +877,10 @@
           "status": "covered"
         },
         "wit:set-query-state": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure set-query-state through the python script guest #4193"
+          "status": "covered"
         },
         "wit:set-scope": {
-          "status": "listed",
-          "reason": "pending: S2, S3 and S4 will measure set-scope through the python script guest #4193"
+          "status": "covered"
         },
         "wit:side-effect": {
           "status": "listed",

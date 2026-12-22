@@ -12,7 +12,9 @@ import (
 // and covering the K1 and K3 identities for Go and Python -- except Go's four permanent K3 records and the three K1
 // rows below that no legal case can be written for yet. (Python's `durable-poll-update` was a fourth exception, an open
 // departure on its frontier refusal, until cleat#5145 typed the import.) S4c wrote the six K2 waits that have a reachable binding on both SDKs; the two
-// that do not stay pending on the issue that says why. K4 is still pending, and K5 stays permanently unreachable.
+// that do not stay pending on the issue that says why. S4d wrote the nine K4 lifecycle calls that have a legal case (continue-as-new-versioned on Python
+// only, Go's `core:cleat_continue_as_new_versioned` a declared gap in expected_unsupported on #5190); the one with no binding an arm can call stays
+// pending on the issue that says why (#5192), and K5 stays permanently unreachable.
 //
 // N.no-store is CREDITED for the first time here (plugin/no-registry, stream/no-registry, cron/no-store), and the
 // predicate that makes that legal is worth stating rather than counting: before S3c every declaration of it in the
@@ -59,10 +61,27 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 		"durable-wait-for-event":           "#5181",
 		"durable-wait-for-event-resumable": "#5183",
 	}
+	// The K4 lifecycle calls (S4d): the nine written are required with their files (continue-as-new-versioned measured on Python only, with Go's
+	// `core:cleat_continue_as_new_versioned` in expected_unsupported on #5190, the generated Go import disagreeing with the host's registration), and
+	// the one with no binding an arm can call is pending on the issue that says why (durable-defer-phase, #5192). Closed in both directions, as K2's is.
+	writtenK4 := map[string]bool{
+		"durable-acquire-lock":            true,
+		"continue-as-new-versioned":       true,
+		"durable-complete-update":         true,
+		"durable-continue-as-new":         true,
+		"durable-defer":                   true,
+		"durable-register-update-handler": true,
+		"durable-release-lock":            true,
+		"set-query-state":                 true,
+		"set-scope":                       true,
+	}
+	pendingK4 := map[string]string{
+		"durable-defer-phase": "#5192",
+	}
 	wrote := 0
 	for _, row := range tree.Calls.Calls {
 		switch {
-		case row.Class == "K3", row.Class == "K1" && row.Cases == "required", row.Class == "K2" && writtenK2[row.Call]:
+		case row.Class == "K3", row.Class == "K1" && row.Cases == "required", row.Class == "K2" && writtenK2[row.Call], row.Class == "K4" && writtenK4[row.Call]:
 			if row.Cases != "required" {
 				t.Errorf("row %s (%s) is %q, want required with its case file", row.Call, row.Class, row.Cases)
 				continue
@@ -76,6 +95,12 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 			if !strings.HasPrefix(row.Cases, "pending:") || !strings.Contains(row.Cases, pendingK2[row.Call]) {
 				t.Errorf("the %s row is %q, want pending on the issue that blocks it (%s)", row.Call, row.Cases, pendingK2[row.Call])
 			}
+		case row.Class == "K4" && pendingK4[row.Call] != "":
+			if !strings.HasPrefix(row.Cases, "pending:") || !strings.Contains(row.Cases, pendingK4[row.Call]) {
+				t.Errorf("the %s row is %q, want pending on the issue that blocks it (%s)", row.Call, row.Cases, pendingK4[row.Call])
+			}
+		case row.Class == "K4":
+			t.Errorf("K4 row %s is %q; every K4 row must be required with its case file, or the one named pending (durable-defer-phase #5192)", row.Call, row.Cases)
 		case row.Class == "K2":
 			t.Errorf("K2 row %s is %q; every K2 row must be required with its case file, or one of the two named pendings (durable-wait-for-event #5181, durable-wait-for-event-resumable #5183)", row.Call, row.Cases)
 		case pendingK1[row.Call] != "":

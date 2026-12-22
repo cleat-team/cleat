@@ -69,6 +69,15 @@ var OpTable = map[string][]OpRow{
 		{Op: "await_all_children", Method: "AwaitAllChildren"},
 		{Op: "await_any_child", Method: "AwaitAnyChild"},
 		{Op: "await_promise", Method: "AwaitPromise"},
+		// The K4 lifecycle calls. AcquireLock is the adapter field (AcquireLockMs is a method on the implementation only); SetScope, SetQueryState
+		// and RegisterUpdateHandler are `FieldName:` entries in wasm/adapter_metadata.go too. There is no row for `defer_phase`: Go has no method.
+		{Op: "continue_as_new", Method: "ContinueAsNew"},
+		{Op: "set_scope", Method: "SetScope"},
+		{Op: "acquire_lock", Method: "AcquireLock"},
+		{Op: "release_lock", Method: "ReleaseLock"},
+		{Op: "set_query_state", Method: "SetQueryState"},
+		{Op: "register_update_handler", Method: "RegisterUpdateHandler"},
+		{Op: "complete_update", Method: "CompleteUpdate"},
 	},
 	// Python's methods are the public methods of cleat_sdk.host_calls.HostCalls, which is what scripts/sdk-host-call-coverage.py's
 	// python_surface() reads. `side_effect_recorded` is not composite-only here: that declaration exists because Go's surface subtracts
@@ -113,14 +122,24 @@ var OpTable = map[string][]OpRow{
 		{Op: "await_all_children", Method: "await_all_children"},
 		{Op: "await_any_child", Method: "await_any_child"},
 		{Op: "await_promise", Method: "await_promise_ms"},
+		// The K4 lifecycle calls, the millisecond form of the lock where the SDK has both. `defer_phase` has no row: the binding is a module function.
+		{Op: "continue_as_new", Method: "continue_as_new"},
+		{Op: "continue_as_new_versioned", Method: "continue_as_new_versioned"},
+		{Op: "set_scope", Method: "set_scope"},
+		{Op: "acquire_lock", Method: "acquire_lock_ms"},
+		{Op: "release_lock", Method: "release_lock"},
+		{Op: "set_query_state", Method: "set_query_state"},
+		{Op: "register_update_handler", Method: "register_update_handler"},
+		{Op: "complete_update", Method: "complete_update"},
 	},
 }
 
 // NoArm is, per SDK, the ops that deliberately have no arm because the op is a K3 call-table row whose binding does not dispatch the host call: an arm
-// would be a fabricated `ok` (section 3.4). Each is declared in the SDK's `expected_unsupported`. `fetch` and `defer_phase` have no arm either (the Go
+// would be a fabricated `ok` (section 3.4). `continue_as_new_versioned` on Go is the other kind: the binding exists, but a guest that imports it cannot
+// be instantiated (cleat#5190), so one arm would make every Go tuple UNMEASURED, and Go declares the identity in `expected_unsupported` as `pending`. Each is declared in the SDK's `expected_unsupported`. `fetch` and `defer_phase` have no arm either (the Go
 // guest's comment says so), but they are not K3 rows and so declare nothing; NoArm lists the declared ones.
 var NoArm = map[string][]string{
-	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested"},
+	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested", "continue_as_new_versioned"},
 }
 
 // Surface is what scripts/sdk-host-call-coverage.py computes: the method surface of each SDK it measures, and the Go adapter fields that are

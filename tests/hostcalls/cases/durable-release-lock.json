@@ -1,0 +1,149 @@
+{
+  "call": "durable-release-lock",
+  "class": "K4",
+  "requires": [
+    "R.recorded",
+    "D3.answers"
+  ],
+  "na": {
+    "S.value": "n/a: a release returns nothing (cleat/runtime.go:425, Python -> None), so there is no value to state",
+    "N.no-store": "n/a: with no concurrency-key store the step still records the release and answers 0 (engine/locking.go:142-179), which is also what a release of a key nobody holds answers, so no case can tell a missing store from an ordinary release",
+    "V.key": "n/a: any key is accepted, and releasing one this workflow does not hold is a success by design (engine/locking.go:162-167), so the host refuses nothing"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: a release answers 0 for success, so code 0 is its ordinary answer and not a failure it can report"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: this call asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: any key is accepted, so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+    },
+    "7": {
+      "na": "n/a: a release writes no response buffer, so it has no output that could truncate"
+    },
+    "8": {
+      "na": "n/a: a release writes no response buffer, so it has no output write that could fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "release/after-acquire",
+      "why": "a workflow that took a lock gives it back: the release reaches the store once under the same key and the run goes on to the later step. The replay answers both locks from the record and touches the store no more (R.recorded). The release is neverRefuse (engine/locking.go:129), so it is the cleanup call that still works where an acquire is refused",
+      "host": {
+        "stores": [
+          "lock"
+        ]
+      },
+      "steps": [
+        {
+          "op": "acquire_lock",
+          "args": {
+            "key": "k1",
+            "ttl_ms": 60000
+          }
+        },
+        {
+          "op": "release_lock",
+          "args": {
+            "key": "k1"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "1"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": true
+          },
+          {
+            "kind": "ok"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "lock": [
+            "acquire k1",
+            "release k1"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 acquire_lock",
+              "close 0",
+              "open 1",
+              "1 release_lock",
+              "close 1",
+              "open 2",
+              "2 service",
+              "close 2",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "lock": [],
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "release/answered-in-a-defer-segment",
+      "why": "a release is never refused (Refuse: neverRefuse, engine/locking.go:129): in a defer segment it is answered and the guest goes on, which is what lets a cleanup give a lock back",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "release_lock",
+          "args": {
+            "key": "k1"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D3.answers",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

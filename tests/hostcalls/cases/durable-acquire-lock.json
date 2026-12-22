@@ -1,0 +1,223 @@
+{
+  "call": "durable-acquire-lock",
+  "class": "K4",
+  "requires": [
+    "S.value",
+    "S.not-acquired",
+    "R.recorded",
+    "D0.refused"
+  ],
+  "na": {
+    "N.no-store": "n/a: with no concurrency-key store the step records LockAcquired 0 with no error and answers `not acquired` with code 0 (engine/locking.go:87-114) -- bit for bit the answer of a contended key -- so no case can tell a missing store from contention. N.no-store is measured where the refusal is distinguishable, on durable-await-promise",
+    "V.key": "n/a: any key is accepted and handed to the store; the host refuses none",
+    "V.ttl-ms": "n/a: any ttl is accepted (guestMsDuration, engine/locking.go:88 clamps it and never refuses it), so the host refuses nothing"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the answer of both an acquired and a contended lock (S.value and S.not-acquired state the difference), not a failure the call reports"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: this call asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: any key and ttl are accepted, so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+    },
+    "7": {
+      "na": "n/a: acquiring writes no response buffer, so it has no output that could truncate"
+    },
+    "8": {
+      "na": "n/a: acquiring writes no response buffer, so it has no output write that could fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "lock/acquired",
+      "why": "a free key is acquired: the call answers true, the store sees one acquire and the run goes on. The replay answers true from the record and touches the store no more (R.recorded)",
+      "host": {
+        "stores": [
+          "lock"
+        ]
+      },
+      "steps": [
+        {
+          "op": "acquire_lock",
+          "args": {
+            "key": "k1",
+            "ttl_ms": 60000
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": true
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "lock": [
+            "acquire k1"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 acquire_lock",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "lock": [],
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "lock/not-acquired",
+      "why": "a key another workflow holds is NOT acquired, and that is not a suspension: the call answers false with code 0, records LockAcquired 0, and the guest runs on to the later step (engine/locking.go:105-114). A contended lock is its own success outcome, S.not-acquired; the replay answers false from the record and touches the store no more",
+      "host": {
+        "seed": {
+          "lock:k1": {
+            "holder": "other"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "acquire_lock",
+          "args": {
+            "key": "k1",
+            "ttl_ms": 60000
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.not-acquired",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": false
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "lock": [
+            "acquire k1"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 acquire_lock",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "lock": [],
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "lock/refused-in-a-defer-segment",
+      "why": "taking a lock is new work with a lease, so a defer segment refuses it with the stop word and the guest unwinds (the dispatcher's default, engine/step_dispatcher.go:645; engine/locking.go:33-39)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "acquire_lock",
+          "args": {
+            "key": "k1",
+            "ttl_ms": 60000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

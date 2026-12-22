@@ -56,7 +56,7 @@
       "ops": ["continue_as_new_versioned"],
       "step": "continue_as_new_versioned",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -66,7 +66,7 @@
       "ops": ["acquire_lock"],
       "step": "acquire_lock",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -166,7 +166,7 @@
       "ops": ["complete_update"],
       "step": "complete_update",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -176,7 +176,7 @@
       "ops": ["continue_as_new"],
       "step": "continue_as_new",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -195,7 +195,7 @@
       "ops": ["defer"],
       "step": "defer",
       "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/durablecalls.go:1086", "when": {"stop_armed": false}},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "durable-defer-phase",
@@ -204,7 +204,7 @@
       "ops": ["defer_phase"],
       "step": null,
       "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/durablecalls.go:1340"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "pending: no public binding on Go or Python an arm can call; the Go record is permanent and Python binds only the module function the entry wrapper calls #5192"
     },
     {
       "call": "durable-delete-cron",
@@ -314,7 +314,7 @@
       "ops": ["register_update_handler"],
       "step": "register_update_handler",
       "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/lifecycle.go:137"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": false
     },
     {
@@ -334,7 +334,7 @@
       "ops": ["release_lock"],
       "step": "release_lock",
       "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/locking.go:129"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": false
     },
     {
@@ -495,7 +495,7 @@
       "ops": ["set_query_state"],
       "step": null,
       "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:116"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": false
     },
     {
@@ -505,7 +505,7 @@
       "ops": ["set_scope"],
       "step": "set_scope",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "required"
     },
     {
       "call": "side-effect",
