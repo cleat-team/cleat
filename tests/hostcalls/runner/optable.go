@@ -265,6 +265,10 @@ var NoArm = map[string][]string{
 	// the plugin's interrupt handler polls the interrupt flag without any `__cleat_*` global (packages/cleat-ts/host-calls.json names none). Each is
 	// declared in the SDK's `expected_unsupported`.
 	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested"},
+	// C#: `fetch` is a K1 call with a WIT identity, but HostCalls.Fetch decodes the reply into FetchResponse, so no arm can state the fetch case's
+	// outcome value (cleat#5223). Declared in the SDK's `expected_unsupported` as `wit:fetch`. A component guest has no import set, so
+	// unsupportedSteps reads this list for a defer-body step.
+	"csharp": {"fetch"},
 }
 
 // ArmImports is ImportsOf's answer narrowed to the bindings the SDK's script guest has an arm for. A Go module links only what it calls, so its import

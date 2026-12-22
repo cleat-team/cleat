@@ -1103,7 +1103,7 @@ func (e *Env) unsupportedSteps(t guard.Tuple, c guard.Case, o observation) []str
 			out = append(out, fmt.Sprintf("op %s step %s (%s)", g.Op, g.Path, e.target(g.Op)))
 		}
 	}
-	if len(out) == 0 && e.Imports != nil {
+	if len(out) == 0 {
 		for _, s := range o.steps {
 			// A step with no outcome of its own: every step of a run that stopped, and a step in a defer body, whose outcome the guest never writes
 			// (only top-level steps have one) -- so a TypeScript g2 tuple, whose run completes, reads the same way as a stopped one.
@@ -1111,7 +1111,13 @@ func (e *Env) unsupportedSteps(t guard.Tuple, c guard.Case, o observation) []str
 				continue
 			}
 			target := e.target(s.Op)
-			if name, ok := strings.CutPrefix(target, "core:"); ok && !e.Imports[name] && o.tokens.Inside[s.Path] != nil {
+			// A core module that does not import the identity cannot dispatch it (section 5.4). A component imports the whole world, so it has no
+			// such signal (Imports is nil): its guest's own NoArm list says the op has no arm, so a defer-body step, which writes no outcome of
+			// its own, opens and closes its bracket without a host call (cleat#5223: C# fetch).
+			name, isCore := strings.CutPrefix(target, "core:")
+			noImport := isCore && e.Imports != nil && !e.Imports[name]
+			noArm := e.Imports == nil && slices.Contains(NoArm[e.SDK], s.Op)
+			if (noImport || noArm) && o.tokens.Inside[s.Path] != nil {
 				out = append(out, fmt.Sprintf("op %s step %s (%s)", s.Op, s.Path, target))
 			}
 		}
