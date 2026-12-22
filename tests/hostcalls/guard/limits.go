@@ -59,11 +59,13 @@ func (v *violations) checkLimit(label string, c Case) {
 	}
 	service := v.fillsIn(label+" host.service", c.Host.Service)
 	all = append(all, service...)
+	var history []string
 	for i, row := range c.Want.History {
 		for _, field := range slices.Sorted(maps.Keys(row)) {
-			all = append(all, v.fillsIn(fmt.Sprintf("%s want.history.%d.%s", label, i, field), row[field])...)
+			history = append(history, v.fillsIn(fmt.Sprintf("%s want.history.%d.%s", label, i, field), row[field])...)
 		}
 	}
+	all = append(all, history...)
 	if c.Limit != nil {
 		limit := *c.Limit
 		switch limit.Of {
@@ -91,6 +93,11 @@ func (v *violations) checkLimit(label string, c Case) {
 		rule, ok := limitRules[credit.Outcome]
 		if !ok {
 			continue
+		}
+		// "Arrives whole" is a claim about what the host RECEIVED, so an `at` credit that asserts nothing about the recorded event would measure only that
+		// the call was accepted, which a payload truncated to any size also is.
+		if credit.Outcome == "L.payload.at" && !slices.ContainsFunc(history, func(f string) bool { return slices.Contains(rule.fills, f) }) {
+			v.add("%s: credit L.payload.at needs a {\"$fill\": ...} of %v in want.history, the recorded event's own field, or it asserts only that the call was accepted", label, rule.fills)
 		}
 		if c.Limit == nil || c.Limit.Of != rule.of {
 			v.add("%s: credit %s needs limit.of %q", label, credit.Outcome, rule.of)

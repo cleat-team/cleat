@@ -87,6 +87,7 @@ func TestSplitControls(t *testing.T) {
 				editHalf(t, f, id, func(c *Case) {
 					c.Steps = []Step{{Op: "json_parse"}}
 					c.Credits = nil
+					c.Limit = nil
 				})
 			}
 		}, []string{"split on an only_abi the call table already bears out"}},

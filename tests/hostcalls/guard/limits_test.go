@@ -53,6 +53,9 @@ func TestLimitControls(t *testing.T) {
 				c.Steps = []Step{{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`), "request": json.RawMessage(`{"$fill":"at"}`)}}}
 			})
 		}, []string{"credit L.payload.over needs a {\"$fill\": ...} of [over over-json] in the credited step's arguments"}},
+		{"G5 an at credit that asserts nothing about what arrived", func(t *testing.T, f *CaseFile) {
+			editHalf(t, f, limitAt, func(c *Case) { c.Want.History = nil })
+		}, []string{"credit L.payload.at needs a {\"$fill\": ...} of [at at-json] in want.history"}},
 		{"G5 a response credit with its fill in the step and not in host.service", func(t *testing.T, f *CaseFile) {
 			f.Requires = append(f.Requires, "L.response.over")
 			delete(f.NA, "L.response.over")
