@@ -20,6 +20,18 @@ func TestLimitIsCleanOnTheRealTree(t *testing.T) {
 }
 
 // TestLimitControls: one broken control per rule G1-G5, each by the rule's own text, with the clean twin above as the known-negative.
+// TestLimitOneByteAllowsOverJSON: `over-json` at Bytes 1 is the 2-byte empty document "{}" (runner/fill.go expands it; runner/limit_test.go asserts
+// it must), so the guard accepts it: only a JSON-string fill whose own size is under 2 bytes (at-json at Bytes 1) is refused.
+func TestLimitOneByteAllowsOverJSON(t *testing.T) {
+	tree := editRealCase(t, "durable-call", func(f *CaseFile) {
+		editHalf(t, f, limitOver, func(c *Case) {
+			c.Limit = &Limit{Of: "payload", Bytes: 1}
+			c.Steps = []Step{{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`), "request": json.RawMessage(`{"$fill":"over-json"}`)}}}
+		})
+	})
+	assertViolations(t, CheckTree(tree))
+}
+
 func TestLimitControls(t *testing.T) {
 	setLimit := func(of string, bytes uint32) func(*testing.T, *CaseFile) {
 		return func(t *testing.T, f *CaseFile) {
@@ -49,10 +61,10 @@ func TestLimitControls(t *testing.T) {
 				c.Want.History = []map[string]json.RawMessage{{"request": json.RawMessage(`{"$fill":"over"}`)}}
 			})
 		}, []string{"limit set but no $fill in what the case sends"}},
-		{"G1 a one-byte limit for a JSON-string fill", func(t *testing.T, f *CaseFile) {
+		{"G1 a one-byte limit for a JSON-string at fill", func(t *testing.T, f *CaseFile) {
 			editHalf(t, f, limitOver, func(c *Case) {
 				c.Limit = &Limit{Of: "payload", Bytes: 1}
-				c.Steps = []Step{{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`), "request": json.RawMessage(`{"$fill":"over-json"}`)}}}
+				c.Steps = []Step{{Op: "call", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"x"`), "request": json.RawMessage(`{"$fill":"at-json"}`)}}}
 			})
 		}, []string{"limit.bytes 1 is too small for a"}},
 		{"G4 a malformed fill in want.answer is read like any other", func(t *testing.T, f *CaseFile) {

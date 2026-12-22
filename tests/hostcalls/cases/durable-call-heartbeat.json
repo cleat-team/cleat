@@ -13,7 +13,7 @@
     "L.payload.over"
   ],
   "na": {
-    "L.response.over": "UNMEASURED, not inapplicable: this call returns a host answer that can exceed the response ceiling, so a case can size it. It is not written here because one 2 MiB host answer adds about 8.4 MB to the Python leg's result artifact (measured on durable-call's call/response-over, which measures the ceiling for the durable-call family on both ABIs, code 7 after the effect), and a second one would take the leg past the roughly 16 MiB of added result artifact this change allowed itself. Whether this call reaches code 7 the same way is not measured",
+    "L.response.over": "UNMEASURED, not inapplicable: this call returns a host.service answer, so a case can size it. It is not written here because one 2 MiB host answer adds about 8.4 MB to the Python leg's result artifact (measured on durable-call's call/response-over, code 7 after the effect on both ABIs); a case at the 64 KiB core floor (limit bytes 65536, an answer one byte over) should answer code 7 on both ABIs and cost about 1/32 of that, which is derived from wasm/adapter_component.go:214-216 and not measured. Whether this call reaches code 7 the same way is not measured",
     "N.no-store": "n/a: the service caller is a constructor argument of the engine, so there is no \"no caller\" message a case could assert",
     "V.service": "n/a: any string is a valid service name; the host passes it to the caller and never refuses it",
     "V.operation": "n/a: any string is a valid operation name; the host passes it to the caller and never refuses it",
@@ -30,7 +30,7 @@
       "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
     },
     "7": {
-      "na": "n/a: truncation needs a response larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling (wasm/adapter_component.go); durable-call's call/response-over is the only case that sends one that large (an answer over the ceiling), and it is not measured for this call (see L.response.over)"
+      "na": "UNMEASURED, not inapplicable: see L.response.over. A host.service answer over the ceiling reaches code 7 for durable-call; whether this call answers the same way is not measured. On the core the first call is cut at the Go adapter's 64 KiB output-buffer floor (wasm/adapter_component.go:214-216), not only above the 2 MiB ceiling"
     },
     "8": {
       "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a call that supplies a buffer and a response that fits does not reach it"

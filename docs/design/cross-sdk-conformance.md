@@ -797,9 +797,10 @@ restored. The size IDs and what each asserts:
   errBadParam on both, which is one case that asserts a raise; the durable-call family answers code 4 on both. The payload filled is never a **name**:
   a name reader also bounds and validates, so an oversize name is refused as an invalid name and measures nothing about the payload.
 - `L.response.over`: a host answer over the ceiling is not truncated silently; the call fails with code 7 (`OutputTruncated`), **after** the effect, so
-  `want.effects` lists the call. It is measured for `durable-call`, at the 2 MiB default on both ABIs (a smaller value would be refused on the component
-  and answered whole on the core, a green that measured nothing there), and costs about 8 MiB of the Python leg's result artifact per case, which is why
-  it is not repeated on every call that shares the path.
+  `want.effects` lists the call. It is measured for `durable-call`, at the 2 MiB default on both ABIs, and costs about 8.4 MB of the Python leg's result artifact per case, which is why
+  it is not repeated on every call that shares the path. A smaller ceiling is reachable: a 64 KiB case (`limit.bytes: 65536`, an answer one byte over)
+  should answer code 7 on both ABIs (the component refuses at `limit.bytes`; the core's first call is cut at its 64 KiB output-buffer floor,
+  `wasm/adapter_component.go`), costs about 1/32 as much, and is not yet measured; cleat#5164 stays open for the remaining `L.response.over` entries.
 - far over: not an id.
 
 A call that takes no guest-supplied string beyond a name has `L.payload.*` `na` with that reason. The reason names no issue, because there is nothing left
@@ -1392,9 +1393,9 @@ leg's, S7a the aggregate command's.
 | **S1-S5, one broken split each** (`guard/splits_test.go`): a split whose ops the call table already bears out; a sibling that does not name it back, is absent, or overlaps its ABIs; halves that run different probes; halves that want the same answer; halves that credit different outcomes | each rule's own text, and for the rejected ones also "required outcome L.payload.over has no credit in a case that applies on core", so a rejected half is shown to earn no credit | cleat#5166 |
 | the real fetch file, unedited | clean, and each half is in E of the ABI it names and not the other's | cleat#5166 |
 | **P-agg**: `checkCovered` over a covered identity whose file carries a split | each SDK's missing-tuple report names its own half and not the other's | cleat#5166 |
-| **G1-G5, one broken limit each** (`guard/limits_test.go`): an unknown `limit.of`; zero bytes; a limit above its default; a `$fill` with no limit; a limit no `$fill` in what the case sends reads (a fill only in `want.history` or `want.answer` sizes nothing it sends); a one-byte limit with a `-json` fill (its quotes alone are 2 bytes); a `$fill` naming no size; an `over` credit whose fill is the `at` size; an `at` credit with no fill in `want.history` (it would assert only that the call was accepted); a response credit whose fill is in the step and not `host.service` | each rule's own text | cleat#5164 |
+| **G1-G5, one broken limit each** (`guard/limits_test.go`): an unknown `limit.of`; zero bytes; a limit above its default; a `$fill` with no limit; a limit no `$fill` in what the case sends reads (a fill only in `want.history` or `want.answer` sizes nothing it sends); a one-byte limit with an `at-json` fill (its quotes alone are 2 bytes; an `over-json` fill at one byte is the 2-byte empty document and is accepted); a `$fill` naming no size; an `over` credit whose fill is the `at` size; an `at` credit with no fill in `want.history` (it would assert only that the call was accepted); a response credit whose fill is in the step and not `host.service` | each rule's own text | cleat#5164 |
 | `limit` or `only_abi.split` with an unknown key inside | `unknown field` (the strict decoder) | cleat#5164 |
-| the runner: a `limit` restored after a normal return, a panic and an unknown `of`; `$fill` sizes at, over and the `-json` forms; a `$fill` in args, the replay variant, `host.service` and `want.history`; the real durable-call at and over cases run on the engine and leave both ceilings at their defaults | `runner/limit_test.go` | cleat#5164 |
+| the runner: a `limit` restored after a normal return, a panic and an unknown `of`; `$fill` sizes at, over and the `-json` forms; a `$fill` in args, the replay variant, `host.service`, `wake`, `want.history` and `want.answer`; the real durable-call at and over cases run on the engine and leave both ceilings at their defaults | `runner/limit_test.go` | cleat#5164 |
 | an op named in two rows' `ops` (`service` in `durable-call` and in `durable-send`) | op `service` is in two rows | S1b-1 |
 | **handles**: a `d0` case for `durable-poll-child` whose X takes `{"$from": "0"}` | `$from` in a case whose credits derive scaffold mode `d0`; use a host seed | S1b-1 |
 | a `D3.answers` case for `durable-poll-child` seeding `child:c1` as `running` | `D3.answers` on handle `c1` seeded non-terminal: an unknown run id reads `running` too (`engine/children.go:450`) | S1b-1 |

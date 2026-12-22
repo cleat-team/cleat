@@ -16,7 +16,7 @@
     "L.payload.over"
   ],
   "na": {
-    "L.response.over": "UNMEASURED, not inapplicable: this call returns a host answer that can exceed the response ceiling, so a case can size it. It is not written here because one 2 MiB host answer adds about 8.4 MB to the Python leg's result artifact (measured on durable-call's call/response-over, which measures the ceiling for the durable-call family on both ABIs, code 7 after the effect), and a second one would take the leg past the roughly 16 MiB of added result artifact this change allowed itself. Whether this call reaches code 7 the same way is not measured",
+    "L.response.over": "UNMEASURED, not inapplicable: the response is the runner's fake plugin registry answer (a fixed PluginEchoOutput {\"ok\":true}; two fixed chunks for streaming, runner/fakes.go:479-540), which host.script does not script (it carries only updates) and host.service does not answer (it fills RecordingCaller, not plugins), so no case can size the response without a harness change (a plugin that echoes the request, or a scripted plugin store). Whether this call reaches code 7 is not measured",
     "V.input": "n/a: empty input is legitimate -- a streaming function that takes none is registered like any other -- so the host never refuses it and there is no validation outcome to observe"
   },
   "codes": {
@@ -36,7 +36,7 @@
       "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a streaming plugin call has no policy"
     },
     "7": {
-      "na": "n/a: truncation needs a response larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling (wasm/adapter_component.go); durable-call's call/response-over is the only case that sends one that large (an answer over the ceiling), and it is not measured for this call (see L.response.over)"
+      "na": "UNMEASURED, not inapplicable: see L.response.over. The fake plugin registry answers a fixed size, so no case can size the response without a harness change; on the core the first call is cut at the Go adapter's 64 KiB output-buffer floor (wasm/adapter_component.go:214-216)"
     },
     "8": {
       "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a call that supplies a buffer and a response that fits does not reach it"

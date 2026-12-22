@@ -46,7 +46,8 @@ type OnlyABI struct {
 }
 
 // Limit is the size a case sets for its run (design section 3.7): Of names which engine limit, Bytes its value. A `{"$fill": "at"}` or
-// `{"$fill": "over"}` object in the case's steps, host.service or want.history expands to a string of exactly Bytes or Bytes+1 bytes.
+// `{"$fill": "over"}` object in the case's steps, host.service, wake, want.history or want.answer expands to a string of exactly Bytes or
+// Bytes+1 bytes; the `-json` forms write the same size as a JSON string document for an argument the engine parses.
 type Limit struct {
 	Of    string `json:"of"`
 	Bytes uint32 `json:"bytes"`
