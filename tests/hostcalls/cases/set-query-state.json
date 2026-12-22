@@ -1,0 +1,128 @@
+{
+  "call": "set-query-state",
+  "class": "K4",
+  "requires": [
+    "R.recorded",
+    "D3.answers"
+  ],
+  "na": {
+    "S.value": "n/a: set-query-state returns nothing (cleat/runtime_workflow.go:111, Python -> None), so there is no value to state",
+    "N.no-store": "n/a: the call writes a map held in the session and consults no store (engine/lifecycle.go:116-124), so there is no store whose absence a case could assert",
+    "V.key": "n/a: any key is accepted and written to the session's query-state map; the host refuses nothing",
+    "V.val": "n/a: any value is accepted and written to the session's query-state map; the host refuses nothing"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: set-query-state answers a word that carries no call classification, so no case can make the engine pack code 0 through it"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: set-query-state asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: any key and value are accepted, so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+    },
+    "7": {
+      "na": "n/a: set-query-state writes no response buffer, so it has no output that could truncate"
+    },
+    "8": {
+      "na": "n/a: set-query-state writes no response buffer, so it has no output write that could fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "qs/set",
+      "why": "set-query-state writes a key to the session's query-state map and answers; it is not a step, so it records no event of its own (engine/lifecycle.go:116-124). The run goes on to the later step, and the replay answers the same way and runs the later step again with no new access (R.recorded)",
+      "steps": [
+        {
+          "op": "set_query_state",
+          "args": {
+            "key": "status",
+            "value": "running"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 set_query_state",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "qs/answered-in-a-defer-segment",
+      "why": "set-query-state starts nothing, so a defer segment answers it and the guest goes on (D3.answers, engine/lifecycle.go:116-124)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "set_query_state",
+          "args": {
+            "key": "status",
+            "value": "running"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D3.answers",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

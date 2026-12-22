@@ -59,10 +59,19 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 		"durable-wait-for-event":           "#5181",
 		"durable-wait-for-event-resumable": "#5183",
 	}
+	// The K4 lifecycle calls (S4d). WORK IN PROGRESS: a K4 row not yet written may still read the generic slice pending; the last commit of S4d
+	// removes this tolerance and closes the set the way K2's is.
+	writtenK4 := map[string]bool{
+		"set-query-state":                 true,
+		"durable-release-lock":            true,
+		"durable-register-update-handler": true,
+		"durable-complete-update":         true,
+		"durable-acquire-lock":            true,
+	}
 	wrote := 0
 	for _, row := range tree.Calls.Calls {
 		switch {
-		case row.Class == "K3", row.Class == "K1" && row.Cases == "required", row.Class == "K2" && writtenK2[row.Call]:
+		case row.Class == "K3", row.Class == "K1" && row.Cases == "required", row.Class == "K2" && writtenK2[row.Call], row.Class == "K4" && writtenK4[row.Call]:
 			if row.Cases != "required" {
 				t.Errorf("row %s (%s) is %q, want required with its case file", row.Call, row.Class, row.Cases)
 				continue
@@ -76,6 +85,8 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 			if !strings.HasPrefix(row.Cases, "pending:") || !strings.Contains(row.Cases, pendingK2[row.Call]) {
 				t.Errorf("the %s row is %q, want pending on the issue that blocks it (%s)", row.Call, row.Cases, pendingK2[row.Call])
 			}
+		case row.Class == "K4" && strings.HasPrefix(row.Cases, "pending: written in slice S1b-2/S3/S4 #4193"):
+			// not yet written (work in progress)
 		case row.Class == "K2":
 			t.Errorf("K2 row %s is %q; every K2 row must be required with its case file, or one of the two named pendings (durable-wait-for-event #5181, durable-wait-for-event-resumable #5183)", row.Call, row.Cases)
 		case pendingK1[row.Call] != "":

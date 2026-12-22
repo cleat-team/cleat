@@ -66,7 +66,7 @@
       "ops": ["acquire_lock"],
       "step": "acquire_lock",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -166,7 +166,7 @@
       "ops": ["complete_update"],
       "step": "complete_update",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": true
     },
     {
@@ -314,7 +314,7 @@
       "ops": ["register_update_handler"],
       "step": "register_update_handler",
       "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/lifecycle.go:137"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": false
     },
     {
@@ -334,7 +334,7 @@
       "ops": ["release_lock"],
       "step": "release_lock",
       "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/locking.go:129"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": false
     },
     {
@@ -495,7 +495,7 @@
       "ops": ["set_query_state"],
       "step": null,
       "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:116"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "required",
       "returns_word": false
     },
     {

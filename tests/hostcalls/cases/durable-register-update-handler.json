@@ -1,0 +1,125 @@
+{
+  "call": "durable-register-update-handler",
+  "class": "K4",
+  "requires": [
+    "R.recorded",
+    "D3.answers"
+  ],
+  "na": {
+    "S.value": "n/a: registering a handler returns nothing (cleat/runtime.go:361, Python -> None), so there is no value to state",
+    "N.no-store": "n/a: the step is neverRefuse and reads no store (engine/lifecycle.go:130-137), so a missing store changes nothing and there is no outcome to assert",
+    "V.name": "n/a: the component import takes only the name (python-sdk/wit/cleat.wit:354) and the engine records it without comparing it (engine/lifecycle.go:130-137), so the host refuses no name"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: registering answers 0 for success, so code 0 is its ordinary answer and not a failure it can report"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: this call asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: any name is accepted, so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+    },
+    "7": {
+      "na": "n/a: registering writes no response buffer, so it has no output that could truncate"
+    },
+    "8": {
+      "na": "n/a: registering writes no response buffer, so it has no output write that could fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "ruh/register",
+      "why": "registering a handler records one update_handler event carrying the name and the run goes on; the replay consumes the record without comparing the name (engine/lifecycle.go:130-137) and runs the later step again with no new access (R.recorded). The handler itself is guest memory the host never sees, so the case states only the name",
+      "steps": [
+        {
+          "op": "register_update_handler",
+          "args": {
+            "name": "approve"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 register_update_handler",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "ruh/answered-in-a-defer-segment",
+      "why": "registering a handler is never refused (Refuse: neverRefuse, engine/lifecycle.go:137): in a defer segment it is answered and the guest goes on",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "register_update_handler",
+          "args": {
+            "name": "approve"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D3.answers",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

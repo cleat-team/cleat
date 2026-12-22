@@ -69,6 +69,15 @@ var OpTable = map[string][]OpRow{
 		{Op: "await_all_children", Method: "AwaitAllChildren"},
 		{Op: "await_any_child", Method: "AwaitAnyChild"},
 		{Op: "await_promise", Method: "AwaitPromise"},
+		// The K4 lifecycle calls. AcquireLock is the adapter field (AcquireLockMs is a method on the implementation only); SetScope, SetQueryState
+		// and RegisterUpdateHandler are `FieldName:` entries in wasm/adapter_metadata.go too. There is no row for `defer_phase`: Go has no method.
+		{Op: "continue_as_new", Method: "ContinueAsNew"},
+		{Op: "set_scope", Method: "SetScope"},
+		{Op: "acquire_lock", Method: "AcquireLock"},
+		{Op: "release_lock", Method: "ReleaseLock"},
+		{Op: "set_query_state", Method: "SetQueryState"},
+		{Op: "register_update_handler", Method: "RegisterUpdateHandler"},
+		{Op: "complete_update", Method: "CompleteUpdate"},
 	},
 	// Python's methods are the public methods of cleat_sdk.host_calls.HostCalls, which is what scripts/sdk-host-call-coverage.py's
 	// python_surface() reads. `side_effect_recorded` is not composite-only here: that declaration exists because Go's surface subtracts
@@ -113,6 +122,14 @@ var OpTable = map[string][]OpRow{
 		{Op: "await_all_children", Method: "await_all_children"},
 		{Op: "await_any_child", Method: "await_any_child"},
 		{Op: "await_promise", Method: "await_promise_ms"},
+		// The K4 lifecycle calls, the millisecond form of the lock where the SDK has both. `defer_phase` has no row: the binding is a module function.
+		{Op: "continue_as_new", Method: "continue_as_new"},
+		{Op: "set_scope", Method: "set_scope"},
+		{Op: "acquire_lock", Method: "acquire_lock_ms"},
+		{Op: "release_lock", Method: "release_lock"},
+		{Op: "set_query_state", Method: "set_query_state"},
+		{Op: "register_update_handler", Method: "register_update_handler"},
+		{Op: "complete_update", Method: "complete_update"},
 	},
 }
 
