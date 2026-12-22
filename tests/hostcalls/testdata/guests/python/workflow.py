@@ -373,6 +373,45 @@ def _dispatch(h, state, step, path):
         if result.timed_out:
             return {"kind": "timed_out"}
         return {"kind": "ok", "value": {"result": result.result}}
+    if op == "continue_as_new":
+        # The run suspends with `continue_as_new` on the host's next call, so this arm's `ok` is never written. A str is passed through _marshal
+        # unchanged (host_calls.py:1494-1495).
+        h.continue_as_new(_string(h, state, step, "input", "{}"))
+        return {"kind": "ok"}
+    if op == "continue_as_new_versioned":
+        # The same call carrying a version; Go has no arm for it (#5190: its generated import disagrees with the host's registration).
+        h.continue_as_new_versioned(_string(h, state, step, "input", "{}"), _int(h, state, step, "new_version", 0))
+        return {"kind": "ok"}
+    if op == "set_scope":
+        return _ok(
+            h.set_scope(
+                _string(h, state, step, "object_type", ""),
+                _string(h, state, step, "instance_key", ""),
+            )
+        )
+    if op == "acquire_lock":
+        # acquire_lock_ms, the millisecond form: acquire_lock() takes seconds and dispatches the same WIT function.
+        acquired = h.acquire_lock_ms(
+            _string(h, state, step, "key", ""), _int(h, state, step, "ttl_ms", 60000)
+        )
+        return {"kind": "ok", "value": acquired}
+    if op == "release_lock":
+        h.release_lock(_string(h, state, step, "key", ""))
+        return {"kind": "ok"}
+    if op == "set_query_state":
+        h.set_query_state(_string(h, state, step, "key", ""), _string(h, state, step, "value", ""))
+        return {"kind": "ok"}
+    if op == "register_update_handler":
+        # The WIT import takes only the name; the handler is guest memory the host never sees. This one answers no result.
+        h.register_update_handler(_string(h, state, step, "name", ""), lambda payload: None)
+        return {"kind": "ok"}
+    if op == "complete_update":
+        h.complete_update(
+            _string(h, state, step, "request_id", ""),
+            _string(h, state, step, "outcome", ""),
+            _string(h, state, step, "err", ""),
+        )
+        return {"kind": "ok"}
     if op == "defer":
         body = step.get("body") or []
         return _ok(h.defer_func(lambda: _run_body(h, state, body, path + ".")))

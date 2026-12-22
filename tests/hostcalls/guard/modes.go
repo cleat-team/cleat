@@ -134,11 +134,21 @@ func bodyOf(path string) string {
 	return ""
 }
 
+// guestRunsOnAfterSuspension names the ops whose `suspends` leaves the guest running: the call answers an ordinary word, the host arms the
+// suspension, and the guest opens its next step, which the host refuses with the stop word (continue-as-new, engine/lifecycle.go; a contended
+// set-scope, engine/scope.go). Every other `suspends` is a wait that unwinds the guest at the call: no later call is made (design section 3.2).
+var guestRunsOnAfterSuspension = map[string]bool{"continue_as_new": true, "continue_as_new_versioned": true, "set_scope": true}
+
 func (v *violations) checkTrace(label string, paths map[string]bool, trace Trace) {
 	opened := make(map[string]*bracket)
 	var openOrder []string
 	omitted := make(map[string]bool)
 	stoppedBodies := make(map[string]bool)
+	// suspendedBodies are bodies a step suspended without the guest being told: the call answered an ordinary word and armed the suspension
+	// (guestRunsOnAfterSuspension), so the guest goes on and opens its next step. That step is a call the host refuses, and the trace
+	// has to say so: a later dispatch that carries no `stop` would be a fresh call made after a suspension.
+	suspendedBodies := make(map[string]bool)
+	refusedFirst := make(map[string]bool)
 	for _, path := range trace.Omitted {
 		if !paths[path] || omitted[path] {
 			v.add("%s: invalid or repeated omitted step %s", label, path)
@@ -172,11 +182,17 @@ func (v *violations) checkTrace(label string, paths map[string]bool, trace Trace
 				}
 				if stoppedBodies[bodyOf(path)] {
 					v.add("%s: step %s opened after stop in the same body", label, path)
+				} else if suspendedBodies[bodyOf(path)] {
+					refusedFirst[path] = true
 				}
 			} else if b == nil || b.closed {
 				v.add("%s: step %s has close without an unmatched open", label, path)
 			} else {
 				b.closed = true
+				if refusedFirst[path] {
+					delete(refusedFirst, path)
+					v.add("%s: step %s closed with no dispatch after an earlier step of its body suspended, so nothing says the call was refused with stop", label, path)
+				}
 			}
 		case "return", "drain":
 			// Engine and guest events do not carry a step path.
@@ -187,9 +203,26 @@ func (v *violations) checkTrace(label string, paths map[string]bool, trace Trace
 				v.add("%s: dispatch %q outside its bracket", label, record)
 				continue
 			}
-			if len(fields) >= 3 && (slices.Contains(fields[2:], "stop") || slices.Contains(fields[2:], "suspends")) {
+			stop := len(fields) >= 3 && slices.Contains(fields[2:], "stop")
+			if refusedFirst[path] {
+				delete(refusedFirst, path)
+				if !stop {
+					v.add("%s: step %s dispatched after an earlier step of its body suspended, and the dispatch is not refused with stop", label, path)
+				}
+			}
+			switch {
+			case stop:
 				b.stopped = true
 				stoppedBodies[bodyOf(path)] = true
+			case len(fields) >= 3 && slices.Contains(fields[2:], "suspends"):
+				b.stopped = true
+				// Only a call that answers an ordinary word and arms the suspension leaves the guest running. A wait (sleep, an await) unwinds
+				// the guest at the call, so a later step in its body is a step opened after the stop, which the first check refuses.
+				if guestRunsOnAfterSuspension[fields[1]] {
+					suspendedBodies[bodyOf(path)] = true
+				} else {
+					stoppedBodies[bodyOf(path)] = true
+				}
 			}
 		}
 	}

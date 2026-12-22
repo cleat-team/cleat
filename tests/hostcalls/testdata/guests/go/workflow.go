@@ -739,6 +739,91 @@ func (g *guest) dispatch(s step, path string) outcome {
 		}
 		raw, _ := json.Marshal(map[string]string{"result": result})
 		return outcome{Kind: "ok", Value: raw}
+	case "continue_as_new":
+		// The K4 lifecycle calls. ContinueAsNew arms a suspension the host reports as `continue_as_new`: the guest's next host call is refused and the
+		// run ends suspended, so this arm's `ok` is never written (the entry wrapper unwinds first). A Go error is the step's `raised`.
+		input, err := g.str(s, "input", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		if err := h.ContinueAsNew(input); err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok"}
+	case "set_scope":
+		// SetScope returns the previous scope in the host's own spelling and swallows a host refusal (cleat/runtime_workflow.go:165-181), so the
+		// only outcome it states is the string. A contended scope is not a refusal: the host arms a suspension and answers an ordinary word.
+		objectType, err := g.str(s, "object_type", "")
+		if err != nil {
+			return raised(err)
+		}
+		instanceKey, err := g.str(s, "instance_key", "")
+		if err != nil {
+			return raised(err)
+		}
+		return ok(h.SetScope(objectType, instanceKey))
+	case "acquire_lock":
+		// AcquireLock, the Duration form, forwards to AcquireLockMs (cleat/runtime.go:1473-1475) -- which is not an adapter field a script can call --
+		// so the arm converts the case's milliseconds and the host records the same ttl_ms.
+		key, err := g.str(s, "key", "")
+		if err != nil {
+			return raised(err)
+		}
+		ttlMs, err := g.int(s, "ttl_ms", 60000)
+		if err != nil {
+			return raised(err)
+		}
+		acquired, err := h.AcquireLock(key, time.Duration(ttlMs)*time.Millisecond)
+		if err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok", Value: json.RawMessage(fmt.Sprint(acquired))}
+	case "release_lock":
+		key, err := g.str(s, "key", "")
+		if err != nil {
+			return raised(err)
+		}
+		if err := h.ReleaseLock(key); err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok"}
+	case "set_query_state":
+		key, err := g.str(s, "key", "")
+		if err != nil {
+			return raised(err)
+		}
+		value, err := g.str(s, "value", "")
+		if err != nil {
+			return raised(err)
+		}
+		h.SetQueryState(key, value)
+		return outcome{Kind: "ok"}
+	case "register_update_handler":
+		// The WIT import takes only the name; the handler is guest memory the host never sees. This one answers no result, which resolves a caller's
+		// promise with null, and no K4 binding delivers an update, so it never runs.
+		name, err := g.str(s, "name", "")
+		if err != nil {
+			return raised(err)
+		}
+		h.RegisterUpdateHandler(name, func(string) (cleat.JSONResult, error) { return cleat.JSONResult{}, nil }, nil)
+		return outcome{Kind: "ok"}
+	case "complete_update":
+		requestID, err := g.str(s, "request_id", "")
+		if err != nil {
+			return raised(err)
+		}
+		result, err := g.str(s, "outcome", "")
+		if err != nil {
+			return raised(err)
+		}
+		message, err := g.str(s, "err", "")
+		if err != nil {
+			return raised(err)
+		}
+		if err := h.CompleteUpdate(requestID, result, message); err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok"}
 	case "defer":
 		id, err := h.DurableDeferFunc(func() { g.runBody(s.Body, path+".") })
 		if err != nil {

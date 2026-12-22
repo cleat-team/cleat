@@ -1239,6 +1239,26 @@ func answerAt(o observation, path string) *string {
 	return nil
 }
 
+// dropEmptyHostDrain removes a `drain host` that is followed directly by `end suspended continue_as_new`: a host drain that ran no body. Whether the host drains at all
+// after a continue-as-new depends on the ABI, not on the call. A component guest always exports its defer runner, and the host calls it when the
+// suspension is a continue-as-new (engine/component_cgo.go:2093), so the trace carries `drain host` even when no defer was registered; a core guest runs
+// its own drain and reports it with cleat_defer_phase, which is an ambient dispatch and not a token. Measured 2026-12-22 (cleat#4193 S4d), the same case
+// on both legs: Go `1 service stop`, `end suspended continue_as_new`; Python `1 service stop`, `drain host`, `end suspended continue_as_new`. One literal
+// cannot state both, and a drain that ran nothing says nothing about the call. It is applied to want.trace only: the scaffold templates state their
+// drains, and a drain with a body (`drain host`, `open 0.0`, ...) is never dropped. It is limited to the continue-as-new end because the engine drains
+// after any other suspension only in a defer segment (engine/component_cgo.go:2091); an empty drain before `end suspended sleep` would be draining after an
+// ordinary suspension, the early cleanup of cleat#4194, and must stay visible.
+func dropEmptyHostDrain(tokens []string) []string {
+	out := make([]string, 0, len(tokens))
+	for i, tok := range tokens {
+		if tok == "drain host" && i+1 < len(tokens) && tokens[i+1] == "end suspended continue_as_new" {
+			continue
+		}
+		out = append(out, tok)
+	}
+	return out
+}
+
 // traceTokenMatches compares one expected trace token with the observed one. The one tolerated asymmetry is the ABI code, and it is DIRECTIONAL: an
 // expected token that states no `code=` accepts whatever code the observed token carries, because the two ABIs do not agree on where -- or whether --
 // a code is recorded. Measured 2026-12-19: durable-call-retry/retry/max-attempts-refused has core `0 call_retry` and component `0 call_retry code=4`
@@ -1312,6 +1332,7 @@ func (e *Env) checkWant(t guard.Tuple, c guard.Case, steps []guard.Step, fresh, 
 		// The update poll a K2 binding dispatches inside its own step is per SDK and per op, and this sequence is one literal for both legs, so the
 		// comparison drops it (pollingOps). It is silent on a pass: checkWant has no note channel (results.go), and no want.trace names the poll.
 		observed, _ := e.dropPolls(primary.tokens.Tokens, flatten(steps))
+		observed = dropEmptyHostDrain(observed)
 		if d := firstTraceDifference(want, observed); d != "" {
 			out = append(out, departure("trace", d))
 		}
