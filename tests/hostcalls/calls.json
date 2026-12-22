@@ -56,7 +56,7 @@
       "ops": ["continue_as_new_versioned"],
       "step": "continue_as_new_versioned",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "cases": "pending: the generated Go import of cleat_continue_as_new_versioned disagrees with the host registration, so a Go guest that calls it cannot be instantiated #5190",
       "returns_word": true
     },
     {
@@ -204,7 +204,7 @@
       "ops": ["defer_phase"],
       "step": null,
       "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/durablecalls.go:1340"},
-      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+      "cases": "pending: no public binding on Go or Python an arm can call; the Go record is permanent and Python binds only the module function the entry wrapper calls #5192"
     },
     {
       "call": "durable-delete-cron",
