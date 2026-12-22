@@ -12,8 +12,9 @@ import (
 // and covering the K1 and K3 identities for Go and Python -- except Go's four permanent K3 records and the three K1
 // rows below that no legal case can be written for yet. (Python's `durable-poll-update` was a fourth exception, an open
 // departure on its frontier refusal, until cleat#5145 typed the import.) S4c wrote the six K2 waits that have a reachable binding on both SDKs; the two
-// that do not stay pending on the issue that says why. S4d wrote the eight K4 lifecycle calls that have a legal case; the other two stay pending on the issue
-// that says why, and K5 stays permanently unreachable.
+// that do not stay pending on the issue that says why. S4d wrote the nine K4 lifecycle calls that have a legal case (continue-as-new-versioned on Python
+// only, Go's `core:cleat_continue_as_new_versioned` a declared gap in expected_unsupported on #5190); the one with no binding an arm can call stays
+// pending on the issue that says why (#5192), and K5 stays permanently unreachable.
 //
 // N.no-store is CREDITED for the first time here (plugin/no-registry, stream/no-registry, cron/no-store), and the
 // predicate that makes that legal is worth stating rather than counting: before S3c every declaration of it in the
