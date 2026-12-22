@@ -524,7 +524,7 @@ tests/cross-language	requireCargo	1
 tests/csharp	needDocker	1
 tests/csharp	needPlatform	1
 tests/exhaustion	clusterDB	1
-tests/hostcalls	TestHostCallConformance	4
+tests/hostcalls	TestHostCallConformance	5
 tests/hostcalls/runner	TestD0RegKnownPositive	1
 tests/hostcalls/runner	TestOpTableMatchesTheSurface	1
 tests/hostcalls/runner	fromGuestSide	2
