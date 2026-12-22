@@ -1105,12 +1105,21 @@ func (e *Env) failureSurface(o observation) []guard.Departure {
 func (e *Env) checkD0(row guard.CallRow, c guard.Case, o observation, handles map[string][]string) []guard.Departure {
 	var out []guard.Departure
 	x := c.Steps[0].Op
-	template, _, err := D0Template(*row.DSlot, x)
+	// A D0.suspends call ends the run with its own reason, so the terminal token is derived the way the g1 template's is (ReasonOf), from the step.
+	reason := ""
+	if row.DSlot.ID == "D0.suspends" {
+		var err error
+		if reason, err = ReasonOf(e.SDK, x, c.Steps[0], nil); err != nil {
+			return []guard.Departure{departure("trace", "UNMEASURED: "+err.Error())}
+		}
+	}
+	template, _, err := D0TemplateFor(*row.DSlot, x, reason)
 	if err != nil {
 		return []guard.Departure{departure("trace", err.Error())}
 	}
 	identity := map[string]string{"0": e.target("defer"), "1": e.target(x), "2": e.target("service"), "0.0": e.target("service")}
-	verdict := CompareD0(template, o.tokens.Tokens, identity, e.Sources)
+	observed, _ := e.dropPolls(o.tokens.Tokens, []guard.ScriptStep{{Path: d0XPath, Op: x}})
+	verdict := CompareD0(template, observed, identity, e.Sources)
 	switch verdict.Status {
 	case "fail":
 		out = append(out, departure("trace", verdict.Difference))
@@ -1271,7 +1280,10 @@ func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation,
 		for _, msg := range errs {
 			out = append(out, departure("trace", msg))
 		}
-		if d := firstTraceDifference(want, primary.tokens.Tokens); d != "" {
+		// The update poll a K2 binding dispatches inside its own step is per SDK and per op, and this sequence is one literal for both legs, so the
+		// comparison drops it (pollingOps). It is silent on a pass: checkWant has no note channel (results.go), and no want.trace names the poll.
+		observed, _ := e.dropPolls(primary.tokens.Tokens, flatten(c.Steps))
+		if d := firstTraceDifference(want, observed); d != "" {
 			out = append(out, departure("trace", d))
 		}
 	}

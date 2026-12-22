@@ -26,6 +26,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,6 +71,11 @@ type guest struct {
 
 // Run interprets the script.
 func Run(h cleat.HostCalls, input string) (string, error) {
+	// The Go runtime's collector reads the clock through WASI (clock_time_get) when it paces a cycle, and a cycle can start inside any allocation: one
+	// landed inside a step's brackets in the g2 scaffold after a sleep wake, where the trace builder (rightly) labels any dispatch it does not
+	// recognise `!core:clock_time_get`. The script's heap is a few kilobytes, so collecting is pure cost here and switching it off removes the one
+	// runtime source of a dispatch inside a step (measured 2026-12-21: durable-sleep's g2 tuple, `1.2 !core:clock_time_get` twice, on every run).
+	debug.SetGCPercent(-1)
 	var in scriptInput
 	if err := json.Unmarshal([]byte(input), &in); err != nil {
 		return "", fmt.Errorf("hostcallsscript: input is not a script: %w", err)
@@ -181,6 +190,44 @@ func raised(err error) outcome {
 		o.Code, o.Retryable = &code, &retry
 	}
 	return o
+}
+
+// strings resolves an argument that is a JSON array of strings (a list parameter's ids or names). A missing argument is an empty list.
+func (g *guest) strings(s step, name string) ([]string, error) {
+	raw, err := g.arg(s, name)
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		return nil, nil
+	}
+	var v []string
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, fmt.Errorf("cleat-hostcalls: argument %s is not a list of strings: %s", name, string(raw))
+	}
+	return v, nil
+}
+
+// documentOf drops the empty fields of a document, so both script guests state the same JSON for a result the SDK leaves empty: a zero-value
+// key is omitted, never null (cleat/runtime_children.go:9-13 is the Go SDK's own omit-empty form).
+func documentOf(fields map[string]string) map[string]string {
+	out := make(map[string]string, len(fields))
+	// Sorted keys: the guest analyzer refuses a map range (E021), and the output is the same either way.
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
+		if fields[k] != "" {
+			out[k] = fields[k]
+		}
+	}
+	return out
+}
+
+// childDocument is one child's result as the document both guests state: {"run_id": r, "result": res}, with an empty field omitted.
+func childDocument(r cleat.ChildResult) map[string]string {
+	fields := map[string]string{"run_id": r.RunID, "result": r.Result}
+	if r.Error != "" {
+		fields["error"] = r.Error
+	}
+	return documentOf(fields)
 }
 
 func (g *guest) dispatch(s step, path string) outcome {
@@ -590,6 +637,96 @@ func (g *guest) dispatch(s step, path string) outcome {
 		if err != nil {
 			return raised(err)
 		}
+		return outcome{Kind: "ok", Value: raw}
+	case "sleep":
+		// DurableSleepMs, not DurableSleep: the Duration form only forwards to it, and the case states milliseconds as the WIT does.
+		ms, err := g.int(s, "duration_ms", 0)
+		if err != nil {
+			return raised(err)
+		}
+		h.DurableSleepMs(ms)
+		return outcome{Kind: "ok"}
+	case "await_signals":
+		// DurableAwaitSignals, not AwaitSignals: the latter refuses a timeout that rounds to 0 ms WITHOUT a host call (cleat#1331), which would make
+		// the L.timeout.neg and .zero cases unreachable. This is the method that dispatches core:cleat_await_signals with the timeout as given.
+		names, err := g.strings(s, "names")
+		if err != nil {
+			return raised(err)
+		}
+		timeoutMs, err := g.int(s, "timeout_ms", 0)
+		if err != nil {
+			return raised(err)
+		}
+		name, payload, timedOut, err := h.DurableAwaitSignals(names, timeoutMs)
+		switch {
+		case err != nil:
+			return raised(err)
+		case timedOut:
+			return outcome{Kind: "timed_out"}
+		}
+		raw, _ := json.Marshal(documentOf(map[string]string{"name": name, "payload": payload}))
+		return outcome{Kind: "ok", Value: raw}
+	case "await_child":
+		runID, err := g.str(s, "run_id", "")
+		if err != nil {
+			return raised(err)
+		}
+		result, err := h.AwaitChild(runID)
+		if err != nil {
+			return raised(err)
+		}
+		return ok(result)
+	case "await_all_children":
+		runIDs, err := g.strings(s, "run_ids")
+		if err != nil {
+			return raised(err)
+		}
+		results, err := h.AwaitAllChildren(runIDs)
+		if err != nil {
+			return raised(err)
+		}
+		docs := make([]map[string]string, 0, len(results))
+		for _, r := range results {
+			docs = append(docs, childDocument(r))
+		}
+		raw, _ := json.Marshal(docs)
+		return outcome{Kind: "ok", Value: raw}
+	case "await_any_child":
+		runIDs, err := g.strings(s, "run_ids")
+		if err != nil {
+			return raised(err)
+		}
+		runID, result, err := h.AwaitAnyChild(runIDs)
+		if err != nil {
+			return raised(err)
+		}
+		raw, _ := json.Marshal(childDocument(cleat.ChildResult{RunID: runID, Result: result}))
+		return outcome{Kind: "ok", Value: raw}
+	case "await_promise":
+		// AwaitPromise takes a Duration, and time.Duration(ms) * time.Millisecond wraps for any ms above about 9.2e12, which the host would read as
+		// "do not wait" (cleat#4144). The saturating conversion is the SDK's own AwaitPromiseMs one (cleat/runtime_promises.go:88-95), which is not an
+		// adapter field a script can call, so the arm repeats it: a timeout the Duration cannot hold is the largest Duration, which is what a Go
+		// workflow that wants "as long as possible" writes (cleat.WaitForever).
+		id, err := g.str(s, "id", "")
+		if err != nil {
+			return raised(err)
+		}
+		timeoutMs, err := g.int(s, "timeout_ms", 0)
+		if err != nil {
+			return raised(err)
+		}
+		timeout := cleat.WaitForever
+		if timeoutMs <= math.MaxInt64/int64(time.Millisecond) {
+			timeout = time.Duration(timeoutMs) * time.Millisecond
+		}
+		result, timedOut, err := h.AwaitPromise(id, timeout)
+		switch {
+		case err != nil:
+			return raised(err)
+		case timedOut:
+			return outcome{Kind: "timed_out"}
+		}
+		raw, _ := json.Marshal(map[string]string{"result": result})
 		return outcome{Kind: "ok", Value: raw}
 	case "defer":
 		id, err := h.DurableDeferFunc(func() { g.runBody(s.Body, path+".") })

@@ -26,7 +26,15 @@ const d0End = "end suspended workflow suspended"
 // `refused stop` is X's flag set when the slot is by spec-refuse or spec-default, and `stop` alone when it is inline (no dispatcher decision, so
 // `refused` is absent).
 func D0Template(slot guard.DeferSlot, op string) (tokens, omitted []string, err error) {
+	return D0TemplateFor(slot, op, "")
+}
+
+// D0TemplateFor is D0Template with the terminal reason of a `D0.suspends` slot. A call that suspends ends the run with ITS OWN reason (a sleep:
+// `cleat_sleep(<n>ms)`, engine/durablecalls.go:1005-1017), not with the frontier refusal's `workflow suspended` (d0End), which only a refused or
+// answered X leaves. An empty reason keeps d0End, which is what the slots that do not suspend always use and what D0Template's callers get.
+func D0TemplateFor(slot guard.DeferSlot, op, reason string) (tokens, omitted []string, err error) {
 	flags := ""
+	end := d0End
 	switch slot.ID {
 	case "D0.refused":
 		flags = " refused stop"
@@ -35,13 +43,16 @@ func D0Template(slot guard.DeferSlot, op string) (tokens, omitted []string, err 
 		}
 	case "D0.suspends":
 		flags = " suspends"
+		if reason != "" {
+			end = "end suspended " + reason
+		}
 	case "D3.answers":
 		return []string{"open 0", "0 defer", "close 0", "open 1", "1 " + op, "close 1", "open 2", "2 service refused stop", "drain host",
 			"open 0.0", "0.0 service", "close 0.0", d0End}, nil, nil
 	default:
 		return nil, nil, fmt.Errorf("slot %q has no d0 template", slot.ID)
 	}
-	return []string{"open 0", "0 defer", "close 0", "open 1", "1 " + op + flags, "drain host", "open 0.0", "0.0 service", "close 0.0", d0End}, []string{"2"}, nil
+	return []string{"open 0", "0 defer", "close 0", "open 1", "1 " + op + flags, "drain host", "open 0.0", "0.0 service", "close 0.0", end}, []string{"2"}, nil
 }
 
 // D0Verdict is the comparison's answer: Pass, Fail with the first difference, or Unmeasured with one line per reason. Notes records what a

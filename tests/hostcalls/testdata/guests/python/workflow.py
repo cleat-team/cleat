@@ -116,6 +116,29 @@ def _int(h, state, step, name, default):
     return int(raw)
 
 
+def _strings(h, state, step, name):
+    """An argument that is a JSON array of strings (a list parameter's ids or names). A missing argument is an empty list."""
+    raw = _arg(h, state, step, name)
+    if raw is None:
+        return []
+    return [str(item) for item in raw]
+
+
+def _document(fields):
+    """A document with its empty fields omitted, so both script guests state the same JSON for a result the SDK
+    leaves empty: a zero-value key is omitted, never null (cleat/runtime_children.go:9-13, the Go guest's documentOf)."""
+    return {k: v for k, v in fields.items() if v not in ("", None)}
+
+
+def _child_document(child):
+    """One child's result as the document both guests state. A dataclass is not JSON-serialisable (the entry's
+    json.dumps(default=str) would turn it into its repr), so every field is unpacked by name."""
+    fields = {"run_id": child.run_id, "result": child.result}
+    if child.error is not None:
+        fields["error"] = child.error
+    return _document(fields)
+
+
 def _dispatch(h, state, step, path):
     op = step.get("op", "")
     if op == "log":
@@ -313,6 +336,36 @@ def _dispatch(h, state, step, path):
                 )
             )
         )
+    if op == "sleep":
+        # sleep_ms, the millisecond form: sleep() only converts seconds and dispatches the same WIT function.
+        h.sleep_ms(_int(h, state, step, "duration_ms", 0))
+        return {"kind": "ok"}
+    if op == "await_signals":
+        result = h.await_signals_ms(
+            _strings(h, state, step, "names"), _int(h, state, step, "timeout_ms", 0)
+        )
+        if result.timed_out:
+            return {"kind": "timed_out"}
+        return {
+            "kind": "ok",
+            "value": _document({"name": result.name, "payload": result.payload}),
+        }
+    if op == "await_child":
+        return _ok(h.await_child(_string(h, state, step, "run_id", "")))
+    if op == "await_all_children":
+        results = h.await_all_children(_strings(h, state, step, "run_ids"))
+        return {"kind": "ok", "value": [_child_document(r) for r in results]}
+    if op == "await_any_child":
+        result = h.await_any_child(_strings(h, state, step, "run_ids"))
+        return {"kind": "ok", "value": _child_document(result)}
+    if op == "await_promise":
+        # await_promise_ms, the millisecond form: await_promise() converts seconds and dispatches the same WIT function.
+        result = h.await_promise_ms(
+            _string(h, state, step, "id", ""), _int(h, state, step, "timeout_ms", 0)
+        )
+        if result.timed_out:
+            return {"kind": "timed_out"}
+        return {"kind": "ok", "value": {"result": result.result}}
     if op == "defer":
         body = step.get("body") or []
         return _ok(h.defer_func(lambda: _run_body(h, state, body, path + ".")))

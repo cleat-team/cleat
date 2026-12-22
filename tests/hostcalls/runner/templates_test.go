@@ -399,3 +399,48 @@ func TestCompareScaffoldPollTolerance(t *testing.T) {
 		t.Errorf("a repeated target was tolerated: %+v", got)
 	}
 }
+
+// TestPollToleranceIsPerSDKAndPerOp pins the fourth condition (pollingOps): the poll is dropped only inside a step whose op's binding dispatches
+// one on this SDK. Go's DurableAwaitSignals has no dispatch point and Python's await_all_children has none, so a poll inside either is a departure
+// and not a note; the same op on the other SDK is where it is expected. The table is read from the bindings, and a run that disagrees fails
+// rather than editing it.
+func TestPollToleranceIsPerSDKAndPerOp(t *testing.T) {
+	tree := loadTree(t)
+	const poll = "core:cleat_poll_update"
+	for _, tc := range []struct {
+		sdk, op string
+		dropped bool
+	}{
+		{"go", "sleep", true},
+		{"go", "await_child", true},
+		{"go", "await_all_children", true},
+		{"go", "await_any_child", true},
+		{"go", "await_promise", true},
+		{"go", "await_signals", false},
+		{"python", "sleep", true},
+		{"python", "await_signals", true},
+		{"python", "await_child", true},
+		{"python", "await_promise", true},
+		{"python", "await_all_children", false},
+		{"python", "await_any_child", false},
+		{"go", "call", false},
+	} {
+		e := &Env{Tree: tree, SDK: tc.sdk}
+		pollID := e.target("poll_update")
+		observed := []string{"open 1", "1 !" + pollID, "1 " + tc.op + " suspends"}
+		got, notes := e.dropPolls(observed, []guard.ScriptStep{{Path: "1", Op: tc.op}})
+		if tc.dropped != (len(got) == 2 && len(notes) == 1) {
+			t.Errorf("%s %s: dropped=%v, want %v (kept %q, notes %q)", tc.sdk, tc.op, !tc.dropped, tc.dropped, got, notes)
+		}
+		if !tc.dropped && !slices.Equal(got, observed) {
+			t.Errorf("%s %s: a poll at a non-polling op was altered: %q", tc.sdk, tc.op, got)
+		}
+	}
+	// A poll at a path whose step is not the polling one is kept, whatever the op elsewhere in the script.
+	e := &Env{Tree: tree, SDK: "go"}
+	got, _ := e.dropPolls([]string{"open 0", "0 !" + poll, "0 service", "close 0", "open 1", "1 sleep suspends"},
+		[]guard.ScriptStep{{Path: "0", Op: "service"}, {Path: "1", Op: "sleep"}})
+	if !slices.Contains(got, "0 !"+poll) {
+		t.Errorf("a poll inside a non-polling step was dropped: %q", got)
+	}
+}

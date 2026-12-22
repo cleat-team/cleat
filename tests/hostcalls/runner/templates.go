@@ -371,19 +371,7 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 	if i := slices.Index(observed, "open "+xPath); i >= 0 && (i+1 >= len(observed) || !strings.HasPrefix(observed[i+1], xPath+" ")) {
 		return D0Verdict{Status: "unmeasured", Reasons: []string{fmt.Sprintf("X did not enter the host: `open %s` is followed by nothing inside step %s", xPath, xPath)}}
 	}
-	var notes []string
-	pollIdentity := e.target("poll_update")
-	if pollIdentity != "" {
-		kept := make([]string, 0, len(observed))
-		for _, tok := range observed {
-			if toleratedPoll(tok, xPath, xOp, pollIdentity) {
-				notes = append(notes, fmt.Sprintf("tolerated `%s`: the update poll the binding dispatches inside X's bracket at step %s", tok, xPath))
-				continue
-			}
-			kept = append(kept, tok)
-		}
-		observed = kept
-	}
+	observed, notes := e.dropPolls(observed, []guard.ScriptStep{{Path: xPath, Op: xOp}})
 	var reasons []string
 	want, got := slices.Clone(template), slices.Clone(observed)
 	for i, tok := range want {
@@ -414,7 +402,51 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 	return D0Verdict{Status: "pass", Notes: notes}
 }
 
-// toleratedPoll applies CompareScaffold's three conditions to one observed token.
+// pollingOps is, per SDK, the K2 ops whose binding calls the update dispatch point before it reaches the host call, so a `cleat_poll_update`
+// dispatch lands inside that op's own bracket. It is READ from each binding, per op and per SDK, and the two SDKs differ:
+//
+//	go:     DurableSleepMs (cleat/runtime_workflow.go:22), AwaitChild, AwaitAllChildren, AwaitAnyChild (cleat/runtime_children.go:59,67,75) and
+//	        AwaitPromise (cleat/runtime_promises.go:65). NOT DurableAwaitSignals, which has no dispatch point
+//	        (cleat/runtime_signals.go:282-287): the arm calls it on purpose, because AwaitSignals refuses a timeout under 1 ms without a host call.
+//	python: sleep_ms, await_signals_ms, await_child and await_promise_ms (python-sdk/cleat_sdk/host_calls.py:2031,2296,2497,2735). NOT
+//	        await_all_children or await_any_child, whose bodies call none.
+//
+// Re-derive with `grep -n 'DispatchUpdates()' cleat/*.go` and `grep -n 'dispatch_updates()' python-sdk/cleat_sdk/host_calls.py`. An op outside this
+// table gets no tolerance: a poll inside a step that should not have one is a departure, not a note. The first run of each tuple is the measurement
+// that confirms the table; a tuple that disagrees fails, and the table is not edited to match it.
+var pollingOps = map[string][]string{
+	"go":     {"sleep", "await_child", "await_all_children", "await_any_child", "await_promise"},
+	"python": {"sleep", "await_signals", "await_child", "await_promise"},
+}
+
+// dropPolls removes from observed every update poll the binding dispatches inside a step whose op is in pollingOps for this leg's SDK, and says
+// which ones it dropped. steps is each step the comparison may find a poll inside, as path and op. It is the one tolerance the scaffold
+// comparison, the d0 comparison and the fresh/replay/wake trace comparison share: a case's want.trace is one literal for both legs, and the poll is
+// per SDK and per op, so no shared sequence could hold it.
+func (e *Env) dropPolls(observed []string, steps []guard.ScriptStep) ([]string, []string) {
+	pollIdentity := e.target("poll_update")
+	if pollIdentity == "" {
+		return observed, nil
+	}
+	var notes []string
+	kept := make([]string, 0, len(observed))
+	for _, tok := range observed {
+		dropped := false
+		for _, s := range steps {
+			if slices.Contains(pollingOps[e.SDK], s.Op) && toleratedPoll(tok, s.Path, s.Op, pollIdentity) {
+				notes = append(notes, fmt.Sprintf("tolerated `%s`: the update poll the binding dispatches inside X's bracket at step %s", tok, s.Path))
+				dropped = true
+				break
+			}
+		}
+		if !dropped {
+			kept = append(kept, tok)
+		}
+	}
+	return kept, notes
+}
+
+// toleratedPoll applies CompareScaffold's three conditions to one observed token; the fourth, that the step's op polls at all, is dropPolls's.
 func toleratedPoll(tok, xPath, xOp, pollIdentity string) bool {
 	if !strings.HasPrefix(tok, xPath+" ") {
 		return false
