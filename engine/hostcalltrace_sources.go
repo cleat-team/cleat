@@ -36,6 +36,8 @@ func ClassifyHostCallTraceSourcesForTest(goSources map[string][]byte, wit []byte
 	return classifyHostCallTraceSources(goSources, wit, wordRows)
 }
 
+// classifyHostCallTraceSources is the classifier behind ClassifyHostCallTraceSourcesForTest. A void callback needs no special reading: a call
+// that sets no result passes nothing to a numeric setter, so the Go sources and the WIT agree on stop without a list of exceptions.
 func classifyHostCallTraceSources(goSources map[string][]byte, wit []byte, wordRows map[string]bool) (map[string]HostCallFlagSources, map[string]bool, error) {
 	src, err := parseHostCallSource(goSources)
 	if err != nil {
