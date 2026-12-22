@@ -99,7 +99,7 @@ func scaffoldMode(mode Mode) bool {
 
 // tupleTargets is the set of ABIs an individual TUPLE applies to: caseTargets' answer narrowed by the one place a scaffold mode is
 // component-only. d0reg is that place (design section 3.6): armStopAtLastStoppable returns at once on a core module
-// (engine/stop_at_last_stoppable.go:133-140), so a registration is never the stop point there and a core d0reg tuple would measure an
+// (engine/stop_at_last_stoppable.go:144-148), so a registration is never the stop point there and a core d0reg tuple would measure an
 // option that did nothing. It narrows the d0reg TUPLE only — the same case often carries credits a core leg earns in another mode, and
 // dropping Core for the whole case (as caseTargets would have to, since it answers per case) silently removes those tuples.
 func tupleTargets(caseTargets map[ABI]bool, mode Mode) map[ABI]bool {
