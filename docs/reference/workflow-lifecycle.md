@@ -679,8 +679,9 @@ engine can refuse, the guest's defers run, and `FinalizeDeferPhase` applies the 
   `set_scope` is left out on purpose: making it one moves where a killed run's segment cuts, which needs the same
   recipe `create_promise` took (a stop point and a pre-upgrade operator query, cleat#4285), and the typing change does
   not ask for it. Leaving an event out is the safe direction.
-  `delete_cron` is refused by the host in a segment, but its component function returns nothing, so a component guest
-  cannot be told to stop at it: it would carry on past the refused call and back into the loop the kill interrupted.
+  `delete_cron` is typed the same way since cleat#5176 (`result<_, call-failure>`; before that its component function
+  returned nothing, so a component guest could not be told to stop at it), and it is left out for the same reason as
+  `set_scope`: it is not a stop point, and making it one needs the same recipe.
   `TestEveryHostStopSiteIsClassifiedForTheStoppableSet` keeps this list in step with the host.
 - **Settling a promise is refused in a segment's body for every guest, not only for a killed run's segment.** It is an effect
   another run may be waiting on, so a terminated workflow's cleanup body past its recorded history can no longer resolve or

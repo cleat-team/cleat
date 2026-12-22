@@ -567,10 +567,25 @@ interface durable-cron {
     ) -> result<string, call-failure>;
 
     /// Remove a recurring trigger by schedule ID.
-    durable-delete-cron: func(schedule-id: string);
+    ///
+    /// ``ok`` carries no value. ``err(call-failure.suspended)`` is the engine
+    /// stopping the workflow in a defer segment's body: the guest must unwind.
+    /// ``err(failed(...))`` is a host error: the store failed (``code`` 0, no
+    /// message) or ``schedule-id`` is not a valid name (``code`` 4). This was
+    /// ``func(schedule-id: string)`` with no return value until 0.8.0, which left
+    /// the host no way to report either (cleat#5176).
+    durable-delete-cron: func(schedule-id: string) -> result<_, call-failure>;
 
     /// List this tenant's recurring triggers as a JSON array.
-    durable-list-crons: func() -> string;
+    ///
+    /// ``ok`` carries the array, or the empty string when there are none.
+    /// ``err(failed(...))`` is a host error, such as no workflow store being
+    /// configured. ``err(call-failure.suspended)`` is NOT produced today: the call
+    /// is never refused, so a stop cannot reach it. The type carries failures; it
+    /// does not promise a stop the host cannot make. This was ``-> string`` until
+    /// 0.8.0, and a failure arrived as a successful string holding the message
+    /// (cleat#5177).
+    durable-list-crons: func() -> result<string, call-failure>;
 }
 
 /// Wait for an external event that a plugin claims (ABI.md 2.60 and 2.61).

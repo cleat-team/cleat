@@ -83,6 +83,40 @@ public static class GroupF
         return o;
     }
 
+    /// <summary>Input: id. Deletes one schedule and reports <c>deleted</c>, or the failure (cleat#5176).</summary>
+    [CleatEntry("f_cron_delete")]
+    public static JsonNode CronDelete(HostCalls h, JsonElement input)
+    {
+        try
+        {
+            h.DeleteCron(input.GetProperty("id").GetString()!);
+            return new JsonObject { ["deleted"] = true };
+        }
+        catch (CleatCallException e) { return Failure(e); }
+    }
+
+    /// <summary>
+    /// Input: id. Deletes a schedule inside a defer segment's body (cleat#5176). The segment runs over an EMPTY history, so the guest's
+    /// delete is the frontier and the host refuses it with the stop, which must unwind the guest (a <see cref="CleatSuspendException"/>,
+    /// never caught here) so the defer body still runs. Before the change the WIT function had no return value, the refusal reached no
+    /// guest, and the call after the delete was made. The defer body names what the guest had done in the OPERATION of its call
+    /// (<c>saw-deleted</c> only if the guest ran on past the delete), as d_set_scope_after_defer does.
+    /// </summary>
+    [CleatEntry("f_cron_delete_after_defer")]
+    public static JsonNode CronDeleteAfterDefer(HostCalls h, JsonElement input)
+    {
+        var effects = new List<string>();
+        h.Defer("cleanup", () => { h.Call("svc", "saw-" + string.Join("-", effects), "{}"); });
+        try
+        {
+            h.DeleteCron(input.GetProperty("id").GetString()!);
+            effects.Add("deleted");  // unreachable in a segment: the delete is refused with a stop
+            h.Call("svc", "after", "{}");
+            return new JsonObject { ["deleted"] = true };
+        }
+        catch (CleatCallException e) { return Failure(e); }
+    }
+
     [CleatEntry("f_list_crons")]
     public static JsonNode ListCrons(HostCalls h, JsonElement input)
     {

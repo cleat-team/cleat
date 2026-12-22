@@ -316,6 +316,10 @@ def _dispatch(h, state, step, path):
                 _string(h, state, step, "input", "{}"),
             )
         )
+    if op == "cron_delete":
+        # delete_cron answers a unit ok and raises for a failure or a refusal (cleat#5176), so the arm reports a bare ok like resolve_promise's.
+        h.delete_cron(_string(h, state, step, "id", ""))
+        return {"kind": "ok"}
     if op == "cron_list":
         # The SDK decodes the host's JSON array itself, so the value is the array on both guests (the Go arm's okDocument).
         return _ok(h.list_crons())

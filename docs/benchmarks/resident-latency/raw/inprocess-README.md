@@ -22,7 +22,7 @@ every K. So one file per K, `inprocess-<guest>-k<K>.jsonl`, and the name carries
 **The Python rows' `entry` field is wrong by construction.** The test hardcodes `idle_updates` for
 the Python arm (`:145`) because that was the fixture it was written for, but the component path
 dispatches on the component's own single `run` export and ignores the entry label
-(`engine/component_cgo.go:1862`). Passing the chaosscript component through `IDLESCALE_PY_WASM`
+(`engine/component_cgo.go:1893`). Passing the chaosscript component through `IDLESCALE_PY_WASM`
 therefore runs the benchmark's task, and the row still says `idle_updates`. The two contrast rows
 are the check: their p50 medians are 8.967 ms (`idle_updates` fixture) and 9.104 ms (the benchmark
 guest), a gap of **0.137 ms** — inside one run's own spread, which is what says the **component

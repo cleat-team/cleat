@@ -1,0 +1,316 @@
+{
+  "call": "durable-delete-cron",
+  "class": "K1",
+  "requires": [
+    "R.recorded",
+    "R.diverge",
+    "D0.refused",
+    "N.no-store",
+    "V.schedule-id"
+  ],
+  "na": {
+    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "n/a: this call has no response buffer, so it has no response that could exceed one",
+    "S.value": "n/a: this call returns no value: a delete answers a unit ok on a component and a zero word on the core ABI, and no payload"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: delete_cron answers a simple word (packSimpleResult), which carries no classification, so no case can make the engine pack code 0 through it"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: delete_cron answers a simple word and never packs callFailureCode, so a failed delete is errCode 1 with no call classification"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: the only code-4 producer on this path is the component's name refuser (readNameArg in engine/component_cgo.go), which the Go guest never observes: the adapter flattens every failure to a plain error string, and only_abi cannot restrict a both-ABI row (issue #5166). delete/invalid-id asserts the outcome both ABIs share, a raise, and not the code"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a delete has no policy"
+    },
+    "7": {
+      "na": "n/a: this call has no response buffer, so it has no output that could truncate"
+    },
+    "8": {
+      "na": "n/a: this call has no response buffer, so it has no output write that could fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "delete/deletes",
+      "why": "deleting a schedule the run created removes the row and records one delete_cron event (engine/schedules.go, deleteCronStep); the answer is a unit ok on a component and a zero word on the core ABI, so the shared outcome is a bare ok. Step 0 creates the schedule so the id is a literal a case can state (the derivation is cron/creates's, in durable-schedule-cron.json), and the store log shows the delete reaching the row. A replay answers the record and reaches no store at either step",
+      "host": {
+        "stores": [
+          "workflow-store"
+        ]
+      },
+      "steps": [
+        {
+          "op": "cron_create",
+          "args": {
+            "name": "w",
+            "expr": "* * * * *",
+            "tz": "UTC",
+            "input": "{}"
+          }
+        },
+        {
+          "op": "cron_delete",
+          "args": {
+            "id": "cron-724982caa53994bf9704"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "1"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": "cron-724982caa53994bf9704"
+          },
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {
+          "schedule_store": [
+            "list",
+            "create cron-724982caa53994bf9704",
+            "delete cron-724982caa53994bf9704"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 cron_create",
+              "close 0",
+              "open 1",
+              "1 cron_delete",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "schedule_store": []
+        }
+      }
+    },
+    {
+      "id": "delete/diverge",
+      "why": "a delete's replay identity is the schedule id (engine/schedules.go, deleteCronStep's Identity), so a variant that deletes a different id diverges. The divergence word is not in the shared sequence and carries no message: the ABI gives delete_cron no output buffer, so the divergence is the errCode-1 word, which a component receives as err(failed) and a Go guest as a raised failure; the raised outcome and the divergence check carry the assertion, not the trace",
+      "host": {
+        "stores": [
+          "workflow-store"
+        ]
+      },
+      "steps": [
+        {
+          "op": "cron_create",
+          "args": {
+            "name": "w",
+            "expr": "* * * * *",
+            "tz": "UTC",
+            "input": "{}"
+          }
+        },
+        {
+          "op": "cron_delete",
+          "args": {
+            "id": "cron-724982caa53994bf9704"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.diverge",
+          "step": "1"
+        }
+      ],
+      "want": {
+        "effects": {
+          "schedule_store": [
+            "list",
+            "create cron-724982caa53994bf9704",
+            "delete cron-724982caa53994bf9704"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 cron_create",
+              "close 0",
+              "open 1",
+              "1 cron_delete",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "diverge",
+        "effects": {
+          "schedule_store": []
+        },
+        "steps": [
+          {
+            "op": "cron_create",
+            "args": {
+              "name": "w",
+              "expr": "* * * * *",
+              "tz": "UTC",
+              "input": "{}"
+            }
+          },
+          {
+            "op": "cron_delete",
+            "args": {
+              "id": "cron-other"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "delete/no-store",
+      "why": "with no workflow store configured the engine refuses the delete and still records the attempt with its error (engine/schedules.go, deleteCronStep's Fresh), so the refusal is a recorded observation. The refusal carries NO text on either ABI (the call has no output buffer), so the shared outcome is a raise with none to assert: the Go adapter says `cleat_delete_cron failed (code 1)` and Python raises CleatCallError with an empty message. Before cleat#5176 a component could not see it at all",
+      "steps": [
+        {
+          "op": "cron_delete",
+          "args": {
+            "id": "cron-724982caa53994bf9704"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "N.no-store",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 cron_delete",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "delete/invalid-id",
+      "why": "an id that is not a valid name is refused by the argument READER before deleteCronStep runs, on both ABIs (wasmtimeReadServiceName on the core path, readNameArg on the component path; both apply validServiceName), so no event is recorded and no store is reached. The ABIs word the refusal differently (the core answers errBadParamInt64, whose bit 31 is clear, so the Go adapter raises `failed (code 1)`; the component answers err(failed) code 4 with a sentence of its own), so the shared outcome is a raise and no text is asserted. Before cleat#5176 the component refused it by TRAPPING the instance, because a void import has no err case",
+      "steps": [
+        {
+          "op": "cron_delete",
+          "args": {
+            "id": "bad name!"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "V.schedule-id",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 cron_delete",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "delete/refused-in-a-defer-segment",
+      "why": "a schedule delete is an effect step with no Refuse of its own, so the dispatcher's default refuses it in a defer segment (engine/step_dispatcher.go:645): it would delete a schedule the workflow never reached, measured against a real store in cleat#4083. Before cleat#5176 the refusal could not reach a component guest (the call had no result), so the guest ran on past it and the template showed `close 1` where a stopped call has `drain host`",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "cron_delete",
+          "args": {
+            "id": "cron-724982caa53994bf9704"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

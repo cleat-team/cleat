@@ -257,6 +257,15 @@ package engine
 //     v->of.result.val = wasmtime_component_val_new(&inner);
 // }
 //
+// // ok(_): the success of a WIT `result<_, call-failure>`, which carries no
+// // payload (cleat#5176). The NULL `val` is the shape component_val_set_await_outcome
+// // gives `timed-out`, a variant case with no payload. Nothing is allocated.
+// static void component_val_set_call_ok_unit(wasmtime_component_val_t *v) {
+//     v->kind = WASMTIME_COMPONENT_RESULT;
+//     v->of.result.is_ok = true;
+//     v->of.result.val = NULL;
+// }
+//
 // // 1 if the function's declared result is a WIT `result<...>`, 0 if it is
 // // anything else, -1 if it has no result at all. The type is the GUEST'S: a
 // // dynamically-typed host function is checked against the component that
@@ -930,8 +939,8 @@ const (
 
 	// durable-cron interface
 	cbTypeScheduleCron // (string,string,string,string) -> string
-	cbTypeDeleteCron   // (string) -> void (WIT has no return; host errCode is discarded)
-	cbTypeListCrons    // () -> string
+	cbTypeDeleteCron   // (string) -> result<_, call-failure>; this was void until 0.8.0, which left the host's errCode no slot (cleat#5176)
+	cbTypeListCrons    // () -> result<string, call-failure>; the errCode was discarded until 0.8.0 (cleat#5177)
 )
 
 type cbEntry struct {
@@ -1188,6 +1197,10 @@ type callOutcome struct {
 	failed    bool
 	code      uint32 // the packed word's callErrorCode; 0 when unclassified
 	payload   string // the response on success, the error message on failure
+	// unit marks a success with no payload, the `ok` of a `result<_, call-failure>` (durable-delete-cron, cleat#5176). It is set by the
+	// dispatcher that knows its WIT type, never by decodeCallOutcome: the packed word cannot say whether the guest's ok carries a value.
+	// A field rather than a test on len(payload), so an `ok("")` of a result<string, ...> (a poll with nothing pending) is not read as one.
+	unit bool
 }
 
 // decodeCallOutcome turns a packed host-call result into a callOutcome.
@@ -1256,7 +1269,9 @@ func (l hostWordLayout) failureCode(u uint64) uint32 {
 }
 
 // setResultCallOutcome writes a callOutcome into the first result slot as a
-// WIT `result<string, call-failure>`.
+// WIT `result<string, call-failure>`, or as a `result<_, call-failure>` when
+// out.unit is set (durable-delete-cron, cleat#5176): the ok then carries no
+// value and records no answer on the trace.
 //
 // This replaces a setResultString that threw both error cases away. A failure
 // arrived at the guest as an ordinary successful response carrying the error
@@ -1286,6 +1301,8 @@ func setResultCallOutcome(results *C.wasmtime_component_val_t, nresults C.size_t
 				trace.setPairOut(out.payload)
 			}
 		}
+	case out.unit:
+		C.component_val_set_call_ok_unit(r)
 	default:
 		C.component_val_set_call_ok(r, C.CString(out.payload), C.size_t(len(out.payload)))
 		if trace != nil {
@@ -1576,15 +1593,29 @@ const pre080SetScopeMessage = "cleat: this component was built against the pre-0
 	"set-scope import (func(obj-type: string, inst-key: string) -> string), which this host no longer " +
 	"serves (it is now result<string, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
 
-// pre080StringImports lists the imports that were `-> string` before 0.8.0 and are now `-> result<string, call-failure>`, each with the
-// refusal a component built against the old type gets. One table, so a fourth import of that shape is one row (cleat#5170, cleat#5145).
-var pre080StringImports = map[cbType]string{
+// pre080DeleteCronMessage is pre080PollUpdateMessage for durable-delete-cron: the import was `func(schedule-id: string)` with NO return value, so
+// its refusal says "no return value" where the others say `-> string` (cleat#5176).
+const pre080DeleteCronMessage = "cleat: this component was built against the pre-0.8.0 signature of the " +
+	"durable-delete-cron import (func(schedule-id: string), with no return value), which this host no longer " +
+	"serves (it is now result<_, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
+
+// pre080ListCronsMessage is pre080PollUpdateMessage for durable-list-crons: the import was `func() -> string` (cleat#5177).
+const pre080ListCronsMessage = "cleat: this component was built against the pre-0.8.0 signature of the " +
+	"durable-list-crons import (func() -> string), which this host no longer " +
+	"serves (it is now result<string, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
+
+// pre080ResultImports lists the imports that returned `-> string` or nothing before 0.8.0 and now return a `result<..., call-failure>`, each
+// with the refusal a component built against the old type gets. One table, so another import of that shape is one row (cleat#5170, cleat#5145,
+// cleat#5176). component_func_result_is_result answers -1 for a void import and the check refuses on anything but 1, so both shapes need no more.
+var pre080ResultImports = map[cbType]string{
 	cbTypeCreatePromise: pre080CreatePromiseMessage,
 	cbTypePollUpdate:    pre080PollUpdateMessage,
 	cbTypeSetScope:      pre080SetScopeMessage,
+	cbTypeDeleteCron:    pre080DeleteCronMessage,
+	cbTypeListCrons:     pre080ListCronsMessage,
 }
 
-// refusePre080StringImport returns a trap for a component whose import of this
+// refusePre080ResultImport returns a trap for a component whose import of this
 // callback type does not return a `result`, nil otherwise -- the same direction
 // refusePre050AwaitPromise reads, and for the same reason: the declared type is
 // the guest's, and wasmtime checks a dynamically-typed host function against its
@@ -1593,8 +1624,8 @@ var pre080StringImports = map[cbType]string{
 //
 // A nil ty is answered nil: the unit-test trampoline (cgotestGoComponentCallback)
 // calls without a type, and wasmtime never does.
-func refusePre080StringImport(typ cbType, ty *C.wasmtime_component_func_type_t) *C.wasmtime_error_t {
-	text, ok := pre080StringImports[typ]
+func refusePre080ResultImport(typ cbType, ty *C.wasmtime_component_func_type_t) *C.wasmtime_error_t {
+	text, ok := pre080ResultImports[typ]
 	if !ok || ty == nil || C.component_func_result_is_result(ty) == 1 {
 		return nil
 	}
@@ -1730,7 +1761,7 @@ func goComponentCallback(
 			return err
 		}
 	}
-	if err := refusePre080StringImport(entry.typ, ty); err != nil {
+	if err := refusePre080ResultImport(entry.typ, ty); err != nil {
 		return err
 	}
 	if entry.typ == cbTypeDurableDefer {

@@ -24,10 +24,12 @@ import (
 // anything else panics, which is the right answer for a test that did not expect it.
 type fakeScheduleStore struct {
 	engine.WorkflowStore
-	mu       sync.Mutex
-	byName   map[string]engine.Schedule
-	listErr  error
-	createFn func(engine.Schedule) error
+	mu      sync.Mutex
+	byName  map[string]engine.Schedule
+	listErr error
+	// deleteErr fails DeleteSchedule when set (cleat#5176).
+	deleteErr error
+	createFn  func(engine.Schedule) error
 }
 
 func newFakeScheduleStore() *fakeScheduleStore {
@@ -63,6 +65,9 @@ func (f *fakeScheduleStore) ListSchedules(context.Context) ([]engine.Schedule, e
 func (f *fakeScheduleStore) DeleteSchedule(_ context.Context, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
 	if _, ok := f.byName[name]; !ok {
 		return engine.ErrScheduleNotFound
 	}
@@ -273,8 +278,9 @@ func TestCSharpGroupFCronDefaultsAreReportedAsTheHostSpellsThem(t *testing.T) {
 	}
 }
 
-// The host answers a failed list with its error text in the place of the JSON. An SDK that treated unparseable text as "no schedules"
-// would tell a workflow that deletes-then-recreates its cron that it has none.
+// The host used to answer a failed list with its error text in the place of the JSON (the import was `-> string`, cleat#5177); it is
+// err(failed) now and the SDK raises it. Either way an SDK that treated a failure as "no schedules" would tell a workflow that
+// deletes-then-recreates its cron that it has none.
 func TestCSharpGroupFListCronsAStoreFailureIsAnErrorNotAnEmptyList(t *testing.T) {
 	st := newFakeScheduleStore()
 	st.listErr = errors.New("the schedule table is down")

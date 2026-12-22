@@ -18,7 +18,7 @@
     "D2.continue": "n/a: inside a host-run drain the engine answers this await with the TIMEOUT word and not a stop (engine/signaller.go:391-396, reached from engine/promises.go:297,324), so the body goes on past it and no suspension signal reaches the drain; that is an engine answer inside a drain that ABI.md:714 does not name (issue #5184)",
     "L.timeout.wrap": "n/a: a timeout above 2^63-1 is a u64 on the component ABI and an i64 on core, so no one case states it for both; the schema has no per-ABI value (issue #5182)",
     "V.id": "n/a: an unknown promise id is not refused, it reads as pending (engine/store_promises.go:159-160) and the await suspends",
-    "V.timeout-ms": "n/a: every timeout is accepted: zero or negative does not wait (ABI.md:1369) and a huge one is clamped, so the host refuses nothing"
+    "V.timeout-ms": "n/a: every timeout is accepted: zero or negative does not wait (ABI.md:1373) and a huge one is clamped, so the host refuses nothing"
   },
   "codes": {
     "0": {
@@ -30,7 +30,7 @@
     },
     "3": {},
     "4": {
-      "na": "n/a: a timeout of any size is accepted (zero or negative does not wait, ABI.md:1369) and an unknown id reads as pending, so nothing produces code 4 here"
+      "na": "n/a: a timeout of any size is accepted (zero or negative does not wait, ABI.md:1373) and an unknown id reads as pending, so nothing produces code 4 here"
     },
     "5": {},
     "6": {
@@ -135,7 +135,7 @@
     },
     {
       "id": "await-promise/zero-timeout-does-not-wait",
-      "why": "a zero timeout does not wait: a promise still pending answers timed out at once, recorded and replayed from that one event (ABI.md:1369, cleat#4144 and cleat#4153; engine/promises.go:322-325)",
+      "why": "a zero timeout does not wait: a promise still pending answers timed out at once, recorded and replayed from that one event (ABI.md:1373, cleat#4144 and cleat#4153; engine/promises.go:322-325)",
       "host": {
         "seed": {
           "promise:p1": {
@@ -216,7 +216,7 @@
     },
     {
       "id": "await-promise/negative-timeout-does-not-wait",
-      "why": "a negative timeout does not wait: a promise still pending answers timed out at once, recorded and replayed from that one event (ABI.md:1369, cleat#4144 and cleat#4153; engine/promises.go:322-325); Python clamps it to 0 where it hands the wait its timeout (_host_timeout_ms, cleat#4189) and Go passes it through, so the SDKs reach one outcome by different paths",
+      "why": "a negative timeout does not wait: a promise still pending answers timed out at once, recorded and replayed from that one event (ABI.md:1373, cleat#4144 and cleat#4153; engine/promises.go:322-325); Python clamps it to 0 where it hands the wait its timeout (_host_timeout_ms, cleat#4189) and Go passes it through, so the SDKs reach one outcome by different paths",
       "host": {
         "seed": {
           "promise:p1": {

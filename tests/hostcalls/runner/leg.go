@@ -1003,8 +1003,12 @@ func divergenceText(o observation) string {
 // recorded run answered it `ok`, and the variant's replay raised it. A dispatch that records a code must record the divergence's own code 1
 // (engine/replay_divergence.go's reportReplayDivergence packs a literal 1), so a variant that fails for another reason -- a typo'd argument refused
 // as code 4 -- is not read as a divergence. A dispatch with no code is accepted because several of these adapters return a bare error word and record
-// no code in the trace (run_detached, start_detached). The negative control is the whole reason the check is written this way: a diverge case whose
-// variant is the recorded script replays `ok` at every step, so it still fails naming no divergence (TestDivergeReplayIsAsserted).
+// no code in the trace (run_detached, start_detached). Code 0 is accepted only for a component dispatch (`wit:` identity): a component call that
+// returns result<..., call-failure> over a simple word records the call-failure's code, which is 0 (unclassified) where the core ABI records the
+// word's 1, and durable-delete-cron is the first such call with no message to assert instead (cleat#5176). On the core ABI code 0 is the SUCCESS
+// word (engine/wasmtime_hostbudget.go:240-241), so a core dispatch answering 0 is not evidence of a divergence (cleat#5176 review). The negative
+// control is the whole reason the check is written this way: a diverge case whose variant is the recorded script replays `ok` at every step, so it
+// still fails naming no divergence (TestDivergeReplayIsAsserted).
 func divergedWithoutText(fresh, replay observation) bool {
 	freshOut := make(map[string]GuestOutcome, len(fresh.outcomes))
 	for _, g := range fresh.outcomes {
@@ -1017,9 +1021,13 @@ func divergedWithoutText(fresh, replay observation) bool {
 		}
 		raised := true
 		for _, d := range replay.tokens.Inside[g.Path] {
-			if d.Kind == "dispatch" && d.ABICode != nil && *d.ABICode != 1 {
-				raised = false
+			if d.Kind != "dispatch" || d.ABICode == nil {
+				continue
 			}
+			if *d.ABICode == 1 || (*d.ABICode == 0 && strings.HasPrefix(d.Identity, "wit:")) {
+				continue
+			}
+			raised = false
 		}
 		if raised {
 			return true

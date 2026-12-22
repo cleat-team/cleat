@@ -63,6 +63,7 @@ func TestEveryWitCallOutcomeHasADispatcherThatBuildsOne(t *testing.T) {
 		"durable-wait-for-event", "durable-wait-for-event-resumable",
 		"durable-create-promise",
 		"durable-poll-update", "set-scope",
+		"durable-delete-cron", "durable-list-crons",
 	} {
 		if !outcome[fn] {
 			t.Fatalf("%s must parse as returning result<string, call-failure>: it is an anchor, "+
@@ -155,7 +156,8 @@ func witFunctionReturns(t *testing.T, wit string) (outcome, plain map[string]boo
 	for _, m := range fnRe.FindAllStringSubmatch(body.String(), -1) {
 		name, ret := m[2], strings.TrimSpace(m[5])
 		switch {
-		case strings.HasPrefix(ret, "result<string, call-failure>"):
+		// `result<_, call-failure>` is an outcome too: its ok carries nothing (durable-delete-cron, cleat#5176).
+		case strings.HasPrefix(ret, "result<string, call-failure>"), ret == "result<_, call-failure>":
 			outcome[name] = true
 		case ret == "string":
 			plain[name] = true

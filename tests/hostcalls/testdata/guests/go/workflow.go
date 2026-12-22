@@ -587,6 +587,15 @@ func (g *guest) dispatch(s step, path string) outcome {
 			return raised(err)
 		}
 		return ok(id)
+	case "cron_delete":
+		id, err := g.str(s, "id", "")
+		if err != nil {
+			return raised(err)
+		}
+		if err := h.DeleteCron(id); err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok"}
 	case "cron_list":
 		// ListCrons answers a JSON array as text; okDocument decodes it so both script guests carry the same value, not one array and one string.
 		list, err := h.ListCrons()

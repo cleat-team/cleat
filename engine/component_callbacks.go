@@ -1601,14 +1601,13 @@ func (b *wasmtimeBackend) dispatchScheduleCron(
 	return nil
 }
 
-// dispatchDeleteCron handles (string) -> void, per the WIT signature
-// (durable-delete-cron has no return type -- the only void host call in
-// cleat.wit). DeleteCron (engine/schedules.go) writes no output buffer, only
-// an errCode via packSimpleResult, so there is nothing to extract. results
-// still gets a best-effort u64 write: setResultU64 already no-ops when
-// nresults is 0, which is what wasmtime asks for on a component function
-// that returns nothing, so this stays the same shape as every other
-// dispatch* method here instead of special-casing void.
+// dispatchDeleteCron handles (string) -> result<_, call-failure>. It was
+// (string) -> void until 0.8.0, and a void import has no result slot: DeleteCron's
+// errCode and the dispatcher's own refusal word reached no guest (cleat#5176).
+// DeleteCron (engine/schedules.go) writes no output buffer, only an errCode via
+// packSimpleResult, so a failure carries no text and the ok carries no value --
+// hence out.unit. A bad id is err(failed) code 4 rather than a trap, as
+// set-scope's bad names became in cleat#5145.
 func (b *wasmtimeBackend) dispatchDeleteCron(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -1618,14 +1617,20 @@ func (b *wasmtimeBackend) dispatchDeleteCron(
 	}
 	scheduleID, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return b.refuseNameWithoutAResult("durable-delete-cron", "scheduleID", results, nresults)
+		return b.refuseNameWithCallFailure(results, nresults, "durable-delete-cron", "scheduleID")
 	}
-	r := b.handler.DeleteCron(context.Background(), nil, scheduleID)
-	setResultU64(results, nresults, uint64(r), b.traceDispatch())
+	packed := b.handler.DeleteCron(context.Background(), nil, scheduleID)
+	out := decodeCallOutcome(packed, nil, simpleLayout)
+	out.unit = true
+	setResultCallOutcome(results, nresults, out, b.traceDispatch())
 	return nil
 }
 
-// dispatchListCrons handles () -> string.
+// dispatchListCrons handles () -> result<string, call-failure>. It was
+// `-> string` until 0.8.0 and read the packed word with
+// extractStringFromSimplePacked, which drops the errCode ListCrons packs: a
+// store failure reached the guest as a successful string holding the refusal
+// message (cleat#5177).
 func (b *wasmtimeBackend) dispatchListCrons(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -1636,9 +1641,8 @@ func (b *wasmtimeBackend) dispatchListCrons(
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.ListCrons(respCtx, nil, 0, hostCallResponseLimit())
-	response := extractStringFromSimplePacked(packed, resp.bytes())
-
-	setResultString(results, nresults, response, b.traceDispatch())
+	setResultCallOutcome(results, nresults,
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 

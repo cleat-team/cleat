@@ -153,22 +153,34 @@ func TestDivergeReplayWithoutAMessageIsAsserted(t *testing.T) {
 // TestDivergeWithoutTextRequiresTheDivergencesOwnCode: the outcome channel is only evidence of a divergence if the failure is the divergence's. A
 // divergence is packed as code 1 (engine/replay_divergence.go's reportReplayDivergence), so a dispatch recording 4 -- a typo'd argument refused
 // before the replay -- is not a divergence, while an adapter that records no code at all (run_detached, start_detached) is still accepted.
+//
+// Code 0 is evidence only for a component dispatch (`wit:` identity): a component's err(failed) over a simple word records the call-failure's
+// code 0, but on the core ABI code 0 is the success word (engine/wasmtime_hostbudget.go:240-241), so a core dispatch answering 0 must not
+// let a guest that raised for another reason pass as a diverged replay (cleat#5176 review).
 func TestDivergeWithoutTextRequiresTheDivergencesOwnCode(t *testing.T) {
 	fresh := observation{outcomes: []GuestOutcome{{Path: "0", Kind: guard.OK}}}
-	replay := func(abiCode *uint32) observation {
+	replay := func(identity string, abiCode *uint32) observation {
 		return observation{
 			outcomes: []GuestOutcome{{Path: "0", Kind: guard.Raised}},
-			tokens:   guard.TokenResult{Inside: map[string][]guard.Dispatch{"0": {{Kind: "dispatch", ABICode: abiCode}}}},
+			tokens:   guard.TokenResult{Inside: map[string][]guard.Dispatch{"0": {{Kind: "dispatch", Identity: identity, ABICode: abiCode}}}},
 		}
 	}
 	code := func(n uint32) *uint32 { return &n }
-	if !divergedWithoutText(fresh, replay(code(1))) {
+	if !divergedWithoutText(fresh, replay("core:cleat_durable_send", code(1))) {
 		t.Error("a divergence recorded as code 1 was not accepted")
 	}
-	if !divergedWithoutText(fresh, replay(nil)) {
+	if !divergedWithoutText(fresh, replay("core:cleat_run_detached", nil)) {
 		t.Error("a divergence whose adapter records no code was not accepted")
 	}
-	if divergedWithoutText(fresh, replay(code(4))) {
+	// A component's err(failed) over a simple word records the call-failure's code 0, not the word's 1 (cleat#5176).
+	if !divergedWithoutText(fresh, replay("wit:durable-delete-cron", code(0))) {
+		t.Error("a divergence a component records as the call-failure's code 0 was not accepted")
+	}
+	// On the core ABI code 0 is the success word, so a core dispatch answering 0 is not divergence evidence.
+	if divergedWithoutText(fresh, replay("core:cleat_durable_send", code(0))) {
+		t.Error("a core dispatch answering code 0 (success) was read as a divergence")
+	}
+	if divergedWithoutText(fresh, replay("core:cleat_durable_send", code(4))) {
 		t.Error("a code-4 refusal was read as a divergence")
 	}
 }

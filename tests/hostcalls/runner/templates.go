@@ -55,8 +55,8 @@ func caseDerivesModeIn(c guard.Case, modes ...guard.Mode) bool {
 }
 
 // caseDerivesWantBlockMode says whether a case derives a mode whose check compares its want.effects and want.outcomes: the fresh, replay and
-// wake arms (checkWant's checkOutcomes, leg.go:1427, and effectsOf, leg.go:1037-1042). It is NOT any non-scaffold mode: the d0 arm runs
-// checkD0 (leg.go:1102-1136), which compares neither block (its effects assertion is the hard-coded `svc/cleanup`), so a d0 credit does not make
+// wake arms (checkWant's checkOutcomes, leg.go:1429, and effectsOf, leg.go:1039-1044). It is NOT any non-scaffold mode: the d0 arm runs
+// checkD0 (leg.go:1104-1138), which compares neither block (its effects assertion is the hard-coded `svc/cleanup`), so a d0 credit does not make
 // a stated want.effects harmless — only fresh/wake/replay does.
 func caseDerivesWantBlockMode(c guard.Case) bool {
 	return caseDerivesModeIn(c, "fresh", "replay", "wake")
@@ -92,7 +92,7 @@ func ScaffoldScript(mode guard.Mode, x guard.Step) ([]guard.Step, error) {
 // sentinelSuspend is the ops whose X suspends the run by returning the engine's suspend WORD, `callSuspendSentinel`, through
 // suspendingAwaitResult (engine/signaller.go:391-396, reached by awaitSuspendOrPark, :326-349, from engine/signaller.go:197-246 and
 // engine/promises.go:297-342). The trace records that word as `stop` as well as `suspends`, on core (engine/wasmtime_hostbudget.go:224-232) and on
-// the components whose result type can carry it (`result<…, call-failure>`, python-sdk/wit/cleat.wit:212,319; engine/component_cgo.go:1273-1277),
+// the components whose result type can carry it (`result<…, call-failure>`, python-sdk/wit/cleat.wit:212,319; engine/component_cgo.go:1288-1292),
 // so their g1 token is `1.1 X stop suspends`. A sleep and the child awaits return non-sentinel words (engine/helpers.go:64,99) and keep
 // `suspends`.
 //
