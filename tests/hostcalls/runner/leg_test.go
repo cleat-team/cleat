@@ -168,6 +168,10 @@ func TestDivergeWithoutTextRequiresTheDivergencesOwnCode(t *testing.T) {
 	if !divergedWithoutText(fresh, replay(nil)) {
 		t.Error("a divergence whose adapter records no code was not accepted")
 	}
+	// A component's err(failed) over a simple word records the call-failure's code 0, not the word's 1 (cleat#5176).
+	if !divergedWithoutText(fresh, replay(code(0))) {
+		t.Error("a divergence a component records as the call-failure's code 0 was not accepted")
+	}
 	if divergedWithoutText(fresh, replay(code(4))) {
 		t.Error("a code-4 refusal was read as a divergence")
 	}

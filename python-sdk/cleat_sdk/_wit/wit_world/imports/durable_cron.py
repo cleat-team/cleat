@@ -36,10 +36,29 @@ def durable_schedule_cron(workflow_name: str, cron_expr: str, timezone: str, inp
 def durable_delete_cron(schedule_id: str) -> None:
     """
     Remove a recurring trigger by schedule ID.
+    
+    ``ok`` carries no value. ``err(call-failure.suspended)`` is the engine
+    stopping the workflow in a defer segment's body: the guest must unwind.
+    ``err(failed(...))`` is a host error: the store failed (``code`` 0, no
+    message) or ``schedule-id`` is not a valid name (``code`` 4). This was
+    ``func(schedule-id: string)`` with no return value until 0.8.0, which left
+    the host no way to report either (cleat#5176).
+    
+    Raises: `componentize_py_types.Err(wit_world.imports.outcomes.CallFailure)`
     """
     raise NotImplementedError
 def durable_list_crons() -> str:
     """
     List this tenant's recurring triggers as a JSON array.
+    
+    ``ok`` carries the array, or the empty string when there are none.
+    ``err(failed(...))`` is a host error, such as no workflow store being
+    configured. ``err(call-failure.suspended)`` is NOT produced today: the call
+    is never refused, so a stop cannot reach it. The type carries failures; it
+    does not promise a stop the host cannot make. This was ``-> string`` until
+    0.8.0, and a failure arrived as a successful string holding the message
+    (cleat#5177).
+    
+    Raises: `componentize_py_types.Err(wit_world.imports.outcomes.CallFailure)`
     """
     raise NotImplementedError

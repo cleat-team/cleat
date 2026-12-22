@@ -33,12 +33,10 @@ func CheckHostCallTraceFlagsForTest(event HostCallTraceEvent, sources map[string
 // plus the dispatchers and handler methods they reach. Word rows use wit:
 // identities and are required for every bare u64 or s64 callback.
 func ClassifyHostCallTraceSourcesForTest(goSources map[string][]byte, wit []byte, wordRows map[string]bool) (map[string]HostCallFlagSources, map[string]bool, error) {
-	return classifyHostCallTraceSources(goSources, wit, wordRows, voidNoResultSlot)
+	return classifyHostCallTraceSources(goSources, wit, wordRows)
 }
 
-// classifyHostCallTraceSources is the classifier with its list of void no-result-slot identities passed in, so a test can read the same sources
-// under another list without touching the package's own.
-func classifyHostCallTraceSources(goSources map[string][]byte, wit []byte, wordRows map[string]bool, voidNoResult map[string]bool) (map[string]HostCallFlagSources, map[string]bool, error) {
+func classifyHostCallTraceSources(goSources map[string][]byte, wit []byte, wordRows map[string]bool) (map[string]HostCallFlagSources, map[string]bool, error) {
 	src, err := parseHostCallSource(goSources)
 	if err != nil {
 		return nil, nil, err
@@ -72,12 +70,6 @@ func classifyHostCallTraceSources(goSources map[string][]byte, wit []byte, wordR
 			return nil, nil, fmt.Errorf("%s has no Go callback dispatch", id)
 		}
 		goFlags := src.flags(target, make(map[*ast.FuncDecl]bool))
-		if layout == "" && voidNoResult[id] {
-			// A void callback has no result slot, so the numeric setter it reaches returns before it writes or traces anything
-			// (setResultU64, engine/component_cgo.go) and nothing it passes can reach the guest. Only the identities listed in
-			// voidNoResultSlot are read this way: any other void call that sets a numeric result keeps reporting a stop.
-			goFlags.word = false
-		}
 		goStop := goFlags.outcome || goFlags.word
 		if goFlags.outcome != witOutcome || goFlags.word != witWord {
 			return nil, nil, fmt.Errorf("%s Go stop=%t (outcome=%t, word=%t), WIT stop=%t (layout=%q)", id, goStop, goFlags.outcome, goFlags.word, witStop, layout)
@@ -94,11 +86,6 @@ func classifyHostCallTraceSources(goSources map[string][]byte, wit []byte, wordR
 	}
 	return sources, returnsWord, nil
 }
-
-// voidNoResultSlot names the void WIT calls whose Go callback passes a value to a numeric setter although the call returns nothing. The setter
-// returns before writing or tracing when the callback has no result slot, so that value is not a stop. The list is closed on purpose: a second void
-// call that sentinel-returns is a disagreement a person must read and add here with its reason, not one the classifier absorbs.
-var voidNoResultSlot = map[string]bool{"wit:durable-delete-cron": true}
 
 var (
 	hostCallWITFunc       = regexp.MustCompile(`([a-z][a-z0-9-]*)\s*:\s*func\s*\([^)]*\)\s*(?:->\s*([^;]+))?;`)

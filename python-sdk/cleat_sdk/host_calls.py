@@ -4084,20 +4084,19 @@ class HostCalls:
 
         Raises
         ------
-        RuntimeError
-            If the host reports an error deleting the schedule.
+        CleatCallError
+            If the host reports an error deleting the schedule: the schedule
+            store failed, or ``schedule_id`` is not a valid name (a
+            :class:`CleatCallPermanentError`).
+        SuspendSentinel
+            In a defer segment's workflow body, where the host refuses the
+            delete and the schedule is untouched. The guest unwinds;
+            ``@cleat_entry`` reports the stop.
         """
-        # Cannot be checked from here: `durable-delete-cron` is declared
-        # with no return value at all in python-sdk/wit/cleat.wit -- the only
-        # function in that file that is. A failed deletion is therefore
-        # unreportable to a component guest, and closing that needs a WIT
-        # change rather than an SDK one. See IMPROVEMENT-PLAN 3.201.
-        #
-        # The same goes for a REFUSED delete (cleat#4083): the host refuses it in
-        # a defer segment's workflow body, past recorded history, and the schedule
-        # is untouched, but the refusal cannot reach this call either, so the
-        # guest continues and its next new-work call is refused in its own right.
-        _import_cleat_delete_cron(schedule_id)
+        # `durable-delete-cron` returns result<_, call-failure>. It had no
+        # return value at all until 0.8.0, so a failed or refused delete reached
+        # no guest (cleat#5176, cleat#4083); the unit ok comes back as None.
+        _call_or_raise_unit("cron", "delete_cron", _import_cleat_delete_cron, schedule_id)
 
     # --------------------------------------------------------------------
     # 36b. acquire_lock — acquire a concurrency lock
@@ -4219,13 +4218,32 @@ class HostCalls:
 
         Raises
         ------
-        RuntimeError
-            If the host reports an error listing schedules.
+        CleatCallError
+            If the host reports an error listing schedules, such as no
+            workflow store being configured. This arrived as a successful
+            string holding the message until 0.8.0 (cleat#5177).
         """
-        list_json = _import_cleat_list_crons()
+        list_json = _call_or_raise("cron", "list_crons", _import_cleat_list_crons)
         if not list_json:
             return []
         return json.loads(list_json)
+
+
+def _call_or_raise_unit(service: str, operation: str, fn: Callable[..., Any], *args: Any) -> None:
+    """:func:`_call_or_raise` for a ``result<_, call-failure>``: the ok carries no value.
+
+    componentize-py lifts a unit ``ok`` to ``None``. Anything else is not a
+    component-path answer -- a core-module build handing back a packed integer
+    -- and is refused rather than read as success, which is the fail-closed
+    direction :func:`_unwrap_call_result` takes for a string.
+    """
+    try:
+        result = fn(*args)
+    except _WitErr as err:
+        _raise_call_failure(service, operation, err.value)
+        raise  # unreachable; _raise_call_failure always raises
+    if result is not None:
+        raise TypeError(f"{service}.{operation} returned {type(result).__name__}, not a unit ok")
 
 
 # -- 36c-e. cron: schedule_cron / delete_cron / list_crons ---------------------

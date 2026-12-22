@@ -89,25 +89,48 @@ public sealed partial class HostCalls
 
     /// <summary>
     /// Removes a recurring trigger. Deleting one that is not there succeeds (a retry of a delete must not fail the workflow).
-    /// <b>A delete the host refuses or fails cannot be reported</b>: the WIT function has no return value at all, so this method returns
-    /// normally either way (cleat#4083 records the same for the other SDKs). Check with <see cref="ListCrons"/> when it matters.
     /// </summary>
+    /// <remarks>
+    /// The import returns <c>result&lt;_, call-failure&gt;</c> since 0.8.0 (cleat#5176). It had no return value, so a delete the host
+    /// failed or refused could not be reported and this method returned normally either way; a raw <c>WitException</c> would now kill a
+    /// defer segment's cleanup rather than unwinding it.
+    /// </remarks>
+    /// <exception cref="CleatSuspendException">The engine stopped the workflow (a delete refused in a defer segment's body, where the
+    /// schedule is left untouched). The guest unwinds.</exception>
+    /// <exception cref="CleatCallException">The host failed the delete: the schedule store failed, or <paramref name="scheduleId"/> is not
+    /// a valid name (a <see cref="CleatCallPermanentException"/>).</exception>
     public void DeleteCron(string scheduleId)
     {
         ArgumentNullException.ThrowIfNull(scheduleId);
-        IDurableCronImports.DurableDeleteCron(scheduleId);
+        try
+        {
+            IDurableCronImports.DurableDeleteCron(scheduleId);
+        }
+        catch (WitException e) when (e.Value is IOutcomesImports.CallFailure f)
+        {
+            throw Translate("cron", "delete_cron", f);
+        }
     }
 
     /// <summary>
     /// The tenant's recurring schedules, ordered by id. The list is recorded like any other read of outside state, so a replay returns
     /// the list the first run saw, not the schedules that exist now.
     /// </summary>
-    /// <exception cref="CleatCallException">The host could not list them. The WIT function returns a string with no failure channel, and the
-    /// host puts the error text where the JSON would be; text that is not a JSON array is raised here as the host's message instead of being
-    /// parsed as an empty list.</exception>
+    /// <exception cref="CleatCallException">The host could not list them (the schedule store failed, or none is configured). The import
+    /// returns <c>result&lt;string, call-failure&gt;</c> since 0.8.0 (cleat#5177); it was <c>-&gt; string</c> with the error text in the
+    /// place of the JSON, which this method had to guess apart from a list. Text that is not a JSON array is still raised, as
+    /// <c>ok</c> with malformed content, and not parsed as an empty list.</exception>
     public IReadOnlyList<CronSchedule> ListCrons()
     {
-        var text = IDurableCronImports.DurableListCrons();
+        string text;
+        try
+        {
+            text = IDurableCronImports.DurableListCrons();
+        }
+        catch (WitException e) when (e.Value is IOutcomesImports.CallFailure f)
+        {
+            throw Translate("cron", "list_crons", f);
+        }
         if (text.Length == 0)
             return Array.Empty<CronSchedule>();
         try

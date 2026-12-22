@@ -103,7 +103,7 @@
     },
     {
       "id": "create-promise/diverge",
-      "why": "a create's replay identity is the promise name (engine/promises.go:52-56), so the variant asks for another name. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records 0, because a simple-layout failure carries no classification (engine/component_cgo.go:1251-1255; cleat#5170 retyped this call, and before it the component recorded no code at all), so the raised outcome and the divergence check carry the assertion, not the trace.",
+      "why": "a create's replay identity is the promise name (engine/promises.go:52-56), so the variant asks for another name. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records 0, because a simple-layout failure carries no classification (engine/component_cgo.go:1264-1268; cleat#5170 retyped this call, and before it the component recorded no code at all), so the raised outcome and the divergence check carry the assertion, not the trace.",
       "steps": [
         {
           "op": "create_promise",

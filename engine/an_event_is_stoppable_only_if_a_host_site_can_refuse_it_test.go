@@ -68,9 +68,10 @@ var stopSiteNotStoppable = map[string]string{
 	"ContinueAsNew": "the host refuses it in a segment (cleat#4159), but the continue_as_new event ends a run: a history that holds one has " +
 		"nothing after it for a kill to interrupt, so a segment over a killed run is never cut at it",
 	"ContinueAsNewWithVersion": "see ContinueAsNew",
-	"DeleteCron": "the host refuses it in a segment (cleat#4083), but its WIT function returns nothing (reasonWitReturnsNothing in " +
-		"stopSurfaces), so a component guest never receives the stop and carries on past the refused call, back into the loop the kill " +
-		"interrupted",
+	"DeleteCron": "the host refuses it in a segment (cleat#4083) and its WIT function returns result<_, call-failure> since " +
+		"cleat#5176, so a component guest CAN be told to stop at it. It is left out of the stop points on purpose: widening them moves " +
+		"where a killed run's segment cuts, which needs the cleat#5170 recipe (a stop point and a pre-upgrade operator query, " +
+		"cleat#4285) and is not what the typing change asks for. Leaving it out is the safe direction",
 	"SetScope": "the host refuses it in a segment (cleat#4091) and its WIT function returns result<string, call-failure> since " +
 		"cleat#5145, so a component guest CAN be told to stop at it. It is left out of the stop points on purpose: widening them moves " +
 		"where a killed run's segment cuts, which needs the cleat#5170 recipe (a stop point and a pre-upgrade operator query, " +

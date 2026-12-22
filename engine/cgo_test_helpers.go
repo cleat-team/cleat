@@ -124,6 +124,19 @@ package engine
 //     return 2;
 // }
 //
+// // Reads a result<_, call-failure> (cleat#5176): 3 = ok with no payload (val is NULL), 1 = err(suspended), 2 = err(failed), -1 for anything
+// // else, an ok that carries a value included -- cgotest_val_get_call_outcome rejects a NULL inner for every case, so the unit ok needs its own reader.
+// static int cgotest_val_get_unit_outcome(const wasmtime_component_val_t *v,
+//                                         const char **msg, size_t *msglen,
+//                                         uint32_t *code) {
+//     *msg = NULL;
+//     *msglen = 0;
+//     *code = 0;
+//     if (v->kind != WASMTIME_COMPONENT_RESULT) { return -1; }
+//     if (v->of.result.is_ok) { return v->of.result.val == NULL ? 3 : -1; }
+//     return cgotest_val_get_call_outcome(v, msg, msglen, code);
+// }
+//
 // // Returns 0 ok(resolved) / 1 ok(rejected) / 2 ok(timed-out) / 11 err(suspended)
 // // / 12 err(failed) / -1 for anything else. The ok case of
 // // result<await-outcome, call-failure> is a VARIANT, not a string, which
@@ -366,6 +379,24 @@ func cgotestReadCallOutcome(r unsafe.Pointer) (kind, payload string, code uint32
 	return "", "", 0
 }
 
+// cgotestReadUnitOutcome decodes a result<_, call-failure> written into a result slot: kind is "ok" (no payload), "suspended" or "failed",
+// and "" for a value that is none of them -- an ok carrying a string included, which is what a dispatcher still calling the string writer
+// for a unit result would leave.
+func cgotestReadUnitOutcome(r unsafe.Pointer) (kind, payload string, code uint32) {
+	var msg *C.char
+	var msgLen C.size_t
+	var cCode C.uint32_t
+	switch C.cgotest_val_get_unit_outcome((*C.wasmtime_component_val_t)(r), &msg, &msgLen, &cCode) {
+	case 3:
+		return "ok", "", 0
+	case 1:
+		return "suspended", "", 0
+	case 2:
+		return "failed", cgotestGoStr(msg, msgLen), uint32(cCode)
+	}
+	return "", "", 0
+}
+
 // cgotestReadAwaitOutcome decodes a result<await-outcome, call-failure> written
 // into a result slot: kind is "resolved", "rejected", "timed-out", "suspended"
 // or "failed", and "" for a value that is not one of those (a dispatcher still
@@ -474,6 +505,8 @@ func (b *wasmtimeBackend) cgotestDispatchStr(method int, argsPtr unsafe.Pointer,
 		29: b.dispatchGetScope,
 		30: b.dispatchSideEffectRecorded,
 		31: b.dispatchPollUpdate,
+		32: b.dispatchDeleteCron,
+		33: b.dispatchListCrons,
 	}[method]
 	// A missing key yields a nil func value, and calling it segfaults rather
 	// than failing a test. The map has had gaps since the durable-state family

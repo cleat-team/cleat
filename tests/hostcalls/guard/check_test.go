@@ -9,8 +9,9 @@ import (
 // The gated milestone is the one the tree is at: `.github/workflows/hostcalls.yml` is tracked, which is the switch
 // (design section 6.4). S7a set Go's and Python's legs `required`. S3b wrote 13 K1 case files and S3c four more
 // (durable-schedule-cron, durable-list-crons, plugin-call, plugin-call-streaming), flipping each row to `required`
-// and covering the K1 and K3 identities for Go and Python -- except Go's four permanent K3 records and the three K1
-// rows below that no legal case can be written for yet. (Python's `durable-poll-update` was a fourth exception, an open
+// and covering the K1 and K3 identities for Go and Python -- except Go's four permanent K3 records and the two K1
+// rows below that no legal case can be written for yet. (durable-delete-cron was a third until
+// cleat#5176 typed the import and wrote its case file, and Python's `durable-poll-update` was a fourth exception, an open
 // departure on its frontier refusal, until cleat#5145 typed the import.) S4c wrote the six K2 waits that have a reachable binding on both SDKs; the two
 // that do not stay pending on the issue that says why. K4 is still pending, and K5 stays permanently unreachable.
 //
@@ -36,13 +37,12 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 			t.Errorf("S7a's two legs are required and %s's is %q", name, leg)
 		}
 	}
-	// Every row this batch wrote is required WITH its file; every other row is not required. The three K1 rows left
+	// Every row this batch wrote is required WITH its file; every other row is not required. The two K1 rows left
 	// pending are deliberate and each names the filed issue rather than a slice, because "a later slice" is not a
 	// reason a reader can check.
 	pendingK1 := map[string]string{
-		"side-effect":         "#5169",
-		"fetch":               "#5166",
-		"durable-delete-cron": "#5176",
+		"side-effect": "#5169",
+		"fetch":       "#5166",
 	}
 	// The K2 waits: the six written are required with their files, and the two with no reachable binding are pending on the issue that says why
 	// (neither SDK dispatches core:cleat_wait_for_event, #5181; the resumable wait's slot and re-entry are unwritable, #5183). The set is closed in
@@ -84,8 +84,8 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 			}
 		case row.Class == "K1":
 			// The pending set is closed: a K1 row that is neither required with its case file nor one of the
-			// three named pendings above is a regression, not an unchecked row.
-			t.Errorf("K1 row %s is %q; every K1 row must be required with its case file, or one of the three named pendings (side-effect #5169, fetch #5166, durable-delete-cron #5176)", row.Call, row.Cases)
+			// two named pendings above is a regression, not an unchecked row.
+			t.Errorf("K1 row %s is %q; every K1 row must be required with its case file, or one of the two named pendings (side-effect #5169, fetch #5166)", row.Call, row.Cases)
 		case row.Cases == "required":
 			t.Errorf("row %s (%s) is required, and this batch wrote no file for it", row.Call, row.Class)
 		}

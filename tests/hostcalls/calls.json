@@ -213,7 +213,7 @@
       "ops": ["cron_delete"],
       "step": "delete_cron",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: a void WIT call cannot receive a refusal or a divergence on a component #5176"
+      "cases": "required"
     },
     {
       "call": "durable-list-crons",

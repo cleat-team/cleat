@@ -952,39 +952,6 @@ func TestHostCallTraceRealTreeAgreement(t *testing.T) {
 	})
 }
 
-// TestHostCallTraceRealTreeDeleteCron pins the void callback separately: a loop over the numeric rows never reaches it.
-func TestHostCallTraceRealTreeDeleteCron(t *testing.T) {
-	const id = "wit:durable-delete-cron"
-	goSources, wit, rows := realClassifierInputs(t)
-	_, void := witNumericDeclarations(t, wit)
-	if !slices.Contains(void, id) {
-		t.Fatalf("%s is not a void declaration in the WIT: %v", id, void)
-	}
-	if _, ok := rows[id]; ok {
-		t.Fatalf("%s is void and must have no returns_word row", id)
-	}
-	var one []byte
-	for _, decl := range hostCallWITFunc.FindAllSubmatch(wit, -1) {
-		if "wit:"+string(decl[1]) == id {
-			one = decl[0]
-		}
-	}
-	if one == nil {
-		t.Fatalf("%s is not in the WIT", id)
-	}
-	if !voidNoResultSlot[id] {
-		t.Fatalf("%s is not in voidNoResultSlot", id)
-	}
-	sources, words, err := ClassifyHostCallTraceSourcesForTest(goSources, one, nil)
-	if err != nil || sources[id].Stop || words[id] {
-		t.Fatalf("%s: sources=%+v words=%v err=%v", id, sources[id], words, err)
-	}
-	t.Run("without the listing", func(t *testing.T) {
-		_, _, err := classifyHostCallTraceSources(goSources, one, nil, map[string]bool{})
-		assertTraceSourceError(t, err, id, `Go stop=true (outcome=false, word=true)`, `WIT stop=false (layout="")`)
-	})
-}
-
 // stepFixture is a callback that goes through a step dispatcher with the given spec argument, plus the declarations that follow it.
 func stepFixture(specArg, decls string) []byte {
 	return []byte(`package engine
@@ -1052,7 +1019,8 @@ func TestHostCallTraceStepSpecs(t *testing.T) {
 }
 
 func TestHostCallTraceVoidCallbacks(t *testing.T) {
-	// The delete-cron shape: a void callback that hands a numeric setter the stop word.
+	// A void callback that hands a numeric setter the stop word. durable-delete-cron was the one such call and was listed in a closed
+	// exemption (voidNoResultSlot) until it returned a result in 0.8.0 (cleat#5176); with no exemption left, every void call is read as a stop.
 	source := func(id string) []byte {
 		return []byte(`package engine
 
@@ -1076,14 +1044,6 @@ func (b *wasmtimeBackend) dispatchFixture() error {
 		got, _, err := ClassifyHostCallTraceSourcesForTest(map[string][]byte{"fixture.go": source(id)}, []byte("interface fixtures {\n"+wit+"\n}\n"), rows)
 		return got, err
 	}
-	got, err := check("durable-delete-cron", "    durable-delete-cron: func(schedule-id: string);", nil)
-	if err != nil || got["wit:durable-delete-cron"].Stop {
-		t.Errorf("listed void call: stop=%t err=%v", got["wit:durable-delete-cron"].Stop, err)
-	}
-	_, err = check("durable-other-void", "    durable-other-void: func(schedule-id: string);", nil)
+	_, err := check("durable-other-void", "    durable-other-void: func(schedule-id: string);", nil)
 	assertTraceSourceError(t, err, "wit:durable-other-void", "Go stop=true", `layout=""`)
-	got, err = check("durable-delete-cron", "    durable-delete-cron: func(schedule-id: string) -> u64;", map[string]bool{"wit:durable-delete-cron": true})
-	if err != nil || !got["wit:durable-delete-cron"].Stop {
-		t.Errorf("listed identity on a u64 layout: stop=%t err=%v", got["wit:durable-delete-cron"].Stop, err)
-	}
 }

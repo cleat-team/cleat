@@ -1307,6 +1307,10 @@ The conformance ledger carries no departure under #5145: the one tuple it record
 
 CLOSED in 0.8.0. The WIT import `durable-create-promise` was `string`, so on the component path a defer-segment refusal arrived as an empty promise id and the guest ran on, and a replay divergence arrived as the divergence message used as the promise id; the dispatcher decoded only the length (`engine/component_callbacks.go`, `dispatchCreatePromise`). It now returns `result<string, call-failure>` and the dispatcher finishes through `setResultCallOutcome`, as `durable-await-promise` does since cleat#3425. Both conformance tuples the ledger recorded under #5170 are `covered` as of 0.8.0; a component built before it is refused at the call by name.
 
+#### 2.26e `durable-delete-cron` and `durable-list-crons` return `result<…, call-failure>` (cleat#5176, cleat#5177)
+
+CLOSED in 0.8.0. **`durable-delete-cron`** was `func(schedule-id: string)` with no return value, the only void host call in `cleat.wit`. A void import has no result slot, so `dispatchDeleteCron` could not deliver `DeleteCron`'s `errCode` (`packSimpleResult(1)` on a store failure) or the dispatcher's own refusal word to any guest, and refused a bad id by trapping the instance. A delete refused in a defer segment's body therefore returned normally and the guest ran on past it, and the conformance d0 template showed `close 1` where a stopped call has `drain host` (cleat#5176). It now returns `result<_, call-failure>`: `ok` carries no value, `err(suspended)` is the stop, and `err(failed)` is a store failure (code 0, no message) or an invalid id (code 4, replacing the trap). **`durable-list-crons`** was `-> string`, and `dispatchListCrons` read the packed word with `extractStringFromSimplePacked`, which drops the low-byte `errCode`: a store failure (or no store) reached the guest as a successful string holding the refusal message (cleat#5177). It now returns `result<string, call-failure>` and finishes through `setResultCallOutcome`, as `durable-schedule-cron` does. `err(suspended)` is **not produced** for it: `listCronsStep` is `Refuse: neverRefuse` and does not answer the stop sentinel after a suspension either, so the type carries failures only; the stop-correspondence guard records that as a closed exemption (`outcomeWitNotAStopSite`) that goes stale if the spec ever becomes refusable. The packed words and the core/Go ABI are unchanged. A component built before 0.8.0 is refused at either call by name, before the host runs. The Python SDK's `delete_cron` returns `None` and raises `SuspendSentinel` or `CleatCallError` (`CleatCallPermanentError` for a bad id), `list_crons` raises the same instead of parsing the message as JSON, and the C# `DeleteCron` and `ListCrons` throw `CleatSuspendException` and `CleatCallException`. `durable-delete-cron` is **not** a stop point for a segment over a killed run (it stays in `stopSiteNotStoppable`, as `set-scope` does); making it one needs the cleat#5170 recipe and its cleat#4285 operator query. Both conformance identity rows are `covered` as of 0.8.0 and `durable-list-crons` asserts `N.no-store` on both ABIs.
+
 #### 2.27 `set_query_state`
 
 Set a key-value pair in the workflow's query state.
@@ -2036,6 +2040,10 @@ Remove a previously registered cron schedule by ID.
 **Return packing:** `errCode` only (0 = success). Implemented in
 `engine/schedules.go` (`(*execSession).DeleteCron`).
 
+On the component path the WIT import `durable-delete-cron` returns `result<_, call-failure>` since 0.8.0
+(cleat#5176, 2.26e): a delete refused in a defer segment is `err(suspended)` and a store failure is
+`err(failed)`, where the import had no return value and both were invisible. The packed word above is unchanged.
+
 #### 2.57 `cleat_list_crons`
 
 List the calling tenant's registered cron schedules as a JSON array.
@@ -2058,6 +2066,10 @@ This said "in the same shape as `cleat_call`" until cleat#4297, which was wrong:
 other layout. The engine packs it with `packSimpleResult`, and the Rust and Java guests
 decode it with `decode_simple_result` and `decodeSimpleErrCode` / `decodeSimpleExtra`.
 Implemented in `engine/schedules.go` (`(*execSession).ListCrons`).
+
+On the component path the WIT import `durable-list-crons` returns `result<string, call-failure>` since 0.8.0
+(cleat#5177, 2.26e): a store failure is `err(failed)`, where it arrived as a successful string holding the message.
+The packed word above is unchanged.
 
 #### 2.58 `cleat_poll_work` (internal — Go `wasip1` dispatch protocol)
 

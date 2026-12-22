@@ -4,14 +4,14 @@
   "requires": [
     "S.value",
     "R.recorded",
+    "N.no-store",
     "D3.answers"
   ],
   "na": {
     "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
     "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
     "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
-    "R.diverge": "n/a: a list has no identity to compare (NoIdentity, engine/schedules.go:325): its result IS the event, a snapshot of the tenant's schedules that differs between a run and its replay by construction, so no replay can diverge on it",
-    "N.no-store": "n/a: with no store the core answers errCode 1 with a message, but dispatchListCrons discards that error code and delivers the refusal as a SUCCESSFUL string (engine/component_callbacks.go:1639-1641), so no single outcome can be asserted on both ABIs and only_abi cannot restrict a both-ABI row (issue #5166)"
+    "R.diverge": "n/a: a list has no identity to compare (NoIdentity, engine/schedules.go:325): its result IS the event, a snapshot of the tenant's schedules that differs between a run and its replay by construction, so no replay can diverge on it"
   },
   "codes": {
     "0": {
@@ -122,6 +122,51 @@
         "effects": {
           "schedule_store": []
         }
+      }
+    },
+    {
+      "id": "list/no-store",
+      "why": "with no workflow store configured the engine refuses the list with a message and still records the attempt with its error (engine/schedules.go, listCronsStep's Fresh), so the refusal is a recorded observation and a replay serves the same message without reaching a store. The core answers errCode 1 with the message in the buffer; the component answers err(failed) carrying it since cleat#5177, which discarded the error code and delivered the message as a SUCCESSFUL string before, so one outcome can now be asserted on both ABIs: a raise carrying the host's text",
+      "steps": [
+        {
+          "op": "cron_list"
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "N.no-store",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "no workflow store configured"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 cron_list",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
       }
     },
     {

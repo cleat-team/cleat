@@ -1401,3 +1401,128 @@ func TestDispatchersReadTheFailureCodeOfTheirOwnLayout(t *testing.T) {
 		})
 	}
 }
+
+// TestDispatchDeleteCronMapsEachPackedWordToItsOwnCase is cleat#5176. durable-delete-cron was `(string) -> void`, so the dispatcher
+// had no result slot to write and DeleteCron's errCode and the stop word reached no guest. It is `result<_, call-failure>` now: the
+// ok carries nothing (NULL val), a store failure is err(failed) with no message, and the sentinel is err(suspended).
+func TestDispatchDeleteCronMapsEachPackedWordToItsOwnCase(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		handler  HostHandler
+		wantKind string
+	}{
+		{"deleted", &mockHostHandler{ret: packSimpleResult(0)}, "ok"},
+		// The store-failure word: errCode 1 and no message. It was indistinguishable from success to a guest.
+		{"store failure", &mockHostHandler{ret: packSimpleResult(1)}, "failed"},
+		{"defer-segment stop", &mockHostHandler{ret: callSuspendSentinel}, "suspended"},
+	} {
+		b := &wasmtimeBackend{handler: c.handler}
+		strPtr, _, freeArgs := cgotestMakeStrArgs("cron-1")
+		resultPtr := cgotestAllocResult()
+		if err := b.cgotestDispatchStr(32, strPtr, 1, resultPtr); err != nil {
+			freeArgs()
+			t.Fatalf("%s: unexpected error: %v", c.name, err)
+		}
+		freeArgs()
+		kind, payload, code := cgotestReadUnitOutcome(resultPtr)
+		if kind != c.wantKind {
+			t.Errorf("%s: case = %q, want %q (an empty case means the dispatcher wrote something that is not a result<_, call-failure>)",
+				c.name, kindOrNotAResult(kind), c.wantKind)
+		}
+		if payload != "" || code != 0 {
+			t.Errorf("%s: payload %q and code %d, want none: DeleteCron writes no message and this layout carries no classification", c.name, payload, code)
+		}
+	}
+}
+
+// TestDispatchDeleteCronRefusesAnInvalidIDAsACallFailure: the refusal used to TRAP, because a void import has no err case. It is
+// err(failed) code 4 now, and the handler is not called, so no schedule is deleted and no event recorded.
+func TestDispatchDeleteCronRefusesAnInvalidIDAsACallFailure(t *testing.T) {
+	for _, id := range []string{"", "bad name!"} {
+		h := &mockHostHandler{}
+		b := &wasmtimeBackend{handler: h}
+		strPtr, _, freeArgs := cgotestMakeStrArgs(id)
+		resultPtr := cgotestAllocResult()
+		if err := b.cgotestDispatchStr(32, strPtr, 1, resultPtr); err != nil {
+			freeArgs()
+			t.Fatalf("id %q: an invalid id trapped (%v); a result-returning import must reach the guest as err(failed)", id, err)
+		}
+		freeArgs()
+		kind, payload, code := cgotestReadUnitOutcome(resultPtr)
+		if kind != "failed" || code != 4 {
+			t.Fatalf("id %q: result is %q with code %d, want failed with code 4 (invalid request)", id, kindOrNotAResult(kind), code)
+		}
+		if !strings.Contains(payload, "is not a valid name") || !strings.Contains(payload, "scheduleID") {
+			t.Errorf("id %q: payload %q does not carry the refusal naming scheduleID", id, payload)
+		}
+		if len(h.calls) != 0 {
+			t.Errorf("id %q: the handler ran (%v) after a refused id", id, h.calls)
+		}
+	}
+}
+
+// TestDispatchListCronsMapsEachPackedWordToItsOwnCase is cleat#5177. durable-list-crons was `-> string`, decoded with
+// extractStringFromSimplePacked, which reads the length and drops the errCode: a store failure (errCode 1 with the message) reached the
+// guest as a SUCCESSFUL string holding the message.
+func TestDispatchListCronsMapsEachPackedWordToItsOwnCase(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		handler     HostHandler
+		wantKind    string
+		wantPayload int
+	}{
+		{"a list", &mockHostHandler{fill: 40, ret: packSimpleResult(0, 40)}, "ok", 40},
+		{"no schedules", &mockHostHandler{ret: packSimpleResult(0, 0)}, "ok", 0},
+		// The case #5177 is about: an errCode with a message is err(failed), never a list.
+		{"store failure", &mockHostHandler{fill: 30, ret: packSimpleResult(1, 30)}, "failed", 30},
+		{"stop", &mockHostHandler{ret: callSuspendSentinel}, "suspended", 0},
+	} {
+		b := &wasmtimeBackend{handler: c.handler}
+		resultPtr := cgotestAllocResult()
+		if err := b.cgotestDispatchStr(33, nil, 0, resultPtr); err != nil {
+			t.Fatalf("%s: unexpected error: %v", c.name, err)
+		}
+		kind, payload, code := cgotestReadCallOutcome(resultPtr)
+		if kind != c.wantKind {
+			t.Errorf("%s: case = %q, want %q (an empty case means the dispatcher wrote something that is not a result<string, call-failure>)",
+				c.name, kindOrNotAResult(kind), c.wantKind)
+		}
+		if len(payload) != c.wantPayload {
+			t.Errorf("%s: payload is %d bytes, want %d", c.name, len(payload), c.wantPayload)
+		}
+		if code != 0 {
+			t.Errorf("%s: call-error code = %d, want 0 (this layout carries no classification)", c.name, code)
+		}
+	}
+}
+
+// TestAUnitOkRecordsNoAnswerAndAnEmptyStringOkStill does: the trace answer is gated on the callOutcome's unit field and not on the
+// payload being empty. poll-update with nothing pending is ok("") and records answer "" (the conformance cases read it); a delete's ok
+// has no value and records none. Both run through the real dispatchers and a real session.
+func TestAUnitOkRecordsNoAnswerAndAnEmptyStringOkStill(t *testing.T) {
+	st := &g1cStore{}
+	st.schedules = []Schedule{{Name: "cron-1", DefName: "nightly-report", CronExpression: "0 3 * * *"}}
+	b, events := wordCodeBackend(t, WithWorkflowStore(st), WithUpdateStore(&fakeUpdateStore{}))
+
+	scope := &cbScope{}
+	defer scope.release()
+	strPtr, _, freeArgs := cgotestMakeStrArgs("cron-1")
+	defer freeArgs()
+	result := cgotestAllocResult()
+	cb := scope.register(b, cbTypeDeleteCron, "durable-delete-cron")
+	if err := cgotestGoComponentCallback(cb, strPtr, 1, result); err != nil {
+		t.Fatalf("durable-delete-cron trapped: %s", componentErrorMessage(err))
+	}
+	if kind, _, _ := cgotestReadUnitOutcome(result); kind != "ok" {
+		t.Fatalf("delete answered %q, want a unit ok", kindOrNotAResult(kind))
+	}
+	if e := traceEvent(t, *events, "wit:durable-delete-cron"); e.Answer != nil {
+		t.Errorf("a unit ok recorded answer %q; it carries no value to record", *e.Answer)
+	}
+
+	dispatchWordCode(t, b, cbTypePollUpdate, "durable-poll-update")
+	e := traceEvent(t, *events, "wit:durable-poll-update")
+	if e.Answer == nil || *e.Answer != "" {
+		t.Errorf("an ok(\"\") recorded answer %v, want the empty string: a payload of length 0 is not a unit ok", e.Answer)
+	}
+}

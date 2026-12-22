@@ -26,7 +26,7 @@
     },
     "3": {},
     "4": {
-      "na": "n/a: the only code-4 producer on this path is the component's name refuser (engine/component_cgo.go:1367-1378), which the Go guest never observes: the adapter flattens every failure to a plain error string, and only_abi cannot restrict a both-ABI row (issue #5166)"
+      "na": "n/a: the only code-4 producer on this path is the component's name refuser (engine/component_cgo.go:1384-1395), which the Go guest never observes: the adapter flattens every failure to a plain error string, and only_abi cannot restrict a both-ABI row (issue #5166)"
     },
     "5": {},
     "6": {

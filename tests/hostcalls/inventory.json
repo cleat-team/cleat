@@ -301,8 +301,7 @@
           "reason": "permanent: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete"
         },
         "core:cleat_delete_cron": {
-          "status": "listed",
-          "reason": "pending: durable-delete-cron returns void, so a component guest cannot observe its refusal or divergence; only a WIT change unblocks the row #5176"
+          "status": "covered"
         },
         "core:cleat_fetch": {
           "status": "listed",
@@ -794,8 +793,7 @@
           "reason": "pending: S2, S3 and S4 will measure durable-defer-phase through the python script guest #4193"
         },
         "wit:durable-delete-cron": {
-          "status": "listed",
-          "reason": "pending: durable-delete-cron returns void, so a component guest cannot observe its refusal or divergence; only a WIT change unblocks the row #5176"
+          "status": "covered"
         },
         "wit:durable-list-crons": {
           "status": "covered"
