@@ -321,8 +321,12 @@ public final class ScriptGuest {
                     nonRetryable.isEmpty() ? new String[0] : nonRetryable.split(","));
                 // The binding stringifies its request, so the text is parsed first: passed as a String it would be sent as a JSON string literal.
                 Object request = JsonHelper.parse(str(st, step, "request", "{}"), Object.class);
-                CleatResult<String> r = h.cleatCallWithRetry(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), request, String.class, policy);
-                return document(r);
+                // Decode the response ONCE, as Object: String.class strips a JSON string literal's quotes and unescapes it, and
+                // document(r) then parsed the stripped text again, so a JSON-string response like "12" became the number 12
+                // (cleat#4193 S5-java review). Object.class returns the parsed JSON value, matching Go's okDocument for strings,
+                // objects, arrays and numbers; okValue states it without a second parse.
+                CleatResult<Object> r = h.cleatCallWithRetry(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), request, Object.class, policy);
+                return r.isOk() ? okValue(r.getValue()) : raised(r.getError());
             }
             case "call_heartbeat":
                 return document(h.cleatCallHeartbeat(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), str(st, step, "request", "{}"),
