@@ -177,12 +177,15 @@ def _dispatch(h, state, step, path):
             return {"kind": "not_found"}
         return _ok_document(payload)
     if op == "poll_update":
+        # `durable-poll-update` returns result<string, call-failure> (cleat#5145): a poll refused in a defer segment
+        # raises SuspendSentinel out of the SDK, which _run_step lets through to the entry wrapper, so the only
+        # string this arm sees is an envelope or "" (nothing pending).
         envelope = h.poll_update()
         if envelope == "":
             return {"kind": "not_found"}
         return _ok_document(envelope)
     if op == "poll_child":
-        # The SDK's ChildResult carries no status (host_calls.py:2575-2614), so the guest
+        # The SDK's ChildResult carries no status (host_calls.py:2594-2633), so the guest
         # reconstructs it from what the SDK does expose: None is running, an error is failed.
         result = h.poll_child(_string(h, state, step, "run_id", ""))
         if result is None:

@@ -2,20 +2,6 @@
   "entries": [
     {
       "sdk": "python",
-      "call": "durable-poll-update",
-      "case": "poll-update/refused-in-a-defer-segment",
-      "mode": "d0",
-      "issue": 5145,
-      "abi_cite": "ABI.md:1260",
-      "departures": [
-        {
-          "assertion": "trace",
-          "observed": "`close 1` where the template has `drain host`"
-        }
-      ]
-    },
-    {
-      "sdk": "python",
       "call": "durable-await-child",
       "case": "await-child/defer-scaffold",
       "mode": "g1",

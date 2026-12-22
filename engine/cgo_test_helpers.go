@@ -473,6 +473,7 @@ func (b *wasmtimeBackend) cgotestDispatchStr(method int, argsPtr unsafe.Pointer,
 		28: b.dispatchAwaitSignals,
 		29: b.dispatchGetScope,
 		30: b.dispatchSideEffectRecorded,
+		31: b.dispatchPollUpdate,
 	}[method]
 	// A missing key yields a nil func value, and calling it segfaults rather
 	// than failing a test. The map has had gaps since the durable-state family

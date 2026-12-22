@@ -1509,7 +1509,8 @@ class HostCalls:
         """Set the virtual object scope via the host ABI.
 
         Calls the host ``durable-scope.set-scope`` import to set the
-        virtual object scope and returns the previous scope as a JSON string.
+        virtual object scope and returns the previous scope in the host's own
+        spelling (``vo:{type}:{key}:``), not JSON.
 
         Also updates the local scope prefix so that ``_scoped_key`` works
         for service-call-based state operations.
@@ -1524,15 +1525,33 @@ class HostCalls:
         Returns
         -------
         str
-            The previous scope as a JSON string (empty string if none was
+            The previous scope as the host spells it (empty string if none was
             set).
+
+        Raises
+        ------
+        SuspendSentinel
+            The engine stopped the workflow. In a defer segment this is the
+            host refusing a set-scope the workflow BODY makes past the recorded
+            history; the guest must unwind. No scope key was taken, and the
+            local scope prefix is left as it was.
+        CleatCallError
+            The host refused the call: an invalid ``object_type`` or
+            ``instance_key`` (a ``CleatCallPermanentError``), a concurrency-key
+            store failure, or a replay divergence. The message says which. The
+            local scope prefix is left as it was.
         """
-        # A defer segment's body is refused here too (cleat#4079 audit), and the
-        # refusal still arrives as an empty string because this WIT function
-        # returns a plain string: no scope key is taken, and the guest reads an
-        # empty previous scope. A WIT change would carry it. (create_promise used
-        # to share this limitation; cleat#5170 typed it.)
-        prev_scope = _import_set_scope(object_type, instance_key)
+        # `set-scope` returns result<string, call-failure> since 0.8.0
+        # (cleat#5145). Typed `-> string` a defer-segment refusal arrived as an
+        # empty string, which is also what the first set-scope of a run returns,
+        # so the guest ran on with a scope it never held; a store failure and a
+        # replay divergence arrived as "" and as the divergence text used AS the
+        # previous scope. _call_or_raise raises SuspendSentinel for the stop and
+        # the mapped error class for a failure, and it raises before the prefix
+        # below is touched.
+        prev_scope = _call_or_raise(
+            "scope", "set_scope", _import_set_scope, object_type, instance_key
+        )
 
         # Keep local scope in sync for _scoped_key compatibility.
         self._scope_prefix = (
@@ -3098,8 +3117,21 @@ class HostCalls:
         handler lookup, validation, and the guarantee that every delivered
         update is answered.  Delivery is durable, so an update returned here is
         recorded as delivered whether or not you complete it.
+
+        Raises
+        ------
+        SuspendSentinel
+            The engine stopped the workflow. In a defer segment this is the
+            host refusing a poll the workflow BODY makes past the recorded
+            history; nothing was delivered, and the guest must unwind rather
+            than run on as if the queue were empty (cleat#5145).
+        CleatCallError
+            The host refused the poll. The host does not produce this today.
         """
-        return _import_cleat_poll_update()
+        # `durable-poll-update` returns result<string, call-failure> since 0.8.0
+        # (cleat#5145). Typed `-> string` a poll refused in a defer segment
+        # arrived as "", which means "nothing pending", so the guest ran on.
+        return _call_or_raise("handlers", "poll_update", _import_cleat_poll_update)
 
     def complete_update(self, request_id: str, result: str, err: str) -> None:
         """Record an update handler's outcome and settle the caller's promise.

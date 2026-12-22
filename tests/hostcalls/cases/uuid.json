@@ -41,7 +41,7 @@
   "cases": [
     {
       "id": "uuid/same-seed-same-value",
-      "why": "UUID is deterministic from the workflow id and the seed (python-sdk/wit/cleat.wit:454-456, engine/lifecycle.go:432-445), so two calls with one seed answer one value and a replay answers it again; it cannot state the value, so it states a shape and the equality",
+      "why": "UUID is deterministic from the workflow id and the seed (python-sdk/wit/cleat.wit:477-479, engine/lifecycle.go:432-445), so two calls with one seed answer one value and a replay answers it again; it cannot state the value, so it states a shape and the equality",
       "steps": [
         {
           "op": "uuid",

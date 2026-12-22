@@ -16,7 +16,7 @@
     "V.input": "n/a: a child input is opaque text; the host records and forwards it without parsing it",
     "V.version": "n/a: any version is accepted and passed to the store's resolver; the host never refuses one",
     "V.priority": "n/a: any priority is accepted and recorded; the host never refuses one",
-    "V.parent-close-policy": "n/a: the engine refuses an unrecognised policy on the fresh path (engine/children.go:157-167), but neither guest can reach that refusal: the Go SDK refuses an invalid policy client-side before the host call (cleat/runtime_children.go:38-49) and Python's binding always sends the empty default (python-sdk/cleat_sdk/host_calls.py:2477), so one shared case cannot make it expressible on both ABIs"
+    "V.parent-close-policy": "n/a: the engine refuses an unrecognised policy on the fresh path (engine/children.go:157-167), but neither guest can reach that refusal: the Go SDK refuses an invalid policy client-side before the host call (cleat/runtime_children.go:38-49) and Python's binding always sends the empty default (python-sdk/cleat_sdk/host_calls.py:2496), so one shared case cannot make it expressible on both ABIs"
   },
   "codes": {
     "0": {

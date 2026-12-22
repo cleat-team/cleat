@@ -11,7 +11,7 @@
     "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
     "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
     "R.diverge": "n/a: a list has no identity to compare (NoIdentity, engine/schedules.go:325): its result IS the event, a snapshot of the tenant's schedules that differs between a run and its replay by construction, so no replay can diverge on it",
-    "N.no-store": "n/a: with no store the core answers errCode 1 with a message, but dispatchListCrons discards that error code and delivers the refusal as a SUCCESSFUL string (engine/component_callbacks.go:1621-1623), so no single outcome can be asserted on both ABIs and only_abi cannot restrict a both-ABI row (issue #5166)"
+    "N.no-store": "n/a: with no store the core answers errCode 1 with a message, but dispatchListCrons discards that error code and delivers the refusal as a SUCCESSFUL string (engine/component_callbacks.go:1639-1641), so no single outcome can be asserted on both ABIs and only_abi cannot restrict a both-ABI row (issue #5166)"
   },
   "codes": {
     "0": {

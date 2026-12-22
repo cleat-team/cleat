@@ -25,7 +25,9 @@ import "context"
 // lands at an earlier event, and what trails it is recorded and skipped rather than replayed.
 //
 // Absent on purpose, each with its reason in that test: set_query_state (no refusing site); set_scope (the host refuses it in a
-// segment, cleat#4091, but its component WIT function returns a plain string, so a component guest cannot be told to stop at it);
+// segment, cleat#4091, and its component WIT function returns result<string, call-failure> since cleat#5145, so a component guest can
+// be told to stop at it; it is left out because widening the stop points needs the cleat#5170 recipe, a stop point plus a pre-upgrade
+// operator query, cleat#4285);
 // delete_cron, update_completed (no typed outcome in the component world; resolve_promise, reject_promise
 // and signal_workflow ARE stop points but only by Service and Op, see stoppableByOp); update_received (the same event type records
 // an update's DELIVERY, which no call of the guest refuses); await_promise, which only reads, so a cleanup has no effect of it to

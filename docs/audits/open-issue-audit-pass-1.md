@@ -101,7 +101,7 @@ number finds and that a reader could mistake for the fix:
 ## Open, still true (24)
 
 - **#1381** — WASI policy. The preview-1 policy table exists (`engine/wasi_policy.go`), but
-  preview 2 has no allowlist: `engine/component_cgo.go:1797` calls
+  preview 2 has no allowlist: `engine/component_cgo.go:1822` calls
   `C.wasmtime_component_linker_add_wasip2(linker)` inside an `allow_shadowing` bracket
   (`:1795`). The commit that added the table names #1462 in its subject and #1381 only in its
   body, so it is not rule-qualifying evidence; its body does say `Closes #1381`, and the issue

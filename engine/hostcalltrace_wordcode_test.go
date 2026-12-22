@@ -83,7 +83,8 @@ func TestComponentCallbacksRecordTheirSuccessCode(t *testing.T) {
 
 // The stop sentinel is not a code, and the core leg is the authority for that: it records `stop` and returns BEFORE its
 // own setCode for exactly this word (engine/wasmtime_hostbudget.go). Recording it here would put code=2147483648 beside
-// `refused` on the one d0 tuple that is a recorded departure.
+// `refused` on every d0 tuple whose call answers the sentinel through one of these callbacks (poll-update's was a recorded
+// departure until cleat#5145 typed it).
 //
 // The known-positive is in the test: the unguarded setter DOES record the same value, so the assertion above is about
 // the guard rather than about a field nothing writes.

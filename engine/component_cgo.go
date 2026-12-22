@@ -893,7 +893,7 @@ const (
 	// durable-handlers interface
 	cbTypeRegisterUpdateHandler // (string) -> u64
 	cbTypeRegisterQueryHandler  // (string) -> u64
-	cbTypePollUpdate            // () -> string
+	cbTypePollUpdate            // () -> result<string, call-failure>
 	cbTypeCompleteUpdate        // (string,string,string) -> u64
 
 	// durable-messaging interface
@@ -913,7 +913,7 @@ const (
 	cbTypeReleaseLock // (string) -> s64
 
 	// durable-scope interface
-	cbTypeSetScope // (string,string) -> string
+	cbTypeSetScope // (string,string) -> result<string, call-failure>
 	cbTypeGetScope // () -> scope
 	cbTypeUUID     // (string) -> string
 
@@ -1561,17 +1561,44 @@ const pre080CreatePromiseMessage = "cleat: this component was built against the 
 	"durable-create-promise import (func(name: string, ttl-ms: u64) -> string), which this host no longer " +
 	"serves (it is now result<string, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
 
-// refusePre080CreatePromise returns a trap for a component whose
-// durable-create-promise does not return a `result`, nil otherwise -- the same
-// direction refusePre050AwaitPromise reads, and for the same reason: the
-// declared type is the guest's, and wasmtime checks a dynamically-typed host
-// function against its caller only when it RETURNS, after the host has recorded
-// the create. Refusing first leaves the history untouched.
-func refusePre080CreatePromise(ty *C.wasmtime_component_func_type_t) *C.wasmtime_error_t {
-	if C.component_func_result_is_result(ty) == 1 {
+// pre080PollUpdateMessage is what a component built before 0.8.0 gets when it
+// calls durable-poll-update. That import was `func() -> string` and is now
+// `-> result<string, call-failure>` (cleat#5145), so such a component cannot be
+// served: a poll refused in a defer segment arrived as the empty string, which
+// the SDK reads as "nothing pending", and the guest ran on.
+const pre080PollUpdateMessage = "cleat: this component was built against the pre-0.8.0 signature of the " +
+	"durable-poll-update import (func() -> string), which this host no longer " +
+	"serves (it is now result<string, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
+
+// pre080SetScopeMessage is pre080PollUpdateMessage for set-scope: the import was
+// `func(obj-type: string, inst-key: string) -> string` (cleat#5145).
+const pre080SetScopeMessage = "cleat: this component was built against the pre-0.8.0 signature of the " +
+	"set-scope import (func(obj-type: string, inst-key: string) -> string), which this host no longer " +
+	"serves (it is now result<string, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
+
+// pre080StringImports lists the imports that were `-> string` before 0.8.0 and are now `-> result<string, call-failure>`, each with the
+// refusal a component built against the old type gets. One table, so a fourth import of that shape is one row (cleat#5170, cleat#5145).
+var pre080StringImports = map[cbType]string{
+	cbTypeCreatePromise: pre080CreatePromiseMessage,
+	cbTypePollUpdate:    pre080PollUpdateMessage,
+	cbTypeSetScope:      pre080SetScopeMessage,
+}
+
+// refusePre080StringImport returns a trap for a component whose import of this
+// callback type does not return a `result`, nil otherwise -- the same direction
+// refusePre050AwaitPromise reads, and for the same reason: the declared type is
+// the guest's, and wasmtime checks a dynamically-typed host function against its
+// caller only when it RETURNS, after the host has recorded the create, the
+// delivery or the scope. Refusing first leaves the history untouched.
+//
+// A nil ty is answered nil: the unit-test trampoline (cgotestGoComponentCallback)
+// calls without a type, and wasmtime never does.
+func refusePre080StringImport(typ cbType, ty *C.wasmtime_component_func_type_t) *C.wasmtime_error_t {
+	text, ok := pre080StringImports[typ]
+	if !ok || ty == nil || C.component_func_result_is_result(ty) == 1 {
 		return nil
 	}
-	msg := C.CString(pre080CreatePromiseMessage)
+	msg := C.CString(text)
 	defer C.free(unsafe.Pointer(msg))
 	return C.wasmtime_error_new(msg)
 }
@@ -1703,10 +1730,8 @@ func goComponentCallback(
 			return err
 		}
 	}
-	if entry.typ == cbTypeCreatePromise {
-		if err := refusePre080CreatePromise(ty); err != nil {
-			return err
-		}
+	if err := refusePre080StringImport(entry.typ, ty); err != nil {
+		return err
 	}
 	if entry.typ == cbTypeDurableDefer {
 		if err := refuseStaleDurableDefer(ty); err != nil {
