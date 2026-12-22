@@ -190,7 +190,9 @@ func BuildTypeScriptGuest(ctx context.Context) ([]byte, error) {
 		src := "./" + TypeScriptGuestPath + "/workflow.ts"
 		cmd := exec.CommandContext(ctx, "./packages/cleat-ts/build.sh", src, "run")
 		cmd.Dir = root
-		cmd.Env = append(os.Environ(), "OUT_DIR="+dir)
+		// build.sh keeps its intermediates in the package's own `.work/` under OUT_NAME, so a name of this leg's own keeps them from `workflow.*` there,
+		// which tests/typescript writes: a local run of both would otherwise interleave on one file name.
+		cmd.Env = append(os.Environ(), "OUT_DIR="+dir, "OUT_NAME=hostcalls-guest")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			typeScriptGuestErr = fmt.Errorf("building the TypeScript script guest in %s (run packages/cleat-ts/bootstrap.sh first): %v\n%s", root, err, out)
 			return

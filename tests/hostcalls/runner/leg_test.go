@@ -507,9 +507,9 @@ func TestProbeRealGuestSteps(t *testing.T) {
 
 // TestFromGuestSide: the guest resolves a `$from` from an `ok` producer, and a non-ok producer makes the step raise the design's text, which the leg
 // turns into UNMEASURED naming the path. The runner never resolves a value. It runs through every SDK's script guest this slice has: the case
-// edit is guest-agnostic, and the Python guest's `$from` path needs the same red-before as the Go guest's.
+// edit is guest-agnostic, and the Python and TypeScript guests' `$from` paths need the same red-before as the Go guest's.
 func TestFromGuestSide(t *testing.T) {
-	for _, sdk := range []string{"go", "python"} {
+	for _, sdk := range []string{"go", "python", "typescript"} {
 		t.Run(sdk, func(t *testing.T) { fromGuestSide(t, sdk) })
 	}
 }
@@ -538,6 +538,18 @@ func fromGuestSide(t *testing.T, sdk string) {
 			t.Skip("the Python guest toolchain is not installed: " + missing)
 		}
 		wasm, err = BuildPythonGuest(ctx)
+	case "typescript":
+		root, rootErr := RepoRoot()
+		if rootErr != nil {
+			t.Fatal(rootErr)
+		}
+		if missing := MissingTypeScriptTools(root); missing != "" {
+			if toolchainRequired("typescript") {
+				t.Fatalf("the TypeScript guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+			}
+			t.Skip("the TypeScript guest toolchain is not installed: " + missing)
+		}
+		wasm, err = BuildTypeScriptGuest(ctx)
 	}
 	if err != nil {
 		t.Fatalf("building the %s script guest: %v", sdk, err)
@@ -569,7 +581,7 @@ func fromGuestSide(t *testing.T, sdk string) {
 // each guest. The raise here is a `$from` naming a step that ended `not_found`, which is resolved before the
 // step dispatches anything.
 func TestRaisedStepIsBracketed(t *testing.T) {
-	for _, sdk := range []string{"go", "python"} {
+	for _, sdk := range []string{"go", "python", "typescript"} {
 		t.Run(sdk, func(t *testing.T) { raisedStepIsBracketed(t, sdk) })
 	}
 }
@@ -593,6 +605,18 @@ func raisedStepIsBracketed(t *testing.T, sdk string) {
 			t.Skip("the Python guest toolchain is not installed: " + missing)
 		}
 		wasm, err = BuildPythonGuest(ctx)
+	case "typescript":
+		root, rootErr := RepoRoot()
+		if rootErr != nil {
+			t.Fatal(rootErr)
+		}
+		if missing := MissingTypeScriptTools(root); missing != "" {
+			if toolchainRequired("typescript") {
+				t.Fatalf("the TypeScript guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+			}
+			t.Skip("the TypeScript guest toolchain is not installed: " + missing)
+		}
+		wasm, err = BuildTypeScriptGuest(ctx)
 	}
 	if err != nil {
 		t.Fatalf("building the %s script guest: %v", sdk, err)
@@ -746,5 +770,40 @@ func TestDropEmptyHostDrain(t *testing.T) {
 		if got := dropEmptyHostDrain(tc.observed); !slices.Equal(got, tc.in) {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.in)
 		}
+	}
+}
+
+// TestUnsupportedStepsNeedsNoToolchain pins the three decisions that make a no-arm op `unsupported` on a guest that imports every identity (the
+// TypeScript runtime does), with a synthetic observation: no guest is built, so it runs in a job with no TypeScript toolchain and in the Go and Python
+// legs, where reverting the shared behaviour would otherwise be seen only by a leg that cannot run there.
+//
+//   - a defer-body step has no outcome of its own (only top-level steps write one), so a run that completes with ONE outcome still names it;
+//   - the guest's own `unsupported` outcome is named first and the import test is not consulted on top of it;
+//   - a step that never opened (no `Inside` entry) is never named, whatever the imports say.
+func TestUnsupportedStepsNeedsNoToolchain(t *testing.T) {
+	tree := loadTree(t)
+	env := &Env{Tree: tree, SDK: "go", Imports: map[string]bool{}}
+	target := env.target("await_child")
+	name, ok := strings.CutPrefix(target, "core:")
+	if !ok {
+		t.Fatalf("await_child has no core identity on this table (%q): the test needs one", target)
+	}
+	steps := []guard.ScriptStep{{Path: "0", Op: "log"}, {Path: "1.0", Op: "await_child"}, {Path: "2", Op: "await_child"}}
+	one := []GuestOutcome{{Path: "0", Op: "log", Kind: guard.OK}}
+	opened := guard.TokenResult{Inside: map[string][]guard.Dispatch{"1.0": {}}}
+
+	got := env.unsupportedSteps(guard.Tuple{}, guard.Case{}, observation{steps: steps, outcomes: one, tokens: opened})
+	if len(got) != 1 || !strings.Contains(got[0], "step 1.0") {
+		t.Errorf("a defer-body step with no outcome, opened, on a module without its import: got %q, want exactly step 1.0 (step 2 never opened)", got)
+	}
+	env.Imports = map[string]bool{name: true}
+	if got := env.unsupportedSteps(guard.Tuple{}, guard.Case{}, observation{steps: steps, outcomes: one, tokens: opened}); len(got) != 0 {
+		t.Errorf("a module that imports %s cannot be named unsupported for it: got %q", name, got)
+	}
+	env.Imports = map[string]bool{}
+	own := []GuestOutcome{{Path: "0", Op: "log", Kind: guard.OK}, {Path: "2", Op: "await_child", Kind: guard.Unsupported}}
+	got = env.unsupportedSteps(guard.Tuple{}, guard.Case{}, observation{steps: steps, outcomes: own, tokens: opened})
+	if len(got) != 1 || !strings.Contains(got[0], "step 2") {
+		t.Errorf("the guest's own unsupported outcome decides alone: got %q, want exactly step 2", got)
 	}
 }

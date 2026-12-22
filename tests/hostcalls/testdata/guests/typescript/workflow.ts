@@ -85,9 +85,15 @@ function str(st: State, step: Step, name: string, dflt: string): string {
   return typeof raw === "string" ? raw : JSON.stringify(raw);
 }
 
+// A number argument. A literal that is not a finite number is the CASE's mistake, not an SDK result: a NaN passed on would read as an SDK
+// departure. It throws a URIError, which is outside RAISED_PROTOTYPES, so the run fails loudly (the tuple is never a pass) instead of being
+// reported as `raised`. `str` coerces on purpose (a non-text literal is passed as its JSON text); `int` has nothing to coerce a word into.
 function int(st: State, step: Step, name: string, dflt: number): number {
   const raw = arg(st, step, name);
-  return raw === undefined || raw === null ? dflt : Number(raw);
+  if (raw === undefined || raw === null) return dflt;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) throw new URIError("cleat-hostcalls: argument " + name + " is not a finite number");
+  return n;
 }
 
 function strings(st: State, step: Step, name: string): string[] {
@@ -127,6 +133,7 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
     case "now":
       return num(ctx.now());
     case "random":
+      // The SDK returns the i64 as a decimal STRING where Go and Python return a number; the arm passes it on as the SDK gave it (#5219).
       return okText(ctx.random());
     case "version":
       return num(ctx.version());
@@ -209,13 +216,15 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       // The SDK's createPromise takes a name only, so a case's `ttl_ms` cannot be passed; any effect of that is measured.
       return okText(await ctx.createPromise(str(st, step, "name", "")));
     case "resolve_promise":
+      // `value` is an `unknown` the SDK JSON-encodes, so a text that is not JSON is stored quoted (#5218); passed on as the SDK takes it.
       await ctx.resolvePromise(str(st, step, "id", ""), value(str(st, step, "value", "")));
       return ok();
     case "reject_promise":
       await ctx.rejectPromise(str(st, step, "id", ""), str(st, step, "error", ""));
       return ok();
     case "cron_create":
-      // The four arguments are the call's replay identity as well as its parameters: each is passed as the case names it.
+      // The four arguments are the call's replay identity as well as its parameters: each is passed as the case names it. `input` is an
+      // `unknown` the SDK JSON-encodes, so malformed input text cannot reach the host from here (#5218): cron/invalid-args departs.
       return okText(
         await ctx.scheduleCron(str(st, step, "name", ""), str(st, step, "expr", ""), {
           timezone: str(st, step, "tz", ""),

@@ -417,7 +417,7 @@ func TestArmImportsDropsExactlyTheNoArmIdentities(t *testing.T) {
 	if !all["cleat_child_workflow"] {
 		t.Error("ArmImports changed its argument")
 	}
-	if got := ArmImports(tree, "rust", all); !maps.Equal(got, all) {
+	if got := ArmImports(tree, "no-such-sdk", all); !maps.Equal(got, all) {
 		t.Errorf("an SDK with no NoArm entry must keep every import, got %v", got)
 	}
 }

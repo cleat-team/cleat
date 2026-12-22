@@ -1149,7 +1149,7 @@
     },
     "typescript": {
       "abi": "core",
-      "leg": "required",
+      "leg": "pending: the leg is red on every tuple where the QuickJS interrupt poll lands inside a step bracket, and which tuples that is moves with the guest bytecode (the typescript job is withheld until it is resolved) #5207",
       "failure_surface": [
         "text"
       ],
@@ -1301,7 +1301,8 @@
           "reason": "pending: legacy worker polling handshake has no workflow guest entry #4193"
         },
         "core:cleat_random": {
-          "status": "covered"
+          "status": "listed",
+          "reason": "pending: the SDK returns the i64 as a decimal string where Go and Python return a number, and the shape check accepts a quoted number #5219"
         },
         "core:cleat_register_query_handler": {
           "status": "listed",
@@ -1327,7 +1328,7 @@
         },
         "core:cleat_schedule_cron": {
           "status": "listed",
-          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
+          "reason": "pending: cron/invalid-args also answers a different error text, because the SDK JSON-encodes the input so malformed text cannot be sent (#5218), and its tuples fail on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
         },
         "core:cleat_schedule_invoke": {
           "status": "covered"
