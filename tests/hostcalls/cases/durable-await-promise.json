@@ -471,7 +471,7 @@
     },
     {
       "id": "await-promise/wake-max-timeout",
-      "why": "the wake path with the largest representable timeout: the await suspends carrying it, resolving the promise wakes it, and the replay answers its value and runs the later step once. The host clamps the timeout it reads back on the wake path (cleat#4105, engine/promises.go), so a timeout that wrapped there would time the resumed wait out instead",
+      "why": "the wake path with the largest representable timeout: the await suspends carrying it, resolving the promise wakes it, and the replay answers its value and runs the later step once. What it guards is the Go arm's timeout saturation and the fresh-side guestMsDuration clamp; the wake path delivers the just-settled promise before it reads the timeout (engine/promises.go:283-285), so the wake-path clamp (cleat#4105, engine/promises.go:299) is guarded by await-promise/max-timeout-waits's replay tuple, not by this case",
       "host": {
         "seed": {
           "promise:p1": {
