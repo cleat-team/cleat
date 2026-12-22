@@ -20,7 +20,9 @@ import (
 // this is also the in-tree positive control for labelling.
 //
 // The go arm never skips: its guest is built here, and a build failure is a failure. The python arm skips only for an absent toolchain, under the
-// repo's CLEAT_REQUIRE_TOOLCHAINS convention (a declared python makes the absence a failure, not a skip).
+// repo's CLEAT_REQUIRE_TOOLCHAINS convention (a declared python makes the absence a failure, not a skip). The csharp arm runs only where the job
+// DECLARED csharp (requireCSharpGuest): the guest builds in a docker container, which the go and python legs' runners have too, so a presence gate
+// would make each of them pay a cold C# build for an arm the csharp leg runs.
 func TestD0KnownPositive(t *testing.T) {
 	ctx := context.Background()
 	tree := loadTree(t)
@@ -32,7 +34,7 @@ func TestD0KnownPositive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sdk := range []string{"go", "python"} {
+	for _, sdk := range []string{"go", "python", "csharp"} {
 		t.Run(sdk, func(t *testing.T) {
 			knownPositiveD0(t, ctx, tree, template, omitted, sdk)
 		})
@@ -55,17 +57,22 @@ func knownPositiveD0(t *testing.T, ctx context.Context, tree guard.Tree, templat
 			t.Fatalf("building the Go script guest: %v", err)
 		}
 		id = map[string]string{"0": "core:cleat_defer", "1": "core:cleat_call", "2": "core:cleat_call", "0.0": "core:cleat_call"}
-	case "python":
-		if missing := missingPythonTools(); missing != "" {
-			if toolchainRequired("python") {
-				t.Fatalf("the Python guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
-			}
-			t.Skip("the Python guest toolchain is not installed: " + missing)
-		}
+	case "python", "csharp":
 		var err error
-		wasm, err = BuildPythonGuest(ctx)
+		if sdk == "csharp" {
+			requireCSharpGuest(t)
+			wasm, err = BuildCSharpGuest(ctx)
+		} else {
+			if missing := missingPythonTools(); missing != "" {
+				if toolchainRequired("python") {
+					t.Fatalf("the Python guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+				}
+				t.Skip("the Python guest toolchain is not installed: " + missing)
+			}
+			wasm, err = BuildPythonGuest(ctx)
+		}
 		if err != nil {
-			t.Fatalf("building the Python script guest: %v", err)
+			t.Fatalf("building the %s script guest: %v", sdk, err)
 		}
 		root, err := RepoRoot()
 		if err != nil {
@@ -77,7 +84,7 @@ func knownPositiveD0(t *testing.T, ctx context.Context, tree guard.Tree, templat
 			t.Fatalf("deriving the component trace sources: %v", err)
 		}
 		in.ReturnsWord = returnsWord
-		// Python has no core identities: the same two bindings are the WIT ones on a component.
+		// Python and C# have no core identities: the same two bindings are the WIT ones on a component.
 		id = map[string]string{"0": "wit:durable-defer", "1": "wit:durable-call", "2": "wit:durable-call", "0.0": "wit:durable-call"}
 	default:
 		t.Fatalf("%s has no d0 known-positive arm in this slice", sdk)

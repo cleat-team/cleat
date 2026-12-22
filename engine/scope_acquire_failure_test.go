@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A failed scope acquisition must stop the workflow, not return to it.
@@ -78,7 +79,7 @@ func TestSetScopeStoreFailureSuspends(t *testing.T) {
 	}
 }
 
-// Control: contention is a different branch and keeps its own behaviour.
+// Control: contention is a different branch and keeps its own behaviour (outside a defer drain; inside one see a_contended_set_scope_stops_a_defer_drain_test.go).
 //
 // Without this, a fix that suspended on every non-acquisition would pass the
 // test above while erasing the distinction between the two cases.
@@ -91,11 +92,15 @@ func TestSetScopeContentionStillSuspendsAsContention(t *testing.T) {
 	if s.suspendErr == nil {
 		t.Fatal("contention must still suspend")
 	}
-	if !strings.Contains(s.suspendErr.Reason, "held by another workflow") {
+	if s.suspendErr.Reason != "virtual object scope vo:account:acct-123 held by another workflow" {
 		t.Errorf("expected the contention reason, got %q", s.suspendErr.Reason)
 	}
-	// Contention reports errCode ZERO -- apparent success -- and relies wholly
-	// on the suspension. Unchanged by cleat#1062.
+	if want := time.UnixMilli(s.nowMs).Add(5 * time.Second); !s.suspendErr.Until.Equal(want) {
+		t.Errorf("expected the 5-second suspension %v, got %v", want, s.suspendErr.Until)
+	}
+	// Outside a defer drain, contention reports errCode ZERO -- apparent
+	// success -- and relies wholly on the suspension. Unchanged by cleat#1062.
+	// Inside a drain it answers the stop word instead (cleat#5191).
 	if errCode := uint32(result & 0xFFFFFFFF); errCode != 0 {
 		t.Errorf("contention must keep returning errCode 0, got %d", errCode)
 	}

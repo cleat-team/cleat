@@ -698,7 +698,7 @@ unaffected: the host answers nothing, and the hard trap is the only stop, exactl
 
 A defer body can make a call that the host answers with a suspension: a durable sleep, say. This section says what the SDK's **drain** does next. There is one rule for every SDK, and it depends on WHO runs the drain, because only one of the two drains is ever resumed.
 
-**The trigger.** A defer body **suspends**, for this section, when one of its calls is answered with a suspension **and the SDK's suspension signal ends the body**. The signal propagates out of the body (Go's `SuspendSentinel` panic, Java's `SuspendSignal`, Python's `SuspendSentinel`, C#'s suspension exception, a Rust body returning `Err(CallError::Suspended)`, TypeScript's `SuspendSignal` rejection in a host drain), or the body never resumes (TypeScript's never-settling promise in a guest drain). **The trigger is the signal reaching the drain loop, not the host recording a suspension.** Where the two differ, the case is outside the rule (O1, O2 below).
+**The trigger.** A defer body **suspends**, for this section, when one of its calls is answered with a suspension **and the SDK's suspension signal ends the body**. The signal propagates out of the body (Go's `SuspendSentinel` panic, Java's `SuspendSignal`, Python's `SuspendSentinel`, C#'s suspension exception, a Rust body returning `Err(CallError::Suspended)`, TypeScript's `SuspendSignal` rejection in a host drain), or the body never resumes (TypeScript's never-settling promise in a guest drain). **The trigger is the signal reaching the drain loop, not the host recording a suspension.** Where the two differ, the case is outside the rule (O1, O2 below). Since 0.8.0 (cleat#5191), a contended `cleat_set_scope` / `set-scope` INSIDE a defer drain answers the stop word, so R1 and R2 apply to it as to a sleep: until then it armed the suspension behind an ordinary word, no signal reached the drain loop, and later bodies ran past a scope another workflow held. Outside a drain it is unchanged (the ordinary word, then the next call is refused).
 
 - **R1: a drain the GUEST runs stops at the first body that suspends.** An SDK MUST stop. This is the SDK's own entry wrapper, running after the workflow body returned **or threw**, in an ordinary segment. No later body runs in that segment, none of their calls reaches the host, and the segment returns the **suspension**, not the body's error. On the wake the replay re-registers the table and the suspending body continues past its wait. The later bodies then run after it, in LIFO order, once each. If the replayed workflow body throws again and the drain finishes, the segment reports the body's error then.
 - **R2: a drain the HOST runs continues past a body that suspends.** An SDK MUST continue. This is `__cleat_run_deferred` on a core module, or WIT `run-deferred` on a component: a defer segment, or the cleanup after a kill. Before each later body the SDK MUST clear any suspended state the earlier body left, so the later body's calls reach the host. The clear is **per body, never per call**, so what a body does after catching its own suspension (O2) is unchanged.
@@ -1270,10 +1270,10 @@ string: for a poll that reads as "nothing pending", for a set-scope it is what a
 returns, and the guest ran on instead of unwinding. A `set-scope` store failure (`errCode` 1, no
 message) arrived as `""` and a replay divergence as the divergence message used as the previous scope.
 Both imports now return `result<string, call-failure>` and both dispatchers finish through
-`setResultCallOutcome`, as `durable-create-promise` does (2.26d). The packed word and the core/Go
-ABI are unchanged. A bad `obj-type` or `inst-key` is `err(failed)` with code 4 rather than a trap. A
+`setResultCallOutcome`, as `durable-create-promise` does (2.26d). The packed word is unchanged, and
+so is the core/Go ABI but for that stop word. A bad `obj-type` or `inst-key` is `err(failed)` with code 4 rather than a trap. A
 component built before 0.8.0 is refused at the call, by name, before the host runs. A `set-scope`
-contended key is still `ok(previous)` with an end-of-segment suspend (cleat#3916 stays open), and a
+contended key outside a defer drain is still `ok(previous)` with an end-of-segment suspend (cleat#3916 stays open for that case). Inside a defer drain it is `err(suspended)` on the component path, and the packed stop word (bit 31) on the core/Go ABI, since cleat#5191; the suspension and its reason are the same. A
 store failure still suspends the run: the armed suspension wins over whatever the guest does with the
 now-visible `err(failed)`. The host produces no `err(failed)` for `durable-poll-update` today; the
 case exists in the type, and is covered by a dispatcher unit test with a stub handler and by no
@@ -1457,8 +1457,8 @@ Set the virtual object scope for the current workflow execution.
 | 32-63 | `prevScopeLen` — bytes written to previous scope buffer |
 
 On the component path the WIT import `set-scope` returns `result<string, call-failure>` since
-0.8.0 (cleat#5145, 2.26c): a set-scope refused in a defer segment is `err(suspended)`, and a store
-failure, replay divergence or invalid name is `err(failed)`. The packed word above is unchanged.
+0.8.0 (cleat#5145, 2.26c): a set-scope refused in a defer segment, or contended inside a defer drain (cleat#5191, bit 31 on core), is `err(suspended)`, and a store
+failure, replay divergence or invalid name is `err(failed)`. The packed word above is unchanged. MEASURED 2026-12-22 on the Go and Python hostcalls legs (`scope/busy-in-a-defer-drain`, identical on both): the guest drain reads `1.1 set_scope stop suspends, end suspended virtual object scope vo:order:o-1 held by another workflow` with `1.2` and `0.0` never opened, the host drain moves on to `0.0`, and the wake finds the key freed and finishes. Rust and Java were READ and not run (`stop_requested` in `crates/cleat-sdk/src/host_calls.rs`, `Memory.throwIfStopped` in `HostCalls.setScope`): both test bit 31 before any field. C# and TypeScript were neither run nor read for this change.
 
 #### 2.39 `cleat_get_scope`
 

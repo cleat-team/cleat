@@ -752,7 +752,7 @@ func (g *guest) dispatch(s step, path string) outcome {
 		return outcome{Kind: "ok"}
 	case "set_scope":
 		// SetScope returns the previous scope in the host's own spelling and swallows a host refusal (cleat/runtime_workflow.go:165-181), so the
-		// only outcome it states is the string. A contended scope is not a refusal: the host arms a suspension and answers an ordinary word.
+		// only outcome it states is the string. A contended scope is not a refusal: the host arms a suspension and answers an ordinary word outside a defer drain (inside one, the stop word, cleat#5191).
 		objectType, err := g.str(s, "object_type", "")
 		if err != nil {
 			return raised(err)
