@@ -134,13 +134,18 @@ func bodyOf(path string) string {
 	return ""
 }
 
+// guestRunsOnAfterSuspension names the ops whose `suspends` leaves the guest running: the call answers an ordinary word, the host arms the
+// suspension, and the guest opens its next step, which the host refuses with the stop word (continue-as-new, engine/lifecycle.go; a contended
+// set-scope, engine/scope.go). Every other `suspends` is a wait that unwinds the guest at the call: no later call is made (design section 3.2).
+var guestRunsOnAfterSuspension = map[string]bool{"continue_as_new": true, "continue_as_new_versioned": true, "set_scope": true}
+
 func (v *violations) checkTrace(label string, paths map[string]bool, trace Trace) {
 	opened := make(map[string]*bracket)
 	var openOrder []string
 	omitted := make(map[string]bool)
 	stoppedBodies := make(map[string]bool)
 	// suspendedBodies are bodies a step suspended without the guest being told: the call answered an ordinary word and armed the suspension
-	// (continue-as-new, a contended set-scope), so the guest goes on and opens its next step. That step is a call the host refuses, and the trace
+	// (guestRunsOnAfterSuspension), so the guest goes on and opens its next step. That step is a call the host refuses, and the trace
 	// has to say so: a later dispatch that carries no `stop` would be a fresh call made after a suspension.
 	suspendedBodies := make(map[string]bool)
 	refusedFirst := make(map[string]bool)
@@ -211,7 +216,13 @@ func (v *violations) checkTrace(label string, paths map[string]bool, trace Trace
 				stoppedBodies[bodyOf(path)] = true
 			case len(fields) >= 3 && slices.Contains(fields[2:], "suspends"):
 				b.stopped = true
-				suspendedBodies[bodyOf(path)] = true
+				// Only a call that answers an ordinary word and arms the suspension leaves the guest running. A wait (sleep, an await) unwinds
+				// the guest at the call, so a later step in its body is a step opened after the stop, which the first check refuses.
+				if guestRunsOnAfterSuspension[fields[1]] {
+					suspendedBodies[bodyOf(path)] = true
+				} else {
+					stoppedBodies[bodyOf(path)] = true
+				}
 			}
 		}
 	}

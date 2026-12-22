@@ -430,6 +430,10 @@ func TestTraceSuspendThenRefusedCall(t *testing.T) {
 	var silent violations
 	silent.checkTrace("fresh", paths, Trace{Sequence: strings.Split("open 0|0 continue_as_new suspends|close 0|open 1|close 1|end suspended continue_as_new", "|"), Omitted: []string{}})
 	assertViolations(t, silent, "step 1 closed with no dispatch after an earlier step of its body suspended")
+	// A wait unwinds the guest: a step opened after `sleep suspends` is refused whatever its dispatch carries.
+	var wait violations
+	wait.checkTrace("fresh", paths, Trace{Sequence: strings.Split("open 0|0 sleep suspends|close 0|open 1|1 service stop|end suspended sleep", "|"), Omitted: []string{}})
+	assertViolations(t, wait, "step 1 opened after stop in the same body")
 }
 
 func TestExtractUniverse(t *testing.T) {

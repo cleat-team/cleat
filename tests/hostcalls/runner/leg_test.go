@@ -723,6 +723,10 @@ func TestDropEmptyHostDrain(t *testing.T) {
 	}{
 		{"empty drain before the end", []string{"open 0", "0 continue_as_new suspends", "close 0", "open 1", "1 service stop", "drain host", "end suspended continue_as_new"},
 			[]string{"open 0", "0 continue_as_new suspends", "close 0", "open 1", "1 service stop", "end suspended continue_as_new"}},
+		{"an empty drain before another suspension is kept", []string{"open 0", "0 sleep suspends", "close 0", "drain host", "end suspended sleep"},
+			[]string{"open 0", "0 sleep suspends", "close 0", "drain host", "end suspended sleep"}},
+		{"an empty drain before a completion is kept", []string{"open 0", "0 service", "close 0", "drain host", "end completed"},
+			[]string{"open 0", "0 service", "close 0", "drain host", "end completed"}},
 		{"no drain", []string{"open 0", "0 service", "close 0", "return", "end completed"}, []string{"open 0", "0 service", "close 0", "return", "end completed"}},
 		{"a drain with a body is kept", []string{"open 1", "1 sleep refused stop", "drain host", "open 0.0", "0.0 service", "close 0.0", "end suspended x"},
 			[]string{"open 1", "1 sleep refused stop", "drain host", "open 0.0", "0.0 service", "close 0.0", "end suspended x"}},

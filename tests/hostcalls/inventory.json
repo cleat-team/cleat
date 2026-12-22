@@ -231,6 +231,7 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
+        "core:cleat_continue_as_new_versioned": "pending: the generated Go import is (i32 i32 i64) where the host registers (i32 i32 i32), so a Go guest that calls ContinueAsNewWithVersion cannot be instantiated #5190",
         "core:cleat_defer_phase": "permanent: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete",
         "core:cleat_fetch": "permanent: the Go SDK's Fetch* methods map to cleat_call (wasm/usage.go, \"Fetch / HTTP methods\")",
         "core:cleat_interrupt_requested": "permanent: optional soft-kill poll; no Go SDK binding, so Go keeps the hard kill",
@@ -726,8 +727,7 @@
       },
       "identities": {
         "wit:continue-as-new-versioned": {
-          "status": "listed",
-          "reason": "pending: the Go leg cannot instantiate a guest that calls it (the generated import disagrees with the host registration), so the call has no case file on either SDK #5190"
+          "status": "covered"
         },
         "wit:durable-acquire-lock": {
           "status": "covered"

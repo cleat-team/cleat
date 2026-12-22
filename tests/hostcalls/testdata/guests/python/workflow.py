@@ -374,6 +374,10 @@ def _dispatch(h, state, step, path):
         # unchanged (host_calls.py:1494-1495).
         h.continue_as_new(_string(h, state, step, "input", "{}"))
         return {"kind": "ok"}
+    if op == "continue_as_new_versioned":
+        # The same call carrying a version; Go has no arm for it (#5190: its generated import disagrees with the host's registration).
+        h.continue_as_new_versioned(_string(h, state, step, "input", "{}"), _int(h, state, step, "new_version", 0))
+        return {"kind": "ok"}
     if op == "set_scope":
         return _ok(
             h.set_scope(
