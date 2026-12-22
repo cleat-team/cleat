@@ -1098,7 +1098,7 @@ execution's result (`completed`, `suspended` with `SuspendResult.Reason`, `faile
      `<p> <o>/<identity> [flags]`, the identity spelled out, so a secondary dispatch is compared by what it entered and not by a label.
      **A case is written once for every leg, and the same logical secondary dispatch has a different identity per ABI** (the resumable wait's
      update poll is `core:cleat_poll_update`, `engine/imports.go:609`, on Go and `wit:durable-poll-update`,
-     `python-sdk/cleat_sdk/host_calls.py:3177-3180`, `engine/component_callbacks.go:1028`, on Python). So an expected sequence names a
+     `python-sdk/cleat_sdk/host_calls.py:3177-3180`, `engine/component_callbacks.go:1037`, on Python). So an expected sequence names a
      secondary dispatch by **role**, `<p> <o>/@<call>`, where `<call>` is the call-table name (`@durable-poll-update`), never by a raw
      identity. Before the comparison the runner **resolves each role to the identity of that call's row for the leg's ABI** (`identities.core`
      or `identities.wit`, section 3.8), a table the guard checks against the tree independently of any SDK, and the observed token is spelled

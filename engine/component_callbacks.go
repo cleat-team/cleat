@@ -1044,11 +1044,11 @@ func (b *wasmtimeBackend) dispatchPollUpdate(
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.DurablePollUpdate(respCtx, nil, 0, hostCallResponseLimit())
 	trace := b.traceDispatch()
-	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), simpleLayout), trace)
-	// After the result, not before: a failed outcome sets its own code (0, unclassified) through setResultCallOutcome and
-	// would overwrite this one. recordWordCode skips the stop sentinel, so a refusal leaves the code the outcome wrote.
-	trace.recordWordCode(uint64(packed))
+	out := decodeCallOutcome(packed, resp.bytes(), simpleLayout)
+	setResultCallOutcome(results, nresults, out, trace)
+	// Success only: abi_code is the returned call-failure's code on a refusal and the status word's code on success (a failed
+	// word's low byte is an errCode, not a call-error code); a stop records `stop` and no code (cleat#5145 review).
+	trace.recordWordCodeOnOK(out, uint64(packed))
 	return nil
 }
 

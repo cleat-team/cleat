@@ -436,7 +436,7 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 //	go:     DurableSleepMs (cleat/runtime_workflow.go:22), AwaitChild, AwaitAllChildren, AwaitAnyChild (cleat/runtime_children.go:59,67,75) and
 //	        AwaitPromise (cleat/runtime_promises.go:65). NOT DurableAwaitSignals, which has no dispatch point
 //	        (cleat/runtime_signals.go:282-287): the arm calls it on purpose, because AwaitSignals refuses a timeout under 1 ms without a host call.
-//	python: sleep_ms, await_signals_ms, await_child and await_promise_ms (python-sdk/cleat_sdk/host_calls.py:2050,2296,2497,2735). NOT
+//	python: sleep_ms, await_signals_ms, await_child and await_promise_ms (python-sdk/cleat_sdk/host_calls.py:2050,2315,2516,2754). NOT
 //	        await_all_children or await_any_child, whose bodies call none.
 //
 // Re-derive with `grep -n 'DispatchUpdates()' cleat/*.go` and `grep -n 'dispatch_updates()' python-sdk/cleat_sdk/host_calls.py`. An op outside this
