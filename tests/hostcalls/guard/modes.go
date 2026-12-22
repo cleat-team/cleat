@@ -184,6 +184,10 @@ func (v *violations) checkTrace(label string, paths map[string]bool, trace Trace
 				v.add("%s: step %s has close without an unmatched open", label, path)
 			} else {
 				b.closed = true
+				if refusedFirst[path] {
+					delete(refusedFirst, path)
+					v.add("%s: step %s closed with no dispatch after an earlier step of its body suspended, so nothing says the call was refused with stop", label, path)
+				}
 			}
 		case "return", "drain":
 			// Engine and guest events do not carry a step path.

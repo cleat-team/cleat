@@ -426,6 +426,10 @@ func TestTraceSuspendThenRefusedCall(t *testing.T) {
 	assertViolations(t, ok)
 	bad.checkTrace("fresh", paths, Trace{Sequence: strings.Split("open 0|0 continue_as_new suspends|close 0|open 1|1 service|close 1|end suspended continue_as_new", "|"), Omitted: []string{}})
 	assertViolations(t, bad, "step 1 dispatched after an earlier step of its body suspended, and the dispatch is not refused with stop")
+	// A later step that opens and closes without dispatching anything would say nothing about whether its call was refused.
+	var silent violations
+	silent.checkTrace("fresh", paths, Trace{Sequence: strings.Split("open 0|0 continue_as_new suspends|close 0|open 1|close 1|end suspended continue_as_new", "|"), Omitted: []string{}})
+	assertViolations(t, silent, "step 1 closed with no dispatch after an earlier step of its body suspended")
 }
 
 func TestExtractUniverse(t *testing.T) {
