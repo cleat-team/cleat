@@ -265,6 +265,155 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "scope/walk-sets-switches-and-clears",
+      "why": "a scope walk through every transition: reading before any scope is set, setting one, switching to another, clearing, and reading after each. Each set answers the PREVIOUS scope in the host's own spelling (`vo:<type>:<instance>:`, engine/scope.go:25-26), each read answers what is now set, and the store sees the first key taken and given back as the second is taken, and the second given back by the clear (engine/scope.go:100-125,150-160). The case carries the lock store: without one the scope is taken as if acquired and logs nothing. The replay answers every step from the record and acquires nothing, but the clear is the run's last recorded event, so it looks like a first-time clear on replay and releases the last key once more, a holder-matched no-op in a real store (engine/scope.go:96-103, cleat#4704)",
+      "host": {
+        "stores": [
+          "lock"
+        ]
+      },
+      "steps": [
+        {
+          "op": "get_scope"
+        },
+        {
+          "op": "set_scope",
+          "args": {
+            "object_type": "order",
+            "instance_key": "o-1"
+          }
+        },
+        {
+          "op": "get_scope"
+        },
+        {
+          "op": "set_scope",
+          "args": {
+            "object_type": "cart",
+            "instance_key": "c-9"
+          }
+        },
+        {
+          "op": "get_scope"
+        },
+        {
+          "op": "set_scope",
+          "args": {
+            "object_type": "",
+            "instance_key": ""
+          }
+        },
+        {
+          "op": "get_scope"
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "1"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "object_type": "",
+              "instance_key": ""
+            }
+          },
+          {
+            "kind": "ok",
+            "value": ""
+          },
+          {
+            "kind": "ok",
+            "value": {
+              "object_type": "order",
+              "instance_key": "o-1"
+            }
+          },
+          {
+            "kind": "ok",
+            "value": "vo:order:o-1:"
+          },
+          {
+            "kind": "ok",
+            "value": {
+              "object_type": "cart",
+              "instance_key": "c-9"
+            }
+          },
+          {
+            "kind": "ok",
+            "value": "vo:cart:c-9:"
+          },
+          {
+            "kind": "ok",
+            "value": {
+              "object_type": "",
+              "instance_key": ""
+            }
+          }
+        ],
+        "effects": {
+          "lock": [
+            "acquire vo:order:o-1",
+            "release vo:order:o-1",
+            "acquire vo:cart:c-9",
+            "release vo:cart:c-9"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 get_scope",
+              "close 0",
+              "open 1",
+              "1 set_scope",
+              "close 1",
+              "open 2",
+              "2 get_scope",
+              "close 2",
+              "open 3",
+              "3 set_scope",
+              "close 3",
+              "open 4",
+              "4 get_scope",
+              "close 4",
+              "open 5",
+              "5 set_scope",
+              "close 5",
+              "open 6",
+              "6 get_scope",
+              "close 6",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "lock": [
+            "release vo:cart:c-9"
+          ]
+        }
+      }
     }
   ]
 }
