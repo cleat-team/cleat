@@ -11,7 +11,6 @@
       "failure_gaps": {},
       "expected_unsupported": {
         "wit:durable-defer-phase": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206",
-        "wit:fetch": "pending: HostCalls.Fetch decodes the reply into FetchResponse(Status, Body, Headers), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5223",
         "wit:side-effect": "pending: C# binds the direct write publicly as HostCalls.SideEffect(string), but its conformance guest has no side_effect arm #5243"
       },
       "identities": {
@@ -157,8 +156,7 @@
           "status": "covered"
         },
         "wit:fetch": {
-          "status": "listed",
-          "reason": "pending: HostCalls.Fetch decodes the reply into FetchResponse(Status, Body, Headers), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5223"
+          "status": "covered"
         },
         "wit:get-scope": {
           "status": "covered"
@@ -437,7 +435,6 @@
       },
       "expected_unsupported": {
         "core:cleat_defer_phase": "pending: Java binds it only as the static HostCalls.setDeferPhase, the SDK's own drain bracket, which Defer.runDeferred calls around each drain and a workflow does not call; the guest deliberately has no arm #5242",
-        "core:cleat_fetch": "pending: HostCalls.cleatFetch decodes the reply into FetchResult(statusCode, headers, body), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5233",
         "core:cleat_interrupt_requested": "pending: the Java SDK has no binding for cleat_interrupt_requested #5210",
         "core:cleat_side_effect": "pending: Java's HostCalls.sideEffect(String) is the direct write, but its script guest has no side_effect arm yet #5243"
       },
@@ -505,8 +502,7 @@
           "status": "covered"
         },
         "core:cleat_fetch": {
-          "status": "listed",
-          "reason": "pending: HostCalls.cleatFetch decodes the reply into FetchResult(statusCode, headers, body), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5233"
+          "status": "covered"
         },
         "core:cleat_get_scope": {
           "status": "covered"
@@ -855,7 +851,6 @@
       },
       "expected_unsupported": {
         "core:cleat_defer_phase": "pending: Rust binds it only as the module function set_defer_phase, the SDK's own drain bracket, which the defer drain calls around each drain and a workflow does not call; the guest deliberately has no arm #5242",
-        "core:cleat_fetch": "pending: HostCalls::cleat_fetch decodes the reply into FetchResult, so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); the same shape as Java #5233 and C# #5223",
         "core:cleat_interrupt_requested": "pending: the Rust SDK declares no cleat_interrupt_requested import, so the op has no binding #5199",
         "core:cleat_side_effect": "pending: Rust's HostCalls::side_effect(&str) is the direct write, but its script guest has no side_effect arm yet #5243"
       },
@@ -923,8 +918,7 @@
           "status": "covered"
         },
         "core:cleat_fetch": {
-          "status": "listed",
-          "reason": "pending: HostCalls::cleat_fetch decodes the reply into FetchResult, so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); the same shape as Java #5233 and C# #5223"
+          "status": "covered"
         },
         "core:cleat_get_scope": {
           "status": "covered"
@@ -1166,8 +1160,7 @@
           "status": "covered"
         },
         "core:cleat_fetch": {
-          "status": "listed",
-          "reason": "pending: the SDK parses the reply into a typed response that requires `status`, so the fetch case's raw `{}` reply raises on success and payload-at (the refusal cases pass) #5240"
+          "status": "covered"
         },
         "core:cleat_get_scope": {
           "status": "covered"

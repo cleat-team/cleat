@@ -34,10 +34,7 @@ import java.util.Map;
  *
  * <p>There is deliberately NO arm for {@code interrupt_requested}: the Java SDK has no binding for it, so an arm would be a
  * fabricated {@code ok} rather than a conformance result. The step reports {@code unsupported}, which the leg accepts only
- * for an identity the inventory declares in {@code expected_unsupported}. {@code fetch} has no arm for a different reason: it is
- * a case, and the binding dispatches {@code cleat_fetch}, but {@code HostCalls.cleatFetch} decodes the reply into a
- * {@code FetchResult}, so no arm can state the case's outcome value (cleat#5233); it is declared in {@code expected_unsupported}
- * and in the runner's {@code NoArm["java"]}. {@code defer_phase} is a required case whose op Java binds only as the static
+ * for an identity the inventory declares in {@code expected_unsupported}. {@code defer_phase} is a required case whose op Java binds only as the static
  * {@code HostCalls.setDeferPhase}, the SDK's own drain bracket, so the guest has no arm for it (cleat#5242); {@code side_effect} is a
  * required case: {@code HostCalls.sideEffect(String)} is the direct write, but the guest has no arm for it yet (cleat#5243); both are
  * declared in {@code expected_unsupported} and in the runner's {@code NoArm["java"]}. {@code wait_for_event} and
@@ -293,6 +290,25 @@ public final class ScriptGuest {
                 return document(h.jsonParse(str(st, step, "input", "")));
             case "json_stringify":
                 return document(h.jsonStringify(str(st, step, "input", "")));
+            case "fetch": {
+                // cleatFetch decodes the reply into a FetchResult (statusCode, headers, body), so the arm re-serialises it into the worker's
+                // {status, headers, body} document (cleat#5233). JsonHelper.parseObject answers an empty map for an empty string, and its values are
+                // Objects, so they are copied into the Map<String, String> cleatFetch takes.
+                Map<String, String> headers = new LinkedHashMap<>();
+                for (Map.Entry<String, Object> e : JsonHelper.parseObject(str(st, step, "headers", "")).entrySet()) {
+                    headers.put(e.getKey(), String.valueOf(e.getValue()));
+                }
+                CleatResult<HostCalls.FetchResult> r = h.cleatFetch(
+                    str(st, step, "method", ""), str(st, step, "url", ""), headers, str(st, step, "body", ""));
+                if (r.isErr()) {
+                    return raised(r.getError());
+                }
+                Map<String, Object> reply = new LinkedHashMap<>();
+                reply.put("status", r.getValue().statusCode);
+                reply.put("headers", r.getValue().headers);
+                reply.put("body", r.getValue().body);
+                return okValue(reply);
+            }
             case "poll_cancellation": {
                 // The binding reads the reason and drops it (HostCalls.pollCancellation), so a cancelled answer carries no value.
                 CleatResult<Boolean> r = h.pollCancellation();

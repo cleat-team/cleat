@@ -33,6 +33,26 @@ public static partial class ConformanceScript
                 var (objectType, instanceKey) = h.GetScope();
                 return OkValue(new JsonObject { ["object_type"] = objectType, ["instance_key"] = instanceKey });
             }
+            case "fetch":
+            {
+                // HostCalls.Fetch decodes the reply into a FetchResponse, so the arm re-serialises it into the worker's {status, headers, body}
+                // document (cleat#5223). The case's headers are a JSON object of strings; JsonNode only, because the project is NativeAOT.
+                var headers = new Dictionary<string, string>();
+                if (JsonNode.Parse(Str(state, step, "headers", "{}")) is JsonObject given)
+                {
+                    foreach (var (name, value) in given)
+                    {
+                        headers[name] = (string?)value ?? "";
+                    }
+                }
+                var reply = h.Fetch(Str(state, step, "url", ""), Str(state, step, "method", ""), headers, Str(state, step, "body", ""));
+                var replyHeaders = new JsonObject();
+                foreach (var (name, value) in reply.Headers)
+                {
+                    replyHeaders[name] = value;
+                }
+                return OkValue(new JsonObject { ["status"] = reply.Status, ["headers"] = replyHeaders, ["body"] = reply.Body });
+            }
             case "uuid":
                 return Ok(h.Uuid(Str(state, step, "seed", "")));
             case "poll_cancellation":

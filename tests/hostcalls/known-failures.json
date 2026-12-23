@@ -417,58 +417,6 @@
       ]
     },
     {
-      "sdk": "typescript",
-      "call": "fetch",
-      "case": "fetch/payload-at",
-      "mode": "fresh",
-      "issue": 5240,
-      "departures": [
-        {
-          "assertion": "outcome@0.kind",
-          "observed": "raised"
-        }
-      ]
-    },
-    {
-      "sdk": "typescript",
-      "call": "fetch",
-      "case": "fetch/payload-at",
-      "mode": "replay",
-      "issue": 5240,
-      "departures": [
-        {
-          "assertion": "outcome@0.kind",
-          "observed": "raised"
-        }
-      ]
-    },
-    {
-      "sdk": "typescript",
-      "call": "fetch",
-      "case": "fetch/success",
-      "mode": "fresh",
-      "issue": 5240,
-      "departures": [
-        {
-          "assertion": "outcome@0.kind",
-          "observed": "raised"
-        }
-      ]
-    },
-    {
-      "sdk": "typescript",
-      "call": "fetch",
-      "case": "fetch/success",
-      "mode": "replay",
-      "issue": 5240,
-      "departures": [
-        {
-          "assertion": "outcome@0.kind",
-          "observed": "raised"
-        }
-      ]
-    },
-    {
       "sdk": "java",
       "call": "durable-call",
       "case": "call/cancelled-before-dispatch",

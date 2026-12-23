@@ -12,7 +12,7 @@
     "V.method"
   ],
   "na": {
-    "L.response.over": "n/a: no case can make the fetcher answer a response over the ceiling: guard.Host has no fetch answer block (the fetcher fake answers `{}` to every request), so a response larger than any limit has no way into a case",
+    "L.response.over": "n/a: no case can make the fetcher answer a response over the ceiling: guard.Host has no fetch answer block (the fetcher fake answers one fixed document, FetchAnswer, to every request), so a response larger than any limit has no way into a case",
     "V.url": "n/a: the engine forwards the url to the Fetcher unvalidated beyond the payload bound; whether a url is acceptable is the Fetcher's egress policy, which a case cannot select",
     "V.headers": "n/a: headers are an opaque JSON string the engine forwards and does not parse; the payload bound that applies to them is the one fetch/payload-over reaches through the body",
     "V.body": "n/a: a body is opaque text forwarded unparsed; its only refusal is the payload bound, which fetch/payload-at and fetch/payload-over measure"
@@ -74,7 +74,13 @@
         "outcomes": [
           {
             "kind": "ok",
-            "value": {}
+            "value": {
+              "status": 200,
+              "headers": {
+                "Content-Type": "text/plain"
+              },
+              "body": "fetched"
+            }
           }
         ],
         "effects": {
@@ -288,7 +294,13 @@
         "outcomes": [
           {
             "kind": "ok",
-            "value": {}
+            "value": {
+              "status": 200,
+              "headers": {
+                "Content-Type": "text/plain"
+              },
+              "body": "fetched"
+            }
           }
         ],
         "effects": {
