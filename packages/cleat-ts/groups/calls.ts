@@ -12,7 +12,7 @@
 
 import type { Helpers } from "./helpers";
 
-declare function __cleat_call_retry(service: string, operation: string, request: string, policyJson: string): string;
+declare function __cleat_call_retry(service: string, operation: string, request: string, policyJson: string, rawRequest: boolean): string;
 declare function __cleat_call_heartbeat(service: string, operation: string, request: string, heartbeatIntervalMs: number): string;
 declare function __cleat_send(service: string, operation: string, request: string): string;
 declare function __cleat_schedule_invoke(service: string, operation: string, request: string, delayMs: number): string;
@@ -67,6 +67,8 @@ export interface CallsCtx {
    * The SDK checks none of those numbers itself (only that `backoffCoefficient` is a finite number >= 1); the host refuses what it
    * will not run.
    *
+   * `request` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
+   *
    * Prefer this to a retry loop of your own when the policy is short: a loop in the workflow records an event per attempt and is
    * replayed attempt by attempt, while the host's loop records one.
    */
@@ -80,6 +82,8 @@ export interface CallsCtx {
    *
    * A heartbeat does not make the call durable against a service that never answers -- the host's own timeouts still apply --
    * and it does not change replay: the call is one recorded event either way.
+   *
+   * `request` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    */
   callHeartbeat<T = unknown>(service: string, operation: string, request: unknown, heartbeatIntervalMs: number): Promise<T>;
   /**
@@ -88,12 +92,16 @@ export interface CallsCtx {
    *
    * RECORDED as a `durable_send` event and matched on replay, so a replayed segment does not send a second time. That is the
    * difference between this and a plain side effect, and the reason to use it for anything a duplicate would matter to.
+   *
+   * `request` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    */
   send(service: string, operation: string, request?: unknown): Promise<void>;
   /**
    * Schedule the call `service.operation` to run after `delayMs`, and continue immediately. Like `send`, it resolves when the
    * host has recorded it -- recorded as a `durable_schedule_invoke` event, matched on replay -- and the scheduled work is not
    * this workflow's to observe.
+   *
+   * `request` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    */
   scheduleInvoke(service: string, operation: string, delayMs: number, request?: unknown): Promise<void>;
 }
@@ -109,7 +117,7 @@ export function makeCalls(h: Helpers): CallsCtx {
         throw new TypeError(`callRetry: backoffCoefficient must be a finite number >= 1, got ${resolved.backoffCoefficient}`);
       }
       return h
-        .settle<string>(__cleat_call_retry(service, operation, h.encode(request ?? null), h.encode(resolved)))
+        .settle<string>(__cleat_call_retry(service, operation, h.encodeArg(request ?? null), h.encode(resolved), h.isRawText(request)))
         .then((text) => h.parseJSON(text) as T);
     },
 
@@ -121,18 +129,18 @@ export function makeCalls(h: Helpers): CallsCtx {
         throw new TypeError(`callHeartbeat: heartbeatIntervalMs must be a finite number, got ${heartbeatIntervalMs}`);
       }
       return h
-        .settle<string>(__cleat_call_heartbeat(service, operation, h.encode(request ?? null), heartbeatIntervalMs))
+        .settle<string>(__cleat_call_heartbeat(service, operation, h.encodeArg(request ?? null), heartbeatIntervalMs))
         .then((text) => h.parseJSON(text) as T);
     },
 
     send: (service: string, operation: string, request?: unknown): Promise<void> =>
-      h.settle<null>(__cleat_send(service, operation, h.encode(request ?? null))).then(() => undefined),
+      h.settle<null>(__cleat_send(service, operation, h.encodeArg(request ?? null))).then(() => undefined),
 
     scheduleInvoke: (service: string, operation: string, delayMs: number, request?: unknown): Promise<void> => {
       if (!Number.isFinite(delayMs) || delayMs < 0) {
         throw new TypeError(`scheduleInvoke: delayMs must be a non-negative number, got ${delayMs}`);
       }
-      return h.settle<null>(__cleat_schedule_invoke(service, operation, h.encode(request ?? null), delayMs)).then(() => undefined);
+      return h.settle<null>(__cleat_schedule_invoke(service, operation, h.encodeArg(request ?? null), delayMs)).then(() => undefined);
     },
   };
 }

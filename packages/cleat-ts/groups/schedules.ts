@@ -26,7 +26,10 @@ export interface CronSchedule {
 export interface ScheduleCronOptions {
   /** An IANA zone name such as `"Europe/Berlin"`. Omitted means the engine's default (UTC). */
   timezone?: string;
-  /** The input each started run receives, JSON-encoded. Omitted means `{}`. */
+  /**
+   * The input each started run receives, JSON-encoded. Omitted means `{}`. `rawText(text)` sends the text as given, so it can be text the host
+   * refuses as not valid JSON; `rawText("")` means no input, as an omitted one (the host maps the empty text to `{}`).
+   */
   input?: unknown;
 }
 
@@ -79,7 +82,7 @@ export function makeSchedules(h: Helpers): SchedulesCtx {
     // synchronous throw that `scheduleCron(...).catch(...)` would never see. The encoding happens inside the promise.
     scheduleCron: async (workflowName, cronExpr, options) =>
       h.settle<string>(
-        __cleat_schedule_cron(workflowName, cronExpr, options?.timezone ?? "", options?.input === undefined ? "" : h.encode(options.input)),
+        __cleat_schedule_cron(workflowName, cronExpr, options?.timezone ?? "", options?.input === undefined ? "" : h.encodeArg(options.input)),
       ),
     deleteCron: (scheduleId) => h.settle<null>(__cleat_delete_cron(scheduleId)).then(() => undefined),
     listCrons: () =>

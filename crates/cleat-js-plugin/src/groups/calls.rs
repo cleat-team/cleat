@@ -19,7 +19,8 @@
 //! TypeScript layer can say why a call failed. The binding refuses nothing about the VALUES it is given: the host refuses
 //! `maxAttempts` below 1 with code 4 and a non-positive heartbeat interval with code 4, and accepts a negative retry interval
 //! (its backoff is floored to 1 ms, as in Go and Python; the case table's `V.initial-interval-ms` says any interval is
-//! accepted). It refuses only what it cannot represent (text that is not JSON).
+//! accepted). It refuses only what it cannot represent (text that is not JSON) -- except a request the SDK marks as `rawText`, which
+//! `call_retry` sends as given (cleat#5241).
 //!
 //! Conventions: `packages/cleat-ts/groups/README.md`.
 
@@ -88,7 +89,12 @@ pub(crate) fn install(g: &Object<'_>) {
     g.set(
         "__cleat_call_retry",
         Func::from(
-            |service: String, operation: String, request: String, policy_json: String| -> String {
+            |service: String,
+             operation: String,
+             request: String,
+             policy_json: String,
+             raw_request: bool|
+             -> String {
                 guarded(|| {
                     let raw = match parse_policy(&policy_json) {
                         Ok(p) => p,
@@ -109,15 +115,21 @@ pub(crate) fn install(g: &Object<'_>) {
                         max_interval_ms: raw.max_interval_ms,
                         non_retryable_json: &non_retryable_json,
                     };
-                    // The request is re-serialised from the parsed value, as before, so the bytes the host records do not
+                    // A VALUE's request is re-serialised from the parsed value, as before, so the bytes the host records do not
                     // move. A request that is not JSON is refused here instead of being sent as the JSON string of a string.
-                    let req: Value = match serde_json::from_str(&request) {
-                        Ok(v) => v,
-                        Err(e) => return json!({ "err": format!("the request was not JSON: {e}") }),
+                    // `raw_request` is the SDK's `rawText(...)` (cleat#5241): the caller's text goes to the host byte for byte, as
+                    // Go and Python send it, and need not be JSON. A host that is handed text it cannot use refuses it itself.
+                    let request_text = if raw_request {
+                        request
+                    } else {
+                        match serde_json::from_str::<Value>(&request) {
+                            Ok(v) => v.to_string(),
+                            Err(e) => return json!({ "err": format!("the request was not JSON: {e}") }),
+                        }
                     };
                     // `coded_call_with_host_retry`, NOT `cleat_call_with_retry`: it asks the host once and hands back what the
                     // host answered, a refusal (code 6) and a stop included. Nothing is run here on the host's behalf.
-                    match coded_call_with_host_retry(&service, &operation, &req.to_string(), &policy) {
+                    match coded_call_with_host_retry(&service, &operation, &request_text, &policy) {
                         // JSON text, as `__cleat_call` answers, so the TS layer has one decoding rule for every call. A response
                         // that is not JSON is the plugin's failure, not the host's, and so carries no code.
                         Ok(text) => match serde_json::from_str::<Value>(&text) {

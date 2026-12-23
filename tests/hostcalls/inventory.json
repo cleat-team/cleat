@@ -1130,20 +1130,17 @@
           "status": "covered"
         },
         "core:cleat_call_heartbeat": {
-          "status": "listed",
-          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
+          "status": "covered"
         },
         "core:cleat_call_retry": {
-          "status": "listed",
-          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
+          "status": "covered"
         },
         "core:cleat_child_workflow": {
           "status": "listed",
           "reason": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200"
         },
         "core:cleat_child_workflow_with_options": {
-          "status": "listed",
-          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
+          "status": "covered"
         },
         "core:cleat_complete": {
           "status": "listed",
@@ -1241,27 +1238,22 @@
           "status": "covered"
         },
         "core:cleat_resolve_promise": {
-          "status": "listed",
-          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
+          "status": "covered"
         },
         "core:cleat_run_detached": {
-          "status": "listed",
-          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
+          "status": "covered"
         },
         "core:cleat_run_id": {
           "status": "covered"
         },
         "core:cleat_schedule_cron": {
-          "status": "listed",
-          "reason": "pending: cron/invalid-args answers a different error text, because the SDK JSON-encodes the input so malformed text cannot be sent #5218"
+          "status": "covered"
         },
         "core:cleat_schedule_invoke": {
-          "status": "listed",
-          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
+          "status": "covered"
         },
         "core:cleat_send": {
-          "status": "listed",
-          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
+          "status": "covered"
         },
         "core:cleat_set_scope": {
           "status": "listed",
@@ -1275,15 +1267,13 @@
           "status": "covered"
         },
         "core:cleat_signal_workflow": {
-          "status": "listed",
-          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
+          "status": "covered"
         },
         "core:cleat_sleep": {
           "status": "covered"
         },
         "core:cleat_start_detached": {
-          "status": "listed",
-          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
+          "status": "covered"
         },
         "core:cleat_uuid": {
           "status": "covered"
@@ -1303,12 +1293,10 @@
           "status": "covered"
         },
         "core:plugin_call": {
-          "status": "listed",
-          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
+          "status": "covered"
         },
         "core:plugin_call_streaming": {
-          "status": "listed",
-          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
+          "status": "covered"
         },
         "core:set_query_state": {
           "status": "covered"

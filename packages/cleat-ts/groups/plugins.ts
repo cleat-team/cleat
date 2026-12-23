@@ -57,6 +57,8 @@ export interface PluginsCtx {
    *
    * On replay the recorded answer is returned and the plugin is not called again, except where the function was
    * registered with a policy that permits re-invocation.
+   *
+   * `input` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    */
   pluginCall<T = unknown>(plugin: string, func: string, input?: unknown): Promise<T>;
 
@@ -67,7 +69,7 @@ export interface PluginsCtx {
    * the chunk's index, `c` its content, `f` whether it is the last one. Reading it as a joined answer is the mistake this
    * signature exists to make impossible: an earlier draft of the docs said the host assembled the chunks, and it does not.
    *
-   * On replay, as `pluginCall`: the recorded chunks are used.
+   * On replay, as `pluginCall`: the recorded chunks are used. `input` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    */
   pluginCallStreaming(plugin: string, func: string, input?: unknown): Promise<StreamChunk[]>;
 
@@ -141,11 +143,11 @@ function interruption(raw: string): { deadlineMs: string; attempt: string } | un
 export function makePlugins(h: Helpers): PluginsCtx {
   return {
     pluginCall: (plugin, func, input) =>
-      h.settle(__cleat_plugin_call(plugin, func, h.encode(input ?? null))).then(h.parseJSON) as Promise<never>,
+      h.settle(__cleat_plugin_call(plugin, func, h.encodeArg(input ?? null))).then(h.parseJSON) as Promise<never>,
 
     pluginCallStreaming: (plugin, func, input) =>
       h
-        .settle<StreamChunk[]>(__cleat_plugin_call_streaming(plugin, func, h.encode(input ?? null)))
+        .settle<StreamChunk[]>(__cleat_plugin_call_streaming(plugin, func, h.encodeArg(input ?? null)))
         .then(h.parseJSON) as Promise<StreamChunk[]>,
 
     // WRAPPED IN dispatchThen, as `sleep`, `waitForSignal`, the wait inside `child` and `awaitPromise` all are. A wait is

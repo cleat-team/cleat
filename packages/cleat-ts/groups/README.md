@@ -31,6 +31,8 @@ A group follows these so ten authors produce one API.
    `sleep` must leave no event in the history. Show it fail with `guarded` removed.
 4. **Everything that leaves the guest goes through `h.encode`**, and everything that comes back as JSON text through
    `h.parseJSON`, so NaN and infinities are refused the way Go's `encoding/json` refuses them.
+   A payload a member accepts as text (the members listed in DIVERGENCES D4) goes through `h.encodeArg`, which sends a `rawText(...)`
+   as given; every other payload goes through `h.encode`, which refuses a `rawText`.
 5. **Options are camelCase objects**, and an option the host does not read is not accepted.
 6. **An error is a `CleatError`** carrying the host's own message. Do not replace it with a legend. Where the binding's envelope carries the host's call-error `code` (today `call`, `callRaw`, `callHeartbeat`, `callRetry`: `coded` in
    `lib.rs`), `settle` puts it on the error with `retryable`; a binding that answers `pair` has a message and no `code`.

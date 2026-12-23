@@ -241,6 +241,8 @@ test("without a workflow store a valid cron call is refused by name, and a bad a
   assert.match(b.noName, /host error code 1/);
   assert.doesNotMatch(b.noName, /\u0000/, "the empty-name rejection carries NUL bytes");
   assert.match(b.badInput, /unsupported value: NaN/);
+  // cleat#5218: a rawText reaches the host as it is, so malformed JSON is the HOST's refusal, which a value (always valid JSON) can never reach.
+  assert.match(b.rawBadInput, /input is not valid JSON/);
 
   const none = runWorkflow(module, "schedules_no_store");
   assert.equal(none.ok, true, `the workflow failed: ${none.error}`);
