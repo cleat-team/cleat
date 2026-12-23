@@ -382,6 +382,143 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "plugin/passes-the-input",
+      "why": "a plugin call hands the registered function the input exactly as the guest passed it and records it beside the function's output (engine/plugins.go:642-652), so a binding that drops or rewrites the input is visible in the record",
+      "host": {
+        "stores": [
+          "plugin"
+        ]
+      },
+      "steps": [
+        {
+          "op": "plugin_call",
+          "args": {
+            "plugin": "conformance",
+            "function": "echo",
+            "input": "{\"n\":1}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "ok": true
+            }
+          }
+        ],
+        "effects": {
+          "plugin.call": [
+            "conformance/echo"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 plugin_call",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        },
+        "history": [
+          {
+            "type": "plugin_call",
+            "plugin_name": "conformance",
+            "plugin_func": "echo",
+            "plugin_input": "{\"n\":1}"
+          }
+        ]
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "plugin.call": []
+        }
+      }
+    },
+    {
+      "id": "plugin/a-name-with-a-space-is-refused",
+      "why": "a plugin name with a space is refused by the host's argument reader before the registry is consulted, with code 4 on both ABIs, even when a registry IS configured: the case selects the plugin store and asserts it was reached zero times, which plugin/invalid-name (no registry) cannot show. As there, the Go guest cannot observe the code, so the case asserts only that the call raised",
+      "host": {
+        "stores": [
+          "plugin"
+        ]
+      },
+      "steps": [
+        {
+          "op": "plugin_call",
+          "args": {
+            "plugin": "conformance x",
+            "function": "echo",
+            "input": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code4",
+          "step": "0"
+        },
+        {
+          "outcome": "V.plugin-name",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {
+          "plugin.call": []
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 plugin_call",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "plugin.call": []
+        }
+      }
     }
   ]
 }
