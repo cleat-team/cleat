@@ -613,7 +613,8 @@ pub enum CodedCallError {
 }
 
 /// The retry policy of [`coded_call_with_host_retry`], in the units the host takes: every field `i64`, so a value the host
-/// refuses (a negative interval, `max_attempts` below 1) reaches the host as itself and is refused THERE, with its own code.
+/// refuses (`max_attempts` below 1) or accepts (a negative interval, whose backoff the host floors to 1 ms) reaches the host as
+/// itself and is answered THERE, with its own code.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodedRetryPolicy<'a> {

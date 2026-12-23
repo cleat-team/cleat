@@ -16,9 +16,10 @@
 //! tests before it decodes the word and which raises the suspended flag `guarded` reads on the way out.
 //!
 //! CODES. `call_heartbeat` and `call_retry` answer `{"err":..., "code":<u32>}` like `__cleat_call` does (`lib.rs`, `coded`), so the
-//! TypeScript layer can say why a call failed. The binding refuses nothing about the VALUES it is given -- a negative interval,
-//! `maxAttempts` below 1 -- because the host decides those and answers code 4; it refuses only what it cannot represent (text that
-//! is not JSON).
+//! TypeScript layer can say why a call failed. The binding refuses nothing about the VALUES it is given: the host refuses
+//! `maxAttempts` below 1 with code 4 and a non-positive heartbeat interval with code 4, and accepts a negative retry interval
+//! (its backoff is floored to 1 ms, as in Go and Python; the case table's `V.initial-interval-ms` says any interval is
+//! accepted). It refuses only what it cannot represent (text that is not JSON).
 //!
 //! Conventions: `packages/cleat-ts/groups/README.md`.
 
@@ -62,8 +63,9 @@ fn parse_policy(text: &str) -> Result<PolicyJSON, String> {
         .ok_or_else(|| {
             "the retry policy has no numeric \"backoffCoefficient\" field".to_string()
         })?;
-    // No range check: the host refuses `maxAttempts` below 1 and a negative interval with code 4, and a value it would refuse
-    // reaches it as itself (cleat#5216). The fields are i64 for that reason, so nothing wraps on the way.
+    // No range check: the host refuses `maxAttempts` below 1 with code 4, and accepts a negative interval (its backoff is
+    // floored to 1 ms, as in Go and Python); the value reaches it as itself (cleat#5216). The fields are i64 for that reason,
+    // so nothing wraps on the way.
     let non_retryable: Vec<String> = match v.get("nonRetryableErrors") {
         None | Some(Value::Null) => Vec::new(),
         Some(list) => serde_json::from_value(list.clone()).map_err(|e| {
