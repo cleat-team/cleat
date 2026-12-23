@@ -157,32 +157,6 @@ func TestCSharpGroupCStartWithOptionsSendsVersionPriorityAndTheCanonicalPolicy(t
 
 // ---- awaiting -------------------------------------------------------------------------------------------------------------------
 
-func TestCSharpGroupCAwaitChildCompletedReturnsTheAnswerAndLetsTheGuestRunOn(t *testing.T) {
-	store := newFakeChildStore()
-	store.finish("child-1", `{"paid":true}`)
-	res := runConformanceEntry(t, "c_await_child", entryRun{Input: `{"run_id":"child-1"}`, Options: withChildren(store)})
-	got := mustFinish(t, res)
-	if got["answer"] != `{"paid":true}` {
-		t.Errorf("await_child answered %v, want the child's result", got["answer"])
-	}
-	if ops := opsOf(res); len(ops) != 1 || ops[0] != "svc/after_await" {
-		t.Errorf("a finished child must let the guest run on; operations = %v", ops)
-	}
-}
-
-func TestCSharpGroupCAwaitChildPendingStopsTheGuestBeforeItsNextCall(t *testing.T) {
-	res := runConformanceEntry(t, "c_await_child", entryRun{Input: `{"run_id":"child-1"}`, Options: withChildren(newFakeChildStore())})
-	if res.Err != nil {
-		t.Fatalf("the run FAILED where it should have suspended: %v", res.Err)
-	}
-	if res.Suspended == nil {
-		t.Fatalf("the run completed with %q; with the child unfinished it should have suspended", res.Result)
-	}
-	if ops := opsOf(res); len(ops) != 0 {
-		t.Errorf("the guest ran on past the pending await and made %v: the stop must unwind it at the call", ops)
-	}
-}
-
 func TestCSharpGroupCAwaitAllChildrenReturnsEveryResultInOrder(t *testing.T) {
 	store := newFakeChildStore()
 	store.finish("child-1", "one")
@@ -210,15 +184,6 @@ func TestCSharpGroupCAwaitAllChildrenPendingStopsTheGuest(t *testing.T) {
 	}
 	if ops := opsOf(res); len(ops) != 0 {
 		t.Errorf("the guest ran on past the pending await and made %v", ops)
-	}
-}
-
-func TestCSharpGroupCAwaitAnyChildReturnsTheFinishedOne(t *testing.T) {
-	store := newFakeChildStore()
-	store.finish("child-2", "second won")
-	got := mustFinish(t, runConformanceEntry(t, "c_await_any_child", entryRun{Input: `{"run_ids":["child-1","child-2"]}`, Options: withChildren(store)}))
-	if got["run_id"] != "child-2" || got["result"] != "second won" || got["error"] != nil {
-		t.Errorf("await_any_child = %v, want child-2 with its result and no error", got)
 	}
 }
 

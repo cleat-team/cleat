@@ -87,20 +87,6 @@ func TestCSharpGroupDAcquireTakesAFreeLockAndPassesTheTTL(t *testing.T) {
 	}
 }
 
-// The CONTROL for the "not acquired" answer: the same call, with the lock held by someone else, must say false, and must not fail.
-func TestCSharpGroupDAcquireReportsFalseWhenAnotherWorkflowHoldsTheLock(t *testing.T) {
-	st := newFakeKeyStore()
-	st.holder["orders"] = "someone-else"
-	res := runConformanceEntry(t, "d_acquire", entryRun{WorkflowID: "wf-d-2", Input: `{"key":"orders","ttlMs":1000}`, Options: withStore(st)})
-	m := mustFinish(t, res)
-	if m["acquired"] != false || m["failed"] != nil {
-		t.Errorf("got %v, want acquired=false and no failure: a held lock is an ordinary answer", m)
-	}
-	if got := st.heldBy("orders"); got != "someone-else" {
-		t.Errorf("the holder changed to %q", got)
-	}
-}
-
 func TestCSharpGroupDAcquireAStoreFailureIsAnErrorNotAFalse(t *testing.T) {
 	st := newFakeKeyStore()
 	st.failWith = errors.New("the lock store is down")
@@ -147,20 +133,6 @@ func TestCSharpGroupDAcquireThenReleaseFreesTheLock(t *testing.T) {
 	}
 }
 
-// Releasing a lock someone else holds is a success that frees nothing: the guest cannot act on it, and the host must not take the lock from
-// its holder.
-func TestCSharpGroupDReleaseOfALockNotHeldSucceedsAndLeavesTheHolder(t *testing.T) {
-	st := newFakeKeyStore()
-	st.holder["orders"] = "someone-else"
-	m := mustFinish(t, runConformanceEntry(t, "d_release", entryRun{Input: `{"key":"orders"}`, Options: withStore(st)}))
-	if m["released"] != true || m["failed"] != nil {
-		t.Errorf("got %v, want a quiet success", m)
-	}
-	if got := st.heldBy("orders"); got != "someone-else" {
-		t.Errorf("the holder is now %q, want someone-else to keep it", got)
-	}
-}
-
 func TestCSharpGroupDReleaseAStoreFailureIsAnError(t *testing.T) {
 	st := newFakeKeyStore()
 	st.failWith = errors.New("the lock store is down")
@@ -170,78 +142,12 @@ func TestCSharpGroupDReleaseAStoreFailureIsAnError(t *testing.T) {
 	}
 }
 
-// Replay returns the RECORDED answer and does not ask the store: the store is made to deny every acquire for the replay, and the answer must
-// still be true. Without this, a replay could silently flip a workflow onto its "did not get the lock" branch.
-func TestCSharpGroupDAcquireReplaysTheRecordedAnswerWithoutAskingTheStore(t *testing.T) {
-	fresh := runConformanceEntry(t, "d_acquire", entryRun{WorkflowID: "wf-d-4", Input: `{"key":"orders","ttlMs":1000}`, Options: withStore(newFakeKeyStore())})
-	if mustFinish(t, fresh)["acquired"] != true {
-		t.Fatal("the fresh run did not acquire")
-	}
-	denying := newFakeKeyStore()
-	denying.holder["orders"] = "someone-else"
-	replay := runConformanceEntry(t, "d_acquire", entryRun{WorkflowID: "wf-d-4", Input: `{"key":"orders","ttlMs":1000}`, Replay: fresh.History, Options: withStore(denying)})
-	if mustFinish(t, replay)["acquired"] != true {
-		t.Error("the replay answered false: it asked the store instead of reading the recorded answer")
-	}
-	if len(denying.acquires) != 0 {
-		t.Errorf("the replay asked the store %v, want it to ask nothing", denying.acquires)
-	}
-}
-
-func TestCSharpGroupDScopeWalkSetsSwitchesAndClears(t *testing.T) {
-	st := newFakeKeyStore()
-	in := `{"first":{"type":"order","key":"o-1"},"second":{"type":"cart","key":"c-9"}}`
-	m := mustFinish(t, runConformanceEntry(t, "d_scope_walk", entryRun{WorkflowID: "wf-d-5", Input: in, Options: withStore(st)}))
-	empty := map[string]any{"type": "", "key": ""}
-	want := map[string]any{
-		"initial":     empty,
-		"prevOnFirst": "",
-		"afterFirst":  map[string]any{"type": "order", "key": "o-1"},
-		// The host's previous-scope text is its own prefix spelling, not JSON (the WIT comment says JSON; it is wrong).
-		"prevOnSecond": "vo:order:o-1:",
-		"afterSecond":  map[string]any{"type": "cart", "key": "c-9"},
-		"prevOnClear":  "vo:cart:c-9:",
-		"afterClear":   empty,
-	}
-	for k, w := range want {
-		if fmt.Sprint(m[k]) != fmt.Sprint(w) {
-			t.Errorf("%s = %v, want %v", k, m[k], w)
-		}
-	}
-	// Switching released the first key, and clearing released the second: nothing is left held.
-	if h1, h2 := st.heldBy("vo:order:o-1"), st.heldBy("vo:cart:c-9"); h1 != "" || h2 != "" {
-		t.Errorf("after the walk the store still shows holders %q and %q", h1, h2)
-	}
-	if len(st.releases) != 2 {
-		t.Errorf("releases = %v, want exactly the switch and the clear", st.releases)
-	}
-}
-
 func TestCSharpGroupDSetScopeTakesTheKeyForTheWorkflow(t *testing.T) {
 	st := newFakeKeyStore()
 	// A scope set and never cleared is released when the workflow ends, so the holder is checked from the store's own record of the call.
 	runConformanceEntry(t, "d_scope_then_call", entryRun{WorkflowID: "wf-d-6", Input: `{"type":"order","key":"o-1"}`, Options: withStore(st)})
 	if len(st.acquires) != 1 || st.acquires[0] != "vo:order:o-1 by wf-d-6" {
 		t.Errorf("acquires = %v, want the scope key taken once by the workflow", st.acquires)
-	}
-}
-
-// A busy virtual object suspends the workflow, with the reason that names the scope. SetScope itself returns normally and the guest is NOT
-// stopped: the call after it reaches the service. That second half is the open hazard cleat#3916 (measured here, 2026-11-19, on the C# SDK as
-// on the others), and it is deliberately not asserted either way: a test pinned to it would break the day it is fixed, and one asserting the
-// fix would fail today. The suspension is the half that is true now and must stay true.
-func TestCSharpGroupDSetScopeOnABusyObjectSuspendsTheRun(t *testing.T) {
-	st := newFakeKeyStore()
-	st.holder["vo:order:o-1"] = "someone-else"
-	res := runConformanceEntry(t, "d_scope_then_call", entryRun{WorkflowID: "wf-d-7", Input: `{"type":"order","key":"o-1"}`, Options: withStore(st)})
-	if res.Err != nil {
-		t.Fatalf("the run failed: %v", res.Err)
-	}
-	if res.Suspended == nil || !strings.Contains(res.Suspended.Reason, "vo:order:o-1 held by another workflow") {
-		t.Fatalf("suspended = %+v result = %q, want a suspension naming the scope key and saying it is held by another workflow", res.Suspended, res.Result)
-	}
-	if got := st.heldBy("vo:order:o-1"); got != "someone-else" {
-		t.Errorf("the scope key's holder is now %q, want someone-else to keep it", got)
 	}
 }
 

@@ -435,6 +435,71 @@
         "expect": "recorded",
         "effects": {}
       }
+    },
+    {
+      "id": "heartbeat/service-fails-carries-the-text",
+      "why": "a failed heartbeated call reaches the guest as the service's own failure, code 2 AND the caller's text (engine/callerrors.go:232), so a binding that keeps the code and drops the words is caught; the seeded service error is 'boom'",
+      "host": {
+        "service": {
+          "svc/fail": {
+            "error": "boom"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "call_heartbeat",
+          "args": {
+            "svc": "svc",
+            "operation": "fail",
+            "request": "{}",
+            "heartbeat_interval_ms": 1000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code2",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 2,
+            "text_contains": "boom"
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/fail"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_heartbeat code=2",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
     }
   ]
 }

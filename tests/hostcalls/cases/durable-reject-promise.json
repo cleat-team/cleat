@@ -408,6 +408,78 @@
         "expect": "recorded",
         "effects": {}
       }
+    },
+    {
+      "id": "reject-promise/unknown-id-is-raised",
+      "why": "rejecting an id no store holds fails and the guest is told so: the engine answers a failed settle with the failure word and no message of its own (engine/promises.go:389-396), so the case states that the call raised, not what it said. The guest goes on to the next step, which proves the raise was a catchable failure and not a stop; the replay answers the same failure from the record",
+      "steps": [
+        {
+          "op": "reject_promise",
+          "args": {
+            "id": "nobody",
+            "error": "e"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "promise.reject": [
+            "nobody"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 reject_promise",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "promise.reject": [],
+          "service": []
+        }
+      }
     }
   ]
 }
