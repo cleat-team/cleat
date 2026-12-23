@@ -103,6 +103,14 @@ function int(st: State, step: Step, name: string, dflt: number): number {
   return n;
 }
 
+// A wait's timeout. A count above what a number holds exactly crosses as a bigint, which is how the SDK states the host's largest
+// (9223372036854775807 ms, cleat#5214); a smaller one stays a number. `n` is finite (from `int`), so `BigInt` cannot throw. The case's
+// 9223372036854775807 reaches here as the double 2^63, which the SDK reads as "at or above the host's largest".
+function timeout(st: State, step: Step, name: string, dflt: number): number | bigint {
+  const n = int(st, step, name, dflt);
+  return Math.abs(n) > Number.MAX_SAFE_INTEGER ? BigInt(n) : n;
+}
+
 function strings(st: State, step: Step, name: string): string[] {
   const raw = arg(st, step, name);
   return Array.isArray(raw) ? raw.map((x) => String(x)) : [];
@@ -180,11 +188,12 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       return payload === undefined ? { kind: "not_found" } : { kind: "ok", value: payload, empty: payload === "" };
     }
     case "poll_child": {
-      // The SDK's snapshot names pending / fulfilled / rejected; the design's poll names running / completed / failed.
+      // The SDK's snapshot names pending / fulfilled / rejected; the design's poll names running / completed / failed. The result is the
+      // host's text (`valueText`), which Go and Python return; `value` is the SDK's decoded form of it (cleat#5211).
       const snap = await ctx.pollChild(str(st, step, "run_id", ""));
       if (snap.status === "pending") return ok({ status: "running" });
       if (snap.status === "rejected") return ok({ status: "failed" });
-      return ok(document({ status: "completed", result: snap.value }));
+      return ok(document({ status: "completed", result: snap.valueText }));
     }
     case "side_effect_recorded": {
       // The op under test is the lookup `sideEffect` makes first (cleat#4113); the closure's value is only what a fresh run records.
@@ -252,7 +261,8 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       await ctx.deleteCron(str(st, step, "id", ""));
       return ok();
     case "cron_list": {
-      // The SDK renames the host's snake_case fields to camelCase and parses `input`; the arm renames them back and passes the values on.
+      // The SDK renames the host's snake_case fields to camelCase; the arm renames them back and passes `inputText`, the host's own text
+      // for `input` (`input` is the decoded form, cleat#5211), on.
       const crons = await ctx.listCrons();
       return ok(
         crons.map((c) => ({
@@ -260,7 +270,7 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
           workflow_name: c.workflowName,
           cron_expr: c.cronExpr,
           timezone: c.timezone,
-          input: c.input,
+          input: c.inputText,
           enabled: c.enabled,
         })),
       );
@@ -273,36 +283,38 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       await ctx.sleep(int(st, step, "duration_ms", 0));
       return ok();
     case "await_signals": {
-      const got = await ctx.waitForSignal(strings(st, step, "names"), int(st, step, "timeout_ms", 0));
+      const got = await ctx.waitForSignal(strings(st, step, "names"), timeout(st, step, "timeout_ms", 0));
       if (got.timedOut) return { kind: "timed_out" };
-      return ok(document({ name: got.name, payload: got.payload }));
+      return ok(document({ name: got.name, payload: got.payloadText }));
     }
     case "await_all_children": {
-      // The SDK hands back decoded values and an Error, where the host's rows carry text: `value` is the document's `result` and
-      // `reason.message` its `error`. The decoded value is the SDK's own and is not re-encoded.
+      // The SDK hands back an Error where the host's rows carry text: `valueText` is the document's `result` (the host's own text, as
+      // Go and Python return it, cleat#5211) and `reason.message` its `error`.
       const rows = await ctx.awaitAll(strings(st, step, "run_ids"));
       return ok(
-        rows.map((r) => (r.status === "fulfilled" ? document({ run_id: r.runId, result: r.value }) : document({ run_id: r.runId, error: r.reason.message }))),
+        rows.map((r) => (r.status === "fulfilled" ? document({ run_id: r.runId, result: r.valueText }) : document({ run_id: r.runId, error: r.reason.message }))),
       );
     }
     case "await_any_child": {
       const won = await ctx.awaitAny(strings(st, step, "run_ids"));
-      return ok(document({ run_id: won.runId, result: won.value }));
+      return ok(document({ run_id: won.runId, result: won.valueText }));
     }
     case "await_promise": {
-      const got = await ctx.awaitPromise(str(st, step, "promise_id", ""), int(st, step, "timeout_ms", 0));
+      const got = await ctx.awaitPromise(str(st, step, "promise_id", ""), timeout(st, step, "timeout_ms", 0));
       if (got.timedOut) return { kind: "timed_out" };
-      return ok({ result: got.value });
+      return ok({ result: got.valueText });
     }
     case "continue_as_new":
-      // The run suspends with `continue_as_new` on the host's next call, so this arm's `ok` is never written.
+      // The call returns, as Go's and Python's do (cleat#5212): the `ok` is written and the step's close bracket reached, and the run
+      // suspends with `continue_as_new` on the host's next call that the host refuses.
       await ctx.continueAsNew(value(str(st, step, "input", "{}")));
       return ok();
     case "continue_as_new_versioned":
       await ctx.continueAsNew(value(str(st, step, "input", "{}")), { version: int(st, step, "new_version", 0) });
       return ok();
     case "set_scope":
-      return scope(await ctx.setScope(str(st, step, "object_type", ""), str(st, step, "instance_key", "")));
+      // The previous scope is the host's own text (`text`: `""` or `vo:<type>:<key>:`), as Go and Python return it (cleat#5211).
+      return okText((await ctx.setScope(str(st, step, "object_type", ""), str(st, step, "instance_key", ""))).text);
     case "acquire_lock":
       return ok(await ctx.acquireLock(str(st, step, "key", ""), int(st, step, "ttl_ms", 60000)));
     case "release_lock":
@@ -317,8 +329,8 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       return ok();
     case "defer": {
       const body = step.body ?? [];
-      await ctx.defer(() => runBody(ctx, st, body, path + "."), "hostcalls");
-      return ok();
+      // The id the host minted for the registration, as Go and Python return it (cleat#5213).
+      return okText(await ctx.defer(() => runBody(ctx, st, body, path + "."), "hostcalls"));
     }
   }
   if (op.trim() === "") throw new Error("hostcallsscript: step has no op");

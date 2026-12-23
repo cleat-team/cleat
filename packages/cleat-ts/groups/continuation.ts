@@ -15,12 +15,15 @@ export interface ContinueAsNewOptions {
 
 export interface ContinuationCtx {
   /**
-   * End this run and start a new one with `input`. The returned promise NEVER SETTLES when the host accepts the call, so the code
-   * after `await ctx.continueAsNew(...)` is unreachable, as after a `return`.
+   * End this run and start a new one with `input`. Resolves when the host accepts the call, as Go's and Python's calls return (cleat#5212);
+   * the run is over from then on, whatever the body does next.
    *
-   * That is deliberate and it is not what the host does: the engine records the continuation and returns success to the guest, which
-   * would otherwise run on and record events for a run that has already been replaced. Rejects with a `CleatError` (and so does continue
-   * running) only when the host refuses: a malformed input, an invalid `options.version`, or a defer phase.
+   * Code after the call runs, up to the next call the host refuses: the engine has recorded the continuation, so a later call that would
+   * start work answers a refusal (a rejection, or a promise that never settles where the host stops the segment) and records nothing for
+   * the run that has been replaced. A body that returns after the call continues as new, its result unused, and its defers run. A second
+   * `continueAsNew` in the body is refused by the host, and the first input stands. Rejects with a `CleatError` when the host refuses the
+   * call itself: a malformed input, or an invalid `options.version`. It rejects too from a defer body (this run's, or the drain that
+   * follows a continuation), before any host call, because that is where the work cannot be taken.
    *
    * **`options.version`: the next run starts on that version.** If it is not deployed, or is deprecated, the run FAILS with an error naming
    * the version; it never continues on the current one instead (cleat#4041, owner-approved 2026-11-17). A plain `continueAsNew(input)`
@@ -29,18 +32,17 @@ export interface ContinuationCtx {
    * On replay the recorded continuation is returned to the same suspension, and no second event is recorded. An update that arrives after
    * the run's last dispatch point is not delivered before it is replaced.
    */
-  continueAsNew(input: unknown, options?: ContinueAsNewOptions): Promise<never>;
+  continueAsNew(input: unknown, options?: ContinueAsNewOptions): Promise<void>;
 }
 
 export function makeContinuation(h: Helpers): ContinuationCtx {
   return {
     continueAsNew: async (input, options) => {
+      if (h.inDeferPhase()) return h.deferPhaseRefusal("continueAsNew");
       const json = h.encode(input);
       const raw =
         options?.version === undefined ? __cleat_continue_as_new(json) : __cleat_continue_as_new_versioned(json, options.version);
       await h.settle<null>(raw);
-      // Accepted: the run is over, whatever the guest does next. Never settle, so nothing after the call runs.
-      return new Promise<never>(() => {});
     },
   };
 }

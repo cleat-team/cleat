@@ -1107,24 +1107,20 @@
           "status": "covered"
         },
         "core:cleat_await_all_children": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (the SDK returns the decoded value where Go and Python return the host's text) #5211"
+          "status": "covered"
         },
         "core:cleat_await_any_child": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (the SDK returns the decoded value where Go and Python return the host's text) #5211"
+          "status": "covered"
         },
         "core:cleat_await_child": {
           "status": "listed",
           "reason": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200"
         },
         "core:cleat_await_promise": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (the SDK returns the decoded value where Go and Python return the host's text) #5211"
+          "status": "covered"
         },
         "core:cleat_await_signals": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (also #5214) #5211"
+          "status": "covered"
         },
         "core:cleat_call": {
           "status": "covered"
@@ -1151,19 +1147,16 @@
           "reason": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201"
         },
         "core:cleat_continue_as_new": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5212"
+          "status": "covered"
         },
         "core:cleat_continue_as_new_versioned": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5212"
+          "status": "covered"
         },
         "core:cleat_create_promise": {
           "status": "covered"
         },
         "core:cleat_defer": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5213"
+          "status": "covered"
         },
         "core:cleat_defer_phase": {
           "status": "listed",
@@ -1190,8 +1183,7 @@
           "status": "covered"
         },
         "core:cleat_list_crons": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5211"
+          "status": "covered"
         },
         "core:cleat_log": {
           "status": "covered"
@@ -1206,8 +1198,7 @@
           "status": "covered"
         },
         "core:cleat_poll_child": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5211"
+          "status": "covered"
         },
         "core:cleat_poll_signal": {
           "status": "covered"
@@ -1256,8 +1247,7 @@
           "status": "covered"
         },
         "core:cleat_set_scope": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5211"
+          "status": "covered"
         },
         "core:cleat_side_effect": {
           "status": "listed",

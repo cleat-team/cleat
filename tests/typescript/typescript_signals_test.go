@@ -135,7 +135,8 @@ func TestTypeScriptAPolledSignalIsStillThereForTheWaitThatConsumesIt(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"polled":"hi","waited":{"name":"go","payload":"hi","timedOut":false}}`; raw != want {
+	// `payloadText` is the store's text for the same delivery, quotes and all (cleat#5211): `payload` is its decoded form.
+	if want := `{"polled":"hi","waited":{"name":"go","payload":"hi","payloadText":"\"hi\"","timedOut":false}}`; raw != want {
 		t.Fatalf("result %s, want %s", raw, want)
 	}
 	if got := strings.Join(store.consumed, ","); got != "go" {

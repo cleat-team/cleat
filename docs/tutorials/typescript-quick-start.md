@@ -62,20 +62,23 @@ Everything durable goes through `ctx`: `ctx.call`, `ctx.sleep`, `ctx.waitForSign
 The engine records each one, so a replay returns the recorded answer instead of repeating the effect.
 
 **Signal and update payloads arrive parsed.** `ctx.waitForSignal` gives `payload` as `JSON.parse` of the delivered text, or the text
-itself when it does not parse; `ctx.pollSignal` returns that value directly, and `undefined` when nothing is queued. An update
+itself when it does not parse, and `payloadText`, the delivered text itself; `ctx.pollSignal` returns that value directly, and `undefined` when nothing is queued. An update
 handler's payload is parsed the same way, before `validate` runs (`packages/cleat-ts/index.ts` `waitForSignal` and `parseJSON`;
 `packages/cleat-ts/groups/updates.ts` `runOne`). A timeout, a delivered JSON `null` and a `signalWorkflow` with no payload all give
-`payload: ""`, so check `timedOut` to tell a timeout apart. The results of `ctx.call` and `ctx.child` are parsed too. Two consequences:
+`payload: ""`, so check `timedOut` to tell a timeout apart. The results of `ctx.call` and `ctx.child` are parsed too. `ctx.awaitPromise`, `ctx.awaitAll`, `ctx.awaitAny`, `ctx.pollChild` and
+`ctx.listCrons` give the host's text beside the parsed value (`valueText`, `inputText`), and `ctx.setScope` resolves with the
+previous scope's text in `text`. Two consequences:
 
 1. `typeof payload` does not tell you what the sender meant. A JSON string whose content is JSON arrives as the parsed value: an HTTP
    signal whose `payload` field is `"123"` arrives as the number `123`, and `signalWorkflow(id, name, '{"b":1}')` from TypeScript
    arrives as an object.
-2. A workflow that stores, forwards, signs or hashes a payload cannot recover the text that was sent. `JSON.stringify` of the parsed
-   value can differ in key order, whitespace, escaping and number form.
+2. A workflow that stores, forwards, signs or hashes a payload cannot recover the text that was sent from the parsed value.
+   `JSON.stringify` of it can differ in key order, whitespace, escaping and number form. Read `payloadText` or `valueText` for the text.
 
 The delivered text is not the sender's bytes in any SDK: the engine's store unwraps and compacts JSON first, as
 [What text a payload arrives as](../how-to/common-patterns.md#what-text-a-payload-arrives-as) describes. The Go and Rust SDKs hand the
-guest that text; TypeScript parses it. There is no raw-text field yet: it is a follow-up on
+guest that text; TypeScript parses it, and the members named above also give the text. `ctx.pollSignal` and an update handler's
+payload have no text field yet: that is a follow-up on
 [cleat#4530](https://github.com/cleat-team/cleat/issues/4530). The difference is recorded in
 [`DIVERGENCES.md`](../../packages/cleat-ts/DIVERGENCES.md#where-the-guest-differs-from-the-other-cleat-sdks) (D3).
 
@@ -144,13 +147,13 @@ failing or quietly getting `{}`. Signals are delivered **before** the run starts
 Each is recorded, with the test that holds it, in [`packages/cleat-ts/DIVERGENCES.md`](../../packages/cleat-ts/DIVERGENCES.md).
 
 - **Every host call is bound or deliberately unbound; none is pending; the last, `cleat_wait_for_event_resumable`, was bound by the TypeScript half of cleat#4539** (cleat#3827; checked 2026-12-03). Four are deliberately unbound, each with a `permanent:` reason in `packages/cleat-ts/host-calls.json`: `cleat_poll_work` and `cleat_complete` (the worker's own handshake), `cleat_register_query_handler` (not bindable from a guest) and `cleat_interrupt_requested` (polled by the plugin itself, never by a workflow). `TestEveryHostCallIsBoundOrListed` reads that file and `host-calls.d/*.json` and fails when a call is in neither list, so a host call added later without a binding turns it red. Re-derive it, reading both files: `python3 -c "import json,glob;u={n:str(r) for f in ['packages/cleat-ts/host-calls.json']+glob.glob('packages/cleat-ts/host-calls.d/*.json') for n,r in json.load(open(f)).get('unbound',{}).items()};print(len(u),'unbound; pending:',[n for n,r in u.items() if r.startswith('pending:')])"` should print `4 unbound; pending: []`.
-- **`continueAsNew` with `options.version` starts the next run on that version, or fails the run** if it is not deployed (cleat#4041). It never continues on the current version instead.
+- **`continueAsNew` with `options.version` starts the next run on that version, or fails the run** if it is not deployed (cleat#4041). It never continues on the current version instead. `ctx.continueAsNew` resolves once the host accepts it, as Go's and Python's calls return (cleat#5212): the run is over from then on, so what follows runs only until the next call the host refuses, and the workflow's defers run when the body returns. Treat the call like a `return`.
 - **A synchronous `ctx.fetch` throws a plain `Error`, not a `CleatError`**, which differs from the other bindings (a synchronous call cannot get the class).
 - **A killed workflow's `ctx.defer` cleanup runs, except when ONE native operation is longer than the kill reserve by itself** (D1, cleat#3922, cleat#4053, cleat#4182). The host asks the guest to stop through an interrupt poll before its hard limit, so the drain runs, including for a loop of long native operations such as `"x".repeat(1_000_000)` or `JSON.parse` of a large payload (including dropping the result). A single native call that costs more than the reserve (32M fuel at most, 120 ms at least) and has no poll inside it can still reach the hard trap, and its defers are lost. Do not hand one giant input to one native call.
 - **A cancelled one runs its cleanup too, on a different path.** Cancelling a *suspended* workflow that registered a defer makes the worker run the cleanup, asserted
   through the worker's own outbound calls (`TestTypeScriptDeferSegmentRunsOnARealWorker`). The two paths differ, and which one
   your workflow takes depends on how it stops.
-- **A defer body that suspends (a sleep, say) ends the workflow's own drain for that segment, and the wake finishes it and then the older bodies.** In a host-run drain, the older bodies run at once, but the suspending body's work after its wait does not, and a `finally` around that wait now runs, with its service calls refused (ABI.md §2.10c; D2). Do not wait (sleep, await a signal, a child or a promise) in such a `finally` or `catch`: that wait never completes, and it stalls a host-run drain. This holds for the ordinary call path only: a body suspending through an update dispatch or `continueAsNew` still stalls a host drain.
+- **A defer body that suspends (a sleep, say) ends the workflow's own drain for that segment, and the wake finishes it and then the older bodies.** In a host-run drain, the older bodies run at once, but the suspending body's work after its wait does not, and a `finally` around that wait now runs, with its service calls refused (ABI.md §2.10c; D2). Do not wait (sleep, await a signal, a child or a promise) in such a `finally` or `catch`: that wait never completes, and it stalls a host-run drain. This holds for the ordinary call path only: a body suspending through an update dispatch still stalls a host drain. A `continueAsNew` or a `defer` inside a defer body is refused before any host call (cleat#5212).
 - **No timers, no `crypto`** (rows 4-5): `ReferenceError`, loud. **`TextEncoder`/`TextDecoder` are UTF-8 only** (rows 3, 7, 8): a `TextDecoder` for another encoding throws `RangeError`, and `TextDecoderStream`/`TextEncoderStream` are undefined.
 - **Local time is UTC** (row 6).
 - **Silent divergences from Node are the dangerous kind, and the list is not closed.** Row 1 (`Date` setters given a non-finite

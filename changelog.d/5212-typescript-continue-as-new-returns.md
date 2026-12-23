@@ -1,0 +1,4 @@
+---
+section: upgrade
+---
+- **TypeScript `ctx.continueAsNew` now returns, where it never settled (cleat#5212; the SDK is unsupported, `tiers.yaml`).** The promise resolves once the host accepts the continuation, as Go's and Python's calls return, so its type is `Promise<void>` and not `Promise<never>`: `return await ctx.continueAsNew(...)` no longer type-checks as a value of the workflow's result type. Code after the call now runs, up to the next call the host refuses (it records nothing for the replaced run); a body that returns after the call runs its defers; and `continueAsNew` and `defer` inside a defer body now reject before any host call, as in Go and Rust, where a defer body's `continueAsNew` used to stall a host-run drain. A second `continueAsNew` in one body never settles, and the first input stands. Treat the call as a `return`, as before.
