@@ -85,7 +85,8 @@ type Observed struct {
 }
 
 // sharedBackend is the one Wasmtime backend every Run in this process executes on. It is created on first use and deliberately never closed: the
-// process owns it, and a test binary exiting releases it.
+// process owns it, and a test binary exiting releases it. Its epoch-ticker goroutine and compiled-module cache therefore live as long as the test
+// binary; that is the intended trade, and it is the worker's shape (one root backend for the process), so there is no cleanup hook.
 //
 // It used to be created and closed per run, and the cost of that is a component compile per run. A Python or C# guest is a ~20 MB component, and the
 // compile is about 3.5 s of the 4-9 s a tuple takes (a fresh run and its replay each paid it; a wake tuple three times), so the Python leg's package

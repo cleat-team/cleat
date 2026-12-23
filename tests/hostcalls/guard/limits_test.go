@@ -19,8 +19,7 @@ func TestLimitIsCleanOnTheRealTree(t *testing.T) {
 	assertViolations(t, CheckTree(editRealCase(t, "durable-call", func(*CaseFile) {})))
 }
 
-// TestLimitControls: one broken control per rule G1-G5, each by the rule's own text, with the clean twin above as the known-negative.
-// TestLimitOneByteAllowsOverJSON: `over-json` at Bytes 1 is the 2-byte empty document "{}" (runner/fill.go expands it; runner/limit_test.go asserts
+// TestLimitOneByteAllowsOverJSON: `over-json` at Bytes 1 is the 2-byte empty JSON string "" (runner/fill.go expands it; runner/limit_test.go asserts
 // it must), so the guard accepts it: only a JSON-string fill whose own size is under 2 bytes (at-json at Bytes 1) is refused.
 func TestLimitOneByteAllowsOverJSON(t *testing.T) {
 	tree := editRealCase(t, "durable-call", func(f *CaseFile) {
@@ -32,6 +31,7 @@ func TestLimitOneByteAllowsOverJSON(t *testing.T) {
 	assertViolations(t, CheckTree(tree))
 }
 
+// TestLimitControls: one broken control per rule G1-G5, each by the rule's own text, with the clean twin above as the known-negative.
 func TestLimitControls(t *testing.T) {
 	setLimit := func(of string, bytes uint32) func(*testing.T, *CaseFile) {
 		return func(t *testing.T, f *CaseFile) {

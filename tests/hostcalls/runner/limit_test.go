@@ -87,7 +87,7 @@ func TestFillJSONNeedsTwoBytes(t *testing.T) {
 			t.Errorf("at-json at 1 byte = %s, %v; want the named error", got, err)
 		}
 		if fill == "over-json" && err != nil {
-			t.Errorf("over-json at 1 byte is 2 bytes, the empty document, and must expand: %v", err)
+			t.Errorf("over-json at 1 byte is 2 bytes, the empty JSON string, and must expand: %v", err)
 		}
 	}
 }

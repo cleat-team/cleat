@@ -1230,7 +1230,7 @@
         },
         "core:cleat_fetch": {
           "status": "listed",
-          "reason": "pending: a required fetch row cannot be declared until only_abi can restrict a both-ABI row #5166"
+          "reason": "pending: no arm drives the fetch row yet, and the typescript leg is red on interrupt polls inside a step bracket #5207"
         },
         "core:cleat_get_scope": {
           "status": "covered"

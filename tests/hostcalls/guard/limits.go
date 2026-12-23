@@ -92,7 +92,7 @@ func (v *violations) checkLimit(label string, c Case) {
 			v.add("%s: limit.bytes must be above 0", label)
 		}
 		// A `-json` fill is a JSON string document: the two quotes alone are 2 bytes. `at-json` is Bytes bytes, so under 2 it has none; `over-json` is
-		// Bytes+1 bytes, so at Bytes 1 it is the 2-byte empty document "{}" and is accepted (the runner expands it; Bytes 0 is refused above).
+		// Bytes+1 bytes, so at Bytes 1 it is the 2-byte empty JSON string "" and is accepted (the runner expands it; Bytes 0 is refused above).
 		all := append(slices.Clone(sent), asserted...)
 		if limit.Bytes < 2 && slices.ContainsFunc(all, func(f string) bool { return f == FillAtJSON }) {
 			v.add("%s: limit.bytes %d is too small for a %q fill, which is a JSON string of Bytes bytes and needs 2 bytes for its quotes", label, limit.Bytes, FillAtJSON)
