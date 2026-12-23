@@ -58,6 +58,103 @@ public static class GroupDefer
     }
 
     /// <summary>
+    /// The error path of the rule's fixture (ABI.md section 2.10c, R1, cleat#4183): the same OLDER and NEWER as
+    /// <c>defer_suspends_in_drain</c>, but the body THROWS after its call. EntryHost.Run's generic catch then runs the guest drain, which
+    /// must stop at NEWER's sleep exactly as the success path does. tests/csharp/defer_suspension_arms_test.go
+    /// (TestCSharpDeferSuspensionRuleErrorPath) runs it as G1 and the wake G2. The method ends with the throw and has no return.
+    /// </summary>
+    [CleatEntry("defer_suspends_in_drain_then_throws")]
+    public static JsonNode DeferSuspendsInDrainThenThrows(HostCalls h, JsonElement input)
+    {
+        h.Defer("older", () => { h.Call("cleanup", "older", "{}"); });
+        h.Defer("newer", () =>
+        {
+            h.Call("cleanup", "newer_before", "{}");
+            h.Sleep(TimeSpan.FromMilliseconds(60000));
+            h.Call("cleanup", "newer_after", "{}");
+        });
+        h.Call("work", "body", "{}");
+        throw new InvalidOperationException("defer-suspension-rule: the body throws after its call, on purpose");
+    }
+
+    /// <summary>
+    /// The rule's fixture with a SIGNAL wait in NEWER in place of the sleep (a second suspension kind, cleat#4183). The wait's outcome
+    /// travels in newer_after's request, so a delivered signal and a timeout are told apart by what the host saw, not by the run having
+    /// finished. tests/csharp/defer_suspension_arms_test.go (TestCSharpDeferSuspensionRuleAwaitSignals) runs it. The request is built
+    /// with JsonObject: an exception in a defer body is swallowed by the drain, and a reflection-based serializer throws under AOT.
+    /// </summary>
+    [CleatEntry("defer_awaits_signal_in_drain")]
+    public static JsonNode DeferAwaitsSignalInDrain(HostCalls h, JsonElement input)
+    {
+        h.Defer("older", () => { h.Call("cleanup", "older", "{}"); });
+        h.Defer("newer", () =>
+        {
+            h.Call("cleanup", "newer_before", "{}");
+            var r = h.AwaitSignalsMs(new[] { "approve" }, 3_600_000);
+            h.Call("cleanup", "newer_after", new JsonObject { ["name"] = r.Name, ["timed_out"] = r.TimedOut }.ToJsonString());
+        });
+        h.Call("work", "body", "{}");
+        return new JsonObject { ["result"] = "done" };
+    }
+
+    /// <summary>
+    /// O2 (ABI.md section 2.10c): NEWER catches the suspension its own sleep raised and calls again. The SDK keeps no latch, so what is
+    /// measured is what the engine does with that later call. tests/csharp/defer_suspension_arms_test.go runs it as G1 and H.
+    /// </summary>
+    [CleatEntry("defer_body_catches_its_suspension")]
+    public static JsonNode DeferBodyCatchesItsSuspension(HostCalls h, JsonElement input)
+    {
+        h.Defer("older", () => { h.Call("cleanup", "older", "{}"); });
+        h.Defer("newer", () =>
+        {
+            h.Call("cleanup", "newer_before", "{}");
+            try
+            {
+                h.Sleep(TimeSpan.FromMilliseconds(60000));
+            }
+            catch (CleatSuspendException)
+            {
+                h.Call("cleanup", "after_catch", "{}");
+            }
+            h.Call("cleanup", "newer_after", "{}");
+        });
+        h.Call("work", "body", "{}");
+        return new JsonObject { ["result"] = "done" };
+    }
+
+    /// <summary>
+    /// O1 (ABI.md section 2.10c): the guest's own drain, whose defer B awaits a child that has not finished, then calls. The body throws so
+    /// the guest drains itself (the shape of python-sdk/examples/pending_child_await_workflow.py's defer_drain_survives_a_pending_await).
+    /// Input {"pending": "<run id>"}. The method ends with the throw.
+    /// </summary>
+    [CleatEntry("defer_drain_awaits_a_pending_child")]
+    public static JsonNode DeferDrainAwaitsAPendingChild(HostCalls h, JsonElement input)
+    {
+        var pending = input.GetProperty("pending").GetString() ?? "";
+        h.Defer("A", () => { h.Call("cleanup", "A", "{}"); });
+        h.Defer("B", () =>
+        {
+            h.AwaitChild(pending);
+            h.Call("cleanup", "B", "{}");
+        });
+        h.Call("work", "body", "{}");
+        throw new InvalidOperationException("defer-suspension-rule: the body throws after its call, on purpose");
+    }
+
+    /// <summary>
+    /// The positive control for <c>defer_drain_awaits_a_pending_child</c> (the cleat#4537 test's <c>await_child_pending</c>): the same
+    /// wait in the BODY, no defer, then a side effect. The ordinary wake must answer the pending row and run the side effect.
+    /// Input {"pending": "<run id>"}.
+    /// </summary>
+    [CleatEntry("defer_await_child_pending_control")]
+    public static JsonNode DeferAwaitChildPendingControl(HostCalls h, JsonElement input)
+    {
+        h.AwaitChild(input.GetProperty("pending").GetString() ?? "");
+        h.Call("cleanup", "side_effect", "{}");
+        return new JsonObject { ["result"] = "done" };
+    }
+
+    /// <summary>
     /// A defer, a call, then continue-as-new. That ENDS the run, so the cleanup belongs to it and must run exactly once (cleat#4197). The SDK
     /// turns the continuation into a suspension that does not drain by itself, so the host's drain is the only thing that runs it.
     /// </summary>
