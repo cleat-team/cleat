@@ -654,6 +654,17 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 	if !ok {
 		return unmeasured(fmt.Sprintf("tuple %s names no case of tests/hostcalls/cases/%s.json", t, t.Call))
 	}
+	// A case that names a limit sizes its run: the `$fill` directives become literals, and the engine ceiling is set for the whole tuple (the fresh run,
+	// its replay and a scaffold's runs alike) and restored when RunTuple returns by ANY path.
+	c, err := expandCase(c)
+	if err != nil {
+		return unmeasured(err.Error())
+	}
+	restore, err := setLimit(c.Limit)
+	if err != nil {
+		return unmeasured(err.Error())
+	}
+	defer restore()
 	nonce := Nonce(t)
 	// freshSteps is the case's own script; steps is the script this tuple runs, which the replay variant replaces when the case states one
 	// (section 3.5). The two are kept apart because the fresh half of a replay tuple always runs freshSteps: a run observed against a script it
@@ -693,7 +704,7 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 	default:
 		return unmeasured(fmt.Sprintf("mode %s is not one the runner has (fresh, replay, wake, d0, g1, g2, h, d0reg)", t.Mode))
 	}
-	freshSteps, _, err := substituteHandles(freshSteps, c.ID, seedNames(c.Host))
+	freshSteps, _, err = substituteHandles(freshSteps, c.ID, seedNames(c.Host))
 	if err != nil {
 		return unmeasured(err.Error())
 	}
@@ -1092,7 +1103,7 @@ func (e *Env) unsupportedSteps(t guard.Tuple, c guard.Case, o observation) []str
 			out = append(out, fmt.Sprintf("op %s step %s (%s)", g.Op, g.Path, e.target(g.Op)))
 		}
 	}
-	if len(out) == 0 && e.Imports != nil {
+	if len(out) == 0 {
 		for _, s := range o.steps {
 			// A step with no outcome of its own: every step of a run that stopped, and a step in a defer body, whose outcome the guest never writes
 			// (only top-level steps have one) -- so a TypeScript g2 tuple, whose run completes, reads the same way as a stopped one.
@@ -1100,7 +1111,13 @@ func (e *Env) unsupportedSteps(t guard.Tuple, c guard.Case, o observation) []str
 				continue
 			}
 			target := e.target(s.Op)
-			if name, ok := strings.CutPrefix(target, "core:"); ok && !e.Imports[name] && o.tokens.Inside[s.Path] != nil {
+			// A core module that does not import the identity cannot dispatch it (section 5.4). A component imports the whole world, so it has no
+			// such signal (Imports is nil): its guest's own NoArm list says the op has no arm, so a defer-body step, which writes no outcome of
+			// its own, opens and closes its bracket without a host call (cleat#5223: C# fetch).
+			name, isCore := strings.CutPrefix(target, "core:")
+			noImport := isCore && e.Imports != nil && !e.Imports[name]
+			noArm := e.Imports == nil && slices.Contains(NoArm[e.SDK], s.Op)
+			if (noImport || noArm) && o.tokens.Inside[s.Path] != nil {
 				out = append(out, fmt.Sprintf("op %s step %s (%s)", s.Op, s.Path, target))
 			}
 		}

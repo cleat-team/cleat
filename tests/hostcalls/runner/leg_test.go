@@ -813,3 +813,24 @@ func TestUnsupportedStepsNeedsNoToolchain(t *testing.T) {
 		t.Errorf("the guest's own unsupported outcome decides alone: got %q, want exactly step 2", got)
 	}
 }
+
+// TestUnsupportedStepsComponentNoArm pins the component half of the same rule (cleat#5223): a component leg has no import set (Imports is nil), so a
+// defer-body step of an op the SDK has no arm for is named from NoArm, and only for an SDK that lists the op. Synthetic observation, no toolchain.
+//
+//   - C# `fetch` in a defer body that opened is named;
+//   - the same step that never opened is not;
+//   - an op the SDK has an arm for (`log`) is not, and neither is `fetch` on an SDK whose NoArm does not list it.
+func TestUnsupportedStepsComponentNoArm(t *testing.T) {
+	tree := loadTree(t)
+	env := &Env{Tree: tree, SDK: "csharp"}
+	steps := []guard.ScriptStep{{Path: "1", Op: "fetch"}, {Path: "2", Op: "fetch"}, {Path: "3", Op: "log"}}
+	opened := guard.TokenResult{Inside: map[string][]guard.Dispatch{"1": {}, "3": {}}}
+	got := env.unsupportedSteps(guard.Tuple{}, guard.Case{}, observation{steps: steps, tokens: opened})
+	if len(got) != 1 || !strings.Contains(got[0], "op fetch step 1 ") {
+		t.Errorf("C# fetch that opened, no outcome, nil Imports: got %q, want exactly step 1 (step 2 never opened, log has an arm)", got)
+	}
+	env.SDK = "python"
+	if got := env.unsupportedSteps(guard.Tuple{}, guard.Case{}, observation{steps: steps, tokens: opened}); len(got) != 0 {
+		t.Errorf("python's NoArm does not list fetch, so nothing is named: got %q", got)
+	}
+}

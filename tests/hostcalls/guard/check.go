@@ -307,7 +307,7 @@ func CheckResults(t Tree, o []Results) []string {
 		slices.Sort(ids)
 		for _, id := range ids {
 			if row, ok := byIdentity[sdk.ABI][id]; ok {
-				v.checkCovered(t, sdkName, sdk, row, id, r, byTuple, entries)
+				v.checkCovered(t, index, sdkName, sdk, row, id, r, byTuple, entries)
 			}
 		}
 	}
@@ -401,7 +401,7 @@ func creditedStep(file CaseFile, tuple Tuple, path string) bool {
 }
 
 // checkCovered requires, for a covered identity, that each required outcome ID has every tuple its credits derive passing with evidence.
-func (v *violations) checkCovered(t Tree, sdkName string, sdk SDK, row CallRow, id string, r Results, byTuple map[Tuple]TupleResult, entries map[Tuple]*LedgerEntry) {
+func (v *violations) checkCovered(t Tree, index indexedCalls, sdkName string, sdk SDK, row CallRow, id string, r Results, byTuple map[Tuple]TupleResult, entries map[Tuple]*LedgerEntry) {
 	file, ok := t.Cases[casePath(row.Call)]
 	if !ok {
 		return
@@ -411,11 +411,20 @@ func (v *violations) checkCovered(t Tree, sdkName string, sdk SDK, row CallRow, 
 			continue
 		}
 		var known, missing, noEvidence []string
+		appliesHere := false // some case that applies on this SDK's ABI credits the outcome
 		for _, c := range file.Cases {
+			// A case that does not apply on this SDK's ABI (one half of a split, or any only_abi case) derives no tuple on its leg, so the leg's
+			// results cannot hold one. ExpectedSet filters the same way; without this a covered identity would report the OTHER half's tuples as
+			// "not in O".
+			var scratch violations
+			if !scratch.caseTargets(file.Call+" case "+c.ID, row, c, index)[sdk.ABI] {
+				continue
+			}
 			for _, credit := range c.Credits {
 				if credit.Outcome != outcome {
 					continue
 				}
+				appliesHere = true
 				for _, rule := range ModesForOutcome(outcome) {
 					tuple := Tuple{sdkName, row.Call, c.ID, rule.Mode}
 					tr, present := byTuple[tuple]
@@ -445,19 +454,8 @@ func (v *violations) checkCovered(t Tree, sdkName string, sdk SDK, row CallRow, 
 			v.add("%s covered with no credit whose step dispatched it (%s, required %s): %s", id, sdkName, outcome, strings.Join(noEvidence, "; "))
 		case len(missing) != 0:
 			v.add("%s (%s) covered with no passing credit for the ID %s: %s", id, sdkName, outcome, strings.Join(missing, "; "))
-		case !credited(file, outcome):
-			v.add("%s (%s) covered with no passing credit for the ID %s: no case credits it", id, sdkName, outcome)
+		case !appliesHere:
+			v.add("%s (%s) covered with no passing credit for the ID %s: no case that applies on %s credits it", id, sdkName, outcome, sdk.ABI)
 		}
 	}
-}
-
-func credited(file CaseFile, outcome string) bool {
-	for _, c := range file.Cases {
-		for _, credit := range c.Credits {
-			if credit.Outcome == outcome {
-				return true
-			}
-		}
-	}
-	return false
 }

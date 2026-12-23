@@ -84,13 +84,44 @@ type Observed struct {
 	Accesses []Access
 }
 
-// Run executes the module once. The Wasmtime backend is created and closed per run, so no state leaks between a fresh run and its replay.
+// sharedBackend is the one Wasmtime backend every Run in this process executes on. It is created on first use and deliberately never closed: the
+// process owns it, and a test binary exiting releases it. Its epoch-ticker goroutine and compiled-module cache therefore live as long as the test
+// binary; that is the intended trade, and it is the worker's shape (one root backend for the process), so there is no cleanup hook.
+//
+// It used to be created and closed per run, and the cost of that is a component compile per run. A Python or C# guest is a ~20 MB component, and the
+// compile is about 3.5 s of the 4-9 s a tuple takes (a fresh run and its replay each paid it; a wake tuple three times), so the Python leg's package
+// ran 1775 s against its 1800 s `-timeout 30m` on develop and a few more tuples tipped it over (cleat#5164, 2026-12-22, `panic: test timed out after
+// 30m0s` in hostcalls (python)). Measured from the CI logs: develop run 51157686561 package elapsed 1775.45 s over 268 python tuples.
+//
+// What the shared backend carries between runs is compiled code and nothing else. Engine.Replay already runs every execution on a `PerExecution`
+// copy (a fresh handler, work data and store), which is the same shape the worker has, one root backend serving every workflow; the case's stores,
+// clock, logger and trace callback are per Engine and are built per Run below. So a fresh run and its replay still share no state a guest can
+// observe. The backend takes no per-run options here, so there is nothing a run could configure that the next would inherit.
+var (
+	sharedBackendMu sync.Mutex
+	sharedBackend   engine.WasmBackend
+)
+
+func backendForRun(ctx context.Context) (engine.WasmBackend, error) {
+	sharedBackendMu.Lock()
+	defer sharedBackendMu.Unlock()
+	if sharedBackend != nil {
+		return sharedBackend, nil
+	}
+	b, err := engine.NewWasmtimeBackend(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sharedBackend = b
+	return sharedBackend, nil
+}
+
+// Run executes the module once, on the process's shared Wasmtime backend (see sharedBackend for what is and is not carried between runs).
 func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
-	backend, err := engine.NewWasmtimeBackend(ctx)
+	backend, err := backendForRun(ctx)
 	if err != nil {
 		return Observed{}, fmt.Errorf("wasmtime backend: %w", err)
 	}
-	defer backend.Close(ctx)
 	// A nil caller is the empty fake unless the case asked for none: `no-caller` is the only way to run an engine whose `caller` is nil, which is
 	// what makes a send or a schedule invoke start no goroutine.
 	if in.Caller == nil && !in.NoCaller {

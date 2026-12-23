@@ -31,6 +31,7 @@ type Case struct {
 	Steps    []Step                     `json:"steps"`
 	Credits  []Credit                   `json:"credits"`
 	OnlyABI  *OnlyABI                   `json:"only_abi"`
+	Limit    *Limit                     `json:"limit"`
 	Want     Want                       `json:"want"`
 	Replay   *Replay                    `json:"replay"`
 	Wake     map[string]json.RawMessage `json:"wake"`
@@ -39,6 +40,17 @@ type Case struct {
 type OnlyABI struct {
 	ABIs []ABI  `json:"abis"`
 	Why  string `json:"why"`
+	// Split names the sibling case that is the other half of one probe the two ABIs answer differently (design section 3.3). It is the only way
+	// an only_abi may sit on a case whose every op targets every ABI of the call, which the call table cannot bear out by itself.
+	Split string `json:"split"`
+}
+
+// Limit is the size a case sets for its run (design section 3.7): Of names which engine limit, Bytes its value. A `{"$fill": "at"}` or
+// `{"$fill": "over"}` object in the case's steps, host.service, wake, want.history or want.answer expands to a string of exactly Bytes or
+// Bytes+1 bytes; the `-json` forms write the same size as a JSON string document for an argument the engine parses.
+type Limit struct {
+	Of    string `json:"of"`
+	Bytes uint32 `json:"bytes"`
 }
 
 type Host struct {
