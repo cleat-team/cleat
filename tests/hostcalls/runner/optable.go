@@ -382,7 +382,8 @@ var NoArm = map[string][]string{
 	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested"},
 	// Rust's `interrupt_requested` has no binding at all (the SDK declares no cleat_interrupt_requested import, cleat#5199). `fetch` is the Java case:
 	// HostCalls::cleat_fetch dispatches cleat_fetch but decodes the reply into FetchResult, so no arm can state the fetch case's outcome value (cleat#5233).
-	"rust": {"interrupt_requested", "fetch"},
+	// `defer_phase` is the C# case again (cleat#5242): Rust binds the call only as the module function set_defer_phase, which the defer drain calls and a workflow does not.
+	"rust": {"interrupt_requested", "fetch", "defer_phase"},
 	// TypeScript: no public member dispatches the op's own identity alone. `ctx.child` starts a child AND awaits it (so neither child_workflow nor
 	// await_child has a member that is only that call), `dispatchUpdates` polls AND completes an update (poll_update and complete_update likewise), and
 	// the plugin's interrupt handler polls the interrupt flag without any `__cleat_*` global (packages/cleat-ts/host-calls.json names none). Each is
@@ -396,7 +397,8 @@ var NoArm = map[string][]string{
 	"csharp": {"fetch", "defer_phase"},
 	// Java has no binding for cleat_interrupt_requested (`grep -n interrupt crates/cleat-java/src/main/java/cleat/HostCalls.java` finds only comments). `fetch` is
 	// the C# case: HostCalls.cleatFetch dispatches cleat_fetch but decodes the reply into FetchResult, so no arm can state the fetch case's outcome value (cleat#5233).
-	"java": {"interrupt_requested", "fetch"},
+	// `defer_phase` likewise (cleat#5242): Java binds it only as the static HostCalls.setDeferPhase, which Defer.runDeferred calls around each drain.
+	"java": {"interrupt_requested", "fetch", "defer_phase"},
 }
 
 // ArmImports is ImportsOf's answer narrowed to the bindings the SDK's script guest has an arm for. A Go module links only what it calls, so its import

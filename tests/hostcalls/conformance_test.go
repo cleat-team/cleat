@@ -298,8 +298,10 @@ func TestHostCallConformance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sdk == "typescript" {
+		if sdk == "typescript" || sdk == "rust" || sdk == "java" {
 			// A TypeScript module links the whole runtime whatever the guest calls, so its import set cannot say which bindings the guest has.
+			// Rust and Java link `cleat_defer_phase` for their own defer drain whether or not an arm calls it (cleat#5242), so for that op
+			// the import is the drain's and not an arm's: NoArm names it and the import leaves the set.
 			imports = runner.ArmImports(tree, sdk, imports)
 		}
 		env.Imports = imports
