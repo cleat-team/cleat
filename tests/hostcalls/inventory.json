@@ -1069,7 +1069,7 @@
     },
     "typescript": {
       "abi": "core",
-      "leg": "pending: the leg is red on every tuple where the QuickJS interrupt poll lands inside a step bracket, and which tuples that is moves with the guest bytecode (the typescript job is withheld until it is resolved) #5207",
+      "leg": "required",
       "failure_surface": [
         "text"
       ],
@@ -1081,6 +1081,7 @@
         "core:cleat_await_child": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200",
         "core:cleat_child_workflow": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200",
         "core:cleat_complete_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201",
+        "core:cleat_defer_phase": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, the SDK's own drain bracket, so no Ctx member an arm can call dispatches it; the guest deliberately has no arm #5239",
         "core:cleat_interrupt_requested": "permanent: polled by the plugin's own QuickJS interrupt handler (crates/cleat-js-plugin/src/lib.rs), never through a __cleat_* global (packages/cleat-ts/host-calls.json)",
         "core:cleat_poll_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201",
         "core:cleat_side_effect": "pending: ctx.sideEffect asks __cleat_side_effect_recorded first, and no public member dispatches only the write #5243"
@@ -1088,8 +1089,10 @@
       "ambient": {
         "outside": {
           "core:cleat_defer_phase": "workflow() always runs finish(), which calls drainDefers(), which brackets its bodies with __cleat_defer_phase(true) then (false), even with no defers (packages/cleat-ts/index.ts drainDefers); both land after the guest return bracket, outside every step",
-          "core:cleat_json_stringify": "workflow() reports the result with __cleat_result(resultText(v)), and resultText canonicalises through __cleat_json_stringify (packages/cleat-ts/index.ts); that runs after finish(), outside every bracket, on every completed run",
-          "core:cleat_interrupt_requested": "the plugin's QuickJS interrupt handler polls the host's interrupt flag between bytecode ops (crates/cleat-js-plugin/src/lib.rs), through no __cleat_* global and no binding, so it dispatches wherever the runtime happens to be; this entry covers the dispatches outside every step"
+          "core:cleat_json_stringify": "workflow() reports the result with __cleat_result(resultText(v)), and resultText canonicalises through __cleat_json_stringify (packages/cleat-ts/index.ts); that runs after finish(), outside every bracket, on every completed run"
+        },
+        "anywhere": {
+          "core:cleat_interrupt_requested": "the plugin's QuickJS interrupt handler polls the host's interrupt flag between bytecode ops (crates/cleat-js-plugin/src/lib.rs, cleat#3922), through no __cleat_* global and no binding, so it dispatches wherever the runtime happens to be: inside a step bracket, between brackets, or after a step unwound. Where it lands depends on how many bytecodes have run since the last poll, so it follows the guest's size, not the script (cleat#5207)"
         },
         "in_step": {
           "side_effect_recorded": [
@@ -1106,11 +1109,11 @@
         },
         "core:cleat_await_all_children": {
           "status": "listed",
-          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (the SDK returns the decoded value where Go and Python return the host's text) #5211"
         },
         "core:cleat_await_any_child": {
           "status": "listed",
-          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket (and known failures) (also #5211) #5207"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (the SDK returns the decoded value where Go and Python return the host's text) #5211"
         },
         "core:cleat_await_child": {
           "status": "listed",
@@ -1118,11 +1121,11 @@
         },
         "core:cleat_await_promise": {
           "status": "listed",
-          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket (and known failures) (also #5211) #5207"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (the SDK returns the decoded value where Go and Python return the host's text) #5211"
         },
         "core:cleat_await_signals": {
           "status": "listed",
-          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket (and known failures) (also #5211, #5214) #5207"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (also #5214) #5211"
         },
         "core:cleat_call": {
           "status": "listed",
@@ -1134,14 +1137,15 @@
         },
         "core:cleat_call_retry": {
           "status": "listed",
-          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket (and known failures) (also #5216, #5215, #5196) #5207"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (also #5216, #5215, #5241) #5196"
         },
         "core:cleat_child_workflow": {
           "status": "listed",
           "reason": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200"
         },
         "core:cleat_child_workflow_with_options": {
-          "status": "covered"
+          "status": "listed",
+          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
         },
         "core:cleat_complete": {
           "status": "listed",
@@ -1168,14 +1172,14 @@
         },
         "core:cleat_defer_phase": {
           "status": "listed",
-          "reason": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, so no Ctx member an arm can call dispatches it; the typescript leg is pending (#5207) #5239"
+          "reason": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, so no Ctx member an arm can call dispatches it; the guest deliberately has no arm #5239"
         },
         "core:cleat_delete_cron": {
           "status": "covered"
         },
         "core:cleat_fetch": {
           "status": "listed",
-          "reason": "pending: no arm drives the fetch row yet, and the typescript leg is red on interrupt polls inside a step bracket #5207"
+          "reason": "pending: the SDK parses the reply into a typed response that requires `status`, so the fetch case's raw `{}` reply raises on success and payload-at (the refusal cases pass) #5240"
         },
         "core:cleat_get_scope": {
           "status": "covered"
@@ -1239,23 +1243,27 @@
           "status": "covered"
         },
         "core:cleat_resolve_promise": {
-          "status": "covered"
+          "status": "listed",
+          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
         },
         "core:cleat_run_detached": {
-          "status": "covered"
+          "status": "listed",
+          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
         },
         "core:cleat_run_id": {
           "status": "covered"
         },
         "core:cleat_schedule_cron": {
           "status": "listed",
-          "reason": "pending: cron/invalid-args also answers a different error text, because the SDK JSON-encodes the input so malformed text cannot be sent (#5218), and its tuples fail on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
+          "reason": "pending: cron/invalid-args answers a different error text, because the SDK JSON-encodes the input so malformed text cannot be sent #5218"
         },
         "core:cleat_schedule_invoke": {
-          "status": "covered"
+          "status": "listed",
+          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
         },
         "core:cleat_send": {
-          "status": "covered"
+          "status": "listed",
+          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
         },
         "core:cleat_set_scope": {
           "status": "listed",
@@ -1269,14 +1277,15 @@
           "status": "covered"
         },
         "core:cleat_signal_workflow": {
-          "status": "covered"
+          "status": "listed",
+          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
         },
         "core:cleat_sleep": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
+          "status": "covered"
         },
         "core:cleat_start_detached": {
-          "status": "covered"
+          "status": "listed",
+          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
         },
         "core:cleat_uuid": {
           "status": "covered"
@@ -1297,11 +1306,11 @@
         },
         "core:plugin_call": {
           "status": "listed",
-          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
+          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
         },
         "core:plugin_call_streaming": {
           "status": "listed",
-          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
+          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
         },
         "core:set_query_state": {
           "status": "covered"

@@ -33,7 +33,7 @@ func hasLayer(c Credit, layer string) bool {
 // earned it, or why none did. o is every tuple of the same leg, which an SDK-side refusal needs for its sibling.
 //
 // host: the tuple passed and the step's own target was dispatched inside the step's brackets.
-// sdk: the tuple passed, the step's raw brackets hold no dispatch of any kind (the ambient.outside declaration does not apply inside a step), its
+// sdk: the tuple passed, the step's raw brackets hold no dispatch of any kind (the ambient.outside declaration does not apply inside a step; an ambient.anywhere dispatch is dropped from the brackets), its
 // outcome is `raised`, and a passing tuple of the same leg has a step with the same op whose brackets hold the target.
 func EarnCredit(t Tree, o []TupleResult, tr TupleResult, credit Credit) (CreditResult, []string) {
 	path := creditPath(tr.Tuple.Mode, credit.Step)
@@ -69,7 +69,7 @@ func EarnCredit(t Tree, o []TupleResult, tr TupleResult, credit Credit) (CreditR
 		got.Layer = "host"
 		return got, nil
 	case len(inside) != 0:
-		return got, []string{fmt.Sprintf("step %s made no dispatch of %s: its brackets hold %s at seq %d; not an SDK-side refusal, the ambient.outside declaration does not apply inside a step",
+		return got, []string{fmt.Sprintf("step %s made no dispatch of %s: its brackets hold %s at seq %d; not an SDK-side refusal, the ambient.outside declaration does not apply inside a step (an ambient.anywhere dispatch is dropped there, and this is not one)",
 			path, target, inside[0].Identity, inside[0].Seq)}
 	}
 	// Empty brackets: the only way to a credit is an SDK-side refusal.

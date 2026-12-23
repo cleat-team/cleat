@@ -215,6 +215,7 @@ var OpTable = map[string][]OpRow{
 		{Op: "get_scope", Method: "getScope"},
 		{Op: "uuid", Method: "uuid"},
 		{Op: "json_parse", Method: "jsonParse"},
+		{Op: "fetch", Method: "fetch"},
 		{Op: "json_stringify", Method: "canonical"},
 		{Op: "poll_cancellation", Method: "cancellation"},
 		{Op: "poll_signal", Method: "pollSignal"},
@@ -390,10 +391,11 @@ var NoArm = map[string][]string{
 	// TypeScript: no public member dispatches the op's own identity alone. `ctx.child` starts a child AND awaits it (so neither child_workflow nor
 	// await_child has a member that is only that call), `dispatchUpdates` polls AND completes an update (poll_update and complete_update likewise), and
 	// the plugin's interrupt handler polls the interrupt flag without any `__cleat_*` global (packages/cleat-ts/host-calls.json names none). Each is
-	// declared in the SDK's `expected_unsupported`.
-	// `side_effect` is the same shape (cleat#5169, #5243): `ctx.sideEffect` asks `__cleat_side_effect_recorded` first and no public member dispatches only the write,
+	// declared in the SDK's `expected_unsupported`. `defer_phase` is the drain-bracket case (cleat#5239): drainDefers calls __cleat_defer_phase around
+	// each drain, and no Ctx member does, so the guest has no arm for it.
+	// `side_effect` is the same shape as the first group (cleat#5169, #5243): `ctx.sideEffect` asks `__cleat_side_effect_recorded` first and no public member dispatches only the write,
 	// so the guest has no arm and the case's defer-segment tuple would otherwise read as "X did not enter the host".
-	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested", "side_effect"},
+	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested", "defer_phase", "side_effect"},
 	// C#: `fetch` is a K1 call with a WIT identity, but HostCalls.Fetch decodes the reply into FetchResponse, so no arm can state the fetch case's
 	// outcome value (cleat#5223). Declared in the SDK's `expected_unsupported` as `wit:fetch`. A component guest has no import set, so
 	// unsupportedSteps reads this list for a defer-body step. `defer_phase` is the second: C# binds the call only as the internal

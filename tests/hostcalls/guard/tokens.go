@@ -17,12 +17,14 @@ type ScriptStep struct {
 // TokenResult is the raw trace turned into the section 5.4 vocabulary.
 type TokenResult struct {
 	Tokens []string
-	// Inside holds, for every step that opened, the raw dispatches between its open and the next bracket token. Nothing is filtered, so an empty
-	// slice is an empty host. A step that never opened has no key.
+	// Inside holds, for every step that opened, the raw dispatches between its open and the next bracket token. The only dispatches left out are
+	// those the SDK declared in ambient.anywhere, which are in Ambient instead, so an empty slice is an empty host apart from them. A step that
+	// never opened has no key.
 	Inside map[string][]Dispatch
 	// Targets counts, per step, the dispatches of the step's own target identity.
 	Targets map[string]int
-	// Ambient is every dispatch outside every bracket that the SDK declared in ambient.outside. It is listed and is not a token.
+	// Ambient is every dispatch outside every bracket that the SDK declared in ambient.outside, and every dispatch of an identity the SDK declared
+	// in ambient.anywhere wherever it landed. It is listed and is not a token.
 	Ambient []Dispatch
 	// Errors are the undeclared dispatches outside every bracket.
 	Errors []string
@@ -50,6 +52,9 @@ func ResolveRole(t Tree, role string, abi ABI) (string, error) {
 // attributed to that step and labelled from the step's declared op: the op's own target is `<p> <op>` (`<p> <op>#<k>` for the k-th, k >= 2); an
 // identity the SDK's in-step pattern for the op declares, as a role, is `<p> <op>/<identity>`; anything else is `<p> !<identity>`, which no
 // expected sequence contains. A dispatch outside every bracket must be in the SDK's ambient.outside set, and then it is listed and is not a token.
+// One kind of dispatch is taken out before any of that: a plain dispatch (not a stop, not a suspension) of an identity in the SDK's ambient.anywhere
+// set, which the SDK's runtime makes on its own account wherever it is (the QuickJS interrupt poll, cleat#5207). It is listed in Ambient and is no
+// token, in no step's Inside, no step's target count, and it neither sets nor clears the unwound state. Every other in-step dispatch is a token.
 func BuildTokens(t Tree, sdkName string, steps []ScriptStep, raw []Dispatch) TokenResult {
 	sdk := t.Inventory.SDKs[sdkName]
 	abi := sdk.ABI
@@ -94,6 +99,10 @@ func BuildTokens(t Tree, sdkName string, steps []ScriptStep, raw []Dispatch) Tok
 					out.Inside[path] = []Dispatch{}
 				}
 			}
+			continue
+		}
+		if _, anywhere := sdk.Ambient.Anywhere[d.Identity]; anywhere && d.Kind == "dispatch" && !d.Stop && !d.Suspends {
+			out.Ambient = append(out.Ambient, d)
 			continue
 		}
 		if cur == "" || unwound {
