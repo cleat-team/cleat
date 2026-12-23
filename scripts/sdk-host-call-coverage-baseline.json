@@ -12,16 +12,16 @@
   "rust": {
     "covered": 66,
     "surface": 77,
-    "executed": 57
+    "executed": 58
   },
   "java": {
     "covered": 74,
     "surface": 76,
-    "executed": 54
+    "executed": 55
   },
   "csharp": {
-    "covered": 45,
+    "covered": 46,
     "surface": 51,
-    "executed": 45
+    "executed": 46
   }
 }
