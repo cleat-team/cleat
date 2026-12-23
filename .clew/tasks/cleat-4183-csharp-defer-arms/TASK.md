@@ -1,0 +1,20 @@
+cleat#4183: measure and fix the C# defer-suspension gaps (threw-body R1, O1 wake, O2) in ABI §2.10c
+
+Owner decided 2026-12-21 to close the gaps left by #4183 F (PR #5047, C# "fixture, no SDK change") rather than carry them to 0.8.1. Read ABI.md §2.10c (the rule R1/R2, the trigger, O1/O2, the measured table, the "MEASURED for a suspension by a durable sleep" caveat), PR #5047's body, `engine/defer_suspension_rule_test.go`, `tests/csharp/defer_suspension_rule_test.go` and `packages/cleat-csharp/conformance/GroupDefer.cs` first.
+
+What #5047 left open, in its own words:
+- **Guest drain after a body THREW (R1):** C# is READ only — "the error handler calls `Drain(propagateSuspend: true)` and returns `Outcome.Suspended()`". Java and Python are MEASURED (G1 stops after `[body newer_before]` with nil error and reason `cleat_sleep(60000ms)`; the wake runs `[newer_after older]` and the segment returns the replayed body's error — the engine reports the recorded suspension, not the error, when a guest drain suspends, `engine/executor.go`). Measure the C# real-engine G1/G2 error-path run and record its result.
+- **O1 (a pending-child await inside a drain answered with an empty value):** C# inclusion is READ from the shared `stopAtPendingChildAwait` callback; its wake outcome is UNMEASURED (Python measured in cleat#4537: the calls ran again on the wake). O1 is an engine departure outside the rule (#4537), not a C# defect unless C#'s walk differs from the Python-measured behaviour — measure the C# wake outcome and write it into the O1 paragraph.
+- **O2 (a body that catches its own suspension):** the rule leaves in-body behaviour to the SDK ("an SDK that latches a suspended state refuses the body's later calls, and one that does not lets them through"). State C#'s latch as MEASURED (a fixture/managed case that catches the suspension exception and calls again), or say why it needs no change.
+- **Other suspension kinds:** the fixture and the table cover only a durable sleep. State whether a second kind the engine answers a C# component with a stop is expressible (e.g. `durable-await-signals`, `durable-await-promise`); cover at least one if cheap, else say why in the PR body and record it UNMEASURED.
+- Covered already: the throwing-body managed test `ADeferThatSuspendsOnTheFailurePathTurnsItIntoASuspension` exists from #5047, but the real-engine error-path run is what is missing; do not delete that test.
+
+If a measured arm departs from ABI §2.10c (R1: the guest drain must stop; R2: the host drain must continue): fix the C# SDK in `packages/cleat-csharp/src/Runtime/` (`DeferTable.cs`, `EntryHost.cs` or wherever the drain loop is), keep the managed suite green, add the red-before/mutation evidence to the PR body, and add a `changelog.d/` fragment (`fixed`/`changed`) because shipped C# code changed. If every arm conforms, the change is test + measurement + ABI.md docs only — say `no-changelog` only if the changelog guard agrees.
+
+Update `ABI.md` §2.10c in place: the "Guest drain after the workflow body THREW" list (move C# from READ to MEASURED, with the run and this PR), the O1 paragraph (C# wake from UNMEASURED to MEASURED, with the observed outcome), and any O2/second-kind line you measured; leave every other SDK's cell, the rule text and the caveat about what the fixture exercises truthful. Update the #4183 G record (the conformance-record PR's text or `docs/`) if the table it records is superseded — name where in the PR body.
+
+Do not touch `tests/hostcalls/` (S6's C# conformance guest owns it and must merge first) or another SDK's code.
+
+Verification: the C# managed suite and the Go `tests/csharp` harness with the C# toolchain the tier-2 workflow provisions (`CLEAT_REQUIRE_TOOLCHAINS=csharp`; report UNMEASURED with reason if unavailable here), `go vet ./...`, the repo's tree-scanning guards. Never merge on red.
+
+PR: READY, `Closes nothing.`, `Refs #4183`, `Refs #4193`, summary/verification/Deviations/Not done, trailers contiguous and last. Merge by the agent.
