@@ -4,14 +4,14 @@
   "requires": [
     "R.recorded",
     "R.diverge",
-    "D0.refused"
+    "D0.refused",
+    "N.no-store",
+    "L.payload.at",
+    "L.payload.over"
   ],
   "na": {
-    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "n/a: this call's response is a fixed-size id or a bare word, with no host-supplied variable string, so there is nothing that could exceed the response ceiling",
     "S.value": "n/a: this call returns no value (`returns_word`): settling a promise answers a word and no payload",
-    "N.no-store": "n/a: the promise store is always configured by the runner, and a settle with no store is a host error rather than a message a case can assert (issue #5165)",
     "V.id": "n/a: any id is accepted; an unknown id is answered as ErrPromiseNotFound (engine/store_promises.go), an outcome and not a refused parameter",
     "V.error": "n/a: an error string is opaque text; the host records it without parsing it"
   },
@@ -25,7 +25,7 @@
     },
     "3": {},
     "4": {
-      "na": "n/a: this call validates no parameter the host could refuse as invalid, so nothing produces code 4 here"
+      "na": "n/a: this call validates no parameter the host could refuse as invalid, so nothing produces code 4 here. An oversize payload is refused as well, but as errBadParam, a plain error word, on both ABIs, so payload-over asserts a raise and not code 4"
     },
     "5": {},
     "6": {
@@ -208,6 +208,205 @@
             "state": "pending"
           }
         }
+      }
+    },
+    {
+      "id": "reject-promise/no-store",
+      "why": "a settle on an engine with no promise store records the refusal as the event's err and tells the guest only that it failed (engine/promises.go:451-459), so the guest sees no message and the engine's own words are asserted through the recorded event; the leg removes the store with host.stores no-promise-store",
+      "host": {
+        "stores": [
+          "no-promise-store"
+        ]
+      },
+      "steps": [
+        {
+          "op": "reject_promise",
+          "args": {
+            "id": "p-unseeded",
+            "error": "no"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "N.no-store",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "history": [
+          {
+            "n": 0,
+            "err": "no promise store configured on this engine (engine.WithPromiseStore was never called); a durable promise cannot be created, awaited or settled without one"
+          }
+        ],
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 reject_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "reject-promise/payload-at",
+      "why": "a `error` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `promise_error` is the same string, compared byte for byte",
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          }
+        }
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "reject_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "error": {
+              "$fill": "at"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.at",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {
+          "promise.reject": [
+            "reject-promise_payload-at-p"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 reject_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        },
+        "history": [
+          {
+            "n": 0,
+            "promise_error": {
+              "$fill": "at"
+            }
+          }
+        ]
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "promise.reject": []
+        }
+      }
+    },
+    {
+      "id": "reject-promise/payload-over",
+      "why": "a `error` one byte over the payload limit is refused BEFORE the host is asked, so no effect is made and no event is recorded; this call's component import returns a packed word and not a result, so BOTH ABIs answer errBadParam, a plain error word that carries no code and no message of its own",
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          }
+        }
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "reject_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "error": {
+              "$fill": "over"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 reject_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
       }
     },
     {

@@ -5,13 +5,13 @@
     "S.value",
     "R.recorded",
     "R.diverge",
-    "D0.refused"
+    "D0.refused",
+    "N.no-store"
   ],
   "na": {
-    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
-    "N.no-store": "n/a: the promise store is always configured by the runner, and a create with no store is a host error rather than a message a case can assert (issue #5165)",
+    "L.payload.at": "n/a: this call's only guest-supplied string is the promise NAME, which both ABIs bound and validate as a name ([a-zA-Z0-9._-]+), so an oversize one is refused as an invalid name (V.name) and not as a payload; no argument is a payload the limit could pass or refuse",
+    "L.payload.over": "n/a: this call's only guest-supplied string is the promise NAME, which both ABIs bound and validate as a name ([a-zA-Z0-9._-]+), so an oversize one is refused as an invalid name (V.name) and not as a payload; no argument is a payload the limit could pass or refuse",
+    "L.response.over": "n/a: this call's response is a fixed-size id or a bare word, with no host-supplied variable string, so there is nothing that could exceed the response ceiling",
     "V.name": "n/a: the host refuses an invalid promise name with err(failed) code 4 rather than as a validation outcome of its own (cleat#5170; engine/python_invalid_names_e2e_test.go measures it), so no case here can observe it as a separate V outcome",
     "V.ttl-ms": "n/a: the host ignores the WIT TTL; no engine path reads it, so no case can observe it"
   },
@@ -185,6 +185,60 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "create-promise/no-store",
+      "why": "a create on an engine with no promise store records the refusal and answers it in the host's words, rather than minting an id nothing could ever settle (engine/promises.go:93-97, IMPROVEMENT-PLAN 3.231); the leg removes the store with host.stores no-promise-store",
+      "host": {
+        "stores": [
+          "no-promise-store"
+        ]
+      },
+      "steps": [
+        {
+          "op": "create_promise",
+          "args": {
+            "name": "p",
+            "ttl_ms": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "N.no-store",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "no promise store configured"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 create_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
     }
   ]
 }

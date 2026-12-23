@@ -9,7 +9,9 @@
         "text"
       ],
       "failure_gaps": {},
-      "expected_unsupported": {},
+      "expected_unsupported": {
+        "wit:fetch": "pending: HostCalls.Fetch decodes the reply into FetchResponse(Status, Body, Headers), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5223"
+      },
       "identities": {
         "wit:continue-as-new-versioned": {
           "status": "listed",
@@ -154,7 +156,7 @@
         },
         "wit:fetch": {
           "status": "listed",
-          "reason": "pending: a required fetch row cannot be declared until only_abi can restrict a both-ABI row #5166"
+          "reason": "pending: HostCalls.Fetch decodes the reply into FetchResponse(Status, Body, Headers), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5223"
         },
         "wit:get-scope": {
           "status": "covered"
@@ -837,8 +839,7 @@
           "status": "covered"
         },
         "wit:fetch": {
-          "status": "listed",
-          "reason": "pending: a required fetch row cannot be declared until only_abi can restrict a both-ABI row #5166"
+          "status": "covered"
         },
         "wit:get-scope": {
           "status": "covered"
@@ -1229,7 +1230,7 @@
         },
         "core:cleat_fetch": {
           "status": "listed",
-          "reason": "pending: a required fetch row cannot be declared until only_abi can restrict a both-ABI row #5166"
+          "reason": "pending: no arm drives the fetch row yet, and the typescript leg is red on interrupt polls inside a step bracket #5207"
         },
         "core:cleat_get_scope": {
           "status": "covered"

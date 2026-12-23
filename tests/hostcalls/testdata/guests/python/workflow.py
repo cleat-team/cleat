@@ -323,6 +323,17 @@ def _dispatch(h, state, step, path):
     if op == "cron_list":
         # The SDK decodes the host's JSON array itself, so the value is the array on both guests (the Go arm's okDocument).
         return _ok(h.list_crons())
+    if op == "fetch":
+        # host_fetch dispatches the `fetch` WIT import; the SDK's `fetch()` routes through call("http", "fetch") and so is the durable-call row's op, not
+        # this one. The response is a JSON document, decoded as the plugin arms' are.
+        return _ok_document(
+            h.host_fetch(
+                _string(h, state, step, "method", ""),
+                _string(h, state, step, "url", ""),
+                _string(h, state, step, "headers", ""),
+                _string(h, state, step, "body", ""),
+            )
+        )
     if op == "plugin_call":
         return _ok_document(
             h.plugin_call(

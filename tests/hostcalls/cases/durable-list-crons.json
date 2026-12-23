@@ -8,9 +8,9 @@
     "D3.answers"
   ],
   "na": {
-    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "L.payload.at": "n/a: this call takes no guest-supplied string, so there is no request payload to size",
+    "L.payload.over": "n/a: this call takes no guest-supplied string, so there is no request payload to size",
+    "L.response.over": "UNMEASURED, not inapplicable: the response is the tenant's stored schedule list (engine/schedules.go listCronSchedules), not a host.service answer, so the host block cannot size it. A case could only grow it by scheduling crons whose input is near the payload ceiling and listing them afterwards, a multi-step case that is not written or measured here, and a response over 2 MiB costs the Python artifact about 8.4 MB (measured on durable-call)",
     "R.diverge": "n/a: a list has no identity to compare (NoIdentity, engine/schedules.go:325): its result IS the event, a snapshot of the tenant's schedules that differs between a run and its replay by construction, so no replay can diverge on it"
   },
   "codes": {
@@ -30,7 +30,7 @@
       "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a list has no policy"
     },
     "7": {
-      "na": "n/a: list_crons writes into a buffer the SDK sizes for the installed host, and the only way to exceed it needs a tenant with more schedules than the case can create"
+      "na": "UNMEASURED, not inapplicable: see L.response.over. The answer grows with the stored schedules' input, which a multi-step case could size past the ceiling, but none is written"
     },
     "8": {
       "na": "n/a: the list is written into a buffer the SDK supplies, so no case can make that write fail outright"

@@ -8,12 +8,12 @@
     "D0.refused",
     "F.code2",
     "F.code4",
-    "V.heartbeat-interval-ms"
+    "V.heartbeat-interval-ms",
+    "L.payload.at",
+    "L.payload.over"
   ],
   "na": {
-    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "UNMEASURED, not inapplicable: this call returns a host.service answer, so a case can size it. It is not written here because one 2 MiB host answer adds about 8.4 MB to the Python leg's result artifact (measured on durable-call's call/response-over, code 7 after the effect on both ABIs); a case at the 64 KiB core floor (limit bytes 65536, an answer one byte over) should answer code 7 on both ABIs and cost about 1/32 of that, which is derived from wasm/adapter_component.go:214-216 and not measured. Whether this call reaches code 7 the same way is not measured",
     "N.no-store": "n/a: the service caller is a constructor argument of the engine, so there is no \"no caller\" message a case could assert",
     "V.service": "n/a: any string is a valid service name; the host passes it to the caller and never refuses it",
     "V.operation": "n/a: any string is a valid operation name; the host passes it to the caller and never refuses it",
@@ -30,7 +30,7 @@
       "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
     },
     "7": {
-      "na": "n/a: truncation needs a response larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling (wasm/adapter_component.go); no case file carries a response that large"
+      "na": "UNMEASURED, not inapplicable: see L.response.over. A host.service answer over the ceiling reaches code 7 for durable-call; whether this call answers the same way is not measured. On the core the first call is cut at the Go adapter's 64 KiB output-buffer floor (wasm/adapter_component.go:214-216), not only above the 2 MiB ceiling"
     },
     "8": {
       "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a call that supplies a buffer and a response that fits does not reach it"
@@ -307,6 +307,134 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "heartbeat/payload-at",
+      "why": "a `request` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `request` is the same string, compared byte for byte",
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "call_heartbeat",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": {
+              "$fill": "at"
+            },
+            "heartbeat_interval_ms": 1000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.at",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_heartbeat",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        },
+        "history": [
+          {
+            "n": 0,
+            "request": {
+              "$fill": "at"
+            }
+          }
+        ]
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "heartbeat/payload-over",
+      "why": "a `request` one byte over the payload limit is refused BEFORE the host is asked, so no effect is made and no event is recorded; both ABIs answer it as a raise with code 4 (the component dispatcher's err(failed) code 4, and the core's bad-parameter word)",
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "call_heartbeat",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": {
+              "$fill": "over"
+            },
+            "heartbeat_interval_ms": 1000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 4
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_heartbeat",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
     },
     {
       "id": "heartbeat/service-fails-carries-the-text",

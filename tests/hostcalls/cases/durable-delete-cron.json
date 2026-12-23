@@ -9,8 +9,8 @@
     "V.schedule-id"
   ],
   "na": {
-    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
+    "L.payload.at": "n/a: this call's only guest-supplied string is the schedule ID, which both ABIs bound and validate as a name, so an oversize one is refused as an invalid id (V.schedule-id) and not as a payload; no argument is a payload the limit could pass or refuse",
+    "L.payload.over": "n/a: this call's only guest-supplied string is the schedule ID, which both ABIs bound and validate as a name, so an oversize one is refused as an invalid id (V.schedule-id) and not as a payload; no argument is a payload the limit could pass or refuse",
     "L.response.over": "n/a: this call has no response buffer, so it has no response that could exceed one",
     "S.value": "n/a: this call returns no value: a delete answers a unit ok on a component and a zero word on the core ABI, and no payload"
   },
@@ -24,7 +24,7 @@
     },
     "3": {},
     "4": {
-      "na": "n/a: the only code-4 producer on this path is the component's name refuser (readNameArg in engine/component_cgo.go), which the Go guest never observes: the adapter flattens every failure to a plain error string, and only_abi cannot restrict a both-ABI row (issue #5166). delete/invalid-id asserts the outcome both ABIs share, a raise, and not the code"
+      "na": "n/a: the only code-4 producer on this path is the component's name refuser (readNameArg in engine/component_cgo.go), which the Go guest never observes: the adapter flattens every failure to a plain error string, so code 4 exists on the component only and a per-call code row cannot credit it (a split cannot express an outcome that exists on one ABI only). delete/invalid-id asserts the outcome both ABIs share, a raise, and not the code"
     },
     "5": {},
     "6": {

@@ -73,6 +73,8 @@ func (v *violations) checkCaseFile(t Tree, f CaseFile, codes []codeRule, row Cal
 		byABI[abi] = make(map[string]bool)
 	}
 	ids := make(map[string]bool)
+	// A half of a rejected split earns no credit, even though the violation checkSplits recorded predates the loop's `before` below.
+	rejected := v.checkSplits(f, row, index)
 	for _, c := range f.Cases {
 		before := len(*v)
 		if c.ID == "" || ids[c.ID] {
@@ -84,10 +86,11 @@ func (v *violations) checkCaseFile(t Tree, f CaseFile, codes []codeRule, row Cal
 		v.checkCase(label, c, required, caseCredits)
 		targets := v.caseTargets(label, row, c, index)
 		v.checkHandles(label, c)
+		v.checkLimit(label, c)
 		for _, credit := range c.Credits {
 			v.checkSlotCredit(label, row, c, credit)
 		}
-		if len(*v) == before {
+		if len(*v) == before && !rejected[c.ID] {
 			for id := range caseCredits {
 				credited[id] = true
 				for abi := range targets {
