@@ -1082,7 +1082,8 @@
         "core:cleat_child_workflow": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200",
         "core:cleat_complete_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201",
         "core:cleat_interrupt_requested": "permanent: polled by the plugin's own QuickJS interrupt handler (crates/cleat-js-plugin/src/lib.rs), never through a __cleat_* global (packages/cleat-ts/host-calls.json)",
-        "core:cleat_poll_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201"
+        "core:cleat_poll_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201",
+        "core:cleat_side_effect": "pending: ctx.sideEffect asks __cleat_side_effect_recorded first, and no public member dispatches only the write #5243"
       },
       "ambient": {
         "outside": {
