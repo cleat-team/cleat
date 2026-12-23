@@ -440,6 +440,13 @@ func TestArmImportsDropsExactlyTheNoArmIdentities(t *testing.T) {
 	if !all["cleat_child_workflow"] {
 		t.Error("ArmImports changed its argument")
 	}
+	// Rust and Java link cleat_defer_phase for their own defer drain; NoArm says no arm calls it, so only that identity leaves their sets (cleat#5242).
+	for _, sdk := range []string{"rust", "java"} {
+		in := map[string]bool{"cleat_log": true, "cleat_defer_phase": true}
+		if got := ArmImports(tree, sdk, in); !maps.Equal(got, map[string]bool{"cleat_log": true}) {
+			t.Errorf("ArmImports(%s) = %v, want cleat_defer_phase dropped and cleat_log kept", sdk, got)
+		}
+	}
 	if got := ArmImports(tree, "no-such-sdk", all); !maps.Equal(got, all) {
 		t.Errorf("an SDK with no NoArm entry must keep every import, got %v", got)
 	}

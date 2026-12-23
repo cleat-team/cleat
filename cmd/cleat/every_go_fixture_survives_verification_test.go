@@ -136,6 +136,8 @@ var goFixtureExpectations = map[string]string{
 	"promisewait": "",
 	// cleat#4621: waits (promise, signal, sleep) for longer than MySQL's TIMESTAMP range. Must verify cleanly.
 	"longwait": "",
+	// cleat#5192: DeferPhase bracketing one of three DurableCalls. One entry point. Must verify cleanly.
+	"deferphase": "",
 	// cleat#3418: the one-call fixtures behind TestEachRewiredMethodWiresItsImport's
 	// SetScope, GetScope and RunDetached rows (wasm/hostcall_wiring_test.go).
 	// One entry point, one host call each, so they must verify cleanly. This

@@ -10,6 +10,7 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
+        "wit:durable-defer-phase": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206",
         "wit:fetch": "pending: HostCalls.Fetch decodes the reply into FetchResponse(Status, Body, Headers), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5223"
       },
       "identities": {
@@ -208,7 +209,6 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
-        "core:cleat_defer_phase": "permanent: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete",
         "core:cleat_fetch": "permanent: the Go SDK's Fetch* methods map to cleat_call (wasm/usage.go, \"Fetch / HTTP methods\")",
         "core:cleat_interrupt_requested": "permanent: optional soft-kill poll; no Go SDK binding, so Go keeps the hard kill",
         "core:cleat_json_parse": "permanent: Go uses encoding/json; the SDK exposes no JSONParse method",
@@ -269,8 +269,7 @@
           "status": "covered"
         },
         "core:cleat_defer_phase": {
-          "status": "listed",
-          "reason": "permanent: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete"
+          "status": "covered"
         },
         "core:cleat_delete_cron": {
           "status": "covered"
@@ -404,13 +403,13 @@
         }
       },
       "method_surface": {
-        "count": 49,
+        "count": 50,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
       },
       "ambient": {
         "outside": {
-          "core:cleat_defer_phase": "the generated Go defer table calls this import around a drain (wasm/hostfunctions_completeness_test.go)",
+          "core:cleat_defer_phase": "the generated Go defer table calls this import around a drain (wasm/exports.go, _cleatRunDeferred)",
           "core:clock_time_get": "the Go runtime reads the clock for its scheduler and timers, through WASI (engine/wasmtime_wasi_determinism.go), between and inside the guest's own steps; it is the runtime's, not a binding's",
           "core:random_get": "the Go runtime seeds its map hashing and scheduler from WASI random_get at start (engine/wasmtime_wasi_determinism.go), before the first step",
           "core:cleat_poll_work": "the generated Go entry wrapper polls for work before the entry runs (wasm/generator.go), outside every step",
@@ -437,6 +436,7 @@
         "retryable": "pending: crates/cleat-java CleatResult carries only the error message string, so a call failure has no retryable flag #5208"
       },
       "expected_unsupported": {
+        "core:cleat_defer_phase": "pending: Java binds it only as the static HostCalls.setDeferPhase, the SDK's own drain bracket, which Defer.runDeferred calls around each drain and a workflow does not call; the guest deliberately has no arm #5242",
         "core:cleat_fetch": "pending: HostCalls.cleatFetch decodes the reply into FetchResult(statusCode, headers, body), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5233",
         "core:cleat_interrupt_requested": "pending: the Java SDK has no binding for cleat_interrupt_requested #5210"
       },
@@ -498,7 +498,7 @@
         },
         "core:cleat_defer_phase": {
           "status": "listed",
-          "reason": "pending: Java binds it only as the static HostCalls.setDeferPhase, which Defer.runDeferred calls around each drain and a workflow does not call; no arm can #5192"
+          "reason": "pending: Java binds it only as the static HostCalls.setDeferPhase, the SDK's own drain bracket, which Defer.runDeferred calls around each drain and a workflow does not call; the guest deliberately has no arm #5242"
         },
         "core:cleat_delete_cron": {
           "status": "covered"
@@ -725,8 +725,7 @@
           "status": "covered"
         },
         "wit:durable-defer-phase": {
-          "status": "listed",
-          "reason": "pending: Python binds it only as the module function _import_cleat_defer_phase, which the entry wrapper calls; HostCalls has no method an arm can call #5192"
+          "status": "covered"
         },
         "wit:durable-delete-cron": {
           "status": "covered"
@@ -839,7 +838,7 @@
         }
       },
       "method_surface": {
-        "count": 69,
+        "count": 70,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
       }
@@ -855,6 +854,7 @@
         "retryable": "pending: no Rust binding exposes a retryable flag; a failed call reaches the workflow as text, or as RetryPolicyTooLong/OutputTruncated with a code only #5197"
       },
       "expected_unsupported": {
+        "core:cleat_defer_phase": "pending: Rust binds it only as the module function set_defer_phase, the SDK's own drain bracket, which the defer drain calls around each drain and a workflow does not call; the guest deliberately has no arm #5242",
         "core:cleat_fetch": "pending: HostCalls::cleat_fetch decodes the reply into FetchResult, so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); the same shape as Java #5233 and C# #5223",
         "core:cleat_interrupt_requested": "pending: the Rust SDK declares no cleat_interrupt_requested import, so the op has no binding #5199"
       },
@@ -916,7 +916,7 @@
         },
         "core:cleat_defer_phase": {
           "status": "listed",
-          "reason": "pending: Rust binds it only as the module function set_defer_phase, which the defer drain calls around each drain and a workflow does not call; no arm can #5192"
+          "reason": "pending: Rust binds it only as the module function set_defer_phase, the SDK's own drain bracket, which the defer drain calls around each drain and a workflow does not call; the guest deliberately has no arm #5242"
         },
         "core:cleat_delete_cron": {
           "status": "covered"
@@ -1169,7 +1169,7 @@
         },
         "core:cleat_defer_phase": {
           "status": "listed",
-          "reason": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, so no Ctx member an arm can call dispatches it #5192"
+          "reason": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, so no Ctx member an arm can call dispatches it; the typescript leg is pending (#5207) #5239"
         },
         "core:cleat_delete_cron": {
           "status": "covered"

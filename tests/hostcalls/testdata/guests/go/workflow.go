@@ -17,7 +17,7 @@
 // interrupt_requested. An arm calling h.UUID would dispatch `core:cleat_workflow_id` (through the host-backed WorkflowID closure), not
 // `core:cleat_uuid`, inside its brackets: a dispatch of the wrong identity, not a conformance result. The step reports `unsupported`, which the
 // leg accepts only for an identity Go declares in `expected_unsupported` — since cleat#5125, as a `permanent:` record under the guard's
-// `permanentFor` allowlist. `fetch` is a K1 row with its own case file (cases/fetch.json) and has no arm either: the Go SDK's Fetch* methods map to cleat_call, so `core:cleat_fetch` is a `permanent:` record and every Go fetch tuple reports `unsupported` (cleat#5166). `defer_phase` has an op in tests/hostcalls/calls.json, is not a K3 row, and has no arm.
+// `permanentFor` allowlist. `fetch` is a K1 row with its own case file (cases/fetch.json) and has no arm either: the Go SDK's Fetch* methods map to cleat_call, so `core:cleat_fetch` is a `permanent:` record and every Go fetch tuple reports `unsupported` (cleat#5166). `defer_phase` has an arm since cleat#5192: Go has the public `h.DeferPhase`.
 //
 // The guest never catches the SDK's stop signal: a step that stops the run unwinds through the entry wrapper and no outcome list is written.
 package hostcallsscript
@@ -159,6 +159,22 @@ func (g *guest) int(s step, name string, def int64) (int64, error) {
 	var v int64
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return 0, fmt.Errorf("cleat-hostcalls: argument %s is not a number: %s", name, string(raw))
+	}
+	return v, nil
+}
+
+// bool resolves a boolean argument. A value that is not a JSON boolean is an error, so a case that writes "true" as text is not read as true.
+func (g *guest) bool(s step, name string, def bool) (bool, error) {
+	raw, err := g.arg(s, name)
+	if err != nil {
+		return false, err
+	}
+	if raw == nil {
+		return def, nil
+	}
+	var v bool
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return false, fmt.Errorf("cleat-hostcalls: argument %s is not a boolean: %s", name, string(raw))
 	}
 	return v, nil
 }
@@ -778,7 +794,7 @@ func (g *guest) dispatch(s step, path string) outcome {
 		}
 		return ok(h.SetScope(objectType, instanceKey))
 	case "acquire_lock":
-		// AcquireLock, the Duration form, forwards to AcquireLockMs (cleat/runtime.go:1473-1475) -- which is not an adapter field a script can call --
+		// AcquireLock, the Duration form, forwards to AcquireLockMs (cleat/runtime.go:1476-1478) -- which is not an adapter field a script can call --
 		// so the arm converts the case's milliseconds and the host records the same ttl_ms.
 		key, err := g.str(s, "key", "")
 		if err != nil {
@@ -812,6 +828,13 @@ func (g *guest) dispatch(s step, path string) outcome {
 			return raised(err)
 		}
 		h.SetQueryState(key, value)
+		return outcome{Kind: "ok"}
+	case "defer_phase":
+		on, err := g.bool(s, "on", false)
+		if err != nil {
+			return raised(err)
+		}
+		h.DeferPhase(on)
 		return outcome{Kind: "ok"}
 	case "register_update_handler":
 		// The WIT import takes only the name; the handler is guest memory the host never sees. This one answers no result, which resolves a caller's

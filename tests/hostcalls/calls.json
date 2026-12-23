@@ -204,7 +204,7 @@
       "ops": ["defer_phase"],
       "step": null,
       "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/durablecalls.go:1340"},
-      "cases": "pending: no public binding on Go or Python an arm can call; the Go record is permanent and Python binds only the module function the entry wrapper calls #5192"
+      "cases": "required"
     },
     {
       "call": "durable-delete-cron",

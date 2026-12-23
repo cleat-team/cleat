@@ -323,6 +323,7 @@ type TestEnv struct {
 	versionVal     int
 	minVersionVal  int
 	queryState     map[string]string
+	deferPhaseOn   bool // the last value DeferPhase was told; no event is recorded for it (cleat#5192)
 	callHistory    []CallRecord
 	callStubs      []*callStub
 	pendingSignals []scheduledSignal
@@ -470,6 +471,7 @@ func (e *TestEnv) hostCallsOptions() cleat.HostCallsOptions {
 		Version:                       e.versionImpl,
 		MinVersion:                    e.minVersionImpl,
 		SetQueryState:                 e.setQueryStateImpl,
+		DeferPhase:                    e.deferPhaseImpl,
 		Now:                           e.nowImpl,
 		Random:                        e.randomImpl,
 		CreatePromise:                 e.createPromiseImpl,
@@ -1510,6 +1512,15 @@ func (e *TestEnv) setQueryStateImpl(key, value string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.queryState[key] = value
+}
+
+// deferPhaseImpl records the last value only. The real host's bracket marks
+// the events recorded while it is on; an in-process environment records no
+// in_defer_phase, so there is nothing to mark. cleat#5192.
+func (e *TestEnv) deferPhaseImpl(on bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.deferPhaseOn = on
 }
 
 func (e *TestEnv) nowImpl() (ms int64) {

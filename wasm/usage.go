@@ -179,6 +179,9 @@ var hostFunctions = []HostFunction{
 	{"cleat_schedule_cron", "ScheduleCron"},
 	{"cleat_delete_cron", "DeleteCron"},
 	{"cleat_list_crons", "ListCrons"},
+	// cleat#5192: the low-level phase bracket, bound since that issue. The import is
+	// still emitted unconditionally for the generated defer table.
+	{"cleat_defer_phase", "DeferPhase"},
 }
 
 // UsageInfo records which host functions are actually called by the
