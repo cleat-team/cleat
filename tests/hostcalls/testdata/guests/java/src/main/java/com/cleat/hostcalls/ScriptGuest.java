@@ -37,8 +37,11 @@ import java.util.Map;
  * for an identity the inventory declares in {@code expected_unsupported}. {@code fetch} has no arm for a different reason: it is
  * a case, and the binding dispatches {@code cleat_fetch}, but {@code HostCalls.cleatFetch} decodes the reply into a
  * {@code FetchResult}, so no arm can state the case's outcome value (cleat#5233); it is declared in {@code expected_unsupported}
- * and in the runner's {@code NoArm["java"]}. {@code defer_phase}, {@code wait_for_event}, {@code wait_for_event_resumable} and
- * {@code side_effect} have call-table rows that are not cases, so they have no arm either.
+ * and in the runner's {@code NoArm["java"]}. {@code defer_phase} is a required case whose op Java binds only as the static
+ * {@code HostCalls.setDeferPhase}, the SDK's own drain bracket, so the guest has no arm for it (cleat#5242); {@code side_effect} is a
+ * required case: {@code HostCalls.sideEffect(String)} is the direct write, but the guest has no arm for it yet (cleat#5243); both are
+ * declared in {@code expected_unsupported} and in the runner's {@code NoArm["java"]}. {@code wait_for_event} and
+ * {@code wait_for_event_resumable} have no arm because their call-table rows' cases are pending (cleat#5181, cleat#5183).
  *
  * <p>The guest matches error text in exactly one place: {@code poll_signal}. The binding reports "no such signal pending" as a
  * {@link CleatResult} error whose text is {@code "signal not found: " + name}, so that one error is the step's {@code not_found}

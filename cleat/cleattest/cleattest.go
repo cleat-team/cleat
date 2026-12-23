@@ -2022,6 +2022,12 @@ func (e *TestEnv) durableScheduleInvokeImpl(service, operation, requestJSON stri
 func (e *TestEnv) sideEffectRecordedImpl() (value string, recorded bool, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.nextRecordedSideEffectLocked()
+}
+
+// nextRecordedSideEffectLocked hands back the next recorded side effect of a replay and advances the cursor; the caller holds e.mu. Outside a
+// replay, or past the end of the recorded side effects, it reports nothing recorded.
+func (e *TestEnv) nextRecordedSideEffectLocked() (value string, recorded bool, err error) {
 	if !e.replayMode || e.replayRecording {
 		return "", false, nil
 	}
@@ -2045,9 +2051,15 @@ func (e *TestEnv) sideEffectImpl(computedResult string) (resp string, retErr err
 
 	replayKey := "SideEffect|" + computedResult
 	if e.replayMode && !e.replayRecording {
-		// Reached in a replay only when sideEffectRecordedImpl found nothing recorded at the cursor: the function RAN, with nothing to freeze,
-		// past the end of the recorded side effects. That is a divergence whatever value it computed, so it is counted unconditionally: the
-		// by-value match replayLookup does would hand back a recorded value for an equal one and report no divergence (cleat#4146 review).
+		// A direct write (HostCallsImpl.SideEffectWrite, cleat#5169) never asks sideEffectRecordedImpl first, so during a replay it arrives here
+		// with a recorded value at the cursor: hand that back, as the engine's step does whatever the guest passed. The composite reaches this
+		// point only after its lookup found nothing at the cursor, so for it there is nothing to consume and the write is a divergence.
+		if recorded, ok, err := e.nextRecordedSideEffectLocked(); ok {
+			return recorded, err
+		}
+		// Reached in a replay only when nothing is recorded at the cursor: the function RAN, with nothing to freeze, past the end of the
+		// recorded side effects. That is a divergence whatever value it computed, so it is counted unconditionally: the by-value match
+		// replayLookup does would hand back a recorded value for an equal one and report no divergence (cleat#4146 review).
 		e.replayDivergence++
 		return computedResult, nil
 	}

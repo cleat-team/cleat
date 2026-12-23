@@ -44,6 +44,7 @@ var OpTable = map[string][]OpRow{
 		{Op: "poll_child", Method: "PollChild"},
 		{Op: "side_effect_recorded", Method: "SideEffect", CompositeOnly: "SideEffectRecorded",
 			Reason: "HostCallsImpl.SideEffect asks SideEffectRecorded first (cleat#4113); the lookup is a field of the adapter and not a method a workflow calls"},
+		{Op: "side_effect", Method: "SideEffectWrite"},
 		{Op: "call", Method: "DurableCall"},
 		{Op: "call_retry", Method: "DurableCallWithRetry"},
 		{Op: "call_heartbeat", Method: "DurableCallWithHeartbeat"},
@@ -103,6 +104,7 @@ var OpTable = map[string][]OpRow{
 		{Op: "poll_update", Method: "poll_update"},
 		{Op: "poll_child", Method: "poll_child"},
 		{Op: "side_effect_recorded", Method: "side_effect"},
+		{Op: "side_effect", Method: "host_side_effect"},
 		{Op: "call", Method: "call"},
 		{Op: "call_retry", Method: "call_with_retry"},
 		{Op: "call_heartbeat", Method: "call_with_heartbeat"},
@@ -317,8 +319,10 @@ var OpTable = map[string][]OpRow{
 	// convert). `call` is the public name and cleat_call forwards to it; the two ops `call` and `service` are separate arms so each is checked on its own.
 	// call_retry is cleat_call_with_host_retry, the binding that dispatches core:cleat_call_retry (cleat_call_with_retry loops in the SDK on code 6).
 	// side_effect_recorded is side_effect_with, which asks the host's recorded lookup first and writes the value only on a fresh run (cleat#4113); it is
-	// not composite-only (see python). `defer_phase` has no row (the SDK's set_defer_phase is a module function) and neither have `fetch`, `side_effect`
-	// and the wait_for_event pair, whose call-table rows are pending. `interrupt_requested` has no arm: the SDK declares no import for it (NoArm).
+	// not composite-only (see python). `defer_phase` has no row (the SDK's set_defer_phase is a module function the drain calls, cleat#5242); `fetch`
+	// (cleat#5233) and `side_effect` (cleat#5169, #5243) are required cases with no arm (see NoArm: the Rust bindings decode the reply or the guest has no
+	// arm yet); the wait_for_event pair has no row because its cases are pending (#5181, #5183). `interrupt_requested` has no arm: the SDK declares no
+	// import for it (NoArm).
 	"rust": {
 		{Op: "log", Method: "cleat_log"},
 		{Op: "now", Method: "now"},
@@ -385,23 +389,28 @@ var NoArm = map[string][]string{
 	// Rust's `interrupt_requested` has no binding at all (the SDK declares no cleat_interrupt_requested import, cleat#5199). `fetch` is the Java case:
 	// HostCalls::cleat_fetch dispatches cleat_fetch but decodes the reply into FetchResult, so no arm can state the fetch case's outcome value (cleat#5233).
 	// `defer_phase` is the drain-bracket case (cleat#5242): Rust binds the call as the module function set_defer_phase, the SDK's own bracket, which the defer drain calls and a workflow does not; the guest has no arm for it.
-	"rust": {"interrupt_requested", "fetch", "defer_phase"},
+	"rust": {"interrupt_requested", "fetch", "defer_phase", "side_effect"},
 	// TypeScript: no public member dispatches the op's own identity alone. `ctx.child` starts a child AND awaits it (so neither child_workflow nor
 	// await_child has a member that is only that call), `dispatchUpdates` polls AND completes an update (poll_update and complete_update likewise), and
 	// the plugin's interrupt handler polls the interrupt flag without any `__cleat_*` global (packages/cleat-ts/host-calls.json names none). Each is
 	// declared in the SDK's `expected_unsupported`. `defer_phase` is the drain-bracket case (cleat#5239): drainDefers calls __cleat_defer_phase around
 	// each drain, and no Ctx member does, so the guest has no arm for it.
-	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested", "defer_phase"},
+	// `side_effect` is the same shape as the first group (cleat#5169, #5243): `ctx.sideEffect` asks `__cleat_side_effect_recorded` first and no public member dispatches only the write,
+	// so the guest has no arm and the case's defer-segment tuple would otherwise read as "X did not enter the host".
+	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested", "defer_phase", "side_effect"},
 	// C#: `fetch` is a K1 call with a WIT identity, but HostCalls.Fetch decodes the reply into FetchResponse, so no arm can state the fetch case's
 	// outcome value (cleat#5223). Declared in the SDK's `expected_unsupported` as `wit:fetch`. A component guest has no import set, so
 	// unsupportedSteps reads this list for a defer-body step. `defer_phase` is the second: C# binds the call only as the internal
 	// HostCalls.SetDeferPhase (#5206), so no arm exists, and the case's defer-segment tuple (cleat#5192) would otherwise read as "X did not enter the host".
-	// Declared as `wit:durable-defer-phase`.
-	"csharp": {"fetch", "defer_phase"},
+	// Declared as `wit:durable-defer-phase`. `side_effect` is the third (cleat#5169): C# binds the direct write publicly as HostCalls.SideEffect(string), but
+	// its script guest has no arm for it yet, so the case's defer-segment tuple would otherwise read as "X did not enter the host". Declared as
+	// `wit:side-effect` on the follow-up, cleat#5243. Rust (`HostCalls::side_effect(&str)`) and Java (`HostCalls.sideEffect(String)`) are the same case: the
+	// public member is the direct write and their script guests have no arm yet, so each declares `core:cleat_side_effect` on #5243.
+	"csharp": {"fetch", "defer_phase", "side_effect"},
 	// Java has no binding for cleat_interrupt_requested (`grep -n interrupt crates/cleat-java/src/main/java/cleat/HostCalls.java` finds only comments). `fetch` is
 	// the C# case: HostCalls.cleatFetch dispatches cleat_fetch but decodes the reply into FetchResult, so no arm can state the fetch case's outcome value (cleat#5233).
 	// `defer_phase` likewise (cleat#5242): Java binds it as the static HostCalls.setDeferPhase, the SDK's own bracket, which Defer.runDeferred calls around each drain; the guest has no arm for it.
-	"java": {"interrupt_requested", "fetch", "defer_phase"},
+	"java": {"interrupt_requested", "fetch", "defer_phase", "side_effect"},
 }
 
 // ArmImports is ImportsOf's answer narrowed to the bindings the SDK's script guest has an arm for. A Go module links only what it calls, so its import

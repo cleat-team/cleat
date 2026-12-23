@@ -124,6 +124,7 @@ def _exercise_every_host_call(h: HostCalls) -> None:
     h.continue_as_new_versioned({"a": 1}, 2)
     h.extend_timeout(1000)
     h.side_effect("computed")
+    h.host_side_effect("direct")
 
     # ---- plugins ----
     h.plugin_call("p", "f", {"a": 1})

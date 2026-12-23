@@ -1149,6 +1149,56 @@ func TestHostCallsImpl_SideEffectErrorFromFn(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// HostCalls: SideEffectWrite, the write with no lookup (cleat#5169)
+// ---------------------------------------------------------------------------
+
+func TestSideEffectWriteDispatchesTheWriteWithNoLookup(t *testing.T) {
+	var writes []string
+	lookups := 0
+	h := NewHostCalls(HostCallsOptions{
+		SideEffect: func(result string) (string, error) {
+			writes = append(writes, result)
+			return "host:" + result, nil
+		},
+		SideEffectRecorded: func() (string, bool, error) {
+			lookups++
+			return "recorded", true, nil
+		},
+	})
+	got, err := h.SideEffectWrite("v")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(writes) != 1 || writes[0] != "v" {
+		t.Errorf("sideEffect calls = %q, want exactly [v]", writes)
+	}
+	if lookups != 0 {
+		t.Errorf("the lookup was asked %d time(s); the direct write must not ask", lookups)
+	}
+	if got != "host:v" {
+		t.Errorf("returned %q, want what the write returned (host:v)", got)
+	}
+}
+
+func TestSideEffectWriteReturnsTheHostsAnswerNotItsArgument(t *testing.T) {
+	h := NewHostCalls(HostCallsOptions{
+		SideEffect: func(string) (string, error) { return "recorded", nil },
+	})
+	got, err := h.SideEffectWrite("w")
+	if err != nil || got != "recorded" {
+		t.Errorf("SideEffectWrite(w) = %q, %v; want the recorded value", got, err)
+	}
+}
+
+func TestSideEffectWriteOutsideAWorkflowErrors(t *testing.T) {
+	h := NewHostCalls(HostCallsOptions{})
+	_, err := h.SideEffectWrite("v")
+	if err == nil || !strings.Contains(err.Error(), "can only be called from within a workflow function") {
+		t.Errorf("err = %v, want the \"can only be called from within a workflow function\" error", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
 // HostCalls: AcquireLockMs / ReleaseLock success
 // ---------------------------------------------------------------------------
 

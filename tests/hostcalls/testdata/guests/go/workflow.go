@@ -329,6 +329,18 @@ func (g *guest) dispatch(s step, path string) outcome {
 			return raised(err)
 		}
 		return ok(held)
+	case "side_effect":
+		// The op under test is the direct write (cleat#5169): no lookup, so on a replay the write is dispatched inside this step's brackets and the
+		// host answers the recorded value whatever is passed.
+		value, err := g.str(s, "value", "v")
+		if err != nil {
+			return raised(err)
+		}
+		held, err := h.SideEffectWrite(value)
+		if err != nil {
+			return raised(err)
+		}
+		return ok(held)
 	case "call", "service":
 		svc, err := g.str(s, "svc", "svc")
 		if err != nil {

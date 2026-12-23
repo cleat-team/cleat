@@ -46,10 +46,14 @@ def _files(globs: list[str]) -> list[Path]:
 # WaitForEventResumable (cleat#4539) is the unexported field HostCallsImpl.WaitForEvent loops on; WaitForEvent is the covered method.
 COMPOSITE_ONLY_ADAPTER_FIELDS = {"SideEffectRecorded", "WaitForEventResumable"}
 
+# Public Go methods that are not an adapter field of their own: each writes through a field another method also uses, and a workflow calls it
+# directly, so it belongs in the surface. SideEffectWrite (cleat#5169) writes through the SideEffect field without the composite's lookup.
+PUBLIC_METHODS_OVER_A_FIELD = {"SideEffectWrite"}
+
 
 def go_surface() -> set[str]:
     src = _read(ROOT / "wasm" / "adapter_metadata.go")
-    return set(re.findall(r'FieldName:\s*"(\w+)"', src)) - COMPOSITE_ONLY_ADAPTER_FIELDS
+    return (set(re.findall(r'FieldName:\s*"(\w+)"', src)) - COMPOSITE_ONLY_ADAPTER_FIELDS) | PUBLIC_METHODS_OVER_A_FIELD
 
 
 def python_surface() -> set[str]:

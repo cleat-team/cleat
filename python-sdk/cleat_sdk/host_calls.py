@@ -3557,6 +3557,47 @@ class HostCalls:
         # result<string, call-failure> since IMPROVEMENT-PLAN 3.300.
         return _call_or_raise("lifecycle", "side_effect", _import_side_effect, value)
 
+    def host_side_effect(self, value: Any) -> str:
+        """Dispatch the ``side-effect`` write import, and only the write (cleat#5169).
+
+        Unlike :meth:`side_effect`, which asks the host for a recorded value
+        first and on a replay answers from it without ever dispatching the
+        write, this method calls the direct WASM import and nothing else: no
+        lookup and no function. It is the same relation :meth:`host_fetch` has
+        to :meth:`fetch`.
+
+        **The caller owns the lookup/replay pairing.** On a replay the host
+        returns the *recorded* value whatever is passed, so use the return
+        value, never ``value``. The argument is still evaluated on every
+        replay: a computation that must not run again belongs in
+        ``side_effect(fn)``.
+
+        A refusal is labelled ``lifecycle.side_effect`` (the ABI call, not this
+        method), the label the string form of :meth:`side_effect` uses, so the
+        two read alike.
+
+        Parameters
+        ----------
+        value : str
+            The value to record. A non-string is marshalled to JSON text, as
+            :meth:`side_effect` does.
+
+        Returns
+        -------
+        str
+            The recorded value: *value* on first execution, the history's on
+            replay.
+
+        Raises
+        ------
+        CleatCallError
+            If the host reports an error, including a replay divergence at
+            this step.
+        """
+        if not isinstance(value, str):
+            value = self._marshal(value)
+        return _call_or_raise("lifecycle", "side_effect", _import_side_effect, value)
+
     # --------------------------------------------------------------------
     # 28. run_detached — execute detached from cancellation
     # --------------------------------------------------------------------
