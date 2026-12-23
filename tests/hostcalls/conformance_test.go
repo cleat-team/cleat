@@ -231,8 +231,17 @@ func TestHostCallConformance(t *testing.T) {
 			}
 			t.Skip("the C# guest toolchain is not installed: " + missing)
 		}
+	case "rust":
+		// The Rust guest builds with cargo for wasm32-unknown-unknown (`cleat build --target rust`). A job that declared rust and has neither FAILS;
+		// one that did not declare it skips.
+		if missing := runner.MissingRustTools(); missing != "" {
+			if toolchainRequired("rust") {
+				t.Fatalf("the Rust guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+			}
+			t.Skip("the Rust guest toolchain is not installed: " + missing)
+		}
 	default:
-		t.Fatalf("UNMEASURED: %s=%s, and this tree has the Go, Python, Java, TypeScript and C# script guests", envSDK, sdk)
+		t.Fatalf("UNMEASURED: %s=%s, and this tree has the Go, Python, Java, TypeScript, C# and Rust script guests", envSDK, sdk)
 	}
 	ctx := context.Background()
 	root, err := runner.RepoRoot()
@@ -262,6 +271,8 @@ func TestHostCallConformance(t *testing.T) {
 		wasm, err = runner.BuildTypeScriptGuest(ctx)
 	case "csharp":
 		wasm, err = runner.BuildCSharpGuest(ctx)
+	case "rust":
+		wasm, err = runner.BuildRustGuest(ctx)
 	}
 	if err != nil {
 		// A refused project (exit 1) is a finding about the guest; a toolchain that could not run (exit 2) is UNMEASURED. Both fail.

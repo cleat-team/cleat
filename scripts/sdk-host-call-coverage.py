@@ -141,7 +141,8 @@ SDKS = {
     ),
     "rust": (
         rust_surface,
-        ["examples/rust-workflow/src/*.rs", "examples/rust-all-host-calls/src/*.rs", "tests/plugin-harness/testdata/rustworkflow/src/*.rs", "crates/cleat-sdk/examples/*.rs"],
+        ["examples/rust-workflow/src/*.rs", "examples/rust-all-host-calls/src/*.rs", "tests/plugin-harness/testdata/rustworkflow/src/*.rs", "crates/cleat-sdk/examples/*.rs",
+         "tests/hostcalls/testdata/guests/rust/src/*.rs"],
         lambda n: rf"\b(?:h|host|hc)\.{n}\s*\(",
     ),
     "java": (
@@ -643,6 +644,13 @@ EXECUTED = {
             "test": "TestHostCallsRust",
             "why": "the host-call execution harness (C2); 24 of the 24 wave-1 arms make a call, of which 23 credit a surface method -- the retry arm's turbofish defeats the call pattern. "
                    "This said 22 of 24 and blamed the two cron arms for having no Rust binding until 3.242 gave them one",
+        },
+        {
+            # The conformance suite's own Rust script guest (design section 5.2, cleat#4193 S5). The leg builds it with runner.BuildRustGuest and
+            # TestHostCallConformance runs every tuple through it. The guest calls each method as `h.<method>(` with no turbofish, so this pattern sees every arm.
+            "globs": ["tests/hostcalls/testdata/guests/rust/src/*.rs"],
+            "test": "TestHostCallConformance",
+            "why": "the conformance suite's Rust script guest, built by runner.BuildRustGuest and run tuple by tuple",
         },
     ],
     "java": [
