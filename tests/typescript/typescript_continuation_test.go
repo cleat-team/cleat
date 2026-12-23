@@ -41,7 +41,7 @@ func continuationTypes(h []engine.EventRecord) []string {
 	return out
 }
 
-func TestTypeScriptContinueAsNewEndsTheSegmentWithTheNewInputAndRunsNothingAfterIt(t *testing.T) {
+func TestTypeScriptContinueAsNewEndsTheSegmentWithTheNewInputAndRecordsNothingAfterIt(t *testing.T) {
 	wasm := buildContinuation(t)
 	e, closeRT := newEngineWith(t)
 	defer closeRT()
@@ -60,10 +60,11 @@ func TestTypeScriptContinueAsNewEndsTheSegmentWithTheNewInputAndRunsNothingAfter
 	if raw != "" {
 		t.Errorf("the segment returned a result %q: a run that continues as new has no result of its own", raw)
 	}
-	// NOTHING AFTER THE CALL ran: the host returned success to the guest, so a binding that let the promise settle would have gone on
-	// to createPromise and recorded an event for a run that has already been replaced.
+	// Nothing after the call is RECORDED: the host returned success to the guest, so the promise settles and the next statement
+	// runs (`createPromise`), but the host refuses that call because the run has been replaced (cleat#4285), so the history
+	// carries nothing for it.
 	if got := strings.Join(continuationTypes(history), ","); got != "continue_as_new" {
-		t.Fatalf("history = %s, want exactly continue_as_new: the guest ran on past a continuation", got)
+		t.Fatalf("history = %s, want exactly continue_as_new: a call after the continuation was recorded", got)
 	}
 	if history[0].NewVersion != 0 {
 		t.Errorf("the plain form recorded NewVersion %d, want 0 (the current version)", history[0].NewVersion)

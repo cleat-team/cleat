@@ -303,13 +303,17 @@ export interface Ctx extends UpdatesCtx, SignalsCtx, ChildrenCtx, DetachedCtx, L
    * Register work to run when the workflow finishes — after it returns or throws, in REVERSE registration order, each body
    * awaited and a failing body not stopping the rest.
    *
-   * It does NOT run when the workflow suspends: a suspended run has not finished, and running cleanup at the first sleep
+   * A body that returns after `continueAsNew` runs its defers too: the engine reports that run as suspended (`continue_as_new`),
+   * and the plugin's drain still runs them (cleat#5212).
+   *
+   * It does NOT run when the workflow suspends on a wait: a suspended run has not finished, and running cleanup at the first sleep
    * would release locks a run that is about to continue still holds. It also does not run when the HOST kills the
    * workflow — this guest exports no drain for the host to call, so the deferred work is lost (cleat#3922, and stated in
    * DIVERGENCES.md).
    *
    * Resolves with the id the host minted for this registration (`defer-<step>`), as Go's and Python's do (cleat#5213). Rejects in a defer body
-   * (this one, or one that runs after `continueAsNew`), where the host refuses new work.
+   * (this one, or one that runs after `continueAsNew`): the SDK refuses it before any host call, so the registration is not recorded
+   * only to be dropped — in the guest's own drain after a continuation the host does not refuse it (cleat#5212).
    */
   defer(fn: () => unknown | Promise<unknown>, description?: string): Promise<string>;
 }
