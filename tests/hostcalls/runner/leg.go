@@ -1113,7 +1113,7 @@ func (e *Env) unsupportedSteps(t guard.Tuple, c guard.Case, o observation) []str
 			target := e.target(s.Op)
 			// A core module that does not import the identity cannot dispatch it (section 5.4). A component imports the whole world, so it has no
 			// such signal (Imports is nil): its guest's own NoArm list says the op has no arm, so a defer-body step, which writes no outcome of
-			// its own, opens and closes its bracket without a host call (cleat#5223: C# fetch).
+			// its own, opens and closes its bracket without a host call (cleat#5206: C# defer_phase).
 			name, isCore := strings.CutPrefix(target, "core:")
 			noImport := isCore && e.Imports != nil && !e.Imports[name]
 			noArm := e.Imports == nil && slices.Contains(NoArm[e.SDK], s.Op)

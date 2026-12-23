@@ -331,6 +331,21 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
                 "json_stringify: the host refused the input".to_string(),
             )),
         },
+        "fetch" => {
+            // cleat_fetch decodes the host's reply into a typed FetchResult, so the arm re-serialises it: {status, headers, body} is the worker's own
+            // document (cleat#5233), and a binding that dropped a member would show as a missing one. A failure, or the refusal of a defer segment,
+            // is the `Err(String)` the `?` turns into `raised`.
+            let method = a.string("method", "")?;
+            let url = a.string("url", "")?;
+            let headers = a.string("headers", "")?;
+            let body = a.string("body", "")?;
+            let reply = h.cleat_fetch(&method, &url, &headers, &body)?;
+            Ok(valued(json!({
+                "status": reply.status,
+                "headers": reply.headers,
+                "body": reply.body,
+            })))
+        }
         "poll_cancellation" => {
             // The host answers one string and "" means nothing is pending, so not-cancelled is `not_found` on every SDK.
             let (cancelled, reason) = h.poll_cancellation();

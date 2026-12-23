@@ -333,8 +333,9 @@ var _ engine.ChildWorkflowStore = (*ChildStore)(nil)
 
 // Fetcher is a recording fake of engine.Fetcher, the `fetch` boundary. The answer is keyed by "<method> <url>" exactly as Fetch receives them:
 // the engine passes the guest's method and URL through verbatim (engine/lifecycle.go:648), so a case's args and this key are the same strings.
-// An unknown key answers "{}", which is a successful empty response; Fail is the failure mode, and it is reachable only from Go, because
-// guard.Host has no fetch field and this task changes no schema.
+// An unknown key answers FetchAnswer, the document the worker's own Fetcher returns; the fake answered "{}" until cleat#5240, which no typed
+// decoder can read. Fail is the failure mode, and it is reachable only from Go, because guard.Host has no fetch field and this task changes no
+// schema.
 //
 // The fake does not read a tenant from ctx: the runner sets none (engine/plugin_call_context.go:97-100 returns ctx unchanged), so reading one
 // would record an absence rather than an observation.
@@ -346,7 +347,15 @@ type Fetcher struct {
 	calls     []Access
 }
 
-// NewFetcher creates a fetcher that answers every request with "{}".
+// FetchAnswer is the reply document the worker's Fetcher returns for a successful request: `dbServiceCaller.guardedFetch`
+// (cmd/cleat-worker/setup.go) marshals {"status": <code>, "headers": <response headers>, "body": <text>}, and the header keys come from
+// http.Header, so they are canonical MIME spellings. The Rust, Java, C# and TypeScript bindings decode exactly this document into a typed
+// response that requires `status`; the fake answered "{}" until cleat#5240, #5223 and #5233, so they could not state the case's outcome value.
+// It carries one header, so a map's iteration order cannot matter, and a non-empty body, so a decode that drops either shows. cases/fetch.json
+// states the same document; TestFetchCaseValueIsTheFakesAnswer pins the two together.
+const FetchAnswer = `{"status":200,"headers":{"Content-Type":"text/plain"},"body":"fetched"}`
+
+// NewFetcher creates a fetcher that answers every request with FetchAnswer.
 func NewFetcher() *Fetcher { return &Fetcher{} }
 
 func (f *Fetcher) note(op, key string) {
@@ -369,7 +378,7 @@ func (f *Fetcher) Fetch(_ context.Context, method, url, _, _ string) (string, er
 	if r, ok := f.Responses[key]; ok {
 		return r, nil
 	}
-	return "{}", nil
+	return FetchAnswer, nil
 }
 
 // Calls returns the fetches in order.

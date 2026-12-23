@@ -26,9 +26,7 @@ namespace Cleat.Conformance;
 /// <para>
 /// There is deliberately NO arm for the ops outside the C# (component) universe or without a tuple to drive one: the core-only K3 ops whose
 /// call-table rows have no WIT identity (<c>interrupt_requested</c>, <c>json_parse</c>, <c>json_stringify</c>), the core-only K1
-/// <c>start_detached</c>, <c>fetch</c> (whose identity is pending on cleat#5223: <see cref="HostCalls.Fetch"/> is public and dispatches, but it
-/// decodes the reply into <see cref="FetchResponse"/>, so an arm cannot state the fetch case's outcome value, the raw reply document the runner's fake
-/// answers), and <c>defer_phase</c> (the only binding, <c>SetDeferPhase</c>, is <c>internal</c>). An arm for any of them would be a fabricated
+/// <c>start_detached</c>, and <c>defer_phase</c> (the only binding, <c>SetDeferPhase</c>, is <c>internal</c>). An arm for any of them would be a fabricated
 /// <c>ok</c> rather than a conformance result.
 /// </para>
 /// <para>
