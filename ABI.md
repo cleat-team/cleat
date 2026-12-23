@@ -925,7 +925,7 @@ Start a new workflow run with fresh input and a new version (history compaction 
 |---|---|---|
 | `input_ptr` | `i32` | New input JSON pointer |
 | `input_len` | `i32` | New input JSON length |
-| `new_version` | `i32` | New workflow definition version |
+| `new_version` | `i32` | New workflow definition version. The Go SDK takes an `int64` and refuses a value outside 0..2147483647 before the call (cleat#5190) |
 
 **Return packing:**
 

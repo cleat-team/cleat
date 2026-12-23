@@ -246,7 +246,7 @@ type Lifecycle interface {
 	ContinueAsNew(newInputJSON string) error
 
 	// ContinueAsNewWithVersion restarts the workflow with new input and
-	// optionally a new version. If newVersion is 0, uses the current version.
+	// optionally a new version. If newVersion is 0, uses the current version. On a wasm guest the version is carried as an i32 (ABI.md 2.18), so a value outside 0..2147483647 is refused with an error before the host call.
 	ContinueAsNewWithVersion(newInputJSON string, newVersion int64) error
 
 	// DurableDefer registers a function to run when the workflow exits

@@ -76,6 +76,7 @@ var OpTable = map[string][]OpRow{
 		// The K4 lifecycle calls. AcquireLock is the adapter field (AcquireLockMs is a method on the implementation only); SetScope, SetQueryState
 		// and RegisterUpdateHandler are `FieldName:` entries in wasm/adapter_metadata.go too. There is no row for `defer_phase`: Go has no method.
 		{Op: "continue_as_new", Method: "ContinueAsNew"},
+		{Op: "continue_as_new_versioned", Method: "ContinueAsNewWithVersion"},
 		{Op: "set_scope", Method: "SetScope"},
 		{Op: "acquire_lock", Method: "AcquireLock"},
 		{Op: "release_lock", Method: "ReleaseLock"},
@@ -371,12 +372,12 @@ var OpTable = map[string][]OpRow{
 
 // NoArm is, per SDK, the ops that deliberately have no arm. Two reasons, and an entry's comment says which: the op is a K3 call-table row whose binding
 // does not dispatch the host call (an arm would be a fabricated `ok`, section 3.4), or the binding dispatches but no arm can state the case's outcome
-// value (C# `fetch`, cleat#5223; Java `fetch`, cleat#5233). `continue_as_new_versioned` on Go is a third kind: the binding exists, but a guest that imports it cannot
-// be instantiated (cleat#5190), so one arm would make every Go tuple UNMEASURED, and Go declares the identity in `expected_unsupported` as `pending`. Each is declared in the SDK's `expected_unsupported`. `fetch` and `defer_phase` have no arm on Go either (the Go
+// value (C# `fetch`, cleat#5223; Java `fetch`, cleat#5233). Until cleat#5190 aligned the import, `continue_as_new_versioned` on Go was a third kind: a guest that imported it could not
+// be instantiated, so one arm would have made every Go tuple UNMEASURED; Go has the arm now and the op is no longer listed. Each is declared in the SDK's `expected_unsupported`. `fetch` and `defer_phase` have no arm on Go either (the Go
 // guest's comment says so), but they are not listed for Go here: Go's `core:cleat_fetch` is a `permanent:` record of its own, and Python's `fetch` row is
 // `host_fetch` (the `fetch()` method routes through call("http", "fetch") and is the durable-call row's op). The `fetch` entries below are C#'s and Java's.
 var NoArm = map[string][]string{
-	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested", "continue_as_new_versioned"},
+	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested"},
 	// Rust's `interrupt_requested` has no binding at all (the SDK declares no cleat_interrupt_requested import, cleat#5199). `fetch` is the Java case:
 	// HostCalls::cleat_fetch dispatches cleat_fetch but decodes the reply into FetchResult, so no arm can state the fetch case's outcome value (cleat#5233).
 	"rust": {"interrupt_requested", "fetch"},
