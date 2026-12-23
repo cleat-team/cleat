@@ -144,6 +144,81 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "release/not-held-keeps-the-key",
+      "why": "releasing a key someone else holds is a quiet success that frees nothing: the release answers ok, and a following acquire of the same key still answers false (engine/locking.go:129, neverRefuse). Both halves are stated: the success, and that the key survived it. The runner's lock store keeps presence, not the holder, and a holder changes only through a store call, which the effects list exactly",
+      "host": {
+        "seed": {
+          "lock:k1": {
+            "holder": "other"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "release_lock",
+          "args": {
+            "key": "k1"
+          }
+        },
+        {
+          "op": "acquire_lock",
+          "args": {
+            "key": "k1",
+            "ttl_ms": 60000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          },
+          {
+            "kind": "ok",
+            "value": false
+          }
+        ],
+        "effects": {
+          "lock": [
+            "release k1",
+            "acquire k1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 release_lock",
+              "close 0",
+              "open 1",
+              "1 acquire_lock",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "lock": []
+        }
+      }
     }
   ]
 }

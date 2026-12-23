@@ -391,6 +391,133 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "retry/one-attempt-is-one-call",
+      "why": "a policy of one attempt is no retry at all: the failing service is asked exactly once and the guest gets its failure, code 2 (engine/durablecalls.go:373-395). The case proves max_attempts is read as a count, which the three-attempt case cannot: three asks are what a count of 3 and a count wrongly read as 'at least 3' share",
+      "host": {
+        "service": {
+          "svc/fail": {
+            "error": "boom"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "fail",
+            "request": "{}",
+            "max_attempts": 1,
+            "initial_interval_ms": 0,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code2",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 2
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/fail"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry code=2",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "retry/budget-exceeded-names-the-refusal",
+      "why": "a policy over the host-retry budget is refused with the engine's own reason, not only with code 6 (engine/durablecalls.go:689): the guest is told the retry policy was rejected, and the replay's recorded refusal carries different words beyond that phrase (engine/durablecalls.go:590), so only the shared phrase is asserted",
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "max_attempts": 3,
+            "initial_interval_ms": 40000,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 40000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code6",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 6,
+            "text_contains": "retry policy rejected"
+          }
+        ],
+        "effects": {},
+        "history": [
+          {
+            "type": "call_retry_refused"
+          }
+        ],
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
     }
   ]
 }
