@@ -206,7 +206,7 @@ var importDefs = map[string]importDef{
 		ImportName: "cleat_continue_as_new_versioned",
 		Params: []paramSpec{
 			{"newInputJSON", kindInString},
-			{"newVersion", kindInt64},
+			{"newVersion", kindInt32},
 		},
 	},
 	"cleat_child_workflow": {

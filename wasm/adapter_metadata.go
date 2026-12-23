@@ -494,6 +494,11 @@ var adapterDefs = map[string]adapterDef{
 			"if _cleatInDeferPhase {",
 			`	return _cleatErrInDeferPhase("ContinueAsNewWithVersion")`,
 			"}",
+			// cleat#5190: the import carries new_version as an i32 (ABI.md 2.18). Refuse here rather than narrow:
+			// wasmtime reads the i32 as signed and wazero as unsigned, so a value above 2^31-1 means two things.
+			"if newVersion < 0 || newVersion > 2147483647 {",
+			`	return fmt.Errorf("ContinueAsNewWithVersion: version %d is outside the host's 32-bit range 0..2147483647", newVersion)`,
+			"}",
 		},
 		// withSuspendCheck since cleat#4159: the host refuses a continuation in a defer segment. Without the check a stop
 		// reads as error 2147483648 and the guest goes on into its own defer drain, where the cleanup's call is refused

@@ -243,6 +243,56 @@ jobs:
           path: ${{ runner.temp }}/hostcalls-python
           if-no-files-found: warn
 
+  # The Java leg builds its script guest with `cleat build --target java`, which runs Gradle (TeaVM 0.10.2) through the
+  # guest's own wrapper. The JDK is named and pinned, as ci.yml's other Java jobs do (cleat#3499: `ubuntu-latest` moved to a
+  # JDK Gradle 7.6.4 cannot run on, and every Java build failed until the job stopped following the image).
+  # `CLEAT_REQUIRE_TOOLCHAINS: java` makes a missing JDK a failure here and a skip on a laptop.
+  hostcalls-java:
+    name: hostcalls (java)
+    needs: [edit-gate]
+    if: ${{ !cancelled() && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare the wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+      - name: Run the Java leg
+        env:
+          CLEAT_HOSTCALLS_SDK: java
+          CLEAT_REQUIRE_TOOLCHAINS: java
+          CLEAT_HOSTCALLS_RESULTS: ${{ runner.temp }}/results-java.json
+        run: |
+          set -o pipefail
+          go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-java.json
+      - name: Check the Java leg's skip budget
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        run: bash scripts/check-skip-budget.sh hostcalls/java hostcalls-java.json
+      - name: Collect this leg's artifact
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/hostcalls-java"
+          cp hostcalls-java.json "$RUNNER_TEMP/hostcalls-java/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/results-java.json" "$RUNNER_TEMP/hostcalls-java/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hostcalls-results-java
+          path: ${{ runner.temp }}/hostcalls-java
+          if-no-files-found: warn
+
   # ---------------------------------------------------------------------------
   # The C# leg (cleat#4193 S6a). The C# script guest builds with `cleat build --target csharp`, which runs the pinned .NET SDK in a docker
   # container, so this leg declares `csharp` (a missing docker daemon is a failure, not a skip) as csharp-tier2.yml does, and sets up
@@ -289,6 +339,61 @@ jobs:
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
+  # The Rust leg (cleat#4193 S5). The Rust script guest builds with `cleat build --target rust`, which runs cargo for wasm32-unknown-unknown
+  # (cmd/cleat/build_rust.go), so this leg declares `rust` (a missing cargo or target is a failure, not a skip) and sets up what chaos.yml sets up for
+  # its Rust guest: checkout, setup-go, the wasmtime library, dtolnay/rust-toolchain with the one target, and a prefetch of the crate's dependencies.
+  # No Python and no wasm-tools: neither is a toolchain of this guest.
+  #
+  # The prefetch has NO `--locked`, unlike chaos.yml's. The guest's Cargo.lock records the path packages' versions (cleat-sdk, cleat-macro), every
+  # release stamp bumps those, and `--locked` would then redden this required leg at the prefetch on the next stamp PR. The registry pins are still the
+  # lock's: plain `cargo fetch` and `cleat build`'s `cargo build` keep them and rewrite only a stale path-package line in the CI checkout.
+  # ---------------------------------------------------------------------------
+  hostcalls-rust:
+    name: hostcalls (rust)
+    needs: [edit-gate]
+    if: ${{ !cancelled() && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare the wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+      - name: Set up Rust for the script guest
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Prefetch the Rust script guest's dependencies
+        run: cargo fetch --target wasm32-unknown-unknown --manifest-path tests/hostcalls/testdata/guests/rust/Cargo.toml
+      - name: Run the Rust leg
+        env:
+          CLEAT_HOSTCALLS_SDK: rust
+          CLEAT_REQUIRE_TOOLCHAINS: rust
+          CLEAT_HOSTCALLS_RESULTS: ${{ runner.temp }}/results-rust.json
+        run: |
+          set -o pipefail
+          go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-rust.json
+      - name: Check the Rust leg's skip budget
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        run: bash scripts/check-skip-budget.sh hostcalls/rust hostcalls-rust.json
+      - name: Collect this leg's artifact
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/hostcalls-rust"
+          cp hostcalls-rust.json "$RUNNER_TEMP/hostcalls-rust/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/results-rust.json" "$RUNNER_TEMP/hostcalls-rust/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hostcalls-results-rust
+          path: ${{ runner.temp }}/hostcalls-rust
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
   # The aggregate cannot be skipped: `if: always()` and `needs:` on every leg, so it runs after a leg fails or is
   # cancelled. Section 7.4 step 5, in order: this run attempt's job conclusions by name, the expected set recomputed,
   # every artifact reconciled tuple by tuple, and ONLY THEN guard.CheckTree and guard.CheckResults over O.
@@ -305,7 +410,7 @@ jobs:
   # ---------------------------------------------------------------------------
   hostcalls-aggregate:
     name: hostcalls aggregate
-    needs: [edit-gate, hostcalls-go, hostcalls-python, hostcalls-csharp]
+    needs: [edit-gate, hostcalls-go, hostcalls-python, hostcalls-java, hostcalls-csharp, hostcalls-rust]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15

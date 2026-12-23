@@ -766,6 +766,21 @@ func (g *guest) dispatch(s step, path string) outcome {
 			return raised(err)
 		}
 		return outcome{Kind: "ok"}
+	case "continue_as_new_versioned":
+		// The same call carrying a version. This arm exists since cleat#5190 aligned the generated import with the host's i32; before that a guest that
+		// imported the call could not be instantiated. The SDK method takes an int64 and refuses a value outside 0..2147483647 itself.
+		input, err := g.str(s, "input", "{}")
+		if err != nil {
+			return raised(err)
+		}
+		version, err := g.int(s, "new_version", 0)
+		if err != nil {
+			return raised(err)
+		}
+		if err := h.ContinueAsNewWithVersion(input, version); err != nil {
+			return raised(err)
+		}
+		return outcome{Kind: "ok"}
 	case "set_scope":
 		// SetScope returns the previous scope in the host's own spelling and swallows a host refusal (cleat/runtime_workflow.go:165-181), so the
 		// only outcome it states is the string. A contended scope is not a refusal: the host arms a suspension and answers an ordinary word outside a defer drain (inside one, the stop word, cleat#5191).

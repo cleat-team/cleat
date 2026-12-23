@@ -12,20 +12,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	cleatwasm "github.com/cleat-team/cleat/wasm"
 )
 
-// GoGuestPath, PythonGuestPath and TypeScriptGuestPath are the script guests, relative to the repository root (section 5.2).
+// GoGuestPath, PythonGuestPath, JavaGuestPath, TypeScriptGuestPath and CSharpGuestPath are the script guests, relative to the repository root (section 5.2).
 const (
 	GoGuestPath         = "tests/hostcalls/testdata/guests/go"
 	PythonGuestPath     = "tests/hostcalls/testdata/guests/python"
+	JavaGuestPath       = "tests/hostcalls/testdata/guests/java"
 	TypeScriptGuestPath = "tests/hostcalls/testdata/guests/typescript"
 	// CSharpGuestPath is the C# conformance project: ONE project and one component, holding the script guest (ConformanceScript*.cs, entry
 	// `conformance_script`) beside every Group*.cs entry tests/csharp drives.
 	CSharpGuestPath = "packages/cleat-csharp/conformance"
+	// RustGuestPath is the Rust script guest: one cdylib crate whose `#[cleat_entry] fn run` is the entry, built to a core module.
+	RustGuestPath = "tests/hostcalls/testdata/guests/rust"
 )
 
 var (
@@ -37,6 +41,10 @@ var (
 	pythonGuest     []byte
 	pythonGuestErr  error
 
+	javaGuestOnce sync.Once
+	javaGuest     []byte
+	javaGuestErr  error
+
 	typeScriptGuestOnce sync.Once
 	typeScriptGuest     []byte
 	typeScriptGuestErr  error
@@ -44,6 +52,10 @@ var (
 	csharpGuestOnce sync.Once
 	csharpGuest     []byte
 	csharpGuestErr  error
+
+	rustGuestOnce sync.Once
+	rustGuest     []byte
+	rustGuestErr  error
 )
 
 // ErrBuildFailed and ErrBuildUnmeasured separate the two ways a `cleat build --target csharp` can end badly, because they send the reader to
@@ -150,6 +162,55 @@ func BuildPythonGuest(ctx context.Context) ([]byte, error) {
 	return pythonGuest, pythonGuestErr
 }
 
+// BuildJavaGuest builds the Java script guest once per process with `cleat build --target java` and returns the core module. The guest carries its own
+// Gradle wrapper (a byte-identical copy of the plugin harness's, tests/plugin-harness/testdata/hostcallsjava), so the toolchain it needs from the machine
+// is a JDK; the caller gates on `java` by name before calling. A failure to build is the leg's UNMEASURED, never a pass.
+//
+// The guest's JSON acceptance rule (StrictJson) is run first, as a single-file Java program: it is the one piece of the guest that decides what a
+// document is, and a rule that does not hold would only show up as a wrong outcome far from its cause.
+func BuildJavaGuest(ctx context.Context) ([]byte, error) {
+	javaGuestOnce.Do(func() {
+		root, err := RepoRoot()
+		if err != nil {
+			javaGuestErr = err
+			return
+		}
+		dir, err := os.MkdirTemp("", "hostcalls-java-guest-")
+		if err != nil {
+			javaGuestErr = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		// Named relative to cmd.Dir, as the Go and Python guests are, so no value read from outside this package reaches the command line.
+		self := "./" + JavaGuestPath + "/src/main/java/com/cleat/hostcalls/StrictJson.java"
+		test := exec.CommandContext(ctx, "java", self)
+		test.Dir = root
+		if out, err := test.CombinedOutput(); err != nil {
+			javaGuestErr = fmt.Errorf("the Java script guest's StrictJson self-test failed (%v), so the guest's document rule does not hold:\n%s", err, out)
+			return
+		}
+		cmd := exec.CommandContext(ctx, "go", "run", "./cmd/cleat", "build", "--target", "java", "-o", dir, "./"+JavaGuestPath)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			javaGuestErr = fmt.Errorf("building the Java script guest in %s (a JDK must be on PATH): %v\n%s", root, err, out)
+			return
+		}
+		// The output file is named after the guest's directory (cmd/cleat/build_java.go), not after the target. Glob rather than assume the name, and
+		// refuse zero or several.
+		files, err := filepath.Glob(filepath.Join(dir, "*.wasm"))
+		if err != nil {
+			javaGuestErr = err
+			return
+		}
+		if len(files) != 1 {
+			javaGuestErr = fmt.Errorf("building the Java script guest in %s produced %d .wasm files, want exactly one", root, len(files))
+			return
+		}
+		javaGuest, javaGuestErr = os.ReadFile(files[0])
+	})
+	return javaGuest, javaGuestErr
+}
+
 // BuildCSharpGuest builds the C# script guest once per process with `cleat build --target csharp`, as tests/csharp/conformance_harness_test.go does,
 // and returns the component. It needs docker and the pinned .NET toolchain image (the first build downloads it); the caller gates on docker by name
 // before calling, as the engine's Python tests gate on componentize-py. The component holds every entry of the conformance project, and the leg runs the
@@ -211,6 +272,89 @@ func buildCSharpGuest(ctx context.Context, extraEnv []string) ([]byte, error) {
 	}
 	if len(files) != 1 {
 		return nil, fmt.Errorf("%w: building the C# script guest in %s produced %d .wasm files, want exactly one:\n%s", ErrBuildUnmeasured, root, len(files), out)
+	}
+	wasm, err := os.ReadFile(files[0])
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	return wasm, nil
+}
+
+// MissingRustTools names what the Rust guest's build needs and this machine lacks, or "" when it is there: `cargo` on PATH and the
+// `wasm32-unknown-unknown` target installed (`cleat build --target rust` compiles for that target, cmd/cleat/build_rust.go, and not for wasip1).
+// Both packages that build the guest gate on it, so a job that declared rust and has neither FAILS and one that did not declare it skips.
+func MissingRustTools() string {
+	if _, err := exec.LookPath("cargo"); err != nil {
+		return "cargo"
+	}
+	installed, err := exec.Command("rustup", "target", "list", "--installed").Output()
+	if err != nil {
+		return "rustup (`rustup target list --installed` failed: " + err.Error() + ")"
+	}
+	if !slices.Contains(strings.Fields(string(installed)), "wasm32-unknown-unknown") {
+		return "the wasm32-unknown-unknown target (rustup target add wasm32-unknown-unknown)"
+	}
+	return ""
+}
+
+// BuildRustGuest builds the Rust script guest once per process with `cleat build --target rust` and returns the core module. The build is a
+// `go build` of cmd/cleat and then an exec of that binary, never `go run`: `go run` collapses a child's exit status 2 into 1. For `--target rust`
+// `cleat build` exits 1 for every failure it reports, a determinism finding, a missing Cargo.toml, `cargo` not found and a failed cargo build
+// alike (cmd/cleat/build_rust.go); it never exits 2. So exit 1 is mapped to ErrBuildFailed, and a failure to start or run the binary at all (not
+// an *exec.ExitError) to ErrBuildUnmeasured. Both fail the leg and neither may read as a pass.
+//
+// `go test ./tests/hostcalls/...` runs the root package and this one as two processes, and a rust leg builds in both. cargo writes `target/`
+// inside the guest's crate directory (gitignored) and locks its own build, but `cleat build` reads the .wasm after cargo exits and has released
+// that lock, so the lock taken here (per project path, as BuildCSharpGuest takes one) serialises the two packages' builds.
+func BuildRustGuest(ctx context.Context) ([]byte, error) {
+	rustGuestOnce.Do(func() {
+		rustGuest, rustGuestErr = buildRustGuest(ctx)
+	})
+	return rustGuest, rustGuestErr
+}
+
+func buildRustGuest(ctx context.Context) ([]byte, error) {
+	root, err := RepoRoot()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	work, err := os.MkdirTemp("", "hostcalls-rust-guest-")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	defer os.RemoveAll(work)
+	sum := sha256.Sum256([]byte(filepath.Join(root, RustGuestPath)))
+	unlock, err := lockFile(filepath.Join(os.TempDir(), "cleat-hostcalls-rust-"+hex.EncodeToString(sum[:6])+".lock"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: taking the build lock: %v", ErrBuildUnmeasured, err)
+	}
+	defer unlock()
+	bin := filepath.Join(work, "cleat")
+	goBuild := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/cleat")
+	goBuild.Dir = root
+	if out, err := goBuild.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("%w: building cmd/cleat in %s: %v\n%s", ErrBuildFailed, root, err, out)
+	}
+	outDir := filepath.Join(work, "out")
+	// The source is named relative to root and resolved by the child against cmd.Dir, as BuildGoGuest names the Go guest (gosec G204). Flags BEFORE
+	// the path: `cleat build` exits 1 on a flag after the project (cmd/cleat/trailing_flags.go).
+	cmd := exec.CommandContext(ctx, bin, "build", "--target", "rust", "-o", outDir, "./"+RustGuestPath)
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return nil, fmt.Errorf("%w: cleat build --target rust %s:\n%s", ErrBuildFailed, RustGuestPath, out)
+		}
+		return nil, fmt.Errorf("%w: cleat build --target rust %s: %v\n%s", ErrBuildUnmeasured, RustGuestPath, err, out)
+	}
+	// The output file is named after the crate (`hostcalls_rust_guest.wasm`); exactly one is required.
+	files, err := filepath.Glob(filepath.Join(outDir, "*.wasm"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	if len(files) != 1 {
+		return nil, fmt.Errorf("%w: building the Rust script guest in %s produced %d .wasm files, want exactly one:\n%s", ErrBuildUnmeasured, root, len(files), out)
 	}
 	wasm, err := os.ReadFile(files[0])
 	if err != nil {

@@ -462,8 +462,13 @@ func generateField(buf *bytes.Buffer, hf HostFunction, adef adapterDef) {
 		case kindOutString:
 			args = append(args, fmt.Sprintf("unsafe.Pointer(unsafe.SliceData(%sBuf)), uint32(len(%sBuf))", dp.Name, dp.Name))
 		case kindInt32:
-			// A word the adapter computed in PreStmts (DeferPhase's onWord).
-			args = append(args, dp.Name)
+			// The import is declared uint32 (importParamDecl). An adapter parameter of another type is narrowed here; a word the adapter computed
+			// itself in PreStmts (DeferPhase's onWord) is not an adapter parameter and is already a uint32.
+			if t, ok := adapterParamType[dp.Name]; ok && t != "uint32" {
+				args = append(args, fmt.Sprintf("uint32(%s)", dp.Name))
+			} else {
+				args = append(args, dp.Name)
+			}
 		case kindInt64:
 			if adapterParamType[dp.Name] == "int" {
 				args = append(args, fmt.Sprintf("int64(%s)", dp.Name))

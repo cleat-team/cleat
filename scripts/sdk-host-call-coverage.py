@@ -141,12 +141,14 @@ SDKS = {
     ),
     "rust": (
         rust_surface,
-        ["examples/rust-workflow/src/*.rs", "examples/rust-all-host-calls/src/*.rs", "tests/plugin-harness/testdata/rustworkflow/src/*.rs", "crates/cleat-sdk/examples/*.rs"],
+        ["examples/rust-workflow/src/*.rs", "examples/rust-all-host-calls/src/*.rs", "tests/plugin-harness/testdata/rustworkflow/src/*.rs", "crates/cleat-sdk/examples/*.rs",
+         "tests/hostcalls/testdata/guests/rust/src/*.rs"],
         lambda n: rf"\b(?:h|host|hc)\.{n}\s*\(",
     ),
     "java": (
         java_surface,
-        ["examples/java-workflow/**/*.java", "examples/saga-java-port/**/*.java", "tests/plugin-harness/testdata/javaworkflow/**/*.java", "crates/cleat-java/src/test/java/cleat/AllHostCallsCompileTest.java"],
+        ["examples/java-workflow/**/*.java", "examples/saga-java-port/**/*.java", "tests/plugin-harness/testdata/javaworkflow/**/*.java", "crates/cleat-java/src/test/java/cleat/AllHostCallsCompileTest.java",
+         "tests/hostcalls/testdata/guests/java/src/**/*.java"],
         lambda n: rf"\b(?:h|host|hc)\.{n}\s*\(",
     ),
     # C# (cleat#4193 S6a). The ONLY fixture is the conformance suite's own script guest, so the Group*.cs entries the migration children retire
@@ -643,6 +645,13 @@ EXECUTED = {
             "why": "the host-call execution harness (C2); 24 of the 24 wave-1 arms make a call, of which 23 credit a surface method -- the retry arm's turbofish defeats the call pattern. "
                    "This said 22 of 24 and blamed the two cron arms for having no Rust binding until 3.242 gave them one",
         },
+        {
+            # The conformance suite's own Rust script guest (design section 5.2, cleat#4193 S5). The leg builds it with runner.BuildRustGuest and
+            # TestHostCallConformance runs every tuple through it. The guest calls each method as `h.<method>(` with no turbofish, so this pattern sees every arm.
+            "globs": ["tests/hostcalls/testdata/guests/rust/src/*.rs"],
+            "test": "TestHostCallConformance",
+            "why": "the conformance suite's Rust script guest, built by runner.BuildRustGuest and run tuple by tuple",
+        },
     ],
     "java": [
         {
@@ -663,6 +672,14 @@ EXECUTED = {
                    "executed number was measured over a strictly smaller set of sources than its peers' and "
                    "was not comparable to them -- it read 8/70 against rust's 27/70, a difference that was "
                    "mostly about which files the scan opened",
+        },
+        {
+            # The conformance suite's own Java script guest (design section 5.2, cleat#4193), added in S5 and run by the hostcalls workflow's
+            # java leg. The leg builds it with runner.BuildJavaGuest (`cleat build --target java`) and TestHostCallConformance runs every tuple
+            # through it. `src/**` and not `**`: the guest's Gradle build writes generated sources under build/, which are not the guest.
+            "globs": ["tests/hostcalls/testdata/guests/java/src/**/*.java"],
+            "test": "TestHostCallConformance",
+            "why": "the conformance suite's Java script guest, built by runner.BuildJavaGuest and run tuple by tuple",
         },
     ],
 }

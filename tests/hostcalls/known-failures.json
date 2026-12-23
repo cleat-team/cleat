@@ -1087,6 +1087,829 @@
           }
         }
       ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/cancelled-before-dispatch",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/cancelled-before-dispatch",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/service-fails",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/service-fails",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/budget-exceeded",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/budget-exceeded",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/policy-exhausted",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/policy-exhausted",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-poll-cancellation",
+      "case": "poll-cancellation/cancelled",
+      "mode": "fresh",
+      "issue": 5209,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-poll-cancellation",
+      "case": "poll-cancellation/cancelled",
+      "mode": "replay",
+      "issue": 5209,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/payload-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/payload-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/response-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/response-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/payload-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/payload-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails-carries-the-text",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails-carries-the-text",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/budget-exceeded-names-the-refusal",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/budget-exceeded-names-the-refusal",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/one-attempt-is-one-call",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/one-attempt-is-one-call",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/payload-at",
+      "mode": "fresh",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.kind",
+          "observed": "raised"
+        },
+        {
+          "assertion": "effects.service",
+          "observed": []
+        },
+        {
+          "assertion": "history.0.n",
+          "observed": "history has 0 rows"
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/payload-at",
+      "mode": "replay",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.kind",
+          "observed": "raised"
+        },
+        {
+          "assertion": "history.0.n",
+          "observed": "history has 0 rows"
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/payload-over",
+      "mode": "fresh",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/payload-over",
+      "mode": "replay",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/cancelled-before-dispatch",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/cancelled-before-dispatch",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/service-fails",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/service-fails",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/policy-exhausted",
+      "mode": "fresh",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/policy-exhausted",
+      "mode": "replay",
+      "issue": 5197,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/refused-in-a-defer-segment",
+      "mode": "d0",
+      "issue": 5198,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 1` where the template has `drain host`"
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/payload-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/payload-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/response-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/response-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/payload-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/payload-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails-carries-the-text",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails-carries-the-text",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/one-attempt-is-one-call",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/one-attempt-is-one-call",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/payload-at",
+      "mode": "fresh",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.kind",
+          "observed": "raised"
+        },
+        {
+          "assertion": "effects.service",
+          "observed": []
+        },
+        {
+          "assertion": "history.0.n",
+          "observed": "history has 0 rows"
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/payload-at",
+      "mode": "replay",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.kind",
+          "observed": "raised"
+        },
+        {
+          "assertion": "history.0.n",
+          "observed": "history has 0 rows"
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/payload-over",
+      "mode": "fresh",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/payload-over",
+      "mode": "replay",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
     }
   ]
 }
