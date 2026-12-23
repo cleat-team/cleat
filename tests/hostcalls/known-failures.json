@@ -1700,6 +1700,216 @@
           "observed": "`close 1` where the template has `drain host`"
         }
       ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/payload-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/payload-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/response-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call",
+      "case": "call/response-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/payload-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/payload-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails-carries-the-text",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails-carries-the-text",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/one-attempt-is-one-call",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/one-attempt-is-one-call",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/payload-at",
+      "mode": "fresh",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.kind",
+          "observed": "raised"
+        },
+        {
+          "assertion": "effects.service",
+          "observed": []
+        },
+        {
+          "assertion": "history.0.n",
+          "observed": "history has 0 rows"
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/payload-at",
+      "mode": "replay",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.kind",
+          "observed": "raised"
+        },
+        {
+          "assertion": "history.0.n",
+          "observed": "history has 0 rows"
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/payload-over",
+      "mode": "fresh",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "rust",
+      "call": "durable-call-retry",
+      "case": "retry/payload-over",
+      "mode": "replay",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
     }
   ]
 }

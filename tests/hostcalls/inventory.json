@@ -857,6 +857,7 @@
         "retryable": "pending: no Rust binding exposes a retryable flag; a failed call reaches the workflow as text, or as RetryPolicyTooLong/OutputTruncated with a code only #5197"
       },
       "expected_unsupported": {
+        "core:cleat_fetch": "pending: HostCalls::cleat_fetch decodes the reply into FetchResult, so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); the same shape as Java #5233 and C# #5223",
         "core:cleat_interrupt_requested": "pending: the Rust SDK declares no cleat_interrupt_requested import, so the op has no binding #5199"
       },
       "identities": {
@@ -924,7 +925,7 @@
         },
         "core:cleat_fetch": {
           "status": "listed",
-          "reason": "pending: a required fetch row cannot be declared until only_abi can restrict a both-ABI row #5166"
+          "reason": "pending: HostCalls::cleat_fetch decodes the reply into FetchResult, so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); the same shape as Java #5233 and C# #5223"
         },
         "core:cleat_get_scope": {
           "status": "covered"
