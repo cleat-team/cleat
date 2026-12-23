@@ -97,10 +97,38 @@ async function finish(): Promise<void> {
   await drainDefers();
 }
 
-export class CleatError extends Error {}
+// The host's call-error codes that mean "try again may help": 1 (timed out) and 2 (unavailable). Go's `CallError.Retryable()`
+// (`cleat/runtime.go`) and Python's `_CALL_ERROR_CODE_MAP` (`python-sdk/cleat_sdk/host_calls.py`) derive the flag from the same
+// two codes, and the host's word carries no flag of its own, so this is the one place TypeScript does.
+const RETRYABLE_CODES: ReadonlySet<number> = new Set([1, 2]);
+
+/**
+ * A failed SDK call. `message` is the host's own text.
+ *
+ * `code` and `retryable` are set when the host answered the failure with a call-error code, which today is `ctx.call`,
+ * `ctx.callRaw`, `ctx.callHeartbeat` and `ctx.callRetry` (cleat#5196). `code` is the host's number as it came (0 is a real
+ * code: "no classification", for a call cancelled before it was dispatched; 4 a refused argument; 6 a retry policy the host
+ * would not run). `retryable` is true for the codes 1 and 2 only. Both are ABSENT, not `undefined`, on a failure that has no
+ * code -- every other binding's, and one the plugin makes itself (a request that is not JSON) -- so a text-only error looks
+ * exactly as it did before.
+ */
+export class CleatError extends Error {
+  // `declare`: a type-only field. A plain field would be emitted as `this.code = undefined` under `useDefineForClassFields`
+  // and every text-only error would gain two own properties.
+  declare readonly code?: number;
+  declare readonly retryable?: boolean;
+
+  constructor(message: string, code?: number) {
+    super(message);
+    if (code !== undefined) {
+      this.code = code;
+      this.retryable = RETRYABLE_CODES.has(code);
+    }
+  }
+}
 class SuspendSignal extends Error {}
 
-type Envelope = { ok?: unknown; err?: string; suspended?: true };
+type Envelope = { ok?: unknown; err?: string; code?: number; suspended?: true };
 
 function settle<T>(raw: string): Promise<T> {
   const r = JSON.parse(raw) as Envelope;
@@ -112,7 +140,7 @@ function settle<T>(raw: string): Promise<T> {
     if (__cleat_host_draining()) return Promise.reject(new SuspendSignal("suspended"));
     return new Promise<T>(() => {}); // never settles: a workflow body, or the guest's own drain (R1)
   }
-  if (r.err !== undefined) return Promise.reject(new CleatError(r.err));
+  if (r.err !== undefined) return Promise.reject(new CleatError(r.err, typeof r.code === "number" ? r.code : undefined));
   return Promise.resolve(r.ok as T);
 }
 

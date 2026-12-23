@@ -284,7 +284,14 @@ func TestUnsupportedAndFailureSurface(t *testing.T) {
 	helper := slices.Clone(gone)
 	helper[0].Steps = []StepResult{{Path: "0", Op: "version", Outcome: OK}, {Path: "1", Op: "version", Outcome: Unsupported}}
 	assertViolations(t, CheckResults(tree, results(helper)), "unsupported at step 1 of go/durable-version/version/value/fresh, which no credit names")
-	// TypeScript's failure surface is `text` alone: a raised outcome carrying a code is outside it.
+	// An SDK whose failure surface is `text` alone: a raised outcome carrying a code is outside it. The surface is set on this
+	// test's own tree, not read from the inventory, so the test names the departure mechanism and not whichever SDK happens to be
+	// text-only this month (TypeScript was, until cleat#5196; Java and Rust have an open gap each). The fixture SDK is `typescript`
+	// only because its identities are the ones the real tree gives results for.
+	text := tree.Inventory.SDKs["typescript"]
+	text.FailureSurface = []string{"text"}
+	text.FailureGaps = map[string]string{"code": "pending: the fixture exposes no code #1", "retryable": "pending: the fixture exposes no retryable flag #1"}
+	tree.Inventory.SDKs["typescript"] = text
 	ts := []Results{{Header: Header{SDK: "typescript"}, Tuples: []TupleResult{{Tuple: Tuple{"typescript", "durable-version", "version/value", "fresh"}, Status: StatusPass,
 		Steps: []StepResult{{Path: "0", Op: "version", Outcome: Raised, Code: ptr(4)}}}}}}
 	assertViolations(t, CheckResults(tree, ts), "field code outside typescript's failure surface")

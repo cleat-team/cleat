@@ -1071,12 +1071,11 @@
       "abi": "core",
       "leg": "required",
       "failure_surface": [
+        "code",
+        "retryable",
         "text"
       ],
-      "failure_gaps": {
-        "code": "pending: packages/cleat-ts/index.ts settle() rejects with CleatError(message), and the plugin envelope carries no code #5196",
-        "retryable": "pending: packages/cleat-ts/index.ts settle() rejects with CleatError(message), and the plugin envelope carries no retryable flag #5196"
-      },
+      "failure_gaps": {},
       "expected_unsupported": {
         "core:cleat_await_child": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200",
         "core:cleat_child_workflow": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200",
@@ -1128,16 +1127,15 @@
           "reason": "pending: a tuple of this identity is a known failure in known-failures.json (also #5214) #5211"
         },
         "core:cleat_call": {
-          "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5196"
+          "status": "covered"
         },
         "core:cleat_call_heartbeat": {
           "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (also #5196) #5216"
+          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
         },
         "core:cleat_call_retry": {
           "status": "listed",
-          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (also #5216, #5215, #5241) #5196"
+          "reason": "pending: L.payload.at fails: the SDK JSON-encodes the argument, so a payload of exactly the host's limit reaches the host as limit + 2 bytes and is refused #5241"
         },
         "core:cleat_child_workflow": {
           "status": "listed",

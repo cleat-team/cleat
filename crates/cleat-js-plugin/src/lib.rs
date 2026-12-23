@@ -25,6 +25,7 @@ use std::cell::{Cell, RefCell};
 mod groups;
 
 use cleat_sdk::HostCalls;
+use cleat_sdk::host_calls::{CodedCallError, coded_call};
 use javy_plugin_api::{
     Config, import_namespace,
     javy::{Runtime, quickjs::prelude::Func},
@@ -210,10 +211,30 @@ pub(crate) fn guarded(f: impl FnOnce() -> Value) -> String {
     v.to_string()
 }
 
+/// A binding's envelope when the host's answer carries no code worth keeping: `{"err":"<text>"}` or `{"ok":<text>}`. See
+/// [`coded`] for the three bindings that do keep it.
 pub(crate) fn pair(r: (String, Option<String>)) -> Value {
     match r {
         (_, Some(e)) => json!({ "err": e }),
         (v, None) => json!({ "ok": v }),
+    }
+}
+
+/// The envelope of a binding that keeps the host's call-error code (cleat#5196): `{"ok":<text>}`, or on a failure the host
+/// answered `{"err":"<host message>","code":<u32>}`. `code` is present exactly when the host returned a failure word, and its
+/// value is the decoded call-error code INCLUDING 0 (a call cancelled before dispatch is a failure with code 0, which is not the
+/// same statement as "failed, code unknown"). A failure this plugin makes itself (a request that is not JSON) has no code and
+/// is built by the caller as `{"err":...}` alone. A stop is `{"err":"suspended"}`, which `guarded` replaces with the suspend
+/// envelope because the flag is up; the arm exists only so the match is total.
+///
+/// Three bindings use it, `__cleat_call` (so `ctx.call` and `ctx.callRaw`), `__cleat_call_heartbeat` and `__cleat_call_retry`;
+/// every other binding keeps `pair` and a text-only error. `retryable` is not on the wire: the host's word has no such field, and
+/// the TypeScript layer derives it from the code, as Go and Python do.
+pub(crate) fn coded(r: Result<String, CodedCallError>) -> Value {
+    match r {
+        Ok(v) => json!({ "ok": v }),
+        Err(CodedCallError::Failed { code, message }) => json!({ "err": message, "code": code }),
+        Err(CodedCallError::Suspended) => json!({ "err": "suspended" }),
     }
 }
 
@@ -273,7 +294,7 @@ fn modify_runtime(runtime: Runtime) -> Runtime {
         g.set(
             "__cleat_call",
             Func::from(|service: String, operation: String, request: String| -> String {
-                guarded(|| pair(HostCalls.call(&service, &operation, &request)))
+                guarded(|| coded(coded_call(&service, &operation, &request)))
             }),
         )
         .unwrap();

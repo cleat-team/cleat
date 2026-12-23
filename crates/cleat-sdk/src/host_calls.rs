@@ -588,6 +588,167 @@ pub fn set_defer_phase(on: bool) {
 #[doc(hidden)]
 pub fn set_defer_phase(_on: bool) {}
 
+// The durable-call bindings that keep the host's call-error code (cleat#5196).
+//
+// `HostCalls::cleat_call`, `cleat_call_heartbeat` and `cleat_call_with_host_retry` decode the host's word and then drop the
+// code from what they return (the first two bind it as `_call_error_code`; the third keeps only the one value 6). The Rust
+// SDK's surface is text only for them, and its conformance rows say so (cleat#5197, cleat#5198), so those methods are left
+// exactly as they are. A bridge whose guest language exposes a code (cleat-js-plugin, for TypeScript) needs the code, and
+// these free functions are how it gets it: `#[doc(hidden)] pub`, like `set_defer_phase` above, and free rather than methods so
+// the Rust SDK's own method surface does not move.
+//
+// `CodedCallError::Failed` carries the decoded call-error code, INCLUDING 0: the host answers a failure with call-error 0 when it
+// has no classification for it (a call cancelled before it was dispatched is one), and "failed with code 0" is a different
+// statement from "failed, code unknown". A caller tells a failure from a success by `Err`, never by the code.
+
+/// How a coded durable call failed.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodedCallError {
+    /// The host refused the call because this segment is stopping (a defer segment, or a shutdown): the segment is marked
+    /// suspended and the caller must not run on. Same word `CallError::Suspended` stands for elsewhere.
+    Suspended,
+    /// The host answered a failure: its call-error code and its message (the host's text when it wrote one).
+    Failed { code: u32, message: String },
+}
+
+/// The retry policy of [`coded_call_with_host_retry`], in the units the host takes: every field `i64`, so a value the host
+/// refuses (`max_attempts` below 1) or accepts (a negative interval, whose backoff the host floors to 1 ms) reaches the host as
+/// itself and is answered THERE, with its own code.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodedRetryPolicy<'a> {
+    pub max_attempts: i64,
+    pub initial_interval_ms: i64,
+    /// The backoff coefficient in hundredths (`2.0` is `200`), as the host takes it.
+    pub backoff_coefficient_100x: i64,
+    pub max_interval_ms: i64,
+    /// A JSON array of error codes that stop the retry.
+    pub non_retryable_json: &'a str,
+}
+
+/// Turn the host's packed word and output buffer into a coded result.
+///
+/// The order is the contract: ask whether the host STOPPED the call before decoding anything (in the await-signals layout bit
+/// 31 overlaps a real field, `stop_requested`'s comment), then decode, then take the host's message over the fallback.
+fn coded_outcome(
+    result: i64,
+    buf: &[u8],
+    fallback: impl FnOnce() -> String,
+) -> Result<String, CodedCallError> {
+    if stop_requested(result) {
+        return Err(CodedCallError::Suspended);
+    }
+    let (response_len, call_error_code, err_code) = memory::decode_cleat_call_result(result);
+    if err_code != 0 {
+        return Err(CodedCallError::Failed {
+            code: call_error_code,
+            message: memory::host_message_or(buf, response_len, fallback()),
+        });
+    }
+    Ok(memory::read_result(buf, response_len))
+}
+
+/// `HostCalls::cleat_call`, keeping the host's call-error code.
+#[doc(hidden)]
+pub fn coded_call(
+    service: &str,
+    operation: &str,
+    request_json: &str,
+) -> Result<String, CodedCallError> {
+    let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
+    let result = unsafe {
+        imports::cleat_call(
+            service.as_ptr(),
+            service.len() as u32,
+            operation.as_ptr(),
+            operation.len() as u32,
+            request_json.as_ptr(),
+            request_json.len() as u32,
+            resp_buf.as_mut_ptr(),
+            memory::out_buf_cap(),
+        )
+    };
+    coded_outcome(result, &resp_buf, || {
+        format!(
+            "cleat_call(service=\"{}\", operation=\"{}\") failed: host error code {}.",
+            service,
+            operation,
+            (result as u64) & 0xFF
+        )
+    })
+}
+
+/// `HostCalls::cleat_call_heartbeat`, keeping the host's call-error code.
+#[doc(hidden)]
+pub fn coded_call_heartbeat(
+    service: &str,
+    operation: &str,
+    request_json: &str,
+    heartbeat_interval_ms: i64,
+) -> Result<String, CodedCallError> {
+    let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
+    let result = unsafe {
+        imports::cleat_call_heartbeat(
+            service.as_ptr(),
+            service.len() as u32,
+            operation.as_ptr(),
+            operation.len() as u32,
+            request_json.as_ptr(),
+            request_json.len() as u32,
+            heartbeat_interval_ms,
+            resp_buf.as_mut_ptr(),
+            memory::out_buf_cap(),
+        )
+    };
+    coded_outcome(result, &resp_buf, || {
+        format!(
+            "cleat_call_heartbeat(service=\"{}\", operation=\"{}\") failed: host error code {}.",
+            service,
+            operation,
+            (result as u64) & 0xFF
+        )
+    })
+}
+
+/// `HostCalls::cleat_call_with_host_retry`, keeping the host's call-error code and testing the stop bit. A policy the host
+/// declines as too long for one segment arrives as `Failed { code: 6, .. }` with the host's message; NOTHING falls back here.
+#[doc(hidden)]
+pub fn coded_call_with_host_retry(
+    service: &str,
+    operation: &str,
+    request_json: &str,
+    policy: &CodedRetryPolicy<'_>,
+) -> Result<String, CodedCallError> {
+    let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
+    let result = unsafe {
+        imports::cleat_call_with_retry(
+            service.as_ptr(),
+            service.len() as u32,
+            operation.as_ptr(),
+            operation.len() as u32,
+            request_json.as_ptr(),
+            request_json.len() as u32,
+            policy.max_attempts,
+            policy.initial_interval_ms,
+            policy.backoff_coefficient_100x,
+            policy.max_interval_ms,
+            policy.non_retryable_json.as_ptr(),
+            policy.non_retryable_json.len() as u32,
+            resp_buf.as_mut_ptr(),
+            memory::out_buf_cap(),
+        )
+    };
+    coded_outcome(result, &resp_buf, || {
+        format!(
+            "cleat_call_with_retry(service=\"{}\", operation=\"{}\") failed: host error code {}.",
+            service,
+            operation,
+            (result as u64) & 0xFF
+        )
+    })
+}
+
 /// Options for starting a child workflow with version control.
 /// `version = 0` means default resolution (parent's version or latest).
 #[derive(Default)]
@@ -3574,5 +3735,75 @@ mod wait_ms_tests {
         for bad in ["", "5", "a,b", "1,2,3", " 1,2", "1,"] {
             assert_eq!(parse_wait_interruption(bad), None, "{:?}", bad);
         }
+    }
+}
+
+#[cfg(test)]
+mod coded_outcome_tests {
+    //! cleat#5196. `coded_outcome` is the one place the coded durable-call functions decide success, stop or failure, so it is
+    //! tested directly: the three functions around it call `extern "C"` imports that exist only inside a WASM runtime. The
+    //! end-to-end measurement is the TypeScript conformance leg and `tests/typescript`.
+
+    use super::*;
+
+    /// The packed word `packDurableCallResult` writes: length in bits 40-63, call-error code in bits 8-39, errCode in 0-7.
+    fn word(len: u64, call_error_code: u64, err_code: u64) -> i64 {
+        ((len << 40) | (call_error_code << 8) | err_code) as i64
+    }
+
+    fn buf_with(text: &str) -> Vec<u8> {
+        let mut b = vec![0u8; 64];
+        b[..text.len()].copy_from_slice(text.as_bytes());
+        b
+    }
+
+    // R1: the stop half of cleat#5215. A stopped call is a suspension, and it is recognised BEFORE the word is decoded.
+    #[test]
+    fn a_stopped_call_is_a_suspension_and_marks_the_segment() {
+        crate::clear_suspended();
+        let got = coded_outcome(memory::SUSPEND_STOP_BIT, &[0u8; 8], || "fallback".into());
+        assert_eq!(got, Err(CodedCallError::Suspended));
+        assert!(
+            crate::is_suspended(),
+            "the stop must raise the segment's suspended flag"
+        );
+        crate::clear_suspended();
+    }
+
+    // R2: a failure whose call-error code is 0 is still a failure, carrying code 0. Keying the failure on the code would
+    // turn "cancelled before dispatch" into a success.
+    #[test]
+    fn a_failure_with_call_error_code_zero_is_a_failure_carrying_zero() {
+        let got = coded_outcome(word(0, 0, 1), &buf_with("cancelled"), || "fallback".into());
+        assert_eq!(
+            got,
+            Err(CodedCallError::Failed {
+                code: 0,
+                message: "fallback".into()
+            })
+        );
+    }
+
+    // R3: the host's own message wins over the fallback, and the code is the decoded one (6: a refused retry policy).
+    #[test]
+    fn a_failure_carries_the_hosts_code_and_the_hosts_message() {
+        let text = "retry policy rejected: too long";
+        let got = coded_outcome(word(text.len() as u64, 6, 1), &buf_with(text), || {
+            "fallback".into()
+        });
+        assert_eq!(
+            got,
+            Err(CodedCallError::Failed {
+                code: 6,
+                message: text.into()
+            })
+        );
+    }
+
+    // R4: no error code in the word: the response text, read to its length.
+    #[test]
+    fn a_word_without_an_error_is_the_response() {
+        let got = coded_outcome(word(2, 0, 0), &buf_with("{}x"), || "fallback".into());
+        assert_eq!(got, Ok("{}".to_string()));
     }
 }

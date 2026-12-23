@@ -33,7 +33,7 @@ import type { Ctx } from "@cleat/ts";
 type Json = unknown;
 type Args = Record<string, Json>;
 type Step = { op?: string; args?: Args; body?: Step[] };
-type Outcome = { kind: string; value?: Json; empty?: boolean; text?: string; path?: string; op?: string };
+type Outcome = { kind: string; value?: Json; empty?: boolean; code?: number; retryable?: boolean; text?: string; path?: string; op?: string };
 type State = { nonce: string; brackets: boolean; outcomes: Record<string, Outcome> };
 
 function bracket(ctx: Ctx, st: State, what: string): void {
@@ -44,8 +44,8 @@ async function runBody(ctx: Ctx, st: State, steps: Step[], prefix: string): Prom
   for (let i = 0; i < steps.length; i++) await runStep(ctx, st, steps[i], prefix + i);
 }
 
-// The error classes that become `raised`: the SDK's CleatError and the standard-prototype errors its argument checks and
-// `canonical` throw. Anything else (SuspendSignal, which index.ts does not export) is a stop and unwinds.
+// The error classes that become `raised`: the SDK's CleatError (with its `code` and `retryable` when it has them) and the
+// standard-prototype errors its argument checks and `canonical` throw. Anything else (SuspendSignal, which index.ts does not export) is a stop and unwinds.
 const RAISED_PROTOTYPES: object[] = [Error.prototype, TypeError.prototype, RangeError.prototype, SyntaxError.prototype];
 
 async function runStep(ctx: Ctx, st: State, step: Step, path: string): Promise<Outcome> {
@@ -56,6 +56,12 @@ async function runStep(ctx: Ctx, st: State, step: Step, path: string): Promise<O
   } catch (e) {
     if (!(e instanceof CleatError) && !(e instanceof Error && RAISED_PROTOTYPES.includes(Object.getPrototypeOf(e)))) throw e;
     outcome = { kind: "raised", text: (e as Error).message };
+    // The SDK's public error exposes `code` and `retryable` when the host classified the failure (cleat#5196), and the outcome
+    // carries exactly what the error exposes: no code for a standard-prototype error or a text-only CleatError.
+    if (e instanceof CleatError && e.code !== undefined) {
+      outcome.code = e.code;
+      outcome.retryable = e.retryable;
+    }
   }
   outcome.path = path;
   outcome.op = step.op ?? "";

@@ -3,23 +3,33 @@
 //! FOUR CALLS, TWO SHAPES. `cleat_send` and `cleat_schedule_invoke` are fire-and-forget and answer a status. `call_heartbeat` and
 //! `call_retry` answer a response or an error. All four write, so all four go through `guarded`.
 //!
-//! THE RETRY CALL FALLS BACK LIKE THE OTHER SDKS DO, because cleat#4032 fixed the thing that made that unsafe.
+//! THE RETRY CALL DOES NOT FALL BACK (cleat#5215). It was written to, and that was the defect.
 //!
-//! When the host declines a policy as too long for one segment, `cleat_call_with_retry` runs the policy itself: one attempt per
-//! segment, sleeping between them. That fallback used to be broken on replay for EVERY guest language -- the host's retry entry
-//! answered a replay with the recorded first attempt, because `replayRetryAttempts` matches only `call_attempt_failed` records
-//! and an ordinary `call` event fell through to `replayCall`. #4032 now records the refusal and answers a replay with it, so the
-//! guest's loop replays its own attempts. This binding uses the same entry point Go's `DurableCallWithOptions` and Rust's
-//! `cleat_call_with_retry` use, and that is what the PR that removed the workaround changed.
+//! When the host declines a policy as too long for the tenant's host-retry budget it answers call-error 6 and dispatches nothing.
+//! This binding used `cleat_call_with_retry`, which answers a 6 by running the policy itself -- one attempt per segment, sleeping
+//! between them -- so a call the host refused ended `ok`. Go's `DurableCallWithRetry`, Python's `call_with_retry` and Rust's
+//! `cleat_call_with_host_retry` do not do that: the refusal is the call's failure, with code 6. The binding now asks the host
+//! once, through `coded_call_with_host_retry`, and hands the answer on unchanged. A workflow that wants a long policy writes the
+//! loop itself with `ctx.sleep`.
+//!
+//! A stop is a suspension, not an error: the host refuses new work in a defer segment with the stop bit, which `coded_call_with_host_retry`
+//! tests before it decodes the word and which raises the suspended flag `guarded` reads on the way out.
+//!
+//! CODES. `call_heartbeat` and `call_retry` answer `{"err":..., "code":<u32>}` like `__cleat_call` does (`lib.rs`, `coded`), so the
+//! TypeScript layer can say why a call failed. The binding refuses nothing about the VALUES it is given: the host refuses
+//! `maxAttempts` below 1 with code 4 and a non-positive heartbeat interval with code 4, and accepts a negative retry interval
+//! (its backoff is floored to 1 ms, as in Go and Python; the case table's `V.initial-interval-ms` says any interval is
+//! accepted). It refuses only what it cannot represent (text that is not JSON).
 //!
 //! Conventions: `packages/cleat-ts/groups/README.md`.
 
-use cleat_sdk::{CallError, HostCalls, RetryPolicy};
+use cleat_sdk::HostCalls;
+use cleat_sdk::host_calls::{CodedRetryPolicy, coded_call_heartbeat, coded_call_with_host_retry};
 use javy_plugin_api::javy::quickjs::Object;
 use javy_plugin_api::javy::quickjs::prelude::Func;
 use serde_json::{Value, json};
 
-use crate::{guarded, pair};
+use crate::{coded, guarded};
 
 /// The policy as the TS layer writes it: camelCase, and the names the majority of the SDKs use.
 ///
@@ -29,10 +39,10 @@ use crate::{guarded, pair};
 /// max_attempts`; that was measured, not guessed. The field that differs most between SDKs is the multiplier: Rust calls it
 /// `backoff_multiplier`, while Go, Python and the AssemblyScript docs call it a coefficient.
 struct PolicyJSON {
-    max_attempts: u32,
-    initial_interval_ms: u64,
+    max_attempts: i64,
+    initial_interval_ms: i64,
     backoff_coefficient: f64,
-    max_interval_ms: u64,
+    max_interval_ms: i64,
     non_retryable_errors: Vec<String>,
 }
 
@@ -53,13 +63,9 @@ fn parse_policy(text: &str) -> Result<PolicyJSON, String> {
         .ok_or_else(|| {
             "the retry policy has no numeric \"backoffCoefficient\" field".to_string()
         })?;
-    // Checked here rather than only in the TS layer, because a negative interval would otherwise reach the host as a wrapped
-    // unsigned value and be read as an enormous one.
-    if max_attempts < 1 || initial < 0 || max_interval < 0 {
-        return Err(format!(
-            "the retry policy is out of range: maxAttempts {max_attempts}, initialIntervalMs {initial}, maxIntervalMs {max_interval}"
-        ));
-    }
+    // No range check: the host refuses `maxAttempts` below 1 with code 4, and accepts a negative interval (its backoff is
+    // floored to 1 ms, as in Go and Python); the value reaches it as itself (cleat#5216). The fields are i64 for that reason,
+    // so nothing wraps on the way.
     let non_retryable: Vec<String> = match v.get("nonRetryableErrors") {
         None | Some(Value::Null) => Vec::new(),
         Some(list) => serde_json::from_value(list.clone()).map_err(|e| {
@@ -67,10 +73,10 @@ fn parse_policy(text: &str) -> Result<PolicyJSON, String> {
         })?,
     };
     Ok(PolicyJSON {
-        max_attempts: max_attempts as u32,
-        initial_interval_ms: initial as u64,
+        max_attempts,
+        initial_interval_ms: initial,
         backoff_coefficient: coefficient,
-        max_interval_ms: max_interval as u64,
+        max_interval_ms: max_interval,
         non_retryable_errors: non_retryable,
     })
 }
@@ -88,38 +94,37 @@ pub(crate) fn install(g: &Object<'_>) {
                         Ok(p) => p,
                         Err(e) => return json!({ "err": e }),
                     };
-                    let policy = RetryPolicy {
-                        max_attempts: raw.max_attempts as u32,
-                        initial_interval_ms: raw.initial_interval_ms as u64,
-                        backoff_multiplier: raw.backoff_coefficient,
-                        maximum_interval_ms: raw.max_interval_ms as u64,
-                        non_retryable_errors: raw.non_retryable_errors,
+                    // The policy crosses as the host takes it: i64 fields, the coefficient in hundredths (the arithmetic of
+                    // `HostCalls::cleat_call_with_host_retry`), and the non-retryable codes as a JSON array.
+                    let non_retryable_json = match serde_json::to_string(&raw.non_retryable_errors) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            return json!({ "err": format!("the retry policy's nonRetryableErrors could not be written: {e}") });
+                        }
                     };
-                    // The SDK's typed entry point wants a Serialize value; the guest already handed us JSON text, so parse it
-                    // rather than asking the TS layer for an object. A request that is not JSON is refused here instead of being
-                    // sent as the JSON string of a string.
+                    let policy = CodedRetryPolicy {
+                        max_attempts: raw.max_attempts,
+                        initial_interval_ms: raw.initial_interval_ms,
+                        backoff_coefficient_100x: (raw.backoff_coefficient * 100.0) as i64,
+                        max_interval_ms: raw.max_interval_ms,
+                        non_retryable_json: &non_retryable_json,
+                    };
+                    // The request is re-serialised from the parsed value, as before, so the bytes the host records do not
+                    // move. A request that is not JSON is refused here instead of being sent as the JSON string of a string.
                     let req: Value = match serde_json::from_str(&request) {
                         Ok(v) => v,
                         Err(e) => return json!({ "err": format!("the request was not JSON: {e}") }),
                     };
-                    // `cleat_call_with_retry`, NOT the host-only entry: it asks the host first and, when the host declines
-                    // the policy as too long for one segment, runs it itself -- one attempt per segment, sleeping between
-                    // them. That fallback was broken until cleat#4032 recorded the refusal; on a replay the host now refuses
-                    // the same policy again instead of answering from history, so the SDK's loop replays its own recorded
-                    // attempts. This is the same shape Go's `DurableCallWithOptions` and Rust's `cleat_call_with_retry` have.
-                    match HostCalls.cleat_call_with_retry::<Value, Value>(
-                        &service, &operation, &req, &policy,
-                    ) {
-                        // JSON text, as `__cleat_call` answers, so the TS layer has one decoding rule for every call.
-                        Ok(v) => json!({ "ok": v.to_string() }),
-                        // A suspension is reported by the flag `guarded` reads on the way out, so the envelope is replaced before
-                        // it can reach the guest; this arm exists only so the match is total.
-                        Err(CallError::Suspended) => json!({ "err": "suspended" }),
-                        // Unreachable through `cleat_call_with_retry`, which handles this by falling back. Kept so the match
-                        // stays total, and worded as the refusal it is rather than as a service failure.
-                        Err(CallError::RetryPolicyTooLong) => json!({ "err": "cleat: the host declined this retry policy as too long for one segment, and the fallback did not run it" }),
-                        Err(CallError::Failed(msg)) => json!({ "err": msg }),
-                        Err(e) => json!({ "err": format!("{e}") }),
+                    // `coded_call_with_host_retry`, NOT `cleat_call_with_retry`: it asks the host once and hands back what the
+                    // host answered, a refusal (code 6) and a stop included. Nothing is run here on the host's behalf.
+                    match coded_call_with_host_retry(&service, &operation, &req.to_string(), &policy) {
+                        // JSON text, as `__cleat_call` answers, so the TS layer has one decoding rule for every call. A response
+                        // that is not JSON is the plugin's failure, not the host's, and so carries no code.
+                        Ok(text) => match serde_json::from_str::<Value>(&text) {
+                            Ok(v) => json!({ "ok": v.to_string() }),
+                            Err(e) => json!({ "err": format!("deserialize response: {e}") }),
+                        },
+                        failed => coded(failed),
                     }
                 })
             },
@@ -135,7 +140,7 @@ pub(crate) fn install(g: &Object<'_>) {
              heartbeat_interval_ms: f64|
              -> String {
                 guarded(|| {
-                    pair(HostCalls.cleat_call_heartbeat(
+                    coded(coded_call_heartbeat(
                         &service,
                         &operation,
                         &request,
