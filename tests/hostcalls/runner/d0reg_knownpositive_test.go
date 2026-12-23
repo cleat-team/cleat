@@ -15,7 +15,7 @@ import (
 // script guest registers a defer and is then cut, and the cut history is replayed with WithDeferPhase() and WithStopAtLastStoppable(). The
 // template, the harness and the real engine together, so the terminal reason and the registration's flags are MEASURED rather than copied.
 //
-// It is component-only: armStopAtLastStoppable returns at once on a core module (engine/stop_at_last_stoppable.go:133-140), so a core guest
+// It is component-only: armStopAtLastStoppable returns at once on a core module (engine/stop_at_last_stoppable.go:144-148), so a core guest
 // cannot arm the stop and a core d0reg tuple must never be in E (guard's tupleTargets). The python arm skips only for an absent toolchain, under
 // the repo's CLEAT_REQUIRE_TOOLCHAINS convention (a declared python makes the absence a failure, not a skip).
 func TestD0RegKnownPositive(t *testing.T) {

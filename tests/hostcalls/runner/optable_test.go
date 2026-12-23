@@ -4,6 +4,7 @@ package runner
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/cleat-team/cleat/tests/hostcalls/guard"
 )
 
 func TestOpTableMatchesTheSurface(t *testing.T) {
@@ -25,7 +28,31 @@ func TestOpTableMatchesTheSurface(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	assertViolations(t, CheckOpTable(OpTable, surface))
+	// An SDK the script does not measure is reported `n/a` by name, and the table is clean apart from those lines. The n/a lines are partitioned out
+	// rather than allowed by a fixed list: every one must name an OpTable key the script's SDKS does not measure, so a sibling that adds another
+	// unmeasured key (csharp, say) does not turn this red, while a measured SDK reporting n/a would. TypeScript must be among them, which is the
+	// known-positive that the partition itself looks at something.
+	var rest, na []string
+	for _, v := range CheckOpTable(OpTable, surface) {
+		if strings.HasPrefix(v, "n/a: ") {
+			na = append(na, v)
+		} else {
+			rest = append(rest, v)
+		}
+	}
+	assertViolations(t, rest)
+	for _, v := range na {
+		sdk, _, _ := strings.Cut(strings.TrimPrefix(v, "n/a: "), " ")
+		if _, measured := surface.Methods[sdk]; measured {
+			t.Errorf("%q: %s is measured by scripts/sdk-host-call-coverage.py and must not be reported n/a", v, sdk)
+		}
+		if _, listed := OpTable[sdk]; !listed {
+			t.Errorf("%q names %s, which is not an OpTable key", v, sdk)
+		}
+	}
+	if !slices.ContainsFunc(na, func(v string) bool { return strings.HasPrefix(v, "n/a: typescript ") }) {
+		t.Errorf("typescript has an OpTable key and the script does not measure it, so it must be reported n/a; got %v", na)
+	}
 	// Known positives, so a check that never looks cannot read clean.
 	cases := []struct {
 		name  string
@@ -194,6 +221,230 @@ func pythonArms(src string) map[string]string {
 	return arms
 }
 
+// TestFetchArmIsPythonsAlone (cleat#5166): the `fetch` op is Python's `host_fetch` (the WIT import), not `fetch()`, which routes through
+// call("http", "fetch") and is the durable-call row's op; and Go has no fetch row and no arm, so its `core:cleat_fetch` tuples report `unsupported`
+// against the `permanent:` record. A Go arm calling a fetch method would dispatch cleat_call, a wrong identity inside the step's brackets.
+func TestFetchArmIsPythonsAlone(t *testing.T) {
+	root, err := RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(OpTable["python"], OpRow{Op: "fetch", Method: "host_fetch"}) {
+		t.Errorf("python's fetch row is not host_fetch: %v", OpTable["python"])
+	}
+	if slices.ContainsFunc(OpTable["go"], func(r OpRow) bool { return r.Op == "fetch" }) {
+		t.Error("go has a fetch row: its Fetch* methods map to cleat_call, so an arm would dispatch the wrong identity")
+	}
+	src, err := os.ReadFile(root + "/" + GoGuestPath + "/workflow.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(src), `case "fetch"`) {
+		t.Error("the Go guest has a fetch arm")
+	}
+}
+
+// TestOpTableTypeScriptRowsAreTheGuestsArms: scripts/sdk-host-call-coverage.py does not measure TypeScript, so this reads the guest and the SDK's own
+// `Ctx` interfaces. Every row's op has a `case` in the guest's `dispatch` whose arm calls `ctx.<Method>(`, every NoArm op has none, every Method is a
+// member declared by an interface the SDK exports, and `index.ts` declares exactly the two Error subclasses the guest's classifier knows about.
+//
+// The op is matched at its `case` label inside `dispatch`, not anywhere in the file: the header comment names every op, so a whole-file search could be
+// satisfied by a sentence describing an arm rather than the arm itself. The members are read from the interface blocks by member line, not by a
+// whole-file search, for the same reason: a method name appears in prose all over index.ts.
+func TestOpTableTypeScriptRowsAreTheGuestsArms(t *testing.T) {
+	root, err := RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(root + "/" + TypeScriptGuestPath + "/workflow.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	arms := tsArms(string(src))
+	if len(arms) == 0 {
+		t.Fatal("the guest's dispatch has no case arms: tsArms read nothing")
+	}
+	members := tsCtxMembers(t, root)
+	for _, row := range OpTable["typescript"] {
+		body, ok := arms[row.Op]
+		if !ok {
+			t.Errorf("op %s has no case in the typescript guest's dispatch", row.Op)
+			continue
+		}
+		if !strings.Contains(body, "ctx."+row.Method+"(") {
+			t.Errorf("op %s's arm does not call ctx.%s", row.Op, row.Method)
+		}
+		if !members[row.Method] {
+			t.Errorf("op %s names method %s, which no exported Ctx interface of packages/cleat-ts declares", row.Op, row.Method)
+		}
+	}
+	for _, op := range NoArm["typescript"] {
+		if _, ok := arms[op]; ok {
+			t.Errorf("op %s must have no arm in the typescript guest (section 3.4), and the guest has one", op)
+		}
+	}
+	// The classifier rethrows every Error subclass but the SDK's CleatError. A third subclass would be swallowed as `raised` without any test noticing,
+	// because only a host drain produces the one that exists (see the guest's header), so the count is pinned here.
+	index, err := os.ReadFile(root + "/packages/cleat-ts/index.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var classes []string
+	for _, line := range strings.Split(string(index), "\n") {
+		if m := tsErrorClass.FindStringSubmatch(line); m != nil {
+			classes = append(classes, m[1])
+		}
+	}
+	if !slices.Equal(classes, []string{"CleatError", "SuspendSignal"}) {
+		t.Errorf("packages/cleat-ts/index.ts declares Error subclasses %v, want exactly [CleatError SuspendSignal]: the guest's classifier (runStep) must be re-read for the new one", classes)
+	}
+}
+
+var (
+	tsErrorClass = regexp.MustCompile(`^(?:export )?class (\w+) extends Error\b`)
+	tsCaseLabel  = regexp.MustCompile(`^    case "([a-z_]+)":\s*(?:\{\s*)?$`)
+	tsCtxHeader  = regexp.MustCompile(`^export interface (?:Ctx|\w+Ctx)\b.*\{\s*$`)
+)
+
+// tsCtxMembers is the set of member names declared by `export interface Ctx` in index.ts and every `export interface <Name>Ctx` in groups/*.ts. A member is a
+// line inside such a block that begins with its name followed by `(` or `<`; a doc-comment line begins with `*` and cannot match.
+func tsCtxMembers(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	files, err := filepath.Glob(root + "/packages/cleat-ts/groups/*.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, root+"/packages/cleat-ts/index.ts")
+	member := regexp.MustCompile(`^\s+(\w+)[<(]`)
+	out := map[string]bool{}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := false
+		for _, line := range strings.Split(string(data), "\n") {
+			switch {
+			case tsCtxHeader.MatchString(line):
+				in = true
+			case in && line == "}":
+				in = false
+			case in:
+				if m := member.FindStringSubmatch(line); m != nil {
+					out[m[1]] = true
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		t.Fatal("no Ctx interface members were read from packages/cleat-ts")
+	}
+	return out
+}
+
+// tsArms maps each op named by a `    case "<op>":` label inside `async function dispatch` to the text of its arm, comment-only lines dropped. Labels that
+// follow one another with no code between them share one arm (`call` and `service`). The function ends at the first line that is exactly `}`, so the last
+// arm cannot run on into a later function.
+func tsArms(src string) map[string]string {
+	lines := strings.Split(src, "\n")
+	start := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "async function dispatch(") })
+	if start < 0 {
+		return nil
+	}
+	end := len(lines)
+	for i := start + 1; i < len(lines); i++ {
+		if lines[i] == "}" {
+			end = i
+			break
+		}
+	}
+	arms := map[string]string{}
+	var ops []string
+	var body strings.Builder
+	flush := func() {
+		for _, op := range ops {
+			arms[op] = body.String()
+		}
+		ops = nil
+		body.Reset()
+	}
+	for _, line := range lines[start+1 : end] {
+		if strings.HasPrefix(strings.TrimSpace(line), "//") {
+			continue
+		}
+		if m := tsCaseLabel.FindStringSubmatch(line); m != nil {
+			if strings.TrimSpace(body.String()) != "" {
+				flush()
+			}
+			ops = append(ops, m[1])
+			continue
+		}
+		body.WriteString(line + "\n")
+	}
+	flush()
+	return arms
+}
+
+// TestTSArmsScopesTheLastArm: the last arm ends at the end of `dispatch`, not at EOF, and a call named only in a comment is not an arm's call, so neither a
+// later function nor a comment can satisfy a row's method check. Grouped labels share their arm.
+func TestTSArmsScopesTheLastArm(t *testing.T) {
+	src := "async function dispatch(ctx, op) {\n" +
+		"  switch (op) {\n" +
+		"    case \"first\":\n" +
+		"    case \"second\":\n" +
+		"      return ok(await ctx.shared());\n" +
+		"    case \"last\":\n" +
+		"      // ctx.commented()\n" +
+		"      return ok(await ctx.last());\n" +
+		"  }\n" +
+		"}\n" +
+		"\n" +
+		"function later() {\n" +
+		"  return ctx.later();\n" +
+		"}\n"
+	arms := tsArms(src)
+	for _, op := range []string{"first", "second"} {
+		if !strings.Contains(arms[op], "ctx.shared(") {
+			t.Errorf("grouped label %s does not share its arm: %q", op, arms[op])
+		}
+	}
+	last := arms["last"]
+	if !strings.Contains(last, "ctx.last(") {
+		t.Fatalf("last arm missing its call: %q", last)
+	}
+	if strings.Contains(last, "ctx.later(") || strings.Contains(last, "ctx.commented(") || strings.Contains(arms["first"], "ctx.last(") {
+		t.Errorf("an arm ran past its end or kept a comment: last=%q first=%q", last, arms["first"])
+	}
+}
+
+// TestArmImportsDropsExactlyTheNoArmIdentities: the identities of the TypeScript NoArm ops leave the import set and nothing else does, and an SDK with
+// no NoArm entry gets its set back unchanged.
+func TestArmImportsDropsExactlyTheNoArmIdentities(t *testing.T) {
+	root, err := RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := guard.LoadTree(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := map[string]bool{"cleat_log": true, "cleat_uuid": true, "plugin_call": true}
+	for _, id := range []string{"cleat_child_workflow", "cleat_await_child", "cleat_poll_update", "cleat_complete_update", "cleat_interrupt_requested"} {
+		all[id] = true
+	}
+	got := ArmImports(tree, "typescript", all)
+	want := map[string]bool{"cleat_log": true, "cleat_uuid": true, "plugin_call": true}
+	if !maps.Equal(got, want) {
+		t.Errorf("ArmImports(typescript) = %v, want %v", got, want)
+	}
+	if !all["cleat_child_workflow"] {
+		t.Error("ArmImports changed its argument")
+	}
+	if got := ArmImports(tree, "no-such-sdk", all); !maps.Equal(got, all) {
+		t.Errorf("an SDK with no NoArm entry must keep every import, got %v", got)
+	}
+}
+
 // TestOpTableRowsAreTheCSharpGuestsArms: every C# op the table lists has a `case "<op>":` arm in the C# guest, and that arm calls the table's method with
 // an `h.<Method>(` call -- the pattern scripts/sdk-host-call-coverage.py reads for C#. The two `ContinueAsNew` rows are one method name, so the call's
 // arity is what tells them apart: the versioned arm's call carries a top-level comma and the plain one does not, and a table that names the same
@@ -348,6 +599,132 @@ func csharpCallArity(body, prefix string) int {
 		}
 	}
 	return 0
+}
+
+// TestJavaOpTableRowsAreTheGuestsArms: every java op the table lists has a `case "<op>":` arm in ScriptGuest.dispatch, and that arm calls the table's method with an
+// `h.<method>(` call -- the same pattern scripts/sdk-host-call-coverage.py reads for Java. A row with no arm, or an arm calling another method, is a table that describes
+// a guest nobody wrote. The arm is matched on its case label, not anywhere in the file: the class comment names every op, so a whole-file search could be satisfied by a
+// sentence describing an arm rather than the arm itself.
+func TestJavaOpTableRowsAreTheGuestsArms(t *testing.T) {
+	root, err := RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(root + "/" + JavaGuestPath + "/src/main/java/com/cleat/hostcalls/ScriptGuest.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	arms := javaArms(string(src))
+	if len(arms) == 0 {
+		t.Fatal("no `case \"<op>\":` arm found in ScriptGuest.dispatch: the splitter reads nothing, so every row below would pass or fail on an empty map")
+	}
+	for _, row := range OpTable["java"] {
+		body, ok := arms[row.Op]
+		if !ok {
+			t.Errorf("op %s has no dispatch arm in the java guest", row.Op)
+			continue
+		}
+		if !strings.Contains(body, "h."+row.Method+"(") {
+			t.Errorf("op %s's arm does not call h.%s", row.Op, row.Method)
+		}
+	}
+	for _, op := range NoArm["java"] {
+		if _, ok := arms[op]; ok {
+			t.Errorf("op %s must have no arm in the java guest (section 3.4), and the guest has one", op)
+		}
+	}
+}
+
+// TestJavaArmsScopesTheLastArm: the last arm ends at the end of the switch, not at a later method, so a call in a helper below `dispatch` cannot satisfy the last arm's
+// method check; and a comment-only line, or a label shared by two ops, is read as the arms it is.
+func TestJavaArmsScopesTheLastArm(t *testing.T) {
+	src := "    private static Map dispatch(HostCalls h, String op) {\n" +
+		"        switch (op) {\n" +
+		"            case \"first\":\n" +
+		"            case \"second\":\n" +
+		"                // h.commented()\n" +
+		"                return ok(h.first());\n" +
+		"            case \"last\": {\n" +
+		"                return ok(h.last());\n" +
+		"            }\n" +
+		"            default:\n" +
+		"                break;\n" +
+		"        }\n" +
+		"        return null;\n" +
+		"    }\n" +
+		"\n" +
+		"    private static Map ok(Object value) {\n" +
+		"        return h.later();\n" +
+		"    }\n"
+	arms := javaArms(src)
+	for _, op := range []string{"first", "second"} {
+		if body, ok := arms[op]; !ok || !strings.Contains(body, "h.first(") || strings.Contains(body, "h.commented(") {
+			t.Errorf("arm %s missing, without its call, or reading a comment: %q (ok=%v)", op, body, ok)
+		}
+	}
+	body, ok := arms["last"]
+	if !ok || !strings.Contains(body, "h.last(") {
+		t.Fatalf("last arm missing or without its call: %q (ok=%v)", body, ok)
+	}
+	if strings.Contains(body, "h.later(") || strings.Contains(body, "private static Map ok") {
+		t.Errorf("last arm ran past the end of dispatch into a later method: %q", body)
+	}
+}
+
+// javaArms splits ScriptGuest.dispatch on its `case "<op>":` labels, mapping each op to the text of its arm with comment-only lines dropped. A label at the arm indent
+// (12 spaces) opens an arm, and consecutive labels share one; the arm ends at the next label that follows code, at `default:`, or at the switch's closing brace at the
+// indent below, so a method search inside an arm body cannot be satisfied by a call in another arm or in a method after the switch.
+func javaArms(src string) map[string]string {
+	const (
+		armIndent  = "            "
+		caseOpen   = armIndent + "case \""
+		switchEnd  = "        }"
+		defaultArm = armIndent + "default:"
+	)
+	lines := strings.SplitAfter(src, "\n")
+	var (
+		arms    = map[string]string{}
+		ops     []string
+		body    strings.Builder
+		inArm   bool
+		inBody  bool
+		inTable bool
+	)
+	flush := func() {
+		for _, op := range ops {
+			arms[op] = body.String()
+		}
+		ops, inArm, inBody = nil, false, false
+		body.Reset()
+	}
+	for _, line := range lines {
+		trimmed := strings.TrimRight(line, "\r\n")
+		if !inTable {
+			inTable = strings.HasPrefix(trimmed, "        switch (op) {")
+			continue
+		}
+		switch {
+		case strings.HasPrefix(trimmed, caseOpen):
+			if inBody {
+				flush()
+			}
+			rest := strings.TrimPrefix(trimmed, caseOpen)
+			ops = append(ops, rest[:strings.IndexByte(rest, '"')])
+			inArm = true
+		case strings.HasPrefix(trimmed, defaultArm) || trimmed == switchEnd:
+			// `default:` or the switch's closing brace ends the arms; nothing after either is an op's arm.
+			flush()
+			return arms
+		case inArm:
+			if strings.HasPrefix(strings.TrimSpace(trimmed), "//") {
+				continue
+			}
+			inBody = true
+			body.WriteString(line)
+		}
+	}
+	flush()
+	return arms
 }
 
 // TestRustOpTableRowsAreTheGuestsArms: every rust op the table lists has a `"<op>" =>` arm in the guest's `dispatch`, and THAT arm calls the table's method with

@@ -61,13 +61,6 @@ public static class GroupB
         catch (CleatCallException e) { return Raised(e); }
     }
 
-    [CleatEntry("b_resolve_promise")]
-    public static JsonNode ResolvePromise(HostCalls h, JsonElement input)
-    {
-        try { h.ResolvePromise(S(input, "id"), S(input, "value")); return new JsonObject { ["ok"] = true }; }
-        catch (CleatCallException e) { return Raised(e); }
-    }
-
     [CleatEntry("b_reject_promise")]
     public static JsonNode RejectPromise(HostCalls h, JsonElement input)
     {
@@ -85,13 +78,6 @@ public static class GroupB
         catch (CleatCallException e) { return Raised(e); }
         h.Call("svc", "after_await", "{}");
         return new JsonObject { ["name"] = r.Name, ["payload"] = r.Payload, ["timed_out"] = r.TimedOut, ["reply_to"] = r.ReplyTo };
-    }
-
-    [CleatEntry("b_poll_signal")]
-    public static JsonNode PollSignal(HostCalls h, JsonElement input)
-    {
-        var (payload, found) = h.PollSignal(S(input, "name"));
-        return new JsonObject { ["payload"] = payload, ["found"] = found };
     }
 
     [CleatEntry("b_signal_workflow")]

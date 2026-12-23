@@ -22,6 +22,9 @@ var wakeKeySettles = map[string]string{
 	"fail_child":      "child",
 	"resolve_promise": "promise",
 	"reject_promise":  "promise",
+	// free_lock is named for what the RUNNER does (frees a seeded key), not for a guest call: `release_lock` is already the step op of
+	// durable-release-lock, and a wake block that said it would read as the guest releasing.
+	"free_lock": "lock",
 }
 
 // wakeSettlement is one object of a settlement list. The guard's wakeSettlements reads the same `name`, and the contract pins the same
@@ -211,7 +214,7 @@ func validateWake(wake map[string]json.RawMessage, seeds []SeedSpec) (int64, err
 			}
 			clockMs = a.Ms
 		default:
-			return 0, fmt.Errorf("wake %q is not a wake key (complete_child, fail_child, resolve_promise, reject_promise, deliver_signal, advance_clock)", key)
+			return 0, fmt.Errorf("wake %q is not a wake key (complete_child, fail_child, resolve_promise, reject_promise, free_lock, deliver_signal, advance_clock)", key)
 		}
 	}
 	return clockMs, nil
@@ -264,8 +267,15 @@ func applyWake(wake map[string]json.RawMessage, st *stores, caseID string, clock
 				return err
 			}
 			for _, s := range settlements {
-				// The settlement names a seed, and the id is the one that seed was created under: a lock is settled by nothing (the key set has no
-				// release), so every settlement here is a child or a promise, whose id is SeedID's.
+				// The settlement names a seed, and the id is the one that seed was created under: a child's and a promise's is SeedID's, and a lock's
+				// is the engine's own key, verbatim (seedID, runner/leg.go:151-156).
+				if kind == "lock" {
+					if st.Locks == nil {
+						return fmt.Errorf("wake %s: the case has no lock store", key)
+					}
+					st.Locks.freeHeld(s.Name)
+					continue
+				}
 				id := SeedID(caseID, s.Name)
 				if kind == "child" {
 					if st.Children == nil {

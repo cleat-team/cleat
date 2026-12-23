@@ -231,6 +231,42 @@ func TestParseSettlementsIsStrictInBothForms(t *testing.T) {
 	}
 }
 
+// TestWakeFreeLockFreesASeededLockVerbatim: `free_lock` settles a LOCK seed (the other workflow releasing a virtual object between the two runs, cleat#5191).
+// A lock seed's id is the engine's own key and is never translated (seedID, leg.go:151-156), so the wake frees the name as written; it is refused for a
+// seed of another kind, and it is the runner's act, so it records no access on the log the case asserts.
+func TestWakeFreeLockFreesASeededLockVerbatim(t *testing.T) {
+	const key = "vo:order:o-1"
+	seeds := []SeedSpec{{Kind: "lock", ID: key}, {Kind: "promise", ID: "p1"}}
+	wake := map[string]json.RawMessage{"free_lock": json.RawMessage(`{"name":"` + key + `"}`)}
+	if _, err := validateWake(wake, seeds); err != nil {
+		t.Fatalf("a free_lock naming a declared lock seed was refused: %v", err)
+	}
+	if _, err := validateWake(map[string]json.RawMessage{"free_lock": json.RawMessage(`{"name":"p1"}`)}, seeds); err == nil || !strings.Contains(err.Error(), "a promise seed; free_lock settles a lock") {
+		t.Errorf("a free_lock naming a promise seed: %v, want a refusal by kind", err)
+	}
+	log := &AccessLog{}
+	locks := NewLockStore()
+	locks.Log = log
+	locks.SetHeld(key, "other")
+	st := &stores{Locks: locks, Log: log}
+	ctx := context.Background()
+	if ok, _ := locks.acquireUnlogged(key, "me"); ok {
+		t.Fatal("PRECONDITION: the seeded key was not held, so the wake would free nothing")
+	}
+	if err := applyWake(wake, st, "scope/busy-in-a-defer-drain", 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(log.All()); got != 0 {
+		t.Errorf("the wake recorded %d access(es); it is the runner's act and records none", got)
+	}
+	if ok, err := locks.AcquireConcurrencyKey(ctx, key, "me", 0); err != nil || !ok {
+		t.Errorf("the key is still held after the wake: acquired %v, %v", ok, err)
+	}
+	if err := applyWake(wake, &stores{Log: log}, "c", 0); err == nil || !strings.Contains(err.Error(), "no lock store") {
+		t.Errorf("a free_lock on a case with no lock store: %v, want a refusal by name", err)
+	}
+}
+
 // TestWakeRefusesUnknownKey: a wake key the runner does not have, a settlement naming a seed the case never declared, a settlement whose seed is
 // of the wrong kind, and a deliver_signal with no name are each a case error by name — never a silent no-op that measures a replay of the
 // suspended run.
@@ -241,7 +277,7 @@ func TestWakeRefusesUnknownKey(t *testing.T) {
 		wake map[string]json.RawMessage
 		want string
 	}{
-		{"an unknown key", map[string]json.RawMessage{"release_lock": json.RawMessage(`{"name":"k"}`)}, `wake "release_lock" is not a wake key`},
+		{"an unknown key", map[string]json.RawMessage{"release_promise": json.RawMessage(`{"name":"k"}`)}, `wake "release_promise" is not a wake key`},
 		{"a settlement naming no seed", map[string]json.RawMessage{"complete_child": json.RawMessage(`{"name":"c9"}`)}, `wake complete_child names "c9", which no host seed of the case declares`},
 		{"a settlement of the wrong kind", map[string]json.RawMessage{"resolve_promise": json.RawMessage(`{"name":"c1"}`)}, `wake resolve_promise names "c1", a child seed; resolve_promise settles a promise`},
 		{"a deliver_signal with no name", map[string]json.RawMessage{"deliver_signal": json.RawMessage(`{"payload":"{}"}`)}, `wake deliver_signal: name is empty`},

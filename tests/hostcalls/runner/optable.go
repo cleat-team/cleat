@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/cleat-team/cleat/tests/hostcalls/guard"
 )
 
 // OpRow is one op of one SDK's script guest: the public method its arm calls, spelled as the SDK spells it (section 5.2). CompositeOnly is set when the
@@ -114,6 +116,7 @@ var OpTable = map[string][]OpRow{
 		{Op: "cron_create", Method: "schedule_cron"},
 		{Op: "cron_delete", Method: "delete_cron"},
 		{Op: "cron_list", Method: "list_crons"},
+		{Op: "fetch", Method: "host_fetch"},
 		{Op: "plugin_call", Method: "plugin_call"},
 		{Op: "plugin_call_streaming", Method: "plugin_call_streaming"},
 		{Op: "service", Method: "call"},
@@ -135,6 +138,115 @@ var OpTable = map[string][]OpRow{
 		{Op: "register_update_handler", Method: "register_update_handler"},
 		{Op: "complete_update", Method: "complete_update"},
 	},
+	// Java's methods are the public methods of cleat.HostCalls, which is what scripts/sdk-host-call-coverage.py's java_surface() reads. Where the SDK has a
+	// seconds form and a millisecond form the arm calls the millisecond one, which dispatches the same host call and lets a case state its interval as the
+	// call table does. `side_effect_recorded` is not composite-only: Java has no adaptation that subtracts a method (as Python has none).
+	"java": {
+		{Op: "log", Method: "cleatLog"},
+		{Op: "now", Method: "now"},
+		{Op: "random", Method: "random"},
+		{Op: "version", Method: "version"},
+		{Op: "min_version", Method: "minVersion"},
+		{Op: "workflow_id", Method: "currentWorkflowId"},
+		{Op: "run_id", Method: "currentRunId"},
+		{Op: "get_scope", Method: "getScope"},
+		{Op: "uuid", Method: "uuid"},
+		{Op: "json_parse", Method: "jsonParse"},
+		{Op: "json_stringify", Method: "jsonStringify"},
+		{Op: "poll_cancellation", Method: "pollCancellation"},
+		{Op: "poll_signal", Method: "pollSignal"},
+		{Op: "poll_update", Method: "pollUpdate"},
+		{Op: "poll_child", Method: "pollChild"},
+		{Op: "side_effect_recorded", Method: "sideEffectOnce"},
+		{Op: "call", Method: "call"},
+		{Op: "call_retry", Method: "cleatCallWithRetry"},
+		{Op: "call_heartbeat", Method: "cleatCallHeartbeat"},
+		{Op: "send", Method: "cleatSend"},
+		{Op: "schedule_invoke", Method: "scheduleInvokeMs"},
+		{Op: "signal", Method: "signalWorkflow"},
+		{Op: "child_workflow", Method: "childWorkflow"},
+		{Op: "child_workflow_with_options", Method: "childWorkflowWithOptions"},
+		{Op: "create_promise", Method: "createPromise"},
+		{Op: "resolve_promise", Method: "resolvePromise"},
+		{Op: "reject_promise", Method: "rejectPromise"},
+		{Op: "run_detached", Method: "runDetached"},
+		{Op: "start_detached", Method: "startDetached"},
+		{Op: "cron_create", Method: "scheduleCron"},
+		{Op: "cron_delete", Method: "deleteCron"},
+		{Op: "cron_list", Method: "listCrons"},
+		{Op: "plugin_call", Method: "pluginCall"},
+		{Op: "plugin_call_streaming", Method: "pluginCallStreaming"},
+		{Op: "service", Method: "call"},
+		{Op: "defer", Method: "deferFunc"},
+		{Op: "sleep", Method: "cleatSleepMs"},
+		{Op: "await_signals", Method: "awaitSignalsMs"},
+		{Op: "await_child", Method: "awaitChild"},
+		{Op: "await_all_children", Method: "awaitAllChildren"},
+		{Op: "await_any_child", Method: "awaitAnyChild"},
+		{Op: "await_promise", Method: "awaitPromiseMs"},
+		{Op: "continue_as_new", Method: "continueAsNew"},
+		{Op: "continue_as_new_versioned", Method: "continueAsNewVersioned"},
+		{Op: "set_scope", Method: "setScope"},
+		{Op: "acquire_lock", Method: "acquireLockMs"},
+		{Op: "release_lock", Method: "releaseLock"},
+		{Op: "set_query_state", Method: "setQueryState"},
+		{Op: "register_update_handler", Method: "registerUpdateHandler"},
+		{Op: "complete_update", Method: "completeUpdate"},
+	},
+	// TypeScript's methods are the members of `Ctx` (packages/cleat-ts/index.ts) and of the group interfaces it extends (packages/cleat-ts/groups/*.ts), spelled
+	// as the SDK spells them. scripts/sdk-host-call-coverage.py does not measure TypeScript, so CheckOpTable reports it `n/a` and
+	// TestOpTableTypeScriptRowsAreTheGuestsArms reads the guest and those interfaces instead. `callRaw` and not `call`: `call` stringifies its request, so
+	// it would re-encode the text a case names. `canonical` is json_stringify's binding and `sideEffect` is side_effect_recorded's (it asks the host for the
+	// recorded value first, cleat#4113). `sleep`, `waitForSignal` and `awaitPromise` already take milliseconds. `continue_as_new_versioned` is `continueAsNew`
+	// with a `version` option.
+	"typescript": {
+		{Op: "log", Method: "log"},
+		{Op: "now", Method: "now"},
+		{Op: "random", Method: "random"},
+		{Op: "version", Method: "version"},
+		{Op: "min_version", Method: "minVersion"},
+		{Op: "workflow_id", Method: "workflowId"},
+		{Op: "run_id", Method: "runId"},
+		{Op: "get_scope", Method: "getScope"},
+		{Op: "uuid", Method: "uuid"},
+		{Op: "json_parse", Method: "jsonParse"},
+		{Op: "json_stringify", Method: "canonical"},
+		{Op: "poll_cancellation", Method: "cancellation"},
+		{Op: "poll_signal", Method: "pollSignal"},
+		{Op: "poll_child", Method: "pollChild"},
+		{Op: "side_effect_recorded", Method: "sideEffect"},
+		{Op: "call", Method: "callRaw"},
+		{Op: "call_retry", Method: "callRetry"},
+		{Op: "call_heartbeat", Method: "callHeartbeat"},
+		{Op: "send", Method: "send"},
+		{Op: "schedule_invoke", Method: "scheduleInvoke"},
+		{Op: "signal", Method: "signalWorkflow"},
+		{Op: "child_workflow_with_options", Method: "startChildWithOptions"},
+		{Op: "create_promise", Method: "createPromise"},
+		{Op: "resolve_promise", Method: "resolvePromise"},
+		{Op: "reject_promise", Method: "rejectPromise"},
+		{Op: "run_detached", Method: "runDetached"},
+		{Op: "start_detached", Method: "startDetached"},
+		{Op: "cron_create", Method: "scheduleCron"},
+		{Op: "cron_delete", Method: "deleteCron"},
+		{Op: "cron_list", Method: "listCrons"},
+		{Op: "plugin_call", Method: "pluginCall"},
+		{Op: "plugin_call_streaming", Method: "pluginCallStreaming"},
+		{Op: "service", Method: "callRaw"},
+		{Op: "defer", Method: "defer"},
+		{Op: "sleep", Method: "sleep"},
+		{Op: "await_signals", Method: "waitForSignal"},
+		{Op: "await_all_children", Method: "awaitAll"},
+		{Op: "await_any_child", Method: "awaitAny"},
+		{Op: "await_promise", Method: "awaitPromise"},
+		{Op: "continue_as_new", Method: "continueAsNew"},
+		{Op: "continue_as_new_versioned", Method: "continueAsNew"},
+		{Op: "set_scope", Method: "setScope"},
+		{Op: "acquire_lock", Method: "acquireLock"},
+		{Op: "release_lock", Method: "releaseLock"},
+		{Op: "set_query_state", Method: "setQueryState"},
+		{Op: "register_update_handler", Method: "registerUpdateHandler"},
+	},
 	// C#'s methods are the public methods of HostCalls (the partial class over packages/cleat-csharp/src/Bindings/HostCalls*.cs), which is what
 	// scripts/sdk-host-call-coverage.py's csharp_surface() reads. Where the SDK has two spellings of one WIT function the row names the one whose arm
 	// reaches the host call with the argument as the case states it: SleepMs and not Sleep(TimeSpan), AwaitSignalsMs and AwaitPromiseMs and not their
@@ -143,8 +255,9 @@ var OpTable = map[string][]OpRow{
 	// Func<string> overload asks the host's recorded lookup first (HostCalls.G.cs). `continue_as_new` and `continue_as_new_versioned` are two overloads
 	// of ONE method name, told apart by their arity: the arm test checks the two-argument call. `defer_phase` has no row (the SDK's SetDeferPhase is
 	// internal). `start_detached` has no row because it is a core-only identity (`cleat_start_detached`, no WIT identity) the component leg never
-	// runs, so it needs no declaration or arm here; `fetch` has no row yet because its call-table row is pending on cleat#5166 (`HostCalls.Fetch` is
-	// public and dispatches; no tuple exists to drive an arm).
+	// runs, so it needs no declaration or arm here; `fetch` has no row because HostCalls.Fetch decodes the reply into FetchResponse, so no arm can state
+	// the fetch case's outcome value (cleat#5223; the `fetch` call-table row is `required` and `cases/fetch.json` exists, and C# declares the identity
+	// `expected_unsupported`, see NoArm).
 	"csharp": {
 		{Op: "log", Method: "Log"},
 		{Op: "now", Method: "Now"},
@@ -256,14 +369,49 @@ var OpTable = map[string][]OpRow{
 	},
 }
 
-// NoArm is, per SDK, the ops that deliberately have no arm because the op is a K3 call-table row whose binding does not dispatch the host call: an arm
-// would be a fabricated `ok` (section 3.4). `continue_as_new_versioned` on Go is the other kind: the binding exists, but a guest that imports it cannot
-// be instantiated (cleat#5190), so one arm would make every Go tuple UNMEASURED, and Go declares the identity in `expected_unsupported` as `pending`. Each is declared in the SDK's `expected_unsupported`. `fetch` and `defer_phase` have no arm either (the Go
-// guest's comment says so), but they are not K3 rows and so declare nothing; NoArm lists the declared ones.
+// NoArm is, per SDK, the ops that deliberately have no arm. Two reasons, and an entry's comment says which: the op is a K3 call-table row whose binding
+// does not dispatch the host call (an arm would be a fabricated `ok`, section 3.4), or the binding dispatches but no arm can state the case's outcome
+// value (C# `fetch`, cleat#5223; Java `fetch`, cleat#5233). `continue_as_new_versioned` on Go is a third kind: the binding exists, but a guest that imports it cannot
+// be instantiated (cleat#5190), so one arm would make every Go tuple UNMEASURED, and Go declares the identity in `expected_unsupported` as `pending`. Each is declared in the SDK's `expected_unsupported`. `fetch` and `defer_phase` have no arm on Go either (the Go
+// guest's comment says so), but they are not listed for Go here: Go's `core:cleat_fetch` is a `permanent:` record of its own, and Python's `fetch` row is
+// `host_fetch` (the `fetch()` method routes through call("http", "fetch") and is the durable-call row's op). The `fetch` entries below are C#'s and Java's.
 var NoArm = map[string][]string{
 	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested", "continue_as_new_versioned"},
 	// Rust's `interrupt_requested` has no binding at all (the SDK declares no cleat_interrupt_requested import, cleat#5199).
 	"rust": {"interrupt_requested"},
+	// TypeScript: no public member dispatches the op's own identity alone. `ctx.child` starts a child AND awaits it (so neither child_workflow nor
+	// await_child has a member that is only that call), `dispatchUpdates` polls AND completes an update (poll_update and complete_update likewise), and
+	// the plugin's interrupt handler polls the interrupt flag without any `__cleat_*` global (packages/cleat-ts/host-calls.json names none). Each is
+	// declared in the SDK's `expected_unsupported`.
+	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested"},
+	// C#: `fetch` is a K1 call with a WIT identity, but HostCalls.Fetch decodes the reply into FetchResponse, so no arm can state the fetch case's
+	// outcome value (cleat#5223). Declared in the SDK's `expected_unsupported` as `wit:fetch`. A component guest has no import set, so
+	// unsupportedSteps reads this list for a defer-body step.
+	"csharp": {"fetch"},
+	// Java has no binding for cleat_interrupt_requested (`grep -n interrupt crates/cleat-java/src/main/java/cleat/HostCalls.java` finds only comments). `fetch` is
+	// the C# case: HostCalls.cleatFetch dispatches cleat_fetch but decodes the reply into FetchResult, so no arm can state the fetch case's outcome value (cleat#5233).
+	"java": {"interrupt_requested", "fetch"},
+}
+
+// ArmImports is ImportsOf's answer narrowed to the bindings the SDK's script guest has an arm for. A Go module links only what it calls, so its import
+// set already says which identities it can dispatch (section 5.4); a TypeScript module links the whole runtime, 55 identities whatever the guest calls, so
+// the same set would say the guest can dispatch child_workflow, await_child, poll_update, complete_update and interrupt_requested, and a stopped run
+// with no arm for one would read as "X did not enter the host" (a failure) or `unarmed` (UNMEASURED) instead of `unsupported`. NoArm names exactly those
+// ops, and TestOpTableTypeScriptRowsAreTheGuestsArms pins that the guest has no `case` for any of them, so removing their identities is the same
+// statement made from the guest's side. An SDK with no NoArm entry gets its imports back unchanged.
+func ArmImports(tree guard.Tree, sdk string, imports map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(imports))
+	for name := range imports {
+		out[name] = true
+	}
+	for _, op := range NoArm[sdk] {
+		for _, row := range tree.Calls.Calls {
+			if slices.Contains(row.Ops, op) && row.Identities.Core != "" {
+				delete(out, row.Identities.Core)
+			}
+		}
+	}
+	return out
 }
 
 // Surface is what scripts/sdk-host-call-coverage.py computes: the method surface of each SDK it measures, and the Go adapter fields that are

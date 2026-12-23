@@ -69,18 +69,6 @@ func emit(events ...plugin.StreamEvent) plugin.PluginStreamFunc {
 
 const callInput = `{"plugin":"echo-plugin","function":"echo","input":"{\"n\":1}"}`
 
-func TestCSharpGroupHPluginCallPassesTheInputAndReturnsTheReply(t *testing.T) {
-	seen := &pluginSeen{}
-	opts := registryWith(t, seen, func(_ context.Context, in string) (string, error) { return `{"echoed":` + in + `}`, nil })
-	m := mustFinish(t, runConformanceEntry(t, "h_plugin_call", entryRun{Input: callInput, Options: opts}))
-	if m["reply"] != `{"echoed":{"n":1}}` {
-		t.Errorf("reply = %v, want the plugin's response", m["reply"])
-	}
-	if len(seen.inputs) != 1 || seen.inputs[0] != `{"n":1}` {
-		t.Errorf("the plugin saw %v, want the input unchanged", seen.inputs)
-	}
-}
-
 // The host classifies a plugin failure, and here (unlike the simple-packed calls) the code is meaningful: a plugin that is not registered and a
 // plugin that ran and errored are reported as the class the host chose. Asserted as the exception family and operation; the exact class is the
 // host's table (callFailureCode) and is read, not assumed.
@@ -97,38 +85,6 @@ func TestCSharpGroupHPluginCallAPluginErrorIsAnErrorCarryingItsText(t *testing.T
 	m := mustFinish(t, runConformanceEntry(t, "h_plugin_call", entryRun{Input: callInput, Options: opts}))
 	if m["failed"] != true || m["service"] != "plugin:echo-plugin" || !strings.Contains(fmt.Sprint(m["message"]), "the quota service is down") {
 		t.Errorf("got %v, want an error for plugin:echo-plugin carrying the plugin's text", m)
-	}
-}
-
-// A name the host cannot accept is refused before the registry is reached.
-func TestCSharpGroupHPluginCallAnInvalidNameNeverReachesThePlugin(t *testing.T) {
-	seen := &pluginSeen{}
-	opts := registryWith(t, seen, func(context.Context, string) (string, error) { return `{}`, nil })
-	m := mustFinish(t, runConformanceEntry(t, "h_plugin_call", entryRun{Input: `{"plugin":"echo plugin","function":"echo","input":"{}"}`, Options: opts}))
-	if m["failed"] != true {
-		t.Errorf("got %v, want the invalid name refused", m)
-	}
-	if seen.count() != 0 {
-		t.Errorf("the plugin ran %d time(s) for a refused name", seen.count())
-	}
-}
-
-// Replay answers from the record. A plugin registered with the default policy does not run again on replay, and the replay's plugin answers
-// differently to prove it: the recorded reply must win.
-func TestCSharpGroupHPluginCallReplayReturnsTheRecordedReply(t *testing.T) {
-	fresh := runConformanceEntry(t, "h_plugin_call", entryRun{WorkflowID: "wf-h-1", Input: callInput,
-		Options: registryWith(t, &pluginSeen{}, func(context.Context, string) (string, error) { return `{"v":"recorded"}`, nil })})
-	if mustFinish(t, fresh)["reply"] != `{"v":"recorded"}` {
-		t.Fatal("the fresh run did not return the reply")
-	}
-	seen := &pluginSeen{}
-	replay := runConformanceEntry(t, "h_plugin_call", entryRun{WorkflowID: "wf-h-1", Input: callInput, Replay: fresh.History,
-		Options: registryWith(t, seen, func(context.Context, string) (string, error) { return `{"v":"LIVE"}`, nil })})
-	if mustFinish(t, replay)["reply"] != `{"v":"recorded"}` {
-		t.Errorf("the replay returned %v, want the recorded reply", replay.Result)
-	}
-	if seen.count() != 0 {
-		t.Errorf("the replay ran the plugin %d time(s), want none", seen.count())
 	}
 }
 

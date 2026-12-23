@@ -4,14 +4,14 @@
   "requires": [
     "R.recorded",
     "R.diverge",
-    "D0.refused"
+    "D0.refused",
+    "N.no-store",
+    "L.payload.at",
+    "L.payload.over"
   ],
   "na": {
-    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "n/a: this call's response is a fixed-size id or a bare word, with no host-supplied variable string, so there is nothing that could exceed the response ceiling",
     "S.value": "n/a: this call returns no value (`returns_word`): settling a promise answers a word and no payload",
-    "N.no-store": "n/a: the promise store is always configured by the runner, and a settle with no store is a host error rather than a message a case can assert (issue #5165)",
     "V.id": "n/a: any id is accepted; an unknown id is answered as ErrPromiseNotFound (engine/store_promises.go), an outcome and not a refused parameter",
     "V.value": "n/a: a value is opaque text; the host records it without parsing it"
   },
@@ -25,7 +25,7 @@
     },
     "3": {},
     "4": {
-      "na": "n/a: this call validates no parameter the host could refuse as invalid, so nothing produces code 4 here"
+      "na": "n/a: this call validates no parameter the host could refuse as invalid, so nothing produces code 4 here. An oversize payload is refused as well, but as errBadParam, a plain error word, on both ABIs, so payload-over asserts a raise and not code 4"
     },
     "5": {},
     "6": {
@@ -207,6 +207,362 @@
           "promise:p": {
             "state": "pending"
           }
+        }
+      }
+    },
+    {
+      "id": "resolve-promise/no-store",
+      "why": "a settle on an engine with no promise store records the refusal as the event's err and tells the guest only that it failed (engine/promises.go:451-459), so the guest sees no message and the engine's own words are asserted through the recorded event; the leg removes the store with host.stores no-promise-store",
+      "host": {
+        "stores": [
+          "no-promise-store"
+        ]
+      },
+      "steps": [
+        {
+          "op": "resolve_promise",
+          "args": {
+            "id": "p-unseeded",
+            "value": "ok"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "N.no-store",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "history": [
+          {
+            "n": 0,
+            "err": "no promise store configured on this engine (engine.WithPromiseStore was never called); a durable promise cannot be created, awaited or settled without one"
+          }
+        ],
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 resolve_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "resolve-promise/payload-at",
+      "why": "a `value` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `promise_result` is the same string, compared byte for byte",
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          }
+        }
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "resolve_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "value": {
+              "$fill": "at"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.at",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {
+          "promise.resolve": [
+            "resolve-promise_payload-at-p"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 resolve_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        },
+        "history": [
+          {
+            "n": 0,
+            "promise_result": {
+              "$fill": "at"
+            }
+          }
+        ]
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "promise.resolve": []
+        }
+      }
+    },
+    {
+      "id": "resolve-promise/payload-over",
+      "why": "a `value` one byte over the payload limit is refused BEFORE the host is asked, so no effect is made and no event is recorded; this call's component import returns a packed word and not a result, so BOTH ABIs answer errBadParam, a plain error word that carries no code and no message of its own",
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          }
+        }
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "resolve_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "value": {
+              "$fill": "over"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 resolve_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "resolve-promise/value-reaches-the-store",
+      "why": "the value a guest resolves with is the value the store holds: a seeded pending promise is resolved with 'done' and the next await answers exactly that, so a binding that sends a different or an empty value is caught by what the store gives back, not only by the write being made (engine/promises.go)",
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "resolve_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "value": "done"
+          }
+        },
+        {
+          "op": "await_promise",
+          "args": {
+            "promise_id": {
+              "$handle": "p"
+            },
+            "timeout_ms": 3600000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          },
+          {
+            "kind": "ok",
+            "value": {
+              "result": "done"
+            }
+          }
+        ],
+        "effects": {
+          "promise.resolve": [
+            "resolve-promise_value-reaches-the-store-p"
+          ],
+          "promise.get": [
+            "resolve-promise_value-reaches-the-store-p"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 resolve_promise",
+              "close 0",
+              "open 1",
+              "1 await_promise",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "promise.resolve": [],
+          "promise.get": []
+        }
+      }
+    },
+    {
+      "id": "resolve-promise/unknown-id-is-raised",
+      "why": "resolving an id no store holds fails and the guest is told so: the engine answers a failed settle with the failure word and no message of its own (engine/promises.go:389-396), so the case states that the call raised, not what it said. The guest goes on to the next step, which proves the raise was a catchable failure and not a stop; the replay answers the same failure from the record",
+      "steps": [
+        {
+          "op": "resolve_promise",
+          "args": {
+            "id": "nobody",
+            "value": "v"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "promise.resolve": [
+            "nobody"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 resolve_promise",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "promise.resolve": [],
+          "service": []
         }
       }
     }

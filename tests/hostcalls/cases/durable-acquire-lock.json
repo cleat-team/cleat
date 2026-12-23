@@ -218,6 +218,83 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "lock/not-acquired-keeps-the-key",
+      "why": "a key another workflow holds stays held, however often it is asked for: the same key is asked twice and both answers are false (engine/locking.go:105-114), so a binding that answers true, or that takes the key on a second attempt, is caught. The case states presence, not the holder: the runner's lock store answers false for any present key and its log names the calls, not the holder (tests/hostcalls/runner/fakes.go:390-404); a holder changes only through a store call, and the effects list every lock call exactly",
+      "host": {
+        "seed": {
+          "lock:k1": {
+            "holder": "other"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "acquire_lock",
+          "args": {
+            "key": "k1",
+            "ttl_ms": 60000
+          }
+        },
+        {
+          "op": "acquire_lock",
+          "args": {
+            "key": "k1",
+            "ttl_ms": 60000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.not-acquired",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": false
+          },
+          {
+            "kind": "ok",
+            "value": false
+          }
+        ],
+        "effects": {
+          "lock": [
+            "acquire k1",
+            "acquire k1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 acquire_lock",
+              "close 0",
+              "open 1",
+              "1 acquire_lock",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "lock": []
+        }
+      }
     }
   ]
 }

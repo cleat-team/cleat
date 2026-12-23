@@ -7,7 +7,7 @@
   "python": {
     "covered": 69,
     "surface": 69,
-    "executed": 46
+    "executed": 47
   },
   "rust": {
     "covered": 66,
@@ -15,9 +15,9 @@
     "executed": 57
   },
   "java": {
-    "covered": 68,
+    "covered": 74,
     "surface": 76,
-    "executed": 31
+    "executed": 54
   },
   "csharp": {
     "covered": 45,

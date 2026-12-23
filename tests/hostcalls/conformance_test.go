@@ -138,6 +138,18 @@ func missingPythonTools() string {
 	return strings.Join(missing, ", ")
 }
 
+// requireJavaToolchain is the Java leg's toolchain gate: a missing JDK is a failure when the job declared java and a skip only when nobody asked for it,
+// the convention the Go and Python legs use. It is a helper so the skip is one function in the skip budget (scripts/skip-baseline.txt counts per function).
+func requireJavaToolchain(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("java"); err != nil {
+		if toolchainRequired("java") {
+			t.Fatalf("the java toolchain is not installed and %s is declared", envToolchains)
+		}
+		t.Skip("java is not installed: the Java script guest cannot be built")
+	}
+}
+
 // missingCSharpTools names what the C# guest's build needs and this machine lacks, or "" when it is there: docker on PATH and a daemon that answers
 // (tests/csharp gates the same build on the same two facts). An installed docker with no running daemon is as missing as no docker.
 func missingCSharpTools() string {
@@ -195,6 +207,21 @@ func TestHostCallConformance(t *testing.T) {
 			}
 			t.Skip("the Python guest toolchain is not installed: " + missing)
 		}
+	case "java":
+		requireJavaToolchain(t)
+	case "typescript":
+		// Gated like Python's: a missing toolchain fails when the job declared typescript and skips only when nobody asked for it. The probe is
+		// runner.MissingTypeScriptTools, not a helper here, because the toolchain's name stays out of test files (scripts/check-typescript-tier.py).
+		root, err := runner.RepoRoot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if missing := runner.MissingTypeScriptTools(root); missing != "" {
+			if toolchainRequired("typescript") {
+				t.Fatalf("the TypeScript guest toolchain is not installed (%s) and %s is declared", missing, envToolchains)
+			}
+			t.Skip("the TypeScript guest toolchain is not installed: " + missing)
+		}
 	case "csharp":
 		// The C# guest builds in the pinned .NET SDK container (`cleat build --target csharp`), the way tests/csharp gates it: docker on PATH and a
 		// daemon that answers. A job that declared csharp and has neither FAILS; one that did not declare it skips.
@@ -214,7 +241,7 @@ func TestHostCallConformance(t *testing.T) {
 			t.Skip("the Rust guest toolchain is not installed: " + missing)
 		}
 	default:
-		t.Fatalf("UNMEASURED: %s=%s, and this slice has the Go, Python, C# and Rust script guests (S5 adds the others)", envSDK, sdk)
+		t.Fatalf("UNMEASURED: %s=%s, and this tree has the Go, Python, Java, TypeScript, C# and Rust script guests", envSDK, sdk)
 	}
 	ctx := context.Background()
 	root, err := runner.RepoRoot()
@@ -238,6 +265,10 @@ func TestHostCallConformance(t *testing.T) {
 		wasm, err = runner.BuildGoGuest(ctx)
 	case "python":
 		wasm, err = runner.BuildPythonGuest(ctx)
+	case "java":
+		wasm, err = runner.BuildJavaGuest(ctx)
+	case "typescript":
+		wasm, err = runner.BuildTypeScriptGuest(ctx)
 	case "csharp":
 		wasm, err = runner.BuildCSharpGuest(ctx)
 	case "rust":
@@ -266,6 +297,10 @@ func TestHostCallConformance(t *testing.T) {
 		imports, err := runner.ImportsOf(wasm)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if sdk == "typescript" {
+			// A TypeScript module links the whole runtime whatever the guest calls, so its import set cannot say which bindings the guest has.
+			imports = runner.ArmImports(tree, sdk, imports)
 		}
 		env.Imports = imports
 	} else {

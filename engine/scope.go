@@ -176,7 +176,8 @@ func (s *execSession) attemptScope(ctx context.Context, objectType, instanceKey 
 }
 
 // freshSetScope is what the step's fresh half does with an attempt once it is recorded: it arms the suspension for a failure or a contended key,
-// and otherwise takes the scope. The dispatcher has already refused the call where it must be refused, and SetScope has already written the
+// and otherwise takes the scope. A contended key answers the stop word inside a defer drain (the host's, or the guest's own while it is exempt from the
+// post-suspension refusal) and the ordinary previous-scope word everywhere else, where the next call is refused (cleat#5191). The dispatcher has already refused the call where it must be refused, and SetScope has already written the
 // previous scope into the guest's buffer. Both suspensions are set here, in a function of this name, which the sites guard counts.
 func (s *execSession) freshSetScope(c *stepCtx, a scopeAttempt) int64 {
 	objectType, instanceKey, prev := c.args.s1, c.args.s2, c.args.i1
@@ -198,8 +199,8 @@ func (s *execSession) freshSetScope(c *stepCtx, a scopeAttempt) int64 {
 		// own: it makes the guarantee contingent on five SDKs each
 		// choosing to check. The host is the only party that can refuse,
 		// and it already refuses for the neighbouring case -- a contended
-		// key returns errCode ZERO and stops the run through
-		// s.suspendErr. This is the same condition ("we do not hold this
+		// key outside a defer drain returns errCode ZERO and stops the run
+		// through s.suspendErr (inside one it answers the stop word, cleat#5191). This is the same condition ("we do not hold this
 		// key") and now takes the same exit.
 		//
 		// The retry side already existed: a replay of a recorded failed
@@ -219,9 +220,16 @@ func (s *execSession) freshSetScope(c *stepCtx, a scopeAttempt) int64 {
 		}
 		return packSimpleResult(1, 0)
 	case a.held:
+		// Read BEFORE the suspension below is armed: guestDrainIsExempt asks whether this suspension is a continue-as-new, and the assignment replaces it.
+		drain := s.inDeferDrain || s.guestDrainIsExempt()
 		s.suspendErr = &SuspendError{
 			Reason: fmt.Sprintf("virtual object scope %s held by another workflow", scopeKey),
 			Until:  time.UnixMilli(s.nowMs).Add(5 * time.Second),
+		}
+		if drain {
+			// Inside a defer drain the stop word is what ends the drain (cleat#5191): the ordinary word below left a guest drain running its later cleanup
+			// bodies past a scope another workflow holds, because suspendedAlready exempts a drain and so no later call was refused.
+			return callSuspendSentinel
 		}
 		return prev
 	}

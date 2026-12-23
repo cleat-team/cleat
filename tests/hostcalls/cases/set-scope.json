@@ -5,19 +5,19 @@
     "S.value",
     "R.recorded",
     "U.busy",
-    "D0.refused"
+    "D0.refused",
+    "D1.stop",
+    "D1.wake",
+    "D2.continue"
   ],
   "na": {
-    "D1.stop": "departs (#5191): MEASURED 2026-12-22 on both legs (Go and Python, identical): a contended set_scope is answered with an ordinary word and not a stop (engine/scope.go:221-225), so the guest's drain does not stop at it. The g1 tuple reads `1.1 set_scope suspends, close 1.1, open 1.2, 1.2 service, close 1.2, open 0.0, 0.0 service, close 0.0, end suspended virtual object scope vo:order:o-1 held by another workflow`, where a stopping call reads `1.1 X suspends, end suspended ...`; ABI.md:701 makes the trigger the signal reaching the drain loop, and none does here (issue #5191)",
-    "D1.wake": "departs (#5191): MEASURED 2026-12-22 on both legs: there is no stop to wake from. A contended set_scope is answered with an ordinary word and not a stop (engine/scope.go:221-225), so the guest's drain does not stop at it and the g1 tuple runs 1.2 and 0.0 past the call (issue #5191)",
-    "D2.continue": "departs (#5191): MEASURED 2026-12-22 on both legs: inside a host-run drain a contended set_scope is answered with the same ordinary word, the drain runs 1.2 and 0.0 past it and ends suspended on the busy scope, so there is no suspend-then-continue sequence to state; the h tuple reads `1.1 set_scope suspends, close 1.1, open 1.2, 1.2 service, ..., open 0.0, 0.0 service` (issue #5191)",
     "N.no-store": "n/a: with no concurrency-key store a scope is taken as if acquired (engine/scope.go:137-139,160-176), which is the answer of an uncontended store, so no case can tell a missing store from a free one",
     "V.obj-type": "n/a: any object type is accepted and becomes part of the key `vo:<type>:<instance>` (engine/scope.go:44); both names empty is the clear call (engine/scope.go:30-38) and the host refuses no string",
     "V.inst-key": "n/a: any instance key is accepted and becomes part of the key `vo:<type>:<instance>` (engine/scope.go:44); both names empty is the clear call (engine/scope.go:30-38) and the host refuses no string"
   },
   "codes": {
     "0": {
-      "na": "n/a: code 0 is the answer of a taken scope AND of a contended one (the suspension, not the code, says it was refused), not a failure the call reports"
+      "na": "n/a: code 0 is the answer of a taken scope AND of a contended one outside a defer drain (the suspension, not the code, says it was refused; inside a drain the answer is the stop word, cleat#5191), not a failure the call reports"
     },
     "1": {},
     "2": {
@@ -128,7 +128,7 @@
     },
     {
       "id": "scope/busy",
-      "why": "a virtual object another workflow holds is BUSY: the host arms the suspension `virtual object scope vo:order:o-1 held by another workflow` and answers an ordinary word (engine/scope.go:221-225), so the call returns, the guest goes on, and its next call is refused with the stop word: nothing after the scope runs (U.busy). The seed is keyed on the scope this very step takes, which the engine reads as `vo:order:o-1` (scopeKeyOf, engine/scope.go:44); a seed on any other key leaves the run uncontended. A clock an hour on replays the failed attempt as a prefix, finds the key still held and suspends again: still busy, no wake",
+      "why": "a virtual object another workflow holds is BUSY: the host arms the suspension `virtual object scope vo:order:o-1 held by another workflow` and answers an ordinary word (engine/scope.go:225-228,234; inside a defer drain the stop word, scope/busy-in-a-defer-drain), so the call returns, the guest goes on, and its next call is refused with the stop word: nothing after the scope runs (U.busy). The seed is keyed on the scope this very step takes, which the engine reads as `vo:order:o-1` (scopeKeyOf, engine/scope.go:44); a seed on any other key leaves the run uncontended. A clock an hour on replays the failed attempt as a prefix, finds the key still held and suspends again: still busy, no wake",
       "host": {
         "seed": {
           "lock:vo:order:o-1": {
@@ -206,6 +206,46 @@
       }
     },
     {
+      "id": "scope/busy-in-a-defer-drain",
+      "why": "a contended scope inside a defer drain is answered with the stop word, not the ordinary word: the guest's drain stops at the call (D1.stop), the wake finds the key freed and the drain runs to the end (D1.wake), and the host-run drain moves to its next body (D2.continue), where an ordinary word let it run on (cleat#5191, ABI.md section 2.10c; engine/scope.go, freshSetScope's contended branch). The seed is the engine's own key `vo:order:o-1`, held by another workflow; the wake frees it, which is the other workflow releasing it between the two runs",
+      "scaffold": "defer",
+      "host": {
+        "seed": {
+          "lock:vo:order:o-1": {
+            "holder": "other"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "set_scope",
+          "args": {
+            "object_type": "order",
+            "instance_key": "o-1"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D1.stop",
+          "step": "x"
+        },
+        {
+          "outcome": "D1.wake",
+          "step": "x"
+        },
+        {
+          "outcome": "D2.continue",
+          "step": "x"
+        }
+      ],
+      "wake": {
+        "free_lock": {
+          "name": "vo:order:o-1"
+        }
+      }
+    },
+    {
       "id": "scope/refused-in-a-defer-segment",
       "why": "taking a scope writes a 24-hour row to the concurrency-key store, so a defer segment refuses it with the stop word and the guest unwinds (the dispatcher's default, engine/step_dispatcher.go:645; engine/scope.go:53-61)",
       "scaffold": "defer",
@@ -225,6 +265,155 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "scope/walk-sets-switches-and-clears",
+      "why": "a scope walk through every transition: reading before any scope is set, setting one, switching to another, clearing, and reading after each. Each set answers the PREVIOUS scope in the host's own spelling (`vo:<type>:<instance>:`, engine/scope.go:25-26), each read answers what is now set, and the store sees the first key taken and given back as the second is taken, and the second given back by the clear (engine/scope.go:100-125,150-160). The case carries the lock store: without one the scope is taken as if acquired and logs nothing. The replay answers every step from the record and acquires nothing, but the clear is the run's last recorded event, so it looks like a first-time clear on replay and releases the last key once more, a holder-matched no-op in a real store (engine/scope.go:96-103, cleat#4704)",
+      "host": {
+        "stores": [
+          "lock"
+        ]
+      },
+      "steps": [
+        {
+          "op": "get_scope"
+        },
+        {
+          "op": "set_scope",
+          "args": {
+            "object_type": "order",
+            "instance_key": "o-1"
+          }
+        },
+        {
+          "op": "get_scope"
+        },
+        {
+          "op": "set_scope",
+          "args": {
+            "object_type": "cart",
+            "instance_key": "c-9"
+          }
+        },
+        {
+          "op": "get_scope"
+        },
+        {
+          "op": "set_scope",
+          "args": {
+            "object_type": "",
+            "instance_key": ""
+          }
+        },
+        {
+          "op": "get_scope"
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "1"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "object_type": "",
+              "instance_key": ""
+            }
+          },
+          {
+            "kind": "ok",
+            "value": ""
+          },
+          {
+            "kind": "ok",
+            "value": {
+              "object_type": "order",
+              "instance_key": "o-1"
+            }
+          },
+          {
+            "kind": "ok",
+            "value": "vo:order:o-1:"
+          },
+          {
+            "kind": "ok",
+            "value": {
+              "object_type": "cart",
+              "instance_key": "c-9"
+            }
+          },
+          {
+            "kind": "ok",
+            "value": "vo:cart:c-9:"
+          },
+          {
+            "kind": "ok",
+            "value": {
+              "object_type": "",
+              "instance_key": ""
+            }
+          }
+        ],
+        "effects": {
+          "lock": [
+            "acquire vo:order:o-1",
+            "release vo:order:o-1",
+            "acquire vo:cart:c-9",
+            "release vo:cart:c-9"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 get_scope",
+              "close 0",
+              "open 1",
+              "1 set_scope",
+              "close 1",
+              "open 2",
+              "2 get_scope",
+              "close 2",
+              "open 3",
+              "3 set_scope",
+              "close 3",
+              "open 4",
+              "4 get_scope",
+              "close 4",
+              "open 5",
+              "5 set_scope",
+              "close 5",
+              "open 6",
+              "6 get_scope",
+              "close 6",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "lock": [
+            "release vo:cart:c-9"
+          ]
+        }
+      }
     }
   ]
 }

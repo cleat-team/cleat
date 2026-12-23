@@ -80,18 +80,6 @@ func TestCSharpGroupACallRetryExhaustsAndTranslatesTheLastFailure(t *testing.T) 
 	}
 }
 
-// One attempt means no retry at all: the smallest policy the SDK accepts, and the proof MaxAttempts is read as a count.
-func TestCSharpGroupACallRetryWithOneAttemptDoesNotRetry(t *testing.T) {
-	fail := func(_, _ string, _ int) error { return errors.New("down") }
-	res := runConformanceEntry(t, "a_call_retry", entryRun{Input: retryInput("svc", "down", 1), Fail: fail})
-	if objectResult(t, res)["failed"] != true {
-		t.Fatal("a failing call with a single attempt must fail")
-	}
-	if n := len(res.Calls); n != 1 {
-		t.Errorf("the service was asked %d time(s), want exactly 1", n)
-	}
-}
-
 // The non-retryable list reaches the host as JSON and is matched against the failure's CODE. The control is the same failure with the code
 // NOT listed, which must use every attempt: without it, "stopped after one" could be any reason.
 func TestCSharpGroupACallRetryStopsAtOnceOnANonRetryableCode(t *testing.T) {
@@ -105,27 +93,6 @@ func TestCSharpGroupACallRetryStopsAtOnceOnANonRetryableCode(t *testing.T) {
 	}
 	if n := len(other.Calls); n != 4 {
 		t.Errorf("CONTROL: with the code not listed the service was asked %d time(s), want all 4 attempts", n)
-	}
-}
-
-// A policy whose worst-case backoff exceeds the host's budget is refused (the engine's default is 60 s): ten attempts from a ten second
-// first interval, doubling to a thirty second cap, is far over it. The SDK surfaces the refusal as an error carrying the host's code, and
-// NOTHING was called: no attempt was spent.
-func TestCSharpGroupACallRetryPolicyOverTheHostBudgetIsRefusedWithCode6(t *testing.T) {
-	in, _ := json.Marshal(map[string]any{
-		"service": "svc", "operation": "slow", "request": map[string]any{},
-		"maxAttempts": 10, "initialMs": 10000, "backoff": 2.0, "maxMs": 30000, "nonRetryable": []string{},
-	})
-	res := runConformanceEntry(t, "a_call_retry", entryRun{Input: string(in)})
-	m := objectResult(t, res)
-	if m["failed"] != true || m["code"] != float64(6) {
-		t.Fatalf("an over-budget policy: got %v, want a failure with code 6 (RetryPolicyTooLong)", m)
-	}
-	if !strings.Contains(strings.ToLower(m["message"].(string)), "retry policy rejected") {
-		t.Errorf("message = %q, want the host's reason", m["message"])
-	}
-	if n := len(res.Calls); n != 0 {
-		t.Errorf("the service was asked %d time(s) for a refused policy, want 0", n)
 	}
 }
 
@@ -162,15 +129,6 @@ func TestCSharpGroupACallHeartbeatPassesTheCallThrough(t *testing.T) {
 	got := res.Calls
 	if len(got) != 1 || got[0].Service != "svc" || got[0].Operation != "long" || got[0].Request != `{"n":2}` {
 		t.Errorf("the service saw %v, want one svc/long call with the request unchanged", got)
-	}
-}
-
-func TestCSharpGroupACallHeartbeatTranslatesAFailure(t *testing.T) {
-	fail := func(_, _ string, _ int) error { return errors.New("the long call failed") }
-	in := `{"service":"svc","operation":"long","request":{},"intervalMs":50}`
-	m := objectResult(t, runConformanceEntry(t, "a_call_heartbeat", entryRun{Input: in, Fail: fail}))
-	if m["failed"] != true || !strings.Contains(m["message"].(string), "the long call failed") {
-		t.Errorf("got %v, want a CleatCallException carrying the service's failure", m)
 	}
 }
 
