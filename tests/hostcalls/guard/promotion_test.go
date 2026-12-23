@@ -28,11 +28,11 @@ func promotionTree(t *testing.T) Tree {
 // clearBar makes one SDK meet the bar: every K1-K4 identity that is not a recorded `permanent:` departure covered, its
 // failure gaps cleared, and its `pending:` expected gaps cleared.
 //
-// The `permanent:` listings are deliberately LEFT IN PLACE, and that is load-bearing rather than tidy. Go's six
+// The `permanent:` listings are deliberately LEFT IN PLACE, and that is load-bearing rather than tidy. Go's five (six until cleat#5192)
 // `permanent:` listings are themselves K1-K4 class rows, so covering them too would remove the only evidence that the
 // predicate exempts `permanent:` at all -- and with no fixture reading them, a version of the predicate that treated
 // them as blocking would turn no test red. Left in place, this fixture goes red on exactly that mutation, and the
-// same holds for the six `permanent:` `expected_unsupported` records clause 4 must not count.
+// same holds for the five `permanent:` `expected_unsupported` records clause 4 must not count.
 func clearBar(t *testing.T, tree *Tree, sdk string) {
 	t.Helper()
 	entry, ok := tree.Inventory.SDKs[sdk]

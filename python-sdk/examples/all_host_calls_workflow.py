@@ -134,6 +134,8 @@ def _exercise_every_host_call(h: HostCalls) -> None:
     h.schedule_cron("wf", "* * * * *", "UTC", "{}")
     h.delete_cron("sched-1")
     h.list_crons()
+    h.defer_phase(True)
+    h.defer_phase(False)
 
     # ---- locks ----
     h.acquire_lock("k", 1)

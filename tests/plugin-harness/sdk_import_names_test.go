@@ -378,25 +378,17 @@ var sdkUnreachedBaseline = map[string][]string{
 	// TestACompiledGoWorkflowActuallyReachesTheHostForScope asserts the
 	// EventTypeScopeAcquired records only engine/scope.go can write.
 	//
-	// Go therefore has NO real gap left; the four below are all reachable
+	// Go therefore has NO real gap left; the ones below are all reachable
 	// another way.
 	"go (wasm/usage.go hostFunctions)": {
 		// Optional soft-kill poll, cleat#3922 -- see the note at the top of this
 		// map. Go keeps the hard kill until someone binds it.
 		"cleat_interrupt_requested",
-		// NOT a gap: Go reaches it, just not through the table this scanner
-		// reads. hostFunctions maps an import to a HostCalls METHOD, and
-		// cleat_defer_phase has none -- its caller is the generated defer
-		// table, so generator.go emits the import unconditionally alongside
-		// cleat_complete. A Go module that registers a defer imports and calls
-		// it; verified end to end by
-		// TestADeferBodysCallIsRecordedAsDeferPhaseAndTheBodysIsNot, which
-		// runs a real Go guest and asserts the flag arrives.
-		//
-		// Declaring it in hostFunctions instead is not a cheaper fix -- it was
-		// tried, and generated a bogus adapter field plus a call with no
-		// arguments. cleat#1155.
-		"cleat_defer_phase",
+		// cleat_defer_phase was listed here until cleat#5192. It had no HostCalls
+		// method, so this scanner could not see that a Go module reaches it
+		// through the generated defer table (cleat#1155); wasm/usage.go now maps
+		// it to DeferPhase, which makes it reached, and shrink-only removed the
+		// entry rather than relabelling it.
 		"cleat_fetch",
 		"cleat_json_parse",
 		"cleat_json_stringify",

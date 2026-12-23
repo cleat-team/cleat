@@ -73,14 +73,15 @@ var OpTable = map[string][]OpRow{
 		{Op: "await_all_children", Method: "AwaitAllChildren"},
 		{Op: "await_any_child", Method: "AwaitAnyChild"},
 		{Op: "await_promise", Method: "AwaitPromise"},
-		// The K4 lifecycle calls. AcquireLock is the adapter field (AcquireLockMs is a method on the implementation only); SetScope, SetQueryState
-		// and RegisterUpdateHandler are `FieldName:` entries in wasm/adapter_metadata.go too. There is no row for `defer_phase`: Go has no method.
+		// The K4 lifecycle calls. AcquireLock is the adapter field (AcquireLockMs is a method on the implementation only); SetScope, SetQueryState,
+		// DeferPhase (cleat#5192) and RegisterUpdateHandler are `FieldName:` entries in wasm/adapter_metadata.go too.
 		{Op: "continue_as_new", Method: "ContinueAsNew"},
 		{Op: "continue_as_new_versioned", Method: "ContinueAsNewWithVersion"},
 		{Op: "set_scope", Method: "SetScope"},
 		{Op: "acquire_lock", Method: "AcquireLock"},
 		{Op: "release_lock", Method: "ReleaseLock"},
 		{Op: "set_query_state", Method: "SetQueryState"},
+		{Op: "defer_phase", Method: "DeferPhase"},
 		{Op: "register_update_handler", Method: "RegisterUpdateHandler"},
 		{Op: "complete_update", Method: "CompleteUpdate"},
 	},
@@ -129,13 +130,14 @@ var OpTable = map[string][]OpRow{
 		{Op: "await_all_children", Method: "await_all_children"},
 		{Op: "await_any_child", Method: "await_any_child"},
 		{Op: "await_promise", Method: "await_promise_ms"},
-		// The K4 lifecycle calls, the millisecond form of the lock where the SDK has both. `defer_phase` has no row: the binding is a module function.
+		// The K4 lifecycle calls, the millisecond form of the lock where the SDK has both. `defer_phase` is the public `HostCalls.defer_phase` (cleat#5192); before that the binding was only a module function.
 		{Op: "continue_as_new", Method: "continue_as_new"},
 		{Op: "continue_as_new_versioned", Method: "continue_as_new_versioned"},
 		{Op: "set_scope", Method: "set_scope"},
 		{Op: "acquire_lock", Method: "acquire_lock_ms"},
 		{Op: "release_lock", Method: "release_lock"},
 		{Op: "set_query_state", Method: "set_query_state"},
+		{Op: "defer_phase", Method: "defer_phase"},
 		{Op: "register_update_handler", Method: "register_update_handler"},
 		{Op: "complete_update", Method: "complete_update"},
 	},
@@ -370,17 +372,19 @@ var OpTable = map[string][]OpRow{
 	},
 }
 
-// NoArm is, per SDK, the ops that deliberately have no arm. Two reasons, and an entry's comment says which: the op is a K3 call-table row whose binding
+// NoArm is, per SDK, the ops that deliberately have no arm. Three reasons, and an entry's comment says which: the op is a K3 call-table row whose binding
 // does not dispatch the host call (an arm would be a fabricated `ok`, section 3.4), or the binding dispatches but no arm can state the case's outcome
-// value (C# `fetch`, cleat#5223; Java `fetch`, cleat#5233). Until cleat#5190 aligned the import, `continue_as_new_versioned` on Go was a third kind: a guest that imported it could not
-// be instantiated, so one arm would have made every Go tuple UNMEASURED; Go has the arm now and the op is no longer listed. Each is declared in the SDK's `expected_unsupported`. `fetch` and `defer_phase` have no arm on Go either (the Go
-// guest's comment says so), but they are not listed for Go here: Go's `core:cleat_fetch` is a `permanent:` record of its own, and Python's `fetch` row is
+// value (C# `fetch`, cleat#5223; Java `fetch`, cleat#5233), or the binding is the SDK's own drain bracket and not a workflow-facing call, so the
+// guest deliberately has no arm (`defer_phase` on C#, Rust and Java, cleat#5242). Until cleat#5190 aligned the import, `continue_as_new_versioned` on Go was a third kind: a guest that imported it could not
+// be instantiated, so one arm would have made every Go tuple UNMEASURED; Go has the arm now and the op is no longer listed. Each is declared in the SDK's `expected_unsupported`. `fetch` has no arm on Go either (the Go
+// guest's comment says so), but is not listed for Go here: Go's `core:cleat_fetch` is a `permanent:` record of its own, and Python's `fetch` row is
 // `host_fetch` (the `fetch()` method routes through call("http", "fetch") and is the durable-call row's op). The `fetch` entries below are C#'s and Java's.
 var NoArm = map[string][]string{
 	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested"},
 	// Rust's `interrupt_requested` has no binding at all (the SDK declares no cleat_interrupt_requested import, cleat#5199). `fetch` is the Java case:
 	// HostCalls::cleat_fetch dispatches cleat_fetch but decodes the reply into FetchResult, so no arm can state the fetch case's outcome value (cleat#5233).
-	"rust": {"interrupt_requested", "fetch"},
+	// `defer_phase` is the drain-bracket case (cleat#5242): Rust binds the call as the module function set_defer_phase, the SDK's own bracket, which the defer drain calls and a workflow does not; the guest has no arm for it.
+	"rust": {"interrupt_requested", "fetch", "defer_phase"},
 	// TypeScript: no public member dispatches the op's own identity alone. `ctx.child` starts a child AND awaits it (so neither child_workflow nor
 	// await_child has a member that is only that call), `dispatchUpdates` polls AND completes an update (poll_update and complete_update likewise), and
 	// the plugin's interrupt handler polls the interrupt flag without any `__cleat_*` global (packages/cleat-ts/host-calls.json names none). Each is
@@ -388,11 +392,14 @@ var NoArm = map[string][]string{
 	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested"},
 	// C#: `fetch` is a K1 call with a WIT identity, but HostCalls.Fetch decodes the reply into FetchResponse, so no arm can state the fetch case's
 	// outcome value (cleat#5223). Declared in the SDK's `expected_unsupported` as `wit:fetch`. A component guest has no import set, so
-	// unsupportedSteps reads this list for a defer-body step.
-	"csharp": {"fetch"},
+	// unsupportedSteps reads this list for a defer-body step. `defer_phase` is the second: C# binds the call only as the internal
+	// HostCalls.SetDeferPhase (#5206), so no arm exists, and the case's defer-segment tuple (cleat#5192) would otherwise read as "X did not enter the host".
+	// Declared as `wit:durable-defer-phase`.
+	"csharp": {"fetch", "defer_phase"},
 	// Java has no binding for cleat_interrupt_requested (`grep -n interrupt crates/cleat-java/src/main/java/cleat/HostCalls.java` finds only comments). `fetch` is
 	// the C# case: HostCalls.cleatFetch dispatches cleat_fetch but decodes the reply into FetchResult, so no arm can state the fetch case's outcome value (cleat#5233).
-	"java": {"interrupt_requested", "fetch"},
+	// `defer_phase` likewise (cleat#5242): Java binds it as the static HostCalls.setDeferPhase, the SDK's own bracket, which Defer.runDeferred calls around each drain; the guest has no arm for it.
+	"java": {"interrupt_requested", "fetch", "defer_phase"},
 }
 
 // ArmImports is ImportsOf's answer narrowed to the bindings the SDK's script guest has an arm for. A Go module links only what it calls, so its import

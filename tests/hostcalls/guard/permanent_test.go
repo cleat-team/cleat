@@ -9,8 +9,9 @@ import (
 // an identity, and no tree entry exercised it before cleat#5125, so every branch below is a fixture
 // this rule ships with rather than a property an existing file happened to cover.
 //
-// The real tree is the clean control: after cleat#5125 Go's six identities are listed `permanent:`
-// with a cite that resolves, and the allowlist's reverse direction is satisfied by the same six.
+// The real tree is the clean control: after cleat#5125 Go's six identities were listed `permanent:`
+// with a cite that resolves, and the allowlist's reverse direction was satisfied by the same six;
+// cleat#5192 gave `core:cleat_defer_phase` a method (DeferPhase), leaving five.
 func TestPermanentDepartures(t *testing.T) {
 	const why = "the reason the Go SDK never dispatches this identity"
 	for _, milestone := range []Milestone{InventoryMilestone, GatedMilestone} {

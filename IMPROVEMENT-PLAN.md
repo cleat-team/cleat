@@ -2915,7 +2915,7 @@ Falsified by deleting `{"cleat_log", "DurableLog"}` from `hostFunctions`: red, n
 **It is fixed by wiring the fallback, which is not the same as fixed properly, and the difference is
 a live determinism defect that #786 made reachable.**
 
-`HostCallsImpl.DurableCallTypedWithOptions` (`cleat/runtime.go:1177`) checks its own
+`HostCallsImpl.DurableCallTypedWithOptions` (`cleat/runtime.go:1300`) checks its own
 `HostCallsOptions` field first and only falls through to an SDK implementation over
 `DurableCallWithOptions` when that field is nil. `compositeRequires` wires the **fallback's**
 imports; it does not emit the field. **Measured, on a guest compiled from a workflow whose only
@@ -2963,7 +2963,7 @@ could not see that `h.Now()` was itself the broken clock (#776, #787).
 Checked because the fix looked like a one-line recipe and the port session asked what would enforce
 `opts.Timeout` afterwards. **The answer widened the defect rather than the fix.**
 
-`HostCallsImpl.DurableCallWithOptions` (`cleat/runtime.go:1013`) has the identical shape — field
+`HostCallsImpl.DurableCallWithOptions` (`cleat/runtime.go:1215`) has the identical shape — field
 check first, then a fallback that spawns a goroutine and selects it against
 `time.After(opts.Timeout)`. And it is in `hostWrapperDefs`, not `adapterDefs`, so **no field is
 emitted for it either.** Measured on a guest whose only host call is

@@ -1565,6 +1565,13 @@ class LocalHostCalls:
         return result
 
     # ------------------------------------------------------------------
+    # defer_phase (cleat#5192)
+    # ------------------------------------------------------------------
+
+    def defer_phase(self, on: bool) -> None:
+        """Accept the host's defer-phase bracket and do nothing: there is no host to tell, and no event to mark."""
+
+    # ------------------------------------------------------------------
     # 50. acquire_lock
     # ------------------------------------------------------------------
 

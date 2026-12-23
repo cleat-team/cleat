@@ -23,14 +23,14 @@ var notDeclaredForGo = map[string]string{
 	// Registered but deliberately unbindable. CLAUDE.md names this one.
 	"cleat_register_query_handler": "deliberately unbindable from a guest",
 
-	// Emitted unconditionally by the generator, like the handshake pair above,
-	// and for the same structural reason: hostFunctions maps an import to a
-	// HostCalls METHOD, and this one has none. Its caller is the generated
-	// defer table, not anything a workflow author writes -- so there is no SDK
-	// method for a guard keyed on hostFunctions to be blind to. Declaring it
-	// there produced a bogus adapter field and a call with no arguments.
-	// cleat#1155.
-	"cleat_defer_phase": "called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete",
+	// cleat_defer_phase left this map in cleat#5192. It was listed here while the
+	// generated defer table was its only caller and hostFunctions had no method
+	// for it; wasm/usage.go now maps it to DeferPhase, so this test would fail on
+	// a stale entry. The import is still emitted unconditionally for the defer
+	// table (generator.go), and the generator skips it when a workflow also calls
+	// DeferPhase, so it is declared once. cleat#1155 is the history of why it is
+	// not an ordinary row. A guard on this map is the right place for a future
+	// export of the same kind.
 
 	// cleat#3922. The soft-kill stop bit, polled from a guest's own runtime loop.
 	// Go's hostFunctions maps an import to a HostCalls METHOD and there is no such
