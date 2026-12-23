@@ -319,8 +319,10 @@ var OpTable = map[string][]OpRow{
 	// convert). `call` is the public name and cleat_call forwards to it; the two ops `call` and `service` are separate arms so each is checked on its own.
 	// call_retry is cleat_call_with_host_retry, the binding that dispatches core:cleat_call_retry (cleat_call_with_retry loops in the SDK on code 6).
 	// side_effect_recorded is side_effect_with, which asks the host's recorded lookup first and writes the value only on a fresh run (cleat#4113); it is
-	// not composite-only (see python). `defer_phase` has no row (the SDK's set_defer_phase is a module function) and neither have `fetch`, `side_effect`
-	// and the wait_for_event pair, whose call-table rows are pending. `interrupt_requested` has no arm: the SDK declares no import for it (NoArm).
+	// not composite-only (see python). `defer_phase` has no row (the SDK's set_defer_phase is a module function the drain calls, cleat#5242); `fetch`
+	// (cleat#5233) and `side_effect` (cleat#5169, #5243) are required cases with no arm (see NoArm: the Rust bindings decode the reply or the guest has no
+	// arm yet); the wait_for_event pair has no row because its cases are pending (#5181, #5183). `interrupt_requested` has no arm: the SDK declares no
+	// import for it (NoArm).
 	"rust": {
 		{Op: "log", Method: "cleat_log"},
 		{Op: "now", Method: "now"},
