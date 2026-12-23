@@ -473,11 +473,16 @@ func TestCreditLayerNamed(t *testing.T) {
 // TestUnsupportedAndFailureSurface.
 func TestLegFailureSurface(t *testing.T) {
 	tree := loadTree(t)
-	code, text := 4, "boom"
-	o := observation{outcomes: []GuestOutcome{{Path: "0", Op: "call", Kind: guard.Raised, Code: &code, Text: &text}}}
+	// An SDK whose surface is `text` alone, set on this test's own tree so the test does not depend on which SDK is text-only
+	// this month (TypeScript was, until cleat#5196). `typescript` is only the name of the fixture entry.
+	text := tree.Inventory.SDKs["typescript"]
+	text.FailureSurface = []string{"text"}
+	tree.Inventory.SDKs["typescript"] = text
+	code, boom := 4, "boom"
+	o := observation{outcomes: []GuestOutcome{{Path: "0", Op: "call", Kind: guard.Raised, Code: &code, Text: &boom}}}
 	ts := (&Env{Tree: tree, SDK: "typescript"}).failureSurface(o)
 	if len(ts) != 1 || ts[0].Assertion != "outcome@0.code" || !strings.Contains(string(ts[0].Observed), "field code outside typescript's failure surface") {
-		t.Errorf("typescript: %+v", ts)
+		t.Errorf("a text-only surface: %+v", ts)
 	}
 	if got := (&Env{Tree: tree, SDK: "go"}).failureSurface(o); len(got) != 0 {
 		t.Errorf("go exposes code and text: %+v", got)

@@ -32,7 +32,8 @@ A group follows these so ten authors produce one API.
 4. **Everything that leaves the guest goes through `h.encode`**, and everything that comes back as JSON text through
    `h.parseJSON`, so NaN and infinities are refused the way Go's `encoding/json` refuses them.
 5. **Options are camelCase objects**, and an option the host does not read is not accepted.
-6. **An error is a `CleatError`** carrying the host's own message. Do not replace it with a legend.
+6. **An error is a `CleatError`** carrying the host's own message. Do not replace it with a legend. Where the binding's envelope carries the host's call-error `code` (today `call`, `callRaw`, `callHeartbeat`, `callRetry`: `coded` in
+   `lib.rs`), `settle` puts it on the error with `retryable`; a binding that answers `pair` has a message and no `code`.
 7. **Say what the call does on replay**, in the doc comment of its `Ctx` method. A call whose answer is not a function of
    recorded state (see cleat#3917) says so.
 8. **A `Ctx` method name belongs to one group.** `ctx` is built by spreading each group's object into one literal and nothing runs
