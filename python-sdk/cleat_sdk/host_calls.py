@@ -4249,8 +4249,9 @@ class HostCalls:
         * Events the host records while the flag is on carry ``in_defer_phase``,
           which dead-letter classification reads and which the stoppable-event
           scans skip.
-        * A pending child await no longer stops a guest the host takes to be
-          draining (the component path's ``stopAtPendingChildAwait``).
+        * On the component path (the one this binding uses; a Go core module
+          never reads the flag there), a pending child await no longer stops a
+          guest the host takes to be draining (``stopAtPendingChildAwait``).
         * After a suspension, calls made while a phase that began earlier is
           still on are exempt from the cleat#4285 refusal. The harm: a guest
           that keeps calling after a swallowed suspension can record calls that
@@ -4258,10 +4259,12 @@ class HostCalls:
           ``defer_phase(False)`` and call nothing that can suspend between them.
         * On the component path (the one this binding uses), while the flag is
           on, an invalid name or an oversize payload on ``durable-poll-signal``,
-          ``durable-await-child`` or ``durable-poll-child`` answers an empty
-          string instead of trapping (``engine/component_cgo.go``'s
-          ``refuseWithoutAResult``): a hard failure becomes a plausible empty
-          answer. A Go core module does not reach that path.
+          ``durable-await-child``, ``durable-poll-child``, ``durable-defer``,
+          ``durable-await-any-child``, ``durable-await-all-children`` or
+          ``uuid`` answers an empty string instead of trapping
+          (``engine/component_cgo.go``'s ``refuseWithoutAResult``): a hard
+          failure becomes a plausible empty answer (``await_all_children`` reads
+          it as ``[]``). A Go core module does not reach that path.
 
         The SDK's own guard flag (:func:`~cleat_sdk.defer.in_defer_phase`, which
         makes ``continue_as_new`` and ``defer_func`` refuse inside a drain) is

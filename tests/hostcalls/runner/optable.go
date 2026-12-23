@@ -372,9 +372,10 @@ var OpTable = map[string][]OpRow{
 	},
 }
 
-// NoArm is, per SDK, the ops that deliberately have no arm. Two reasons, and an entry's comment says which: the op is a K3 call-table row whose binding
+// NoArm is, per SDK, the ops that deliberately have no arm. Three reasons, and an entry's comment says which: the op is a K3 call-table row whose binding
 // does not dispatch the host call (an arm would be a fabricated `ok`, section 3.4), or the binding dispatches but no arm can state the case's outcome
-// value (C# `fetch`, cleat#5223; Java `fetch`, cleat#5233). Until cleat#5190 aligned the import, `continue_as_new_versioned` on Go was a third kind: a guest that imported it could not
+// value (C# `fetch`, cleat#5223; Java `fetch`, cleat#5233), or the binding is the SDK's own drain bracket and not a workflow-facing call, so the
+// guest deliberately has no arm (`defer_phase` on C#, Rust and Java, cleat#5242). Until cleat#5190 aligned the import, `continue_as_new_versioned` on Go was a third kind: a guest that imported it could not
 // be instantiated, so one arm would have made every Go tuple UNMEASURED; Go has the arm now and the op is no longer listed. Each is declared in the SDK's `expected_unsupported`. `fetch` has no arm on Go either (the Go
 // guest's comment says so), but is not listed for Go here: Go's `core:cleat_fetch` is a `permanent:` record of its own, and Python's `fetch` row is
 // `host_fetch` (the `fetch()` method routes through call("http", "fetch") and is the durable-call row's op). The `fetch` entries below are C#'s and Java's.
@@ -382,7 +383,7 @@ var NoArm = map[string][]string{
 	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested"},
 	// Rust's `interrupt_requested` has no binding at all (the SDK declares no cleat_interrupt_requested import, cleat#5199). `fetch` is the Java case:
 	// HostCalls::cleat_fetch dispatches cleat_fetch but decodes the reply into FetchResult, so no arm can state the fetch case's outcome value (cleat#5233).
-	// `defer_phase` is the C# case again (cleat#5242): Rust binds the call only as the module function set_defer_phase, which the defer drain calls and a workflow does not.
+	// `defer_phase` is the drain-bracket case (cleat#5242): Rust binds the call as the module function set_defer_phase, the SDK's own bracket, which the defer drain calls and a workflow does not; the guest has no arm for it.
 	"rust": {"interrupt_requested", "fetch", "defer_phase"},
 	// TypeScript: no public member dispatches the op's own identity alone. `ctx.child` starts a child AND awaits it (so neither child_workflow nor
 	// await_child has a member that is only that call), `dispatchUpdates` polls AND completes an update (poll_update and complete_update likewise), and
@@ -397,7 +398,7 @@ var NoArm = map[string][]string{
 	"csharp": {"fetch", "defer_phase"},
 	// Java has no binding for cleat_interrupt_requested (`grep -n interrupt crates/cleat-java/src/main/java/cleat/HostCalls.java` finds only comments). `fetch` is
 	// the C# case: HostCalls.cleatFetch dispatches cleat_fetch but decodes the reply into FetchResult, so no arm can state the fetch case's outcome value (cleat#5233).
-	// `defer_phase` likewise (cleat#5242): Java binds it only as the static HostCalls.setDeferPhase, which Defer.runDeferred calls around each drain.
+	// `defer_phase` likewise (cleat#5242): Java binds it as the static HostCalls.setDeferPhase, the SDK's own bracket, which Defer.runDeferred calls around each drain; the guest has no arm for it.
 	"java": {"interrupt_requested", "fetch", "defer_phase"},
 }
 

@@ -1001,7 +1001,8 @@ func isNonRetryable(err error, nonRetryableErrors []string) bool {
 //
 // What it does, read from the engine and not from a run: it sets the host's
 // per-session defer-phase flag and answers 0 whatever the value; it records no
-// event and takes no step. Called outside a drain it has three consequences:
+// event and takes no step. Called outside a drain it has four consequences,
+// the second and the fourth on the component path only:
 //
 //   - Events the host records while the flag is on carry in_defer_phase
 //     (recordEvent, engine/lifecycle.go), which dead-letter classification reads
@@ -1015,6 +1016,12 @@ func isNonRetryable(err error, nonRetryableErrors []string) bool {
 //     swallowed suspension can record calls that run again on resume. Pair every
 //     DeferPhase(true) with a DeferPhase(false) and call nothing that can
 //     suspend between them.
+//   - On the component path only (which this Go binding does not use), while the
+//     flag is on, an invalid name or an oversize payload on durable-poll-signal,
+//     durable-await-child, durable-poll-child, durable-defer,
+//     durable-await-any-child, durable-await-all-children or uuid answers an
+//     empty string instead of trapping (refuseWithoutAResult,
+//     engine/component_cgo.go).
 //
 // The SDK's own guard flag (_cleatInDeferPhase, which makes ContinueAsNew and
 // DurableDeferFunc refuse inside a drain) is not touched: this method only

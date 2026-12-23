@@ -594,7 +594,7 @@ Report that the guest has started or finished draining its defer table.
 
 **This host call records no event.** It sets a flag that the host stamps onto
 events recorded while it is on (`in_defer_phase` in the event payload), which is
-what lets the engine tell a defer body's durable calls from the workflow body's. Go's `HostCalls.DeferPhase` and Python's `HostCalls.defer_phase` expose the call (cleat#5192); outside a drain it changes classification, the cleat#4285 refusal exemption, the child-await stop, and (component path only) a refusal on an invalid name or oversize payload on `durable-poll-signal`, `durable-await-child` or `durable-poll-child` that answers an empty string rather than trapping.
+what lets the engine tell a defer body's durable calls from the workflow body's. Go's `HostCalls.DeferPhase` and Python's `HostCalls.defer_phase` expose the call (cleat#5192); outside a drain it changes classification and the cleat#4285 refusal exemption, and, on the component path only, the child-await stop and a refusal (an invalid name or an oversize payload) on `durable-poll-signal`, `durable-await-child`, `durable-poll-child`, `durable-defer`, `durable-await-any-child`, `durable-await-all-children` or `uuid` that answers an empty string rather than trapping.
 
 **SDK obligation.** An SDK that runs defer bodies must call this with `1`
 immediately before draining its defer table and `0` on every exit from the
