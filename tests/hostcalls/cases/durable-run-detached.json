@@ -173,6 +173,68 @@
       "want": {}
     },
     {
+      "id": "run-detached/records-the-run",
+      "why": "a detached run records the workflow's name, the input exactly as the guest passed it and the run id the child store issued (engine/children.go), and starts one child through the store; the runner's fake mints the deterministic id child-<name>-1",
+      "steps": [
+        {
+          "op": "run_detached",
+          "args": {
+            "name": "audit.report",
+            "input": "{\"k\":1}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {
+          "child": [
+            "start child-audit.report-1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 run_detached",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        },
+        "history": [
+          {
+            "type": "run_detached",
+            "detached_name": "audit.report",
+            "detached_input": "{\"k\":1}",
+            "detached_run_id": "child-audit.report-1"
+          }
+        ]
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "child": []
+        }
+      }
+    },
+    {
       "id": "run-detached/payload-at",
       "why": "a `input` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `detached_input` is the same string, compared byte for byte",
       "limit": {

@@ -190,6 +190,180 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "list/reports-the-arguments-unchanged",
+      "why": "a create followed by a list shows the four arguments exactly as the guest passed them: the schedule id hashes only the tenant, the RUNNING workflow's id and the step (scheduleIDFor, engine/schedules.go:57-59), never the arguments, so the id alone cannot show that the expression, the zone and the input reached the store, and the listed view (engine/schedules.go:35-43) can",
+      "host": {
+        "stores": [
+          "workflow-store"
+        ]
+      },
+      "steps": [
+        {
+          "op": "cron_create",
+          "args": {
+            "name": "nightly",
+            "expr": "0 0 * * *",
+            "tz": "America/New_York",
+            "input": "{\"k\":1}"
+          }
+        },
+        {
+          "op": "cron_list"
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "1"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "1"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": "cron-724982caa53994bf9704"
+          },
+          {
+            "kind": "ok",
+            "value": [
+              {
+                "workflow_name": "nightly",
+                "cron_expr": "0 0 * * *",
+                "timezone": "America/New_York",
+                "input": "{\"k\":1}",
+                "enabled": true,
+                "schedule_id": "cron-724982caa53994bf9704"
+              }
+            ]
+          }
+        ],
+        "effects": {
+          "schedule_store": [
+            "list",
+            "create cron-724982caa53994bf9704",
+            "list"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 cron_create",
+              "close 0",
+              "open 1",
+              "1 cron_list",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "schedule_store": []
+        }
+      }
+    },
+    {
+      "id": "list/reports-the-defaults",
+      "why": "a create with an empty zone and an empty input is stored and listed as the host spells the defaults, `UTC` and `{}` (engine/schedules.go), which a guest that substituted its own spelling would not see",
+      "host": {
+        "stores": [
+          "workflow-store"
+        ]
+      },
+      "steps": [
+        {
+          "op": "cron_create",
+          "args": {
+            "name": "nightly",
+            "expr": "0 0 * * *",
+            "tz": "",
+            "input": ""
+          }
+        },
+        {
+          "op": "cron_list"
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "1"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "1"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": "cron-724982caa53994bf9704"
+          },
+          {
+            "kind": "ok",
+            "value": [
+              {
+                "workflow_name": "nightly",
+                "cron_expr": "0 0 * * *",
+                "timezone": "UTC",
+                "input": "{}",
+                "enabled": true,
+                "schedule_id": "cron-724982caa53994bf9704"
+              }
+            ]
+          }
+        ],
+        "effects": {
+          "schedule_store": [
+            "list",
+            "create cron-724982caa53994bf9704",
+            "list"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 cron_create",
+              "close 0",
+              "open 1",
+              "1 cron_list",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "schedule_store": []
+        }
+      }
     }
   ]
 }

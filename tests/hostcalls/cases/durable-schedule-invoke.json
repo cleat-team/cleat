@@ -191,6 +191,70 @@
       "want": {}
     },
     {
+      "id": "schedule/records-the-delay",
+      "why": "a scheduled invocation records the service, the operation, the request and the delay in milliseconds (engine/durablecalls.go:1277-1284), so a binding that scales the delay or swaps an argument is visible in the record; the case keeps the no-caller store as schedule/scheduled does",
+      "host": {
+        "stores": [
+          "no-caller"
+        ]
+      },
+      "steps": [
+        {
+          "op": "schedule_invoke",
+          "args": {
+            "svc": "mail",
+            "operation": "digest",
+            "request": "{\"d\":1}",
+            "delay_ms": 90000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {},
+        "history": [
+          {
+            "type": "durable_schedule_invoke",
+            "service": "mail",
+            "op": "digest",
+            "request": "{\"d\":1}",
+            "duration_ms": 90000
+          }
+        ],
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 schedule_invoke",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
       "id": "schedule/payload-at",
       "why": "a `request` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `request` is the same string, compared byte for byte",
       "host": {

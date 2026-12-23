@@ -187,6 +187,68 @@
       "want": {}
     },
     {
+      "id": "send/records-the-request",
+      "why": "a send records one durable_send event carrying the service, the operation and the request exactly as the guest named them (engine/durablecalls.go:1210-1228), so a binding that swaps two of the arguments or rewrites the request is visible in the record even though no service is reached: the case keeps the no-caller store, so the fire-and-forget goroutine does not race the snapshot",
+      "host": {
+        "stores": [
+          "no-caller"
+        ]
+      },
+      "steps": [
+        {
+          "op": "send",
+          "args": {
+            "svc": "mail",
+            "operation": "send",
+            "request": "{\"to\":\"a@b\"}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {},
+        "history": [
+          {
+            "type": "durable_send",
+            "service": "mail",
+            "op": "send",
+            "request": "{\"to\":\"a@b\"}"
+          }
+        ],
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 send",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
       "id": "send/payload-at",
       "why": "a `request` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `request` is the same string, compared byte for byte",
       "host": {
