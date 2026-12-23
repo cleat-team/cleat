@@ -232,12 +232,14 @@ func MissingRustTools() string {
 }
 
 // BuildRustGuest builds the Rust script guest once per process with `cleat build --target rust` and returns the core module. The build is a
-// `go build` of cmd/cleat and then an exec of that binary, never `go run`: `go run` collapses a child's exit status 2 into 1, and `cleat build`
-// uses 1 for a refused project (the determinism vet, a compile error: a finding about the guest) and 2 for a toolchain that could not run, which
-// ErrBuildFailed and ErrBuildUnmeasured keep apart. Both fail the leg and neither may read as a pass.
+// `go build` of cmd/cleat and then an exec of that binary, never `go run`: `go run` collapses a child's exit status 2 into 1. For `--target rust`
+// `cleat build` exits 1 for every failure it reports, a determinism finding, a missing Cargo.toml, `cargo` not found and a failed cargo build
+// alike (cmd/cleat/build_rust.go); it never exits 2. So exit 1 is mapped to ErrBuildFailed, and a failure to start or run the binary at all (not
+// an *exec.ExitError) to ErrBuildUnmeasured. Both fail the leg and neither may read as a pass.
 //
-// cargo writes `target/` inside the guest's crate directory (gitignored) and serialises two concurrent builds on its own lock, which is what makes
-// the two packages `go test ./tests/hostcalls/...` runs safe to build the same guest at once.
+// `go test ./tests/hostcalls/...` runs the root package and this one as two processes, and a rust leg builds in both. cargo writes `target/`
+// inside the guest's crate directory (gitignored) and locks its own build, but `cleat build` reads the .wasm after cargo exits and has released
+// that lock, so the lock taken here (per project path, as BuildCSharpGuest takes one) serialises the two packages' builds.
 func BuildRustGuest(ctx context.Context) ([]byte, error) {
 	rustGuestOnce.Do(func() {
 		rustGuest, rustGuestErr = buildRustGuest(ctx)
@@ -255,6 +257,12 @@ func buildRustGuest(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
 	}
 	defer os.RemoveAll(work)
+	sum := sha256.Sum256([]byte(filepath.Join(root, RustGuestPath)))
+	unlock, err := lockFile(filepath.Join(os.TempDir(), "cleat-hostcalls-rust-"+hex.EncodeToString(sum[:6])+".lock"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: taking the build lock: %v", ErrBuildUnmeasured, err)
+	}
+	defer unlock()
 	bin := filepath.Join(work, "cleat")
 	goBuild := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/cleat")
 	goBuild.Dir = root
