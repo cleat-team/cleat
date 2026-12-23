@@ -866,6 +866,7 @@ type HostCallsImpl struct {
 	version                       func() int
 	minVersion                    func() int
 	setQueryState                 func(key, value string)
+	deferPhase                    func(on bool)
 	registerUpdateHandler         func(name string)
 	handleUpdate                  func(name, payload string) (string, error)
 	pollUpdate                    func() (envelopeJSON string, found bool, err error)
@@ -955,6 +956,7 @@ func NewHostCalls(opts HostCallsOptions) HostCalls {
 		version:                       opts.Version,
 		minVersion:                    opts.MinVersion,
 		setQueryState:                 opts.SetQueryState,
+		deferPhase:                    opts.DeferPhase,
 		registerUpdateHandler:         opts.RegisterUpdateHandler,
 		pollUpdate:                    opts.PollUpdate,
 		completeUpdate:                opts.CompleteUpdate,
@@ -989,7 +991,7 @@ func NewHostCalls(opts HostCallsOptions) HostCalls {
 //     programmer error.
 //   - Error: callable operations (DurableCall, DurableAwaitSignals, etc.) —
 //     nil prevents the caller from proceeding safely.
-//   - No-op: diagnostic/logging (DurableLog, SetQueryState, PollCancellation).
+//   - No-op: diagnostic/logging (DurableLog, SetQueryState, DeferPhase, PollCancellation).
 //   - Default: Version/MinVersion return 1 when nil.
 //
 // Composite wrappers (not individually nullable — behavior derives from
@@ -1058,6 +1060,7 @@ type HostCallsOptions struct {
 	Version                       func() int
 	MinVersion                    func() int
 	SetQueryState                 func(key, value string)
+	DeferPhase                    func(on bool)
 	RegisterUpdateHandler         func(name string)
 	PollUpdate                    func() (envelopeJSON string, found bool, err error)
 	CompleteUpdate                func(requestID, resultJSON, errMsg string) error
@@ -1106,7 +1109,7 @@ type HostCallsOptions struct {
 //   Error:   DurableCall, DurableCallJSON, DurableCallTyped, DurableCallWithOptions,
 //            DurableCallJSONWithOptions, DurableCallWithHeartbeat, DurableAwaitSignals,
 //            DurableDefer, PollSignal, ContinueAsNew, ChildWorkflow, AwaitChild, AwaitAllChildren
-//   No-op:   DurableLog, LogKV, PollCancellation, SetQueryState — diagnostic/optional
+//   No-op:   DurableLog, LogKV, PollCancellation, SetQueryState, DeferPhase — diagnostic/optional
 //   Default: Version, MinVersion — return 1 when nil
 // ----
 

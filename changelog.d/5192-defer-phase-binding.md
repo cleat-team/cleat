@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **`HostCalls.DeferPhase(on bool)` in Go and `HostCalls.defer_phase(on)` in Python, a public binding for the host's defer-phase bracket (cleat#5192).** The host call the SDKs' own defer drains make around each deferred function had no method a workflow could call: Go reached it only through the generated defer table, and Python bound only the module function `run_deferred` calls. Both are now public, low-level calls. Calling one outside a drain marks the events the host records while it is on as `in_defer_phase`, which dead-letter classification reads, and, after a suspension, exempts calls made while a phase that began earlier is on from the cleat#4285 refusal. Workflow code should not need either; pair every `true` with a `false`. Neither touches the SDK's own guard flag, and off WASM both are no-ops. The host's behaviour is unchanged.

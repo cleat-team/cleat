@@ -10,6 +10,7 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
+        "wit:durable-defer-phase": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206",
         "wit:fetch": "pending: HostCalls.Fetch decodes the reply into FetchResponse(Status, Body, Headers), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5223"
       },
       "identities": {
@@ -209,7 +210,6 @@
       "failure_gaps": {},
       "expected_unsupported": {
         "core:cleat_continue_as_new_versioned": "pending: the generated Go import is (i32 i32 i64) where the host registers (i32 i32 i32), so a Go guest that calls ContinueAsNewWithVersion cannot be instantiated #5190",
-        "core:cleat_defer_phase": "permanent: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete",
         "core:cleat_fetch": "permanent: the Go SDK's Fetch* methods map to cleat_call (wasm/usage.go, \"Fetch / HTTP methods\")",
         "core:cleat_interrupt_requested": "permanent: optional soft-kill poll; no Go SDK binding, so Go keeps the hard kill",
         "core:cleat_json_parse": "permanent: Go uses encoding/json; the SDK exposes no JSONParse method",
@@ -271,8 +271,7 @@
           "status": "covered"
         },
         "core:cleat_defer_phase": {
-          "status": "listed",
-          "reason": "permanent: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete"
+          "status": "covered"
         },
         "core:cleat_delete_cron": {
           "status": "covered"
@@ -406,13 +405,13 @@
         }
       },
       "method_surface": {
-        "count": 49,
+        "count": 50,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
       },
       "ambient": {
         "outside": {
-          "core:cleat_defer_phase": "the generated Go defer table calls this import around a drain (wasm/hostfunctions_completeness_test.go)",
+          "core:cleat_defer_phase": "the generated Go defer table calls this import around a drain (wasm/exports.go, _cleatRunDeferred)",
           "core:clock_time_get": "the Go runtime reads the clock for its scheduler and timers, through WASI (engine/wasmtime_wasi_determinism.go), between and inside the guest's own steps; it is the runtime's, not a binding's",
           "core:random_get": "the Go runtime seeds its map hashing and scheduler from WASI random_get at start (engine/wasmtime_wasi_determinism.go), before the first step",
           "core:cleat_poll_work": "the generated Go entry wrapper polls for work before the entry runs (wasm/generator.go), outside every step",
@@ -754,8 +753,7 @@
           "status": "covered"
         },
         "wit:durable-defer-phase": {
-          "status": "listed",
-          "reason": "pending: Python binds it only as the module function _import_cleat_defer_phase, which the entry wrapper calls; HostCalls has no method an arm can call #5192"
+          "status": "covered"
         },
         "wit:durable-delete-cron": {
           "status": "covered"
@@ -868,7 +866,7 @@
         }
       },
       "method_surface": {
-        "count": 69,
+        "count": 70,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
       }

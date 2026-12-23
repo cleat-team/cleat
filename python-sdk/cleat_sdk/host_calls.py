@@ -4228,6 +4228,52 @@ class HostCalls:
             return []
         return json.loads(list_json)
 
+    # --------------------------------------------------------------------
+    # 36e. defer_phase — tell the host a defer drain begins or ends
+    # --------------------------------------------------------------------
+
+    def defer_phase(self, on: bool) -> None:
+        """Tell the host that the code running next is, or is no longer, a defer drain.
+
+        This is the low-level bracket :func:`~cleat_sdk.defer.run_deferred`
+        already makes around every deferred function, exposed so a program can
+        make it itself. Workflow code should not need it, and calling it is the
+        unusual case, not the normal one. It is a supported call, not a test
+        hook, but a low-level one.
+
+        What it does, read from the engine and not from a run: it sets the
+        host's per-session defer-phase flag and the host answers nothing, so it
+        returns ``None`` whatever the value. It records no event and takes no
+        step. Called outside a drain it has three consequences:
+
+        * Events the host records while the flag is on carry ``in_defer_phase``,
+          which dead-letter classification reads and which the stoppable-event
+          scans skip.
+        * A pending child await no longer stops a guest the host takes to be
+          draining (the component path's ``stopAtPendingChildAwait``).
+        * After a suspension, calls made while a phase that began earlier is
+          still on are exempt from the cleat#4285 refusal. The harm: a guest
+          that keeps calling after a swallowed suspension can record calls that
+          run again on resume. Pair every ``defer_phase(True)`` with a
+          ``defer_phase(False)`` and call nothing that can suspend between them.
+
+        The SDK's own guard flag (:func:`~cleat_sdk.defer.in_defer_phase`, which
+        makes ``continue_as_new`` and ``defer_func`` refuse inside a drain) is
+        not touched: this method only tells the host. Off WASM it is a no-op,
+        like the stub it calls, and :class:`~cleat_sdk.local_host.LocalHostCalls`
+        accepts it and does nothing.
+
+        Parameters
+        ----------
+        on : bool
+            ``True`` when a drain begins, ``False`` when it ends.
+        """
+        # Not checked, and not an oversight: durable-defer-phase is
+        # ``func(on: bool)`` in the WIT and returns nothing, and the host
+        # always answers 0 (engine/durablecalls.go), so there is no result to
+        # bind. cleat#5192.
+        _import_cleat_defer_phase(bool(on))
+
 
 def _call_or_raise_unit(service: str, operation: str, fn: Callable[..., Any], *args: Any) -> None:
     """:func:`_call_or_raise` for a ``result<_, call-failure>``: the ok carries no value.

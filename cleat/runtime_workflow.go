@@ -992,3 +992,36 @@ func isNonRetryable(err error, nonRetryableErrors []string) bool {
 	}
 	return false
 }
+
+// DeferPhase tells the host that the code running next is, or is no longer, a
+// defer drain. It is the low-level bracket the SDK's own drain makes around
+// every deferred function, exposed so a program can make it itself. Workflow
+// code should not need it, and calling it is the unusual case, not the normal
+// one: the generated defer table already brackets each deferred function.
+//
+// What it does, read from the engine and not from a run: it sets the host's
+// per-session defer-phase flag and answers 0 whatever the value; it records no
+// event and takes no step. Called outside a drain it has three consequences:
+//
+//   - Events the host records while the flag is on carry in_defer_phase
+//     (recordEvent, engine/lifecycle.go), which dead-letter classification reads
+//     and which the stoppable-event scans skip.
+//   - On a component guest, a pending child await no longer stops a guest the
+//     host takes to be draining (guestIsDrainingDefers, engine/durablecalls.go).
+//     A Go core module's child awaits never read the flag.
+//   - After a suspension, calls made while a phase that began earlier is still on
+//     are exempt from the cleat#4285 refusal (guestDrainIsExempt,
+//     engine/durablecalls.go). The harm: a guest that keeps calling after a
+//     swallowed suspension can record calls that run again on resume. Pair every
+//     DeferPhase(true) with a DeferPhase(false) and call nothing that can
+//     suspend between them.
+//
+// The SDK's own guard flag (_cleatInDeferPhase, which makes ContinueAsNew and
+// DurableDeferFunc refuse inside a drain) is not touched: this method only
+// tells the host. Off WASM, or with no option wired (the HostCallsImpl a test
+// builds without one), it is a no-op, like SetQueryState. cleat#5192.
+func (h *HostCallsImpl) DeferPhase(on bool) {
+	if h.deferPhase != nil {
+		h.deferPhase(on)
+	}
+}

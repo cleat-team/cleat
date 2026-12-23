@@ -19,7 +19,7 @@ type adapterDef struct {
 
 type adapterParam struct {
 	Name string // parameter name
-	Type string // "string", "int64", "[]string"
+	Type string // "string", "int64", "[]string", "bool"
 }
 
 // suspendSentinelStmts is the guest-side half of callSuspendSentinel
@@ -998,6 +998,25 @@ var adapterDefs = map[string]adapterDef{
 			"close(ch)",
 			"return ch, nil",
 		),
+	},
+	// cleat#5192: the public phase bracket. The host always answers 0 (D3.answers,
+	// engine/durablecalls.go), so there is no suspend check and no
+	// _cleatInDeferPhase refusal: the SDK's own guard flag is not touched, only
+	// the host is told.
+	"DeferPhase": {
+		FieldName: "DeferPhase",
+		Params: []adapterParam{
+			{"on", "bool"},
+		},
+		PreStmts: []string{
+			"onWord := uint32(0)",
+			"if on {",
+			"	onWord = 1",
+			"}",
+		},
+		ResultStmts: []string{
+			"_ = result",
+		},
 	},
 }
 

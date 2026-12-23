@@ -608,7 +608,7 @@ through `Environment.DB` according to their declared `DatabaseAccess`.
 |---|---|---|
 | `cleat` root, `agentworkflow`, `dagrun`, `localdev`, `pluginclients/*`, `internal/redacted` | none (direct imports only; `dagrun` reaches `plugin` through `plugins/dag`, not `engine`) | contract, no leak |
 | `cleat/backendkit` (own module) | none; declares its own wire models | contract: the client a second implementation is driven through. Its drift from the worker is area 2.1 |
-| `cleat/cleattest` | `cleattest.go:21`, used internally (`:2174,2177,2193`) | no exported engine type found by the source grep |
+| `cleat/cleattest` | `cleattest.go:21`, used internally (`:2185,2188,2204`) | no exported engine type found by the source grep |
 | `cleat/embedded` | `runner.go:99`, used internally (`:139,154,464,472`) | no exported engine type found; `egressAllowlist` is an unexported field |
 | `cleat/wasmtest` | `wasmtest.go:45`, `wasmtest_backends.go:8` | **leaks**, below |
 

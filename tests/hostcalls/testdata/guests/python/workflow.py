@@ -116,6 +116,16 @@ def _int(h, state, step, name, default):
     return int(raw)
 
 
+def _bool(h, state, step, name, default):
+    """A boolean argument. A value that is not a JSON boolean is an error, so a case that writes "true" as text is not read as true."""
+    raw = _arg(h, state, step, name)
+    if raw is None:
+        return default
+    if not isinstance(raw, bool):
+        raise ValueError(f"cleat-hostcalls: argument {name} is not a boolean: {raw!r}")
+    return raw
+
+
 def _strings(h, state, step, name):
     """An argument that is a JSON array of strings (a list parameter's ids or names). A missing argument is an empty list."""
     raw = _arg(h, state, step, name)
@@ -411,6 +421,9 @@ def _dispatch(h, state, step, path):
         return {"kind": "ok"}
     if op == "set_query_state":
         h.set_query_state(_string(h, state, step, "key", ""), _string(h, state, step, "value", ""))
+        return {"kind": "ok"}
+    if op == "defer_phase":
+        h.defer_phase(_bool(h, state, step, "on", False))
         return {"kind": "ok"}
     if op == "register_update_handler":
         # The WIT import takes only the name; the handler is guest memory the host never sees. This one answers no result.

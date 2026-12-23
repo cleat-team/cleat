@@ -494,7 +494,7 @@ the project knows about gaps it has already fixed.
 |-------------|--------|
 | `Saga.AddParallel()` | **Implemented** — `Saga.AddParallel`, `cleat/runtime_workflow.go:705` |
 | `AwaitAllChildren(runIDs)` | **Implemented** — `cleat/runtime_children.go:66` |
-| typed heartbeated call | **Implemented** — `DurableCallTypedWithHeartbeat`, `cleat/runtime.go:1283`. The *retry* composition half is still open; see below |
+| typed heartbeated call | **Implemented** — `DurableCallTypedWithHeartbeat`, `cleat/runtime.go:1286`. The *retry* composition half is still open; see below |
 | typed saga steps | **Implemented** — `Saga.AddStepCall`, `cleat/runtime_workflow.go:530` |
 | `ChildWorkflow` with function references | **Open** — `ChildWorkflowTyped` (`cleat/runtime_children.go`) types the *input*; the name is still a string, so there is still no compile-time check that the child exists |
 | Pending signals honoured before `AwaitSignals` blocks | **Implemented** — the durable await polls the signal store before it records the await and suspends (`engine/signaller.go:254`, fresh path; `:114`, replay path), so a signal delivered before the call is returned, not waited out |
