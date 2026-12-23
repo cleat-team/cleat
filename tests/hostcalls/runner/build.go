@@ -18,10 +18,11 @@ import (
 	cleatwasm "github.com/cleat-team/cleat/wasm"
 )
 
-// GoGuestPath, PythonGuestPath and TypeScriptGuestPath are the script guests, relative to the repository root (section 5.2).
+// GoGuestPath, PythonGuestPath, JavaGuestPath, TypeScriptGuestPath and CSharpGuestPath are the script guests, relative to the repository root (section 5.2).
 const (
 	GoGuestPath         = "tests/hostcalls/testdata/guests/go"
 	PythonGuestPath     = "tests/hostcalls/testdata/guests/python"
+	JavaGuestPath       = "tests/hostcalls/testdata/guests/java"
 	TypeScriptGuestPath = "tests/hostcalls/testdata/guests/typescript"
 	// CSharpGuestPath is the C# conformance project: ONE project and one component, holding the script guest (ConformanceScript*.cs, entry
 	// `conformance_script`) beside every Group*.cs entry tests/csharp drives.
@@ -36,6 +37,10 @@ var (
 	pythonGuestOnce sync.Once
 	pythonGuest     []byte
 	pythonGuestErr  error
+
+	javaGuestOnce sync.Once
+	javaGuest     []byte
+	javaGuestErr  error
 
 	typeScriptGuestOnce sync.Once
 	typeScriptGuest     []byte
@@ -148,6 +153,55 @@ func BuildPythonGuest(ctx context.Context) ([]byte, error) {
 		pythonGuest, pythonGuestErr = os.ReadFile(files[0])
 	})
 	return pythonGuest, pythonGuestErr
+}
+
+// BuildJavaGuest builds the Java script guest once per process with `cleat build --target java` and returns the core module. The guest carries its own
+// Gradle wrapper (a byte-identical copy of the plugin harness's, tests/plugin-harness/testdata/hostcallsjava), so the toolchain it needs from the machine
+// is a JDK; the caller gates on `java` by name before calling. A failure to build is the leg's UNMEASURED, never a pass.
+//
+// The guest's JSON acceptance rule (StrictJson) is run first, as a single-file Java program: it is the one piece of the guest that decides what a
+// document is, and a rule that does not hold would only show up as a wrong outcome far from its cause.
+func BuildJavaGuest(ctx context.Context) ([]byte, error) {
+	javaGuestOnce.Do(func() {
+		root, err := RepoRoot()
+		if err != nil {
+			javaGuestErr = err
+			return
+		}
+		dir, err := os.MkdirTemp("", "hostcalls-java-guest-")
+		if err != nil {
+			javaGuestErr = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		// Named relative to cmd.Dir, as the Go and Python guests are, so no value read from outside this package reaches the command line.
+		self := "./" + JavaGuestPath + "/src/main/java/com/cleat/hostcalls/StrictJson.java"
+		test := exec.CommandContext(ctx, "java", self)
+		test.Dir = root
+		if out, err := test.CombinedOutput(); err != nil {
+			javaGuestErr = fmt.Errorf("the Java script guest's StrictJson self-test failed (%v), so the guest's document rule does not hold:\n%s", err, out)
+			return
+		}
+		cmd := exec.CommandContext(ctx, "go", "run", "./cmd/cleat", "build", "--target", "java", "-o", dir, "./"+JavaGuestPath)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			javaGuestErr = fmt.Errorf("building the Java script guest in %s (a JDK must be on PATH): %v\n%s", root, err, out)
+			return
+		}
+		// The output file is named after the guest's directory (cmd/cleat/build_java.go), not after the target. Glob rather than assume the name, and
+		// refuse zero or several.
+		files, err := filepath.Glob(filepath.Join(dir, "*.wasm"))
+		if err != nil {
+			javaGuestErr = err
+			return
+		}
+		if len(files) != 1 {
+			javaGuestErr = fmt.Errorf("building the Java script guest in %s produced %d .wasm files, want exactly one", root, len(files))
+			return
+		}
+		javaGuest, javaGuestErr = os.ReadFile(files[0])
+	})
+	return javaGuest, javaGuestErr
 }
 
 // BuildCSharpGuest builds the C# script guest once per process with `cleat build --target csharp`, as tests/csharp/conformance_harness_test.go does,

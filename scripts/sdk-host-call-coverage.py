@@ -146,7 +146,8 @@ SDKS = {
     ),
     "java": (
         java_surface,
-        ["examples/java-workflow/**/*.java", "examples/saga-java-port/**/*.java", "tests/plugin-harness/testdata/javaworkflow/**/*.java", "crates/cleat-java/src/test/java/cleat/AllHostCallsCompileTest.java"],
+        ["examples/java-workflow/**/*.java", "examples/saga-java-port/**/*.java", "tests/plugin-harness/testdata/javaworkflow/**/*.java", "crates/cleat-java/src/test/java/cleat/AllHostCallsCompileTest.java",
+         "tests/hostcalls/testdata/guests/java/src/**/*.java"],
         lambda n: rf"\b(?:h|host|hc)\.{n}\s*\(",
     ),
     # C# (cleat#4193 S6a). The ONLY fixture is the conformance suite's own script guest, so the Group*.cs entries the migration children retire
@@ -663,6 +664,14 @@ EXECUTED = {
                    "executed number was measured over a strictly smaller set of sources than its peers' and "
                    "was not comparable to them -- it read 8/70 against rust's 27/70, a difference that was "
                    "mostly about which files the scan opened",
+        },
+        {
+            # The conformance suite's own Java script guest (design section 5.2, cleat#4193), added in S5 and run by the hostcalls workflow's
+            # java leg. The leg builds it with runner.BuildJavaGuest (`cleat build --target java`) and TestHostCallConformance runs every tuple
+            # through it. `src/**` and not `**`: the guest's Gradle build writes generated sources under build/, which are not the guest.
+            "globs": ["tests/hostcalls/testdata/guests/java/src/**/*.java"],
+            "test": "TestHostCallConformance",
+            "why": "the conformance suite's Java script guest, built by runner.BuildJavaGuest and run tuple by tuple",
         },
     ],
 }

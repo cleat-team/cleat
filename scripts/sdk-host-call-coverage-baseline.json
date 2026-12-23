@@ -15,9 +15,9 @@
     "executed": 29
   },
   "java": {
-    "covered": 68,
+    "covered": 74,
     "surface": 76,
-    "executed": 31
+    "executed": 54
   },
   "csharp": {
     "covered": 45,
