@@ -396,8 +396,10 @@ var NoArm = map[string][]string{
 	// outcome value (cleat#5223). Declared in the SDK's `expected_unsupported` as `wit:fetch`. A component guest has no import set, so
 	// unsupportedSteps reads this list for a defer-body step. `defer_phase` is the second: C# binds the call only as the internal
 	// HostCalls.SetDeferPhase (#5206), so no arm exists, and the case's defer-segment tuple (cleat#5192) would otherwise read as "X did not enter the host".
-	// Declared as `wit:durable-defer-phase`.
-	"csharp": {"fetch", "defer_phase"},
+	// Declared as `wit:durable-defer-phase`. `side_effect` is the third (cleat#5169): C# binds the direct write publicly as HostCalls.SideEffect(string), but
+	// its script guest has no arm for it yet, so the case's defer-segment tuple would otherwise read as "X did not enter the host". Declared as
+	// `wit:side-effect` on the follow-up, cleat#5243.
+	"csharp": {"fetch", "defer_phase", "side_effect"},
 	// Java has no binding for cleat_interrupt_requested (`grep -n interrupt crates/cleat-java/src/main/java/cleat/HostCalls.java` finds only comments). `fetch` is
 	// the C# case: HostCalls.cleatFetch dispatches cleat_fetch but decodes the reply into FetchResult, so no arm can state the fetch case's outcome value (cleat#5233).
 	// `defer_phase` likewise (cleat#5242): Java binds it as the static HostCalls.setDeferPhase, the SDK's own bracket, which Defer.runDeferred calls around each drain; the guest has no arm for it.
