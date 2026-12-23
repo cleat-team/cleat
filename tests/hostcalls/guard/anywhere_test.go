@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The poll is the QuickJS interrupt handler's (cleat#5207): the TypeScript SDK declares it in ambient.anywhere, and no other SDK does.
+// The poll is the TypeScript guest's JS-engine interrupt handler's (cleat#5207): the TypeScript SDK declares it in ambient.anywhere, and no other SDK does.
 const poll = "core:cleat_interrupt_requested"
 
 func tsTree(t *testing.T) Tree {
