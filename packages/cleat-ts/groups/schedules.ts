@@ -19,6 +19,8 @@ export interface CronSchedule {
   timezone: string;
   /** The input each run is started with, parsed as JSON when it is JSON. */
   input: unknown;
+  /** The input as the host stored it, byte for byte, which is what Go and Python return (cleat#5211). */
+  inputText: string;
   /** False once the schedule has been disabled (through the HTTP API); a disabled schedule is still listed. */
   enabled: boolean;
 }
@@ -93,6 +95,7 @@ export function makeSchedules(h: Helpers): SchedulesCtx {
           cronExpr: c.cron_expr,
           timezone: c.timezone,
           input: h.parseJSON(c.input),
+          inputText: c.input,
           enabled: c.enabled,
         })),
       ),

@@ -165,7 +165,8 @@ const DRAIN_SRC: &[u8] =
 /// This follows ABI.md 2.10c R2, for a suspension that reaches `settle()` (`index.ts`): `HOST_DRAINING` is held for the whole
 /// call, each body begins with the flag cleared (`__cleat_defer_body_begin`, per BODY and never per call), and a suspending
 /// body is abandoned at its wait (the R2 residue: nothing resumes a host drain). A body that suspends through
-/// `groups/updates.ts`' or `groups/continuation.ts`' own never-settling promises still stalls the drain, and so does a body
+/// `groups/updates.ts`' own never-settling promise still stalls the drain (a `continueAsNew` in a defer body no longer does: it
+/// rejects before any host call, cleat#5212), and so does a body
 /// that catches its suspension and then waits, because the wait's update poll is refused (cleat#4183, not done here).
 /// Before cleat#4183 a suspending body stalled the drain and the older bodies did not run.
 #[unsafe(export_name = "cleat_run_drain")]
@@ -428,16 +429,18 @@ fn modify_runtime(runtime: Runtime) -> Runtime {
         // binding unguarded, a workflow that calls it after a `sleep` gets a scope_acquired event recorded for a scope the
         // run does not hold.
         //
-        // The previous scope crosses as a PAIR, not as the host's `vo:<type>:<key>:` string, so this layer's two scope
-        // calls agree with each other. A non-empty answer in a form this does not recognise is an ERROR rather than an
-        // empty scope: silently emptying it would report "I held nothing" for a run that held something.
+        // The previous scope crosses as BOTH a pair and the host's `vo:<type>:<key>:` string (`text`, cleat#5211): the pair so
+        // this layer's two scope calls agree with each other, the text because Go and Python return it and a second encoder of
+        // the host's format would have to be kept in step with the `split_once` below by hand. A non-empty answer in a form this
+        // does not recognise is an ERROR rather than an empty scope: silently emptying it would report "I held nothing" for a
+        // run that held something.
         g.set(
             "__cleat_set_scope",
             Func::from(|object_type: String, instance_key: String| -> String {
                 guarded(|| match HostCalls.set_scope(&object_type, &instance_key) {
-                    prev if prev.is_empty() => json!({ "ok": { "objectType": "", "instanceKey": "" } }),
+                    prev if prev.is_empty() => json!({ "ok": { "objectType": "", "instanceKey": "", "text": "" } }),
                     prev => match prev.strip_prefix("vo:").and_then(|s| s.strip_suffix(':')).and_then(|s| s.split_once(':')) {
-                        Some((t, k)) => json!({ "ok": { "objectType": t, "instanceKey": k } }),
+                        Some((t, k)) => json!({ "ok": { "objectType": t, "instanceKey": k, "text": prev } }),
                         None => json!({ "err": format!("the host reported a previous scope in a form this binding does not know: {prev}") }),
                     },
                 })

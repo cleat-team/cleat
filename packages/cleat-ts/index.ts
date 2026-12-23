@@ -9,9 +9,10 @@
 // THE HOST-DRAIN EXCEPTION (ABI.md 2.10c R2, cleat#4183). In a drain the HOST runs (a defer segment, or after a kill), a
 // suspension that reaches `settle()` is a REJECTION (a SuspendSignal) instead. Nothing resumes a host drain, so a body
 // parked at its wait would only consume the older bodies' cleanup unrun; ending it lets `drainDefers` move on to them. It
-// applies only to suspensions routed through `settle()` (a sleep, a call, a promise wait): `groups/updates.ts` and
-// `groups/continuation.ts` still hand out their own never-settling promises, and those still stall a host drain. The
-// guest's own drain (R1) is unchanged: it stops at the suspending body.
+// applies only to suspensions routed through `settle()` (a sleep, a call, a promise wait): `groups/updates.ts` still hands out
+// its own never-settling promise, and that still stalls a host drain. (`groups/continuation.ts` did too, until cleat#5212:
+// `continueAsNew` now resolves, and in a defer body it rejects before any host call.) The guest's own drain (R1) is unchanged:
+// it stops at the suspending body.
 //
 // So in a workflow body and the guest's own drain a `finally` after an `await` of a suspension still never runs. In a
 // HOST drain a `finally` (or `catch`) around a suspending await in a defer body now runs, with the suspended flag still up
@@ -193,7 +194,10 @@ function parseJSON(s: unknown): unknown {
 
 export interface SignalResult {
   name: string;
+  /** The payload, parsed as JSON when it is JSON (cleat#4530: Go and Python return the host's text). */
   payload: unknown;
+  /** The payload as the host stored it, byte for byte, which is what Go and Python return (cleat#5211). */
+  payloadText: string;
   timedOut: boolean;
 }
 
@@ -201,6 +205,12 @@ export interface SignalResult {
 export interface Scope {
   objectType: string;
   instanceKey: string;
+}
+
+/** What `setScope` resolves with: the previous scope, and the host's own text for it (cleat#5211). */
+export interface PreviousScope extends Scope {
+  /** The host's text for the previous scope, byte for byte: `""` when none was set, else `vo:<objectType>:<instanceKey>:`. */
+  text: string;
 }
 
 /** The host's answer to "has this run been asked to cancel", and its reason when it has. */
@@ -211,7 +221,10 @@ export interface Cancellation {
 
 /** The outcome of waiting for a promise. `timedOut` true means the wait expired, not that anything failed. */
 export interface AwaitedPromise<T> {
+  /** The value, parsed as JSON when it is JSON. */
   value: T;
+  /** The value as the host stored it, byte for byte, which is what Go and Python return (cleat#5211). */
+  valueText: string;
   timedOut: boolean;
 }
 
@@ -222,9 +235,10 @@ export interface Ctx extends UpdatesCtx, SignalsCtx, ChildrenCtx, DetachedCtx, L
   sleep(ms: number): Promise<void>;
   /**
    * Wait for a signal. `timeoutMs` defaults to 24 hours; pass `Infinity` to wait without a limit. `0` or less does NOT wait: it times
-   * out at once. A positive fraction rounds up to a whole millisecond (cleat#4144).
+   * out at once. A positive fraction rounds up to a whole millisecond (cleat#4144). A `number` above 2^53-1 is sent as 2^53-1; pass a
+   * `bigint` to state a larger count, up to the host's largest, `9223372036854775807n` (cleat#5214).
    */
-  waitForSignal(name: string | string[], timeoutMs?: number): Promise<SignalResult>;
+  waitForSignal(name: string | string[], timeoutMs?: number | bigint): Promise<SignalResult>;
   /** Start a child workflow and wait for its result. */
   child<T = unknown>(name: string, input?: unknown): Promise<T>;
   now(): number;
@@ -258,7 +272,7 @@ export interface Ctx extends UpdatesCtx, SignalsCtx, ChildrenCtx, DetachedCtx, L
    * AT THE END OF THE SEGMENT, but the call itself answers success (cleat#3916) — so code between this call and the end
    * of the segment runs without the key. Await it, and do not treat it as a lock acquisition.
    */
-  setScope(objectType: string, instanceKey: string): Promise<Scope>;
+  setScope(objectType: string, instanceKey: string): Promise<PreviousScope>;
   /**
    * A poll: whether this run has been asked to cancel, and the reason when it has. Nothing is waited for.
    *
@@ -273,8 +287,11 @@ export interface Ctx extends UpdatesCtx, SignalsCtx, ChildrenCtx, DetachedCtx, L
    */
   createPromise(name: string): Promise<string>;
   /** Wait for a promise. A rejection is a `CleatError`; an expired timeout resolves with `timedOut: true`. */
-  /** `timeoutMs` defaults to 24 hours; pass `Infinity` to wait without a limit; `0` or less does not wait. A positive fraction rounds up (cleat#4144). */
-  awaitPromise<T = unknown>(id: string, timeoutMs?: number): Promise<AwaitedPromise<T>>;
+  /**
+   * `timeoutMs` defaults to 24 hours; pass `Infinity` to wait without a limit; `0` or less does not wait. A positive fraction rounds up (cleat#4144).
+   * A `number` above 2^53-1 is sent as 2^53-1; pass a `bigint` to state a larger count, up to `9223372036854775807n` (cleat#5214).
+   */
+  awaitPromise<T = unknown>(id: string, timeoutMs?: number | bigint): Promise<AwaitedPromise<T>>;
   /**
    * Settle a promise with a value, JSON-encoded: `"ok"` is stored as `"ok"`, with its quotes. `rawText("ok")` stores the text `ok` as given, as
    * Go and Python do. Rejects if the id is unknown to the host.
@@ -290,13 +307,16 @@ export interface Ctx extends UpdatesCtx, SignalsCtx, ChildrenCtx, DetachedCtx, L
    * would release locks a run that is about to continue still holds. It also does not run when the HOST kills the
    * workflow — this guest exports no drain for the host to call, so the deferred work is lost (cleat#3922, and stated in
    * DIVERGENCES.md).
+   *
+   * Resolves with the id the host minted for this registration (`defer-<step>`), as Go's and Python's do (cleat#5213). Rejects in a defer body
+   * (this one, or one that runs after `continueAsNew`), where the host refuses new work.
    */
-  defer(fn: () => unknown | Promise<unknown>, description?: string): Promise<void>;
+  defer(fn: () => unknown | Promise<unknown>, description?: string): Promise<string>;
 }
 
 // What a group module is handed instead of importing this file. `settle`, `encode` and `parseJSON` are function declarations, so
 // they are available here although they are written above and below.
-const helpers: Helpers = { settle, encode, encodeArg, isRawText, parseJSON };
+const helpers: Helpers = { settle, encode, encodeArg, isRawText, parseJSON, inDeferPhase: () => inDeferPhase, deferPhaseRefusal };
 
 const ctx: Ctx = {
   workflowId: () => __cleat_workflow_id(),
@@ -307,6 +327,7 @@ const ctx: Ctx = {
     dispatchThen(() => settle<{ name: string; payload: string; timedOut: boolean }>(__cleat_await_signals(JSON.stringify(Array.isArray(name) ? name : [name]), waitMs(timeoutMs)))).then((s) => ({
       name: s.name,
       payload: parseJSON(s.payload),
+      payloadText: s.payload,
       timedOut: s.timedOut,
     })),
   child: <T>(name: string, input?: unknown) =>
@@ -334,20 +355,26 @@ const ctx: Ctx = {
   minVersion: () => __cleat_min_version(),
   runId: () => __cleat_run_id(),
   getScope: () => JSON.parse(__cleat_get_scope()) as Scope,
-  setScope: (objectType, instanceKey) => settle<Scope>(__cleat_set_scope(objectType, instanceKey)),
+  setScope: (objectType, instanceKey) => settle<PreviousScope>(__cleat_set_scope(objectType, instanceKey)),
   cancellation: () => JSON.parse(__cleat_poll_cancellation()) as Cancellation,
   createPromise: (name) => settle<string>(__cleat_create_promise(name)),
   awaitPromise: <T>(id: string, timeoutMs = 24 * 60 * 60 * 1000) =>
     dispatchThen(() => settle<{ value: string; timedOut: boolean }>(__cleat_await_promise(id, waitMs(timeoutMs)))).then((r) => ({
       value: parseJSON(r.value) as T,
+      valueText: r.value,
       timedOut: r.timedOut,
     })),
   resolvePromise: (id, value) => settle<null>(__cleat_resolve_promise(id, encodeArg(value))).then(() => undefined),
   rejectPromise: (id, error) => settle<null>(__cleat_reject_promise(id, error)).then(() => undefined),
+  // Refused in a defer body before the host call, as Go's and Rust's SDKs do (cleat#5212): the host does not refuse it in the guest's own
+  // drain after a continue-as-new, where a registration would be recorded and never run.
   defer: (fn, description = "deferred work") =>
-    settle<string>(__cleat_defer(description)).then((id) => {
-      defers.push({ id: id, fn: fn });
-    }),
+    inDeferPhase
+      ? deferPhaseRefusal("defer")
+      : settle<string>(__cleat_defer(description)).then((id) => {
+          defers.push({ id: id, fn: fn });
+          return id;
+        }),
 
   // ---- the groups (cleat#3827) ----
   ...makeUpdates(helpers),
@@ -374,10 +401,26 @@ const ctx: Ctx = {
 // BODY, never per call, and the plugin makes it a no-op outside a host drain, so R1 is untouched.
 const defers: Array<{ id: string; fn: () => unknown | Promise<unknown> }> = [];
 
+// True while `drainDefers` runs the bodies: the guest's own drain and the host's, which both go through it. Mirrors the plugin's
+// `__cleat_defer_phase` flag, which tells the host and which this layer cannot read back.
+let inDeferPhase = false;
+
+// Rust's `defer_phase_refusal` text, with the TypeScript member's name.
+function deferPhaseRefusal(what: string): Promise<never> {
+  return settle<never>(
+    JSON.stringify({
+      err:
+        `cleat: ${what} is not allowed from inside a defer body: the defer table is drained before the first body runs and the workflow's ` +
+        "result is already decided, so this would be recorded durably and never taken (IMPROVEMENT-PLAN 3.35 phase 4)",
+    }),
+  );
+}
+
 async function drainDefers(): Promise<number> {
   const taken = defers.splice(0, defers.length);
   let ran = 0;
   __cleat_defer_phase(true);
+  inDeferPhase = true;
   try {
     for (let i = taken.length - 1; i >= 0; i--) {
       ran++;
@@ -393,6 +436,7 @@ async function drainDefers(): Promise<number> {
       }
     }
   } finally {
+    inDeferPhase = false;
     __cleat_defer_phase(false);
   }
   return ran;

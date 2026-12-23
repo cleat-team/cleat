@@ -13,6 +13,10 @@ export interface Helpers {
   encodeArg(v: unknown): string;
   /** True for a `rawText(...)`. `callRetry` tells the plugin, which re-serialises a value's request but must not touch a raw one. */
   isRawText(v: unknown): boolean;
+  /** True while a defer body runs, in the guest's own drain or the host's (cleat#5212). `defer` and `continueAsNew` are refused there, as Go's and Rust's are. */
+  inDeferPhase(): boolean;
+  /** A rejection with the SDK's defer-phase refusal for `what` (the same text Rust's `defer_phase_refusal` gives), as a `CleatError`. */
+  deferPhaseRefusal(what: string): Promise<never>;
   /** Parse JSON text if it is JSON, else hand the string back unchanged. */
   parseJSON(s: unknown): unknown;
 }

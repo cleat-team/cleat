@@ -46,21 +46,26 @@ export interface ChildOptions {
   parentClosePolicy?: "ABANDON" | "TERMINATE" | "REQUEST_CANCEL";
 }
 
-/** One child's settled state, `Promise.allSettled`-shaped. `runId` is always present, so a caller can map an entry back to the id it asked about. */
+/**
+ * One child's settled state, `Promise.allSettled`-shaped. `runId` is always present, so a caller can map an entry back to the id it asked about.
+ * A fulfilled outcome carries the child's result twice: `value`, parsed as JSON when it is JSON, and `valueText`, the host's text byte for byte,
+ * which is what Go and Python return (cleat#5211).
+ */
 export type ChildOutcome<T = unknown> =
-  | { runId: string; status: "fulfilled"; value: T }
+  | { runId: string; status: "fulfilled"; value: T; valueText: string }
   | { runId: string; status: "rejected"; reason: Error };
 
 /** One child's state right now. `"pending"` is explicit: a still-running child is neither a value nor a failure. */
 export type ChildSnapshot<T = unknown> =
   | { runId: string; status: "pending" }
-  | { runId: string; status: "fulfilled"; value: T }
+  | { runId: string; status: "fulfilled"; value: T; valueText: string }
   | { runId: string; status: "rejected"; reason: Error };
 
-/** What `awaitAny` resolves with: which child won, and its value. */
+/** What `awaitAny` resolves with: which child won, its value, and the host's text for it (cleat#5211). */
 export interface ChildWinner<T = unknown> {
   runId: string;
   value: T;
+  valueText: string;
 }
 
 /** A child's entry as the host writes it, before `result` is parsed and `error` is turned into a rejection. */
@@ -188,7 +193,7 @@ export function makeChildren(h: Helpers): ChildrenCtx {
           Promise.all(
             rows.map((row): Promise<ChildOutcome<T>> =>
               rejectionOrValue(h, row).then(
-                (value) => ({ runId: row.run_id, status: "fulfilled", value }),
+                (value) => ({ runId: row.run_id, status: "fulfilled", value, valueText: row.result ?? "" }),
                 (reason) => ({ runId: row.run_id, status: "rejected", reason: tag(reason, row.run_id) }),
               ),
             ),
@@ -203,7 +208,7 @@ export function makeChildren(h: Helpers): ChildrenCtx {
       return dispatchThen(() =>
         h.settle<HostOutcome>(__cleat_await_any_child(h.encode(runIds))).then((row) =>
           rejectionOrValue(h, row).then(
-            (value) => ({ runId: row.run_id, value }),
+            (value) => ({ runId: row.run_id, value, valueText: row.result ?? "" }),
             (reason) => Promise.reject(tag(reason, row.run_id)),
           ),
         ),
@@ -220,7 +225,7 @@ export function makeChildren(h: Helpers): ChildrenCtx {
           case "running":
             return { runId, status: "pending" } as ChildSnapshot<T>;
           case "completed":
-            return { runId, status: "fulfilled", value: h.parseJSON(p.result ?? "") as T } as ChildSnapshot<T>;
+            return { runId, status: "fulfilled", value: h.parseJSON(p.result ?? "") as T, valueText: p.result ?? "" } as ChildSnapshot<T>;
           case "failed":
             // A failed child, so the snapshot carries the reason -- and it is the same `CleatError` `settle` would have given
             // for this message, so a caller matching on the error type sees one type whichever way a child failed.

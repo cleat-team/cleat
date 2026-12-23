@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runWorkflow } from "./testing.ts";
-import { MAX_WAIT_MS, waitMs } from "./waits.ts";
+import { MAX_WAIT_BIGINT, MAX_WAIT_MS, waitMs } from "./waits.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
@@ -359,6 +359,23 @@ test("a positive wait is never 0, and Infinity is the largest exact count", () =
   assert.equal(waitMs(Infinity), MAX_WAIT_MS, "Infinity is the explicit wait without a limit");
   assert.equal(waitMs(Number.MAX_VALUE), MAX_WAIT_MS);
   assert.ok(Number.isSafeInteger(waitMs(Infinity)), "the largest count must be exactly representable");
+});
+
+// cleat#5214. A `number` cannot state the host's largest count (9223372036854775807 ms), so a `bigint` does, and crosses as 2^63: the plugin's
+// `as i64` cast saturates it to i64::MAX exactly. The `number` rows above are unchanged, which is the other half of the rule.
+test("a bigint states the host's whole range, and one at or above i64::MAX crosses as 2^63", () => {
+  assert.equal(MAX_WAIT_BIGINT, 9223372036854775807n);
+  assert.equal(waitMs(9223372036854775807n), 2 ** 63, "the host's largest must cross as 2^63, not the number clamp 2^53-1");
+  assert.equal(waitMs(2n ** 64n), 2 ** 63, "above the host's largest is still the largest");
+  assert.equal(waitMs(9223372036854775806n), 2 ** 63, "the nearest double to 2^63-2 is 2^63, which the saturating cast takes to i64::MAX");
+  assert.notEqual(waitMs(9223372036854775807n), MAX_WAIT_MS);
+  assert.equal(waitMs(-(2n ** 63n)), -(2 ** 63), "i64::MIN is exact as a double");
+  assert.equal(waitMs(-(2n ** 64n)), -(2 ** 63));
+  assert.equal(waitMs(1500n), 1500);
+  assert.equal(waitMs(0n), 0);
+  assert.equal(waitMs(-5n), -5);
+  assert.equal(waitMs(9007199254740993n), 9007199254740992, "above 2^53 a bigint rounds to the nearest double; it is not clamped to 2^53-1");
+  assert.ok(waitMs(2n ** 62n) === 2 ** 62, "a count that is a double exactly crosses exactly");
 });
 
 test("zero, a negative number and NaN are passed through unchanged", () => {
