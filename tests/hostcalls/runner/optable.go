@@ -211,6 +211,7 @@ var OpTable = map[string][]OpRow{
 		{Op: "get_scope", Method: "getScope"},
 		{Op: "uuid", Method: "uuid"},
 		{Op: "json_parse", Method: "jsonParse"},
+		{Op: "fetch", Method: "fetch"},
 		{Op: "json_stringify", Method: "canonical"},
 		{Op: "poll_cancellation", Method: "cancellation"},
 		{Op: "poll_signal", Method: "pollSignal"},

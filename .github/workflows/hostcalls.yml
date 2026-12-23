@@ -339,6 +339,65 @@ jobs:
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
+  # The TypeScript leg (cleat#4193 S5, required again by cleat#5207). It was withheld while the QuickJS interrupt poll landed inside step
+  # brackets at positions that moved with the guest's bytecode count; the inventory now declares that poll in the SDK's `ambient.anywhere`,
+  # so it is no token. One core module, built with packages/cleat-ts/build.sh: no Postgres, no Python.
+  # ---------------------------------------------------------------------------
+  hostcalls-typescript:
+    name: hostcalls (typescript)
+    needs: [edit-gate]
+    if: ${{ !cancelled() && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare the wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+      # The TypeScript guest's toolchain, as typescript-tier2.yml sets it up: the Rust target the plugin and linker are built for,
+      # Node, and the pinned bundler and static-analysis binary from bootstrap.sh (its self-test first, every time). No Postgres and
+      # no Python: this leg builds one core module with packages/cleat-ts/build.sh.
+      - name: Setup Rust + wasm32-wasip1
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Prove the checksum verifier refuses a tampered file
+        run: packages/cleat-ts/bootstrap.sh --self-test
+      - name: Install the pinned toolchain
+        run: packages/cleat-ts/bootstrap.sh
+      - name: Run the TypeScript leg
+        env:
+          CLEAT_HOSTCALLS_SDK: typescript
+          CLEAT_REQUIRE_TOOLCHAINS: typescript
+          CLEAT_HOSTCALLS_RESULTS: ${{ runner.temp }}/results-typescript.json
+        run: |
+          set -o pipefail
+          go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-typescript.json
+      - name: Check the TypeScript leg's skip budget
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        run: bash scripts/check-skip-budget.sh hostcalls/typescript hostcalls-typescript.json
+      - name: Collect this leg's artifact
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/hostcalls-typescript"
+          cp hostcalls-typescript.json "$RUNNER_TEMP/hostcalls-typescript/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/results-typescript.json" "$RUNNER_TEMP/hostcalls-typescript/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hostcalls-results-typescript
+          path: ${{ runner.temp }}/hostcalls-typescript
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
   # The Rust leg (cleat#4193 S5). The Rust script guest builds with `cleat build --target rust`, which runs cargo for wasm32-unknown-unknown
   # (cmd/cleat/build_rust.go), so this leg declares `rust` (a missing cargo or target is a failure, not a skip) and sets up what chaos.yml sets up for
   # its Rust guest: checkout, setup-go, the wasmtime library, dtolnay/rust-toolchain with the one target, and a prefetch of the crate's dependencies.
@@ -410,7 +469,7 @@ jobs:
   # ---------------------------------------------------------------------------
   hostcalls-aggregate:
     name: hostcalls aggregate
-    needs: [edit-gate, hostcalls-go, hostcalls-python, hostcalls-java, hostcalls-csharp, hostcalls-rust]
+    needs: [edit-gate, hostcalls-go, hostcalls-python, hostcalls-java, hostcalls-csharp, hostcalls-typescript, hostcalls-rust]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -1160,10 +1160,16 @@ execution's result (`completed`, `suspended` with `SuspendResult.Reason`, `faile
    A step whose op is in no call-table row is refused by the guard before any run (section 3.8, `ops`), so `o` always has a target;
 3. a dispatch **outside every bracket** is attributed to no step. It must be in the SDK's declared `ambient.outside` set (inventory, each
    entry with a reason), or the tuple fails naming it; if it is declared, it is listed in the result row and is **not** a token. It can earn
-   nothing.
+   nothing. One identity is taken out before rules 1 to 3 apply: a plain dispatch of an identity in the SDK's declared `ambient.anywhere` set
+   (below) is listed and is no token wherever it lands, inside a step, between brackets, or after a step unwound.
 
-The only dispatches that ever leave the token list are those of step 3, and they are outside every step by construction. **A dispatch inside
-a step is always a token.** If an SDK's binding legitimately makes more than one call inside a step, the **op table** in the runner
+The only dispatches that ever leave the token list are those of step 3, which are outside every step by construction, and those of an
+`ambient.anywhere` identity. **Every other dispatch inside a step is a token.** `ambient.anywhere` is for an identity the SDK's own
+runtime dispatches on its own account (the TypeScript guest's QuickJS interrupt handler polls the host's interrupt flag from the bytecode
+loop, cleat#3922, so the poll lands wherever the count of executed bytecodes puts it, and a guest edit moves it, cleat#5207). It is
+declared per SDK, with a reason, and three tree rules bound it: the identity must also be in that SDK's `expected_unsupported` (no op's target,
+so no declared-gap tuple that ran can be credited for it), must not also be in `ambient.outside`, and a dispatch that handed the guest a
+stop or a suspension is never dropped. The engine's trace is unchanged: it records the poll, and the guard declines to count it. If an SDK's binding legitimately makes more than one call inside a step, the **op table** in the runner
 declares that op's in-step pattern once, per SDK, with a reason, and the expected sequence is written with the tokens rule 2 gives those
 dispatches, so they are still compared, not dropped, and a secondary dispatch through any other identity is a `!` token. Both shapes the
 tree has come from the resumable wait (section 10, U8): **secondary dispatches**, the update handlers the binding dispatches inside the
@@ -1225,7 +1231,8 @@ ambient entry and nothing else. A binding that answers from a cached value makes
 together are the evidence that the public binding ran and the host was untouched:
 
 1. the step's outcome is `raised`, and in the **raw** trace there is **no dispatch of any kind** between `open p` and `close p`, ambient or
-   not (nothing is filtered inside a step, so an empty pair is an empty host);
+   not (nothing is filtered inside a step except an `ambient.anywhere` dispatch, which the runtime made on its own account and is dropped from
+   the brackets wherever it landed, so an empty pair is an empty host apart from it);
 2. in the same leg and run, **a passing credit for the same op** has a step whose brackets hold a dispatch of the target identity. That
    shows the guest's arm for this op calls a binding that reaches the host, and the adapter holds no argument logic (section 5.2) that could
    refuse on its own.
@@ -1256,7 +1263,7 @@ identity in the SDK's `expected_unsupported` (section 3.4).
 2. **A**, each SDK's ABI (`core` or `component`, section 5.2). An SDK's universe is the identities of its ABI. Identities of the other ABI are
    not listed for it: they cannot be reached, and the leg's language check (section 5.2) is what proves which ABI ran.
 3. **I**, `inventory.json`. Per SDK: `abi`; `leg`, either `"required"` or `"pending: <why> #<issue>"`; `failure_surface` and `failure_gaps`
-   (section 3.4); `expected_unsupported` (section 3.4); the op table's `method` per op (section 6.6); `ambient.outside` and the per-op
+   (section 3.4); `expected_unsupported` (section 3.4); the op table's `method` per op (section 6.6); `ambient.outside`, `ambient.anywhere` and the per-op
    in-step patterns (section 5.4), each entry with a reason. Per identity in the SDK's
    universe: `{ "status": "covered" }` or `{ "status": "listed", "reason": "pending: <why> #<issue>" | "permanent: <why>" }` (prefixes as
    `bindingReasonPrefix`, `tests/typescript/typescript_bindings_test.go:139`); a `permanent:` reason is accepted only for one of the four K5
@@ -1295,7 +1302,7 @@ every other row is a **tree** row and runs in both (section 6.5):
 | a credit whose derived modes need a block (`replay` for a `replay` mode; `wake` for a `wake` or a `g2` mode, section 3.3), in a case without it. `d0`, `d0reg`, `g1` and `h` need none: their scaffold is the runner's | the case and the mode | every case file present |
 | a mode's expected trace in which a script step is in neither `sequence` nor `omitted`, or in both; a `sequence` not ending in `end`; an `open` after a stop token in the same body; **in one body** (the top level, or one defer body `p`), more than one unclosed `open`, or an unclosed step whose dispatch token carries no stop token (section 3.3: the rule is per body, so the `h` template's two unclosed steps, one per body, pass) | the case, the mode and the step path | every case file present |
 | a credit on an (SDK, op) pair that is **ambiguous** (section 5.4, credit rule 3): a case's `sequence` holding a step's own target more times than that SDK's pattern places it, or a pattern repeating its target without re-entry markers. A placed repeat (the resumable wait's code-9 loop) is not ambiguous | the SDK, the op, the step and its in-step pattern | from S1b-2 |
-| **aggregate**: a `covered` (identity, SDK) for which some required outcome ID has no credit **earned in O under the evidence rule of the layer that refused** (section 5.4). `host`: the tuple passed, and the target was dispatched inside that step's brackets. `sdk` (a V credit that allows it): the tuple passed, the step's **raw** brackets hold no dispatch of any kind, its outcome is `raised`, and the named sibling tuple is in O, from the same leg, with status `pass`, and its step's brackets hold the target. The aggregate re-derives the layer from the recorded raw dispatches and fails a result whose `layer` field disagrees | the identity, SDK, outcome ID, the case ids whose credits ran, each step's tokens (or "none ran"), and for `sdk` the sibling's name and status | gated milestone |
+| **aggregate**: a `covered` (identity, SDK) for which some required outcome ID has no credit **earned in O under the evidence rule of the layer that refused** (section 5.4). `host`: the tuple passed, and the target was dispatched inside that step's brackets. `sdk` (a V credit that allows it): the tuple passed, the step's **raw** brackets hold no dispatch of any kind (an `ambient.anywhere` dispatch is not one), its outcome is `raised`, and the named sibling tuple is in O, from the same leg, with status `pass`, and its step's brackets hold the target. The aggregate re-derives the layer from the recorded raw dispatches and fails a result whose `layer` field disagrees | the identity, SDK, outcome ID, the case ids whose credits ran, each step's tokens (or "none ran"), and for `sdk` the sibling's name and status | gated milestone |
 | **tree**: any `covered` row before the gated milestone | "no results exist before the gated milestone" | inventory milestone |
 | **aggregate**: a `covered` (identity, SDK) with a required credit whose tuple is `known` | the identity, SDK and the known-failure entry | gated milestone |
 | a `listed` entry with no reason, a reason without `pending:`/`permanent:`, or a `pending:` with no issue number | the identity and SDK | always |

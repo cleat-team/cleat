@@ -149,6 +149,18 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       return okText(ctx.uuid(str(st, step, "seed", "")));
     case "json_parse":
       return ok(ctx.jsonParse(str(st, step, "input", "")));
+    case "fetch": {
+      // `fetch` answers the host's reply document parsed, not re-shaped (utilities.ts: `parseJSON(answer) as FetchResult`), so the case's value is the document itself.
+      // The case names the request headers as JSON text; the member takes the map.
+      const headers = value(str(st, step, "headers", ""));
+      return ok(
+        ctx.fetch(str(st, step, "url", ""), {
+          method: str(st, step, "method", ""),
+          headers: typeof headers === "object" && headers !== null && !Array.isArray(headers) ? (headers as Record<string, string>) : undefined,
+          body: str(st, step, "body", ""),
+        }),
+      );
+    }
     case "json_stringify":
       // The host's canonical text, decoded: the case reads the document, not the bytes.
       return ok(value(ctx.canonical(str(st, step, "input", ""))));
