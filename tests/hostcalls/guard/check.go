@@ -238,6 +238,19 @@ func (v *violations) checkSDK(t Tree, m Milestone, universe map[string][]string,
 			v.add("SDK %s ambient outside %s without reason", name, op)
 		}
 	}
+	for id, reason := range sdk.Ambient.Anywhere {
+		if !substantive(reason) {
+			v.add("SDK %s ambient anywhere %s without reason", name, id)
+		}
+		if _, also := sdk.Ambient.Outside[id]; also {
+			v.add("SDK %s ambient anywhere %s is also in ambient outside: one grant, not two", name, id)
+		}
+		// A declared gap can never be pass or earn credit, and runner.ApplyUnsupported refuses a declared gap whose tuple ran, so hiding the
+		// identity hides no credited dispatch. An identity an op can target would have its own dispatches dropped from the tokens.
+		if _, gap := sdk.ExpectedUnsupported[id]; !gap {
+			v.add("SDK %s ambient anywhere %s is not in expected_unsupported: an identity a step can target cannot be dropped from its tokens", name, id)
+		}
+	}
 	for op, pattern := range sdk.Ambient.InStep {
 		for _, dispatch := range pattern {
 			if !substantive(dispatch.Reason) {

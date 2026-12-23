@@ -417,6 +417,18 @@ func BuildTypeScriptGuest(ctx context.Context) ([]byte, error) {
 			return
 		}
 		defer os.RemoveAll(dir)
+		// build.sh keeps its intermediates, the checker binary, the initialised plugin and the WIT, in the package's own `.work/` under one OUT_NAME, and a
+		// `go test ./tests/hostcalls/...` runs this builder in TWO test processes (this package's and tests/hostcalls', which builds for the conformance
+		// run): the once above is per process. Two builds interleaving on a cold checkout gave `Error: expected world, interface or use, found keyword
+		// export` from the second one's javy (cleat#5207, the first run of this leg: the leg was withheld before it ever ran in CI). The lock is per
+		// package directory, as the C# and Rust builders' are per project, so two worktrees do not wait for each other.
+		sum := sha256.Sum256([]byte(filepath.Join(root, "packages/cleat-ts")))
+		unlock, err := lockFile(filepath.Join(os.TempDir(), "cleat-hostcalls-typescript-"+hex.EncodeToString(sum[:6])+".lock"))
+		if err != nil {
+			typeScriptGuestErr = fmt.Errorf("taking the TypeScript build lock: %v", err)
+			return
+		}
+		defer unlock()
 		// The source is named relative to `root` and resolved by the child against cmd.Dir, as BuildPythonGuest does, so nothing read from outside this
 		// package reaches the command line (gosec G204); the only variable argument is `dir`, a temp directory this function just created.
 		src := "./" + TypeScriptGuestPath + "/workflow.ts"

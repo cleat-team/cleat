@@ -200,8 +200,13 @@ type Listing struct {
 }
 
 type Ambient struct {
-	Outside map[string]string            `json:"outside"`
-	InStep  map[string][]AmbientDispatch `json:"in_step"`
+	Outside map[string]string `json:"outside"`
+	// Anywhere is an identity the SDK's runtime dispatches on its own account, wherever the runtime happens to be: inside a step, between
+	// brackets, or after a step unwound. Its position follows the runtime's own schedule, not the script's, so it is neither a token nor a
+	// step's dispatch. A reason is required, the identity must be in the SDK's expected_unsupported (no op of the script can target it) and
+	// not also in Outside.
+	Anywhere map[string]string            `json:"anywhere,omitempty"`
+	InStep   map[string][]AmbientDispatch `json:"in_step"`
 	// Pattern is an op's declared in-step pattern as written in section 5.4, e.g. "(target code=9 (@durable-poll-update)*)* target". It is
 	// optional: an op with none places its own target once.
 	Pattern map[string]string `json:"pattern,omitempty"`
