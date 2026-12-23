@@ -285,6 +285,23 @@ orderID, _ := h.SideEffect(func() (string, error) {
 
 ---
 
+```go
+SideEffectWrite(value string) (string, error)
+```
+
+Dispatches the side-effect write and nothing else: no lookup and no closure
+(cleat#5169). The caller owns the lookup/replay pairing: Go has no public
+lookup, so the choice is between this method and `SideEffect`. On replay the
+host returns the **recorded** value whatever is passed, so use the return
+value, never `value`. The argument is still evaluated on every replay; a
+computation that must not run again belongs in `SideEffect`.
+
+```go
+held, _ := h.SideEffectWrite(orderRef) // orderRef is already deterministic
+```
+
+---
+
 ## Timer -- Durable Time
 
 ```go

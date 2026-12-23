@@ -133,6 +133,18 @@ type Caller interface {
 	// which an older wasmtime host does not register, so the module fails to instantiate ("unknown import"; measured in cleat#4146 review).
 	// Upgrade the workers before deploying a rebuilt Go workflow.
 	SideEffect(fn func() (string, error)) (string, error)
+
+	// SideEffectWrite dispatches the side-effect write, and only the write: no lookup and no closure (cleat#5169). SideEffect asks the host
+	// for a recorded value first and, on a replay, answers from it without ever dispatching the write; this is the call that does. Use SideEffect
+	// for a value that must not be recomputed on replay. Use this when the value is already in hand and you want exactly one write step.
+	//
+	// The caller owns the lookup/replay pairing: Go has no public lookup, so the choice is between this method and SideEffect. On a replay the
+	// host returns the RECORDED value whatever is passed, so the return value is the one to use, never value. The argument is still evaluated on
+	// every replay: a computation that must not run again belongs in SideEffect.
+	//
+	// The build-time closure scan exempts non-determinism only inside a function literal passed to SideEffect or SideEffectTyped, so
+	// h.SideEffectWrite(time.Now().String()) is refused with E003 like the same expression anywhere else in a workflow.
+	SideEffectWrite(value string) (string, error)
 }
 
 // Timer provides durable, deterministic time operations.
@@ -1471,6 +1483,14 @@ func (h *HostCallsImpl) SideEffect(fn func() (string, error)) (string, error) {
 		return "", err
 	}
 	return h.sideEffect(computedResult)
+}
+
+// SideEffectWrite is the write alone: see Caller.SideEffectWrite (cleat#5169).
+func (h *HostCallsImpl) SideEffectWrite(value string) (string, error) {
+	if h.sideEffect == nil {
+		return "", errors.New("durable: SideEffectWrite can only be called from within a workflow function (the HostCalls runtime was not initialized). Ensure this call is inside a cleat_entry / #[cleat_entry] / @CleatEntry / @cleatEntry function.")
+	}
+	return h.sideEffect(value)
 }
 
 func (h *HostCallsImpl) AcquireLock(key string, ttl time.Duration) (bool, error) {

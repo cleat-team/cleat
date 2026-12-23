@@ -337,6 +337,13 @@ class TestLifecycleHelpers:
         """``continue_as_new`` does not raise."""
         host.continue_as_new({"new": "input"})  # should not raise
 
+    def test_local_host_side_effect_replays(self, host: LocalHostCalls):
+        """``host_side_effect`` records on a first run and answers the recorded value on a replay (cleat#5169)."""
+        assert host.host_side_effect("v") == "v"
+        replay = LocalHostCalls(mode="replay")
+        replay.load_event_log(host.get_event_log())
+        assert replay.host_side_effect("w") == "v"
+
     def test_extend_timeout_no_error(self, host: LocalHostCalls):
         """``extend_timeout`` does not raise."""
         host.extend_timeout(60000)  # should not raise

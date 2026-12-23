@@ -1432,6 +1432,14 @@ class LocalHostCalls:
         self._record("side_effect", result=result_str)
         return result_str
 
+    def host_side_effect(self, value: Any) -> str:
+        """The direct ``side-effect`` write (cleat#5169): record *value*, or hand back the recorded one on replay."""
+        if self._mode == "replay":
+            return self._replay_next("side_effect")
+        result_str = self._marshal(value)
+        self._record("side_effect", result=result_str)
+        return result_str
+
     # ------------------------------------------------------------------
     # 43. extend_timeout
     # ------------------------------------------------------------------

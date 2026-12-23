@@ -214,6 +214,10 @@ def _dispatch(h, state, step, path):
         # closure's value is only what a fresh run records.
         value = _string(h, state, step, "value", "v")
         return _ok(h.side_effect(lambda: value))
+    if op == "side_effect":
+        # The op under test is the direct write (cleat#5169): no lookup, so on a replay the write is dispatched inside this step's brackets
+        # and the host answers the recorded value whatever is passed.
+        return _ok(h.host_side_effect(_string(h, state, step, "value", "v")))
     if op in ("call", "service"):
         return _ok_document(
             h.call(

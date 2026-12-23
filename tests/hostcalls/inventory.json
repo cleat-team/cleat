@@ -11,7 +11,8 @@
       "failure_gaps": {},
       "expected_unsupported": {
         "wit:durable-defer-phase": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206",
-        "wit:fetch": "pending: HostCalls.Fetch decodes the reply into FetchResponse(Status, Body, Headers), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5223"
+        "wit:fetch": "pending: HostCalls.Fetch decodes the reply into FetchResponse(Status, Body, Headers), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5223",
+        "wit:side-effect": "pending: C# binds the direct write publicly as HostCalls.SideEffect(string), but its conformance guest has no side_effect arm #5243"
       },
       "identities": {
         "wit:continue-as-new-versioned": {
@@ -176,7 +177,7 @@
         },
         "wit:side-effect": {
           "status": "listed",
-          "reason": "pending: the side-effect row is pending on every SDK (no case file, and its S.value and R.recorded credits are unearnable on a replay through a composite binding); C# binds the direct write publicly as HostCalls.SideEffect(string), which no case can call until the row is #5169"
+          "reason": "pending: C# binds the direct write publicly as HostCalls.SideEffect(string), but its conformance guest has no side_effect arm #5243"
         },
         "wit:side-effect-recorded": {
           "status": "covered"
@@ -359,8 +360,7 @@
           "status": "covered"
         },
         "core:cleat_side_effect": {
-          "status": "listed",
-          "reason": "pending: no direct cleat_side_effect binding, so a replay cannot earn the write #5169"
+          "status": "covered"
         },
         "core:cleat_side_effect_recorded": {
           "status": "covered"
@@ -403,7 +403,7 @@
         }
       },
       "method_surface": {
-        "count": 50,
+        "count": 51,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
       },
@@ -588,7 +588,7 @@
         },
         "core:cleat_side_effect": {
           "status": "listed",
-          "reason": "pending: the call row has no cases (no direct cleat_side_effect binding on Go or Python), and Java's HostCalls.sideEffect has none yet #5169"
+          "reason": "pending: Java's HostCalls.sideEffect has no direct write member, and Java has no side_effect arm yet #5243"
         },
         "core:cleat_side_effect_recorded": {
           "status": "covered"
@@ -827,8 +827,7 @@
           "status": "covered"
         },
         "wit:side-effect": {
-          "status": "listed",
-          "reason": "pending: no direct cleat_side_effect binding, so a replay cannot earn the write #5169"
+          "status": "covered"
         },
         "wit:side-effect-recorded": {
           "status": "covered"
@@ -838,7 +837,7 @@
         }
       },
       "method_surface": {
-        "count": 70,
+        "count": 71,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
       }
@@ -1005,7 +1004,7 @@
         },
         "core:cleat_side_effect": {
           "status": "listed",
-          "reason": "pending: the call row has no cases (no direct cleat_side_effect binding on Go or Python), and Rust's side_effect has none yet #5169"
+          "reason": "pending: Rust's side_effect asks cleat_side_effect_recorded first and no public member dispatches only the write #5243"
         },
         "core:cleat_side_effect_recorded": {
           "status": "covered"
@@ -1261,7 +1260,7 @@
         },
         "core:cleat_side_effect": {
           "status": "listed",
-          "reason": "pending: no direct cleat_side_effect binding, so a replay cannot earn the write #5169"
+          "reason": "pending: ctx.sideEffect asks __cleat_side_effect_recorded first, and no public member dispatches only the write #5243"
         },
         "core:cleat_side_effect_recorded": {
           "status": "covered"

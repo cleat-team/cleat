@@ -151,3 +151,21 @@ class TestAStopOrAFailureOfTheLookup:
         with pytest.raises(CleatCallError, match="replay divergence"):
             HostCalls().side_effect(lambda: calls.append(1) or "x")
         assert calls == []
+
+
+class TestTheDirectWriteIsTheWriteAlone:
+    """``host_side_effect`` (cleat#5169): no lookup, no function; the host's answer wins."""
+
+    def test_host_side_effect_dispatches_only_the_write(self, host: _Host) -> None:
+        assert HostCalls().host_side_effect('"v"') == '"v"'
+        assert host.lookups == 0
+        assert host.records == ['"v"']
+
+    def test_host_side_effect_returns_the_recorded_value(self, host: _Host) -> None:
+        host.recorded = '"v"'
+        assert HostCalls().host_side_effect('"w"') == '"v"'
+        assert host.lookups == 0
+
+    def test_host_side_effect_marshals_a_non_string(self, host: _Host) -> None:
+        HostCalls().host_side_effect({"a": 1})
+        assert json.loads(host.records[0]) == {"a": 1}

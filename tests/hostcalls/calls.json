@@ -514,7 +514,7 @@
       "ops": ["side_effect"],
       "step": "side_effect",
       "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
-      "cases": "pending: no direct cleat_side_effect binding, so a replay cannot earn the write #5169"
+      "cases": "required"
     },
     {
       "call": "side-effect-recorded",
