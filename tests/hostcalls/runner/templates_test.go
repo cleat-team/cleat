@@ -423,6 +423,13 @@ func TestPollToleranceIsPerSDKAndPerOp(t *testing.T) {
 		{"python", "await_promise", true},
 		{"python", "await_all_children", false},
 		{"python", "await_any_child", false},
+		// C#'s four dispatch points are the same four as Python's (HostCalls.cs, .Signals.cs, .Children.cs, .Promises.cs call DispatchUpdates() first).
+		{"csharp", "sleep", true},
+		{"csharp", "await_signals", true},
+		{"csharp", "await_child", true},
+		{"csharp", "await_promise", true},
+		{"csharp", "await_all_children", false},
+		{"csharp", "await_any_child", false},
 		{"go", "call", false},
 	} {
 		e := &Env{Tree: tree, SDK: tc.sdk}
@@ -466,6 +473,36 @@ func TestSentinelSuspendingOpsCarryStopInG1AndHaveNoHTemplate(t *testing.T) {
 		if _, _, err := HTemplate(op, "r"); err != nil {
 			t.Errorf("HTemplate(%s) refused: %v", op, err)
 		}
+	}
+}
+
+// TestAContendedSetScopeIsDerivedAndCarriesStopInADeferDrain: set_scope's reason is the engine's key and held-by-another text, built from BOTH its
+// arguments, and its g1 and h tokens read `stop suspends` because the stop word is drain-scoped (stopWordInADeferDrain, cleat#5191). Unlike the
+// sentinelSuspend ops it HAS an h template: a host drain answers it the stop word, and the next body runs.
+func TestAContendedSetScopeIsDerivedAndCarriesStopInADeferDrain(t *testing.T) {
+	step := func(args string) guard.Step {
+		var m map[string]json.RawMessage
+		_ = json.Unmarshal([]byte(args), &m)
+		return guard.Step{Op: "set_scope", Args: m}
+	}
+	const want = "virtual object scope vo:order:o-1 held by another workflow"
+	for _, sdk := range []string{"go", "python"} {
+		if got, err := ReasonOf(sdk, "set_scope", step(`{"object_type":"order","instance_key":"o-1"}`), nil); err != nil || got != want {
+			t.Errorf("ReasonOf(%s) = %q, %v; want %q", sdk, got, err, want)
+		}
+	}
+	for _, bad := range []string{`{"object_type":"order"}`, `{"object_type":"order","instance_key":""}`, `{"instance_key":"o-1"}`, `{"object_type":"","instance_key":"o-1"}`} {
+		if _, err := ReasonOf("go", "set_scope", step(bad), nil); err == nil {
+			t.Errorf("ReasonOf accepted %s", bad)
+		}
+	}
+	g1, omitted, err := G1Template("set_scope", want)
+	if err != nil || !slices.Contains(g1, "1.1 set_scope stop suspends") || g1[len(g1)-1] != "end suspended "+want || !slices.Equal(omitted, []string{"1.2", "0.0"}) {
+		t.Errorf("G1Template(set_scope) = %q (omitted %q), %v", g1, omitted, err)
+	}
+	h, _, err := HTemplate("set_scope", want)
+	if err != nil || !slices.Contains(h, "1.1 set_scope stop suspends") || !slices.Contains(h, "open 0.0") {
+		t.Errorf("HTemplate(set_scope) = %q, %v; want `stop suspends` and the next body running", h, err)
 	}
 }
 

@@ -107,27 +107,41 @@ var sentinelSuspend = map[string]string{
 	"await_promise": "engine/promises.go:297,324 (suspendingAwaitResult)",
 }
 
+// stopWordInADeferDrain is the ops whose X answers the stop word INSIDE a defer drain and an ordinary word outside one, so their `g1` and `h` token reads
+// `X stop suspends` and a non-drain case of the same op reads `X suspends`. The rule is drain-scoped, which is why this is not sentinelSuspend: that table's
+// ops answer the word everywhere (and have no `h` template), while a contended set_scope is answered the ordinary word outside a drain and the stop word
+// inside one (cleat#5191; ABI.md section 2.10c). Like sentinelSuspend it is derived from the engine's code and a run that disagrees is a stop-and-file.
+var stopWordInADeferDrain = map[string]string{
+	"set_scope": "engine/scope.go:229-232 (freshSetScope, cleat#5191)",
+}
+
+// drainFlags is X's flags in a scaffold drain: `stop suspends` for an op that answers the stop word there, `suspends` for the rest.
+func drainFlags(op string) string {
+	_, sentinel := sentinelSuspend[op]
+	_, inDrain := stopWordInADeferDrain[op]
+	if sentinel || inDrain {
+		return " stop suspends"
+	}
+	return " suspends"
+}
+
 // G1Template is `g1`'s expected sequence: a fresh first segment that suspends in X's body at 1.1. `omitted` names the steps that never open.
 //
 //	open 0, 0 defer, close 0, open 1, 1 defer, close 1, open 2, 2 service, close 2, return,
 //	open 1.0, 1.0 service, close 1.0, open 1.1, 1.1 X [stop] suspends, end suspended <reason>
 //
-// X's flags are `suspends`, and `stop suspends` for the ops in sentinelSuspend (design section 3.6 writes `suspends` for every X; the departure is
+// X's flags are `suspends`, and `stop suspends` for the ops in sentinelSuspend and stopWordInADeferDrain (design section 3.6 writes `suspends` for every X; the departure is
 // recorded in this slice's PR body).
 func G1Template(op, reason string) (tokens, omitted []string, err error) {
 	if err := scaffoldArgs(op, reason); err != nil {
 		return nil, nil, err
-	}
-	flags := " suspends"
-	if _, sentinel := sentinelSuspend[op]; sentinel {
-		flags = " stop suspends"
 	}
 	return []string{
 		"open 0", "0 defer", "close 0",
 		"open 1", "1 defer", "close 1",
 		"open 2", "2 service", "close 2", "return",
 		"open 1.0", "1.0 service", "close 1.0",
-		"open 1.1", "1.1 " + op + flags,
+		"open 1.1", "1.1 " + op + drainFlags(op),
 		"end suspended " + reason,
 	}, []string{"1.2", "0.0"}, nil
 }
@@ -164,7 +178,7 @@ func HTemplate(op, reason string) (tokens, omitted []string, err error) {
 		"open 1", "1 defer", "close 1",
 		"open 2", "2 service refused stop", "drain host",
 		"open 1.0", "1.0 service", "close 1.0",
-		"open 1.1", "1.1 " + op + " suspends",
+		"open 1.1", "1.1 " + op + drainFlags(op),
 		"open 0.0", "0.0 service", "close 0.0",
 		"end suspended " + reason,
 	}, []string{"1.2"}, nil
@@ -236,6 +250,7 @@ var reasonArgs = map[string]string{
 	"await_all_children":       "run_ids",
 	"await_promise":            "promise_id",
 	"await_signals":            "names",
+	"set_scope":                "object_type",
 	"wait_for_event":           "names",
 	"wait_for_event_resumable": "names",
 }
@@ -283,6 +298,15 @@ func ReasonOf(sdk, op string, x guard.Step, pending map[string]bool) (string, er
 			return "", fmt.Errorf("sleep %s is not a number: %s", arg, raw)
 		}
 		return fmt.Sprintf("cleat_sleep(%dms)", ms), nil
+	case "set_scope":
+		// The contended attempt's suspension reason (engine/scope.go, freshSetScope's contended branch): the engine's own key, `vo:<type>:<instance>`
+		// (scopeKeyOf), and the held-by-another text. It needs the instance key as well as the argument reasonArgs names.
+		var objectType, instanceKey string
+		rawKey, hasKey := x.Args["instance_key"]
+		if err := json.Unmarshal(raw, &objectType); err != nil || objectType == "" || !hasKey || json.Unmarshal(rawKey, &instanceKey) != nil || instanceKey == "" {
+			return "", fmt.Errorf("set_scope needs a nonempty object_type and instance_key to derive its suspension reason")
+		}
+		return fmt.Sprintf("virtual object scope vo:%s:%s held by another workflow", objectType, instanceKey), nil
 	case "await_child", "await_promise":
 		var id string
 		if err := json.Unmarshal(raw, &id); err != nil || id == "" {
@@ -440,15 +464,23 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 //	        await_all_children or await_any_child, whose bodies call none.
 //	java:   cleatSleepMs, awaitChild, awaitPromiseMs and awaitSignalsMs (`dispatchUpdates();` in crates/cleat-java/src/main/java/cleat/HostCalls.java).
 //	        NOT awaitAllChildren or awaitAnyChild, whose bodies call none.
+//	csharp: SleepMs, AwaitSignalsMs, AwaitChild and AwaitPromiseMs (packages/cleat-csharp/src/Bindings: HostCalls.cs, HostCalls.Signals.cs,
+//	        HostCalls.Children.cs, HostCalls.Promises.cs, each calling DispatchUpdates() on its first line). NOT AwaitAllChildren or AwaitAnyChild.
+//	typescript: sleep, waitForSignal, awaitPromise (packages/cleat-ts/index.ts) and awaitAll, awaitAny (packages/cleat-ts/groups/children.ts), each wrapping
+//	        its host call in dispatchThen. Unlike Go, await_signals polls. There is no await_child arm: `ctx.child` starts the child as well.
 //
-// Re-derive with `grep -n 'DispatchUpdates()' cleat/*.go`, `grep -n 'dispatch_updates()' python-sdk/cleat_sdk/host_calls.py` and
-// `grep -n 'dispatchUpdates();' crates/cleat-java/src/main/java/cleat/HostCalls.java`. An op outside this
+// Re-derive with `grep -n 'DispatchUpdates()' cleat/*.go`, `grep -n 'dispatch_updates()' python-sdk/cleat_sdk/host_calls.py`,
+// `grep -n 'dispatchUpdates();' crates/cleat-java/src/main/java/cleat/HostCalls.java`,
+// `grep -n 'DispatchUpdates();' packages/cleat-csharp/src/Bindings/*.cs` (its `;` excludes the method's own definition, which is not a dispatch point) and
+// `grep -n 'dispatchThen(' packages/cleat-ts/index.ts packages/cleat-ts/groups/children.ts`. An op outside this
 // table gets no tolerance: a poll inside a step that should not have one is a departure, not a note. The first run of each tuple is the measurement
 // that confirms the table; a tuple that disagrees fails, and the table is not edited to match it.
 var pollingOps = map[string][]string{
-	"go":     {"sleep", "await_child", "await_all_children", "await_any_child", "await_promise"},
-	"python": {"sleep", "await_signals", "await_child", "await_promise"},
-	"java":   {"sleep", "await_signals", "await_child", "await_promise"},
+	"go":         {"sleep", "await_child", "await_all_children", "await_any_child", "await_promise"},
+	"python":     {"sleep", "await_signals", "await_child", "await_promise"},
+	"java":       {"sleep", "await_signals", "await_child", "await_promise"},
+	"csharp":     {"sleep", "await_signals", "await_child", "await_promise"},
+	"typescript": {"sleep", "await_signals", "await_all_children", "await_any_child", "await_promise"},
 }
 
 // dropPolls removes from observed every update poll the binding dispatches inside a step whose op is in pollingOps for this leg's SDK, and says

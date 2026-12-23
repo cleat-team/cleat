@@ -2,222 +2,199 @@
   "sdks": {
     "csharp": {
       "abi": "component",
-      "leg": "pending: S6 supply the csharp conformance guest and required leg #4193",
+      "leg": "required",
       "failure_surface": [
         "code",
         "retryable",
         "text"
       ],
       "failure_gaps": {},
-      "expected_unsupported": {},
+      "expected_unsupported": {
+        "wit:fetch": "pending: HostCalls.Fetch decodes the reply into FetchResponse(Status, Body, Headers), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5223"
+      },
       "identities": {
         "wit:continue-as-new-versioned": {
           "status": "listed",
-          "reason": "pending: S6 will measure continue-as-new-versioned through the csharp script guest #4193"
+          "reason": "pending: HostCalls.ContinueAsNew(input, newVersion) never returns (it throws the suspension), so the can/suspends trace ends at the call where Go and Python continue to the next step #5203"
         },
         "wit:durable-acquire-lock": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-acquire-lock through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-await-all-children": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-await-all-children through the csharp script guest #4193"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await (issue #5185) #4537"
         },
         "wit:durable-await-any-child": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-await-any-child through the csharp script guest #4193"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await (issue #5185) #4537"
         },
         "wit:durable-await-child": {
           "status": "listed",
           "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #4537"
         },
         "wit:durable-await-promise": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-await-promise through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-await-signals": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-await-signals through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-call": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-call through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-call-heartbeat": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-call-heartbeat through the csharp script guest #4193"
+          "reason": "pending: HostCalls.CallWithHeartbeat refuses an interval under one millisecond before the host call, so the host's code-4 refusal (heartbeat/invalid-interval) is unreachable #5205"
         },
         "wit:durable-call-retry": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-call-retry through the csharp script guest #4193"
+          "reason": "pending: HostCalls.CallWithRetry refuses a policy with no attempts before the host call, so the host's code-4 refusal (retry/max-attempts-refused) is unreachable #5205"
         },
         "wit:durable-child-workflow": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-child-workflow through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-child-workflow-with-options": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-child-workflow-with-options through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-complete-update": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-complete-update through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-continue-as-new": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-continue-as-new through the csharp script guest #4193"
+          "reason": "pending: HostCalls.ContinueAsNew never returns (it throws the suspension), so the can/suspends trace ends at the call where Go and Python continue to the next step #5203"
         },
         "wit:durable-create-promise": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-create-promise through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-defer": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-defer through the csharp script guest #4193"
+          "reason": "pending: HostCalls.Defer returns void, so the id the host minted for the registration (S.value, defer-0) is not observable #5204"
         },
         "wit:durable-defer-phase": {
           "status": "listed",
-          "reason": "pending: S6 will measure durable-defer-phase through the csharp script guest #4193"
+          "reason": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206"
         },
         "wit:durable-delete-cron": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-delete-cron through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-list-crons": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-list-crons through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-log": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-log through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-min-version": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-min-version through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-now": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-now through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-poll-cancellation": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-poll-cancellation through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-poll-child": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-poll-child through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-poll-signal": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-poll-signal through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-poll-update": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-poll-update through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-random": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-random through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-register-query-handler": {
           "status": "listed",
-          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
+          "reason": "permanent: the C# SDK deliberately has no register-query-handler binding; tests/csharp/unbound.d/e.txt lists it as a permanent entry (docs/determinism.md, \"Why there is no RegisterQueryHandler\"): use set-query-state"
         },
         "wit:durable-register-update-handler": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-register-update-handler through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-reject-promise": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-reject-promise through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-release-lock": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-release-lock through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-resolve-promise": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-resolve-promise through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-run-detached": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-run-detached through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-run-id": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-run-id through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-schedule-cron": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-schedule-cron through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-schedule-invoke": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-schedule-invoke through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-send": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-send through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-signal-workflow": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-signal-workflow through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-sleep": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-sleep through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-version": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-version through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:durable-wait-for-event": {
           "status": "listed",
-          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event without a C# binding #4193"
+          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event without a C# binding #5202"
         },
         "wit:durable-wait-for-event-resumable": {
           "status": "listed",
-          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event-resumable without a C# binding #4193"
+          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event-resumable without a C# binding #5202"
         },
         "wit:durable-workflow-id": {
-          "status": "listed",
-          "reason": "pending: S6 will measure durable-workflow-id through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:fetch": {
           "status": "listed",
-          "reason": "pending: S6 will measure fetch through the csharp script guest #4193"
+          "reason": "pending: HostCalls.Fetch decodes the reply into FetchResponse(Status, Body, Headers), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5223"
         },
         "wit:get-scope": {
-          "status": "listed",
-          "reason": "pending: S6 will measure get-scope through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:plugin-call": {
-          "status": "listed",
-          "reason": "pending: S6 will measure plugin-call through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:plugin-call-streaming": {
-          "status": "listed",
-          "reason": "pending: S6 will measure plugin-call-streaming through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:set-query-state": {
-          "status": "listed",
-          "reason": "pending: S6 will measure set-query-state through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:set-scope": {
-          "status": "listed",
-          "reason": "pending: S6 will measure set-scope through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:side-effect": {
           "status": "listed",
-          "reason": "pending: S6 will measure side-effect through the csharp script guest #4193"
+          "reason": "pending: the side-effect row is pending on every SDK (no case file, and its S.value and R.recorded credits are unearnable on a replay through a composite binding); C# binds the direct write publicly as HostCalls.SideEffect(string), which no case can call until the row is #5169"
         },
         "wit:side-effect-recorded": {
-          "status": "listed",
-          "reason": "pending: S6 will measure side-effect-recorded through the csharp script guest #4193"
+          "status": "covered"
         },
         "wit:uuid": {
-          "status": "listed",
-          "reason": "pending: S6 will measure uuid through the csharp script guest #4193"
+          "status": "covered"
+        }
+      },
+      "ambient": {
+        "outside": {
+          "wit:durable-defer-phase": "the entry wrapper drains the defer table after the guest's return bracket (EntryHost.Run, DeferTable.Drain), and the drain tells the host it has begun and ended with durable-defer-phase(true) then (false) (packages/cleat-csharp/src/Runtime/DeferTable.cs); both land after the return bracket, outside every step"
+        },
+        "in_step": {
+          "side_effect_recorded": [
+            {
+              "op": "@side-effect",
+              "reason": "HostCalls.SideEffect(Func<string>) asks durable-side-effect-recorded first and, on a fresh run, then writes the value with durable-side-effect inside the same step (packages/cleat-csharp/src/Bindings/HostCalls.G.cs:117-130, cleat#4113)"
+            }
+          ]
         }
       }
     },
@@ -462,6 +439,7 @@
         "retryable": "pending: crates/cleat-java CleatResult carries only the error message string, so a call failure has no retryable flag #5208"
       },
       "expected_unsupported": {
+        "core:cleat_fetch": "pending: HostCalls.cleatFetch decodes the reply into FetchResult(statusCode, headers, body), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5233",
         "core:cleat_interrupt_requested": "pending: the Java SDK has no binding for cleat_interrupt_requested #5210"
       },
       "identities": {
@@ -529,7 +507,7 @@
         },
         "core:cleat_fetch": {
           "status": "listed",
-          "reason": "pending: a required fetch row cannot be declared until only_abi can restrict a both-ABI row #5166"
+          "reason": "pending: HostCalls.cleatFetch decodes the reply into FetchResult(statusCode, headers, body), so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); Python's host_fetch returns it verbatim #5233"
         },
         "core:cleat_get_scope": {
           "status": "covered"
@@ -834,8 +812,7 @@
           "status": "covered"
         },
         "wit:fetch": {
-          "status": "listed",
-          "reason": "pending: a required fetch row cannot be declared until only_abi can restrict a both-ABI row #5166"
+          "status": "covered"
         },
         "wit:get-scope": {
           "status": "covered"
@@ -1121,59 +1098,78 @@
     },
     "typescript": {
       "abi": "core",
-      "leg": "pending: S5 supply the typescript conformance guest and required leg #4193",
+      "leg": "pending: the leg is red on every tuple where the QuickJS interrupt poll lands inside a step bracket, and which tuples that is moves with the guest bytecode (the typescript job is withheld until it is resolved) #5207",
       "failure_surface": [
         "text"
       ],
       "failure_gaps": {
-        "code": "pending: packages/cleat-ts/index.ts carries only the error message string #4193",
-        "retryable": "pending: packages/cleat-ts/index.ts carries only the error message string #4193"
+        "code": "pending: packages/cleat-ts/index.ts settle() rejects with CleatError(message), and the plugin envelope carries no code #5196",
+        "retryable": "pending: packages/cleat-ts/index.ts settle() rejects with CleatError(message), and the plugin envelope carries no retryable flag #5196"
       },
-      "expected_unsupported": {},
+      "expected_unsupported": {
+        "core:cleat_await_child": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200",
+        "core:cleat_child_workflow": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200",
+        "core:cleat_complete_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201",
+        "core:cleat_interrupt_requested": "permanent: polled by the plugin's own QuickJS interrupt handler (crates/cleat-js-plugin/src/lib.rs), never through a __cleat_* global (packages/cleat-ts/host-calls.json)",
+        "core:cleat_poll_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201"
+      },
+      "ambient": {
+        "outside": {
+          "core:cleat_defer_phase": "workflow() always runs finish(), which calls drainDefers(), which brackets its bodies with __cleat_defer_phase(true) then (false), even with no defers (packages/cleat-ts/index.ts drainDefers); both land after the guest return bracket, outside every step",
+          "core:cleat_json_stringify": "workflow() reports the result with __cleat_result(resultText(v)), and resultText canonicalises through __cleat_json_stringify (packages/cleat-ts/index.ts); that runs after finish(), outside every bracket, on every completed run",
+          "core:cleat_interrupt_requested": "the plugin's QuickJS interrupt handler polls the host's interrupt flag between bytecode ops (crates/cleat-js-plugin/src/lib.rs), through no __cleat_* global and no binding, so it dispatches wherever the runtime happens to be; this entry covers the dispatches outside every step"
+        },
+        "in_step": {
+          "side_effect_recorded": [
+            {
+              "op": "@side-effect",
+              "reason": "ctx.sideEffect asks __cleat_side_effect_recorded first and, on a fresh run, writes the value with __cleat_side_effect inside the same step (packages/cleat-ts/index.ts sideEffect, cleat#4113)"
+            }
+          ]
+        }
+      },
       "identities": {
         "core:cleat_acquire_lock": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_acquire_lock through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_all_children": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_all_children through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
         },
         "core:cleat_await_any_child": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_any_child through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket (and known failures) (also #5211) #5207"
         },
         "core:cleat_await_child": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_child through the typescript script guest #4193"
+          "reason": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200"
         },
         "core:cleat_await_promise": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_promise through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket (and known failures) (also #5211) #5207"
         },
         "core:cleat_await_signals": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_signals through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket (and known failures) (also #5211, #5214) #5207"
         },
         "core:cleat_call": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_call through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5196"
         },
         "core:cleat_call_heartbeat": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_call_heartbeat through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json (also #5196) #5216"
         },
         "core:cleat_call_retry": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_call_retry through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket (and known failures) (also #5216, #5215, #5196) #5207"
         },
         "core:cleat_child_workflow": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_child_workflow through the typescript script guest #4193"
+          "reason": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200"
         },
         "core:cleat_child_workflow_with_options": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_child_workflow_with_options through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_complete": {
           "status": "listed",
@@ -1181,83 +1177,73 @@
         },
         "core:cleat_complete_update": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_complete_update through the typescript script guest #4193"
+          "reason": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201"
         },
         "core:cleat_continue_as_new": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_continue_as_new through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5212"
         },
         "core:cleat_continue_as_new_versioned": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_continue_as_new_versioned through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5212"
         },
         "core:cleat_create_promise": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_create_promise through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_defer": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_defer through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5213"
         },
         "core:cleat_defer_phase": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_defer_phase through the typescript script guest #4193"
+          "reason": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, so no Ctx member an arm can call dispatches it #5192"
         },
         "core:cleat_delete_cron": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_delete_cron through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_fetch": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_fetch through the typescript script guest #4193"
+          "reason": "pending: no arm drives the fetch row yet, and the typescript leg is red on interrupt polls inside a step bracket #5207"
         },
         "core:cleat_get_scope": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_get_scope through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_interrupt_requested": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_interrupt_requested through the typescript script guest #4193"
+          "reason": "permanent: polled by the plugin's own QuickJS interrupt handler (crates/cleat-js-plugin/src/lib.rs), never through a __cleat_* global (packages/cleat-ts/host-calls.json)"
         },
         "core:cleat_json_parse": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_json_parse through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_json_stringify": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_json_stringify through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_list_crons": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_list_crons through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5211"
         },
         "core:cleat_log": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_log through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_min_version": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_min_version through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_now": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_now through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_cancellation": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_cancellation through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_child": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_child through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5211"
         },
         "core:cleat_poll_signal": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_signal through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_update": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_update through the typescript script guest #4193"
+          "reason": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201"
         },
         "core:cleat_poll_work": {
           "status": "listed",
@@ -1265,103 +1251,88 @@
         },
         "core:cleat_random": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_random through the typescript script guest #4193"
+          "reason": "pending: the SDK returns the i64 as a decimal string where Go and Python return a number, and the shape check accepts a quoted number #5219"
         },
         "core:cleat_register_query_handler": {
           "status": "listed",
           "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
         },
         "core:cleat_register_update_handler": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_register_update_handler through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_reject_promise": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_reject_promise through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_release_lock": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_release_lock through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_resolve_promise": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_resolve_promise through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_run_detached": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_run_detached through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_run_id": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_run_id through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_schedule_cron": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_schedule_cron through the typescript script guest #4193"
+          "reason": "pending: cron/invalid-args also answers a different error text, because the SDK JSON-encodes the input so malformed text cannot be sent (#5218), and its tuples fail on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
         },
         "core:cleat_schedule_invoke": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_schedule_invoke through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_send": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_send through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_set_scope": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_set_scope through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity is a known failure in known-failures.json #5211"
         },
         "core:cleat_side_effect": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_side_effect through the typescript script guest #4193"
+          "reason": "pending: no direct cleat_side_effect binding, so a replay cannot earn the write #5169"
         },
         "core:cleat_side_effect_recorded": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_side_effect_recorded through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_signal_workflow": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_signal_workflow through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_sleep": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_sleep through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
         },
         "core:cleat_start_detached": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_start_detached through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_uuid": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_uuid through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_version": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_version through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:cleat_wait_for_event": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_wait_for_event through the typescript script guest #4193"
+          "reason": "pending: no public binding dispatches core:cleat_wait_for_event outside an update handler, which the runner does not execute #5181"
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_wait_for_event_resumable through the typescript script guest #4193"
+          "reason": "pending: the row declares D3.answers but its export refuses first (inline gate), and no code-9 re-entry is reachable through the runner #5183"
         },
         "core:cleat_workflow_id": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_workflow_id through the typescript script guest #4193"
+          "status": "covered"
         },
         "core:plugin_call": {
           "status": "listed",
-          "reason": "pending: S5 will measure plugin_call through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
         },
         "core:plugin_call_streaming": {
           "status": "listed",
-          "reason": "pending: S5 will measure plugin_call_streaming through the typescript script guest #4193"
+          "reason": "pending: a tuple of this identity fails on the interrupt poll the QuickJS runtime dispatches inside a step bracket #5207"
         },
         "core:set_query_state": {
-          "status": "listed",
-          "reason": "pending: S5 will measure set_query_state through the typescript script guest #4193"
+          "status": "covered"
         }
       }
     }

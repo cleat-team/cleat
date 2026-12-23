@@ -278,21 +278,6 @@ func withChildStore(f *fakeDetachedStore) []engine.EngineOption {
 	return []engine.EngineOption{engine.WithChildWorkflowStore(f)}
 }
 
-func TestCSharpGroupGRunDetachedStartsTheRunAndRecordsItsId(t *testing.T) {
-	st := &fakeDetachedStore{id: "run-from-the-store"}
-	res := runConformanceEntry(t, "g_run_detached", entryRun{WorkflowID: "wf-g-5", Input: `{"name":"audit.report","input":"{\"k\":1}"}`, Options: withChildStore(st)})
-	if mustFinish(t, res)["started"] != true {
-		t.Fatalf("got %s", res.Result)
-	}
-	if st.count() != 1 || st.calls[0] != `wf-g-5|audit.report|{"k":1}|v0` {
-		t.Errorf("the store saw %v, want one start of audit.report by wf-g-5 with the input unchanged", st.calls)
-	}
-	rec := groupGRecord(t, res, engine.EventTypeRunDetached)
-	if rec.DetachedName != "audit.report" || rec.DetachedRunID != "run-from-the-store" || rec.DetachedInput != `{"k":1}` {
-		t.Errorf("the recorded run is %+v, want the name, the input and the id the store issued", rec)
-	}
-}
-
 // A name that is not a valid name is refused before the store is reached, as a host status the SDK raises.
 func TestCSharpGroupGRunDetachedARefusedNameNeverReachesTheStore(t *testing.T) {
 	st := &fakeDetachedStore{id: "x"}
@@ -302,22 +287,6 @@ func TestCSharpGroupGRunDetachedARefusedNameNeverReachesTheStore(t *testing.T) {
 	}
 	if st.count() != 0 {
 		t.Errorf("the store was asked %d time(s) for a refused name", st.count())
-	}
-}
-
-// Replay returns from the record and does not start the run a second time.
-func TestCSharpGroupGRunDetachedReplayStartsNothing(t *testing.T) {
-	in := `{"name":"audit.report","input":"{}"}`
-	st := &fakeDetachedStore{id: "r1"}
-	fresh := runConformanceEntry(t, "g_run_detached", entryRun{WorkflowID: "wf-g-6", Input: in, Options: withChildStore(st)})
-	groupGRecord(t, fresh, engine.EventTypeRunDetached)
-	again := &fakeDetachedStore{id: "r2"}
-	replay := runConformanceEntry(t, "g_run_detached", entryRun{WorkflowID: "wf-g-6", Input: in, Replay: fresh.History, Options: withChildStore(again)})
-	if mustFinish(t, replay)["started"] != true {
-		t.Fatal("the replay did not complete")
-	}
-	if again.count() != 0 {
-		t.Errorf("the replay started the run %d time(s), want none", again.count())
 	}
 }
 

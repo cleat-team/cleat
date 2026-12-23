@@ -14,6 +14,7 @@ import (
 
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"
+	cleatwasm "github.com/cleat-team/cleat/wasm"
 )
 
 // S0 is the pinned start instant of every run, in Unix milliseconds. It is the workflow's start time and the engine clock (plus the run's wake
@@ -23,7 +24,8 @@ const S0 = int64(4102444800000)
 
 // Input is one execution.
 type Input struct {
-	// Entry is the exported function to run; the script guests export `run`.
+	// Entry is the exported function to run; the Go and Python script guests export `run`. Empty means defaultEntry(the module): `run`, or the
+	// C# guest's `conformance_script`, which is one of several entries in one component and is chosen by name.
 	Entry string
 	// Args is the JSON input; Nonce is the one the guest's brackets carry.
 	Args  json.RawMessage
@@ -82,13 +84,44 @@ type Observed struct {
 	Accesses []Access
 }
 
-// Run executes the module once. The Wasmtime backend is created and closed per run, so no state leaks between a fresh run and its replay.
+// sharedBackend is the one Wasmtime backend every Run in this process executes on. It is created on first use and deliberately never closed: the
+// process owns it, and a test binary exiting releases it. Its epoch-ticker goroutine and compiled-module cache therefore live as long as the test
+// binary; that is the intended trade, and it is the worker's shape (one root backend for the process), so there is no cleanup hook.
+//
+// It used to be created and closed per run, and the cost of that is a component compile per run. A Python or C# guest is a ~20 MB component, and the
+// compile is about 3.5 s of the 4-9 s a tuple takes (a fresh run and its replay each paid it; a wake tuple three times), so the Python leg's package
+// ran 1775 s against its 1800 s `-timeout 30m` on develop and a few more tuples tipped it over (cleat#5164, 2026-12-22, `panic: test timed out after
+// 30m0s` in hostcalls (python)). Measured from the CI logs: develop run 51157686561 package elapsed 1775.45 s over 268 python tuples.
+//
+// What the shared backend carries between runs is compiled code and nothing else. Engine.Replay already runs every execution on a `PerExecution`
+// copy (a fresh handler, work data and store), which is the same shape the worker has, one root backend serving every workflow; the case's stores,
+// clock, logger and trace callback are per Engine and are built per Run below. So a fresh run and its replay still share no state a guest can
+// observe. The backend takes no per-run options here, so there is nothing a run could configure that the next would inherit.
+var (
+	sharedBackendMu sync.Mutex
+	sharedBackend   engine.WasmBackend
+)
+
+func backendForRun(ctx context.Context) (engine.WasmBackend, error) {
+	sharedBackendMu.Lock()
+	defer sharedBackendMu.Unlock()
+	if sharedBackend != nil {
+		return sharedBackend, nil
+	}
+	b, err := engine.NewWasmtimeBackend(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sharedBackend = b
+	return sharedBackend, nil
+}
+
+// Run executes the module once, on the process's shared Wasmtime backend (see sharedBackend for what is and is not carried between runs).
 func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
-	backend, err := engine.NewWasmtimeBackend(ctx)
+	backend, err := backendForRun(ctx)
 	if err != nil {
 		return Observed{}, fmt.Errorf("wasmtime backend: %w", err)
 	}
-	defer backend.Close(ctx)
 	// A nil caller is the empty fake unless the case asked for none: `no-caller` is the only way to run an engine whose `caller` is nil, which is
 	// what makes a send or a schedule invoke start no goroutine.
 	if in.Caller == nil && !in.NoCaller {
@@ -141,7 +174,7 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 		in.Plugins.Log = in.Log
 	}
 	if in.Entry == "" {
-		in.Entry = "run"
+		in.Entry = defaultEntry(wasm)
 	}
 	if in.Args == nil {
 		in.Args = json.RawMessage(`{}`)
@@ -206,6 +239,22 @@ func Run(ctx context.Context, wasm []byte, in Input) (Observed, error) {
 		out.Err = runErr.Error()
 	}
 	return out, nil
+}
+
+// CSharpEntry is the C# script guest's entry name. The C# conformance project is ONE component holding every Group*.cs entry beside this one, so the
+// engine must be told which to run (it folds the name into `__cleat_entry__`, engine/component_cgo.go); the Go and Python guests have one entry each,
+// named `run`.
+const CSharpEntry = "conformance_script"
+
+// defaultEntry is the entry a module is run through when the Input names none. It reads the module's own `cleat.metadata` language stamp, the
+// same one CheckDeclaredLanguage reads, and answers CSharpEntry for `csharp`; anything else, including bytes with no stamp (a core WAT test module)
+// or none that parse, is `run`, which is what every runner path used before C# had a leg. Every path reaches this one line -- tuples, the bracket
+// probe, d0, d0reg, the wake pair and the replay fixtures all go through Run -- so no caller threads an entry name.
+func defaultEntry(wasm []byte) string {
+	if meta, err := cleatwasm.ReadMetadata(wasm); err == nil && meta.Language == "csharp" {
+		return CSharpEntry
+	}
+	return "run"
 }
 
 // workflowID is the id the engine runs under. The chain is the case's own id, else the promise store's (which is where every run took it from before

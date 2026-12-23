@@ -54,28 +54,6 @@ public static class GroupD
         catch (CleatCallException e) { return Failure(e); }
     }
 
-    private static JsonNode Scope(HostCalls h)
-    {
-        var (t, k) = h.GetScope();
-        return new JsonObject { ["type"] = t, ["key"] = k };
-    }
-
-    /// <summary>Input: first {type,key}, second {type,key}. Sets the first, reads, switches to the second, reads, clears, reads.</summary>
-    [CleatEntry("d_scope_walk")]
-    public static JsonNode ScopeWalk(HostCalls h, JsonElement input)
-    {
-        var o = new JsonObject { ["initial"] = Scope(h) };
-        var a = input.GetProperty("first");
-        var b = input.GetProperty("second");
-        o["prevOnFirst"] = h.SetScope(a.GetProperty("type").GetString()!, a.GetProperty("key").GetString()!);
-        o["afterFirst"] = Scope(h);
-        o["prevOnSecond"] = h.SetScope(b.GetProperty("type").GetString()!, b.GetProperty("key").GetString()!);
-        o["afterSecond"] = Scope(h);
-        o["prevOnClear"] = h.SetScope("", "");
-        o["afterClear"] = Scope(h);
-        return o;
-    }
-
     /// <summary>Input: type, key. A half-empty scope must be refused by the SDK before the host.</summary>
     [CleatEntry("d_scope_partial")]
     public static JsonNode ScopePartial(HostCalls h, JsonElement input)

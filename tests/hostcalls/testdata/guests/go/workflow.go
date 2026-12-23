@@ -17,7 +17,7 @@
 // interrupt_requested. An arm calling h.UUID would dispatch `core:cleat_workflow_id` (through the host-backed WorkflowID closure), not
 // `core:cleat_uuid`, inside its brackets: a dispatch of the wrong identity, not a conformance result. The step reports `unsupported`, which the
 // leg accepts only for an identity Go declares in `expected_unsupported` — since cleat#5125, as a `permanent:` record under the guard's
-// `permanentFor` allowlist. `fetch` and `defer_phase` have ops in tests/hostcalls/calls.json, are not K3 rows, and have no arm either.
+// `permanentFor` allowlist. `fetch` is a K1 row with its own case file (cases/fetch.json) and has no arm either: the Go SDK's Fetch* methods map to cleat_call, so `core:cleat_fetch` is a `permanent:` record and every Go fetch tuple reports `unsupported` (cleat#5166). `defer_phase` has an op in tests/hostcalls/calls.json, is not a K3 row, and has no arm.
 //
 // The guest never catches the SDK's stop signal: a step that stops the run unwinds through the entry wrapper and no outcome list is written.
 package hostcallsscript
@@ -752,7 +752,7 @@ func (g *guest) dispatch(s step, path string) outcome {
 		return outcome{Kind: "ok"}
 	case "set_scope":
 		// SetScope returns the previous scope in the host's own spelling and swallows a host refusal (cleat/runtime_workflow.go:165-181), so the
-		// only outcome it states is the string. A contended scope is not a refusal: the host arms a suspension and answers an ordinary word.
+		// only outcome it states is the string. A contended scope is not a refusal: the host arms a suspension and answers an ordinary word outside a defer drain (inside one, the stop word, cleat#5191).
 		objectType, err := g.str(s, "object_type", "")
 		if err != nil {
 			return raised(err)

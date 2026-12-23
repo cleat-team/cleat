@@ -143,18 +143,6 @@ func TestCSharpGroupBAwaitPromiseRejectedIsARejectionWithItsReason(t *testing.T)
 	}
 }
 
-func TestCSharpGroupBAwaitPromiseHostErrorIsACallExceptionNotAValue(t *testing.T) {
-	res := runConformanceEntry(t, "b_await_promise", entryRun{Input: promiseIn}) // no promise store at all
-	got := mustFinish(t, res)
-	if got["raised"] == nil || got["raised"] == "" {
-		t.Fatalf("a host error reached the guest as a value: %v", got)
-	}
-	if ops := opsOf(res); len(ops) != 0 {
-		t.Errorf("the guest ran on after a host error and made %v", ops)
-	}
-	t.Logf("a host error surfaces as %v: %v", got["raised"], got["message"])
-}
-
 func TestCSharpGroupBAwaitPromiseTimeoutIsATimeoutNotAnEmptyValue(t *testing.T) {
 	store := &fakePromiseStore{}
 	opts := []engine.EngineOption{engine.WithPromiseStore(store)}
@@ -202,15 +190,6 @@ func TestCSharpGroupBCreatePromiseReturnsTheIdTheStoreWasGiven(t *testing.T) {
 	}
 }
 
-func TestCSharpGroupBResolvePromiseReachesTheStore(t *testing.T) {
-	store := &fakePromiseStore{}
-	got := mustFinish(t, runConformanceEntry(t, "b_resolve_promise", entryRun{Input: `{"id":"p9","value":"done"}`,
-		Options: []engine.EngineOption{engine.WithPromiseStore(store)}}))
-	if got["ok"] != true || len(store.resolved) != 1 || store.resolved[0].ID != "p9" || store.resolved[0].Value != "done" {
-		t.Errorf("got %v, store resolved %+v", got, store.resolved)
-	}
-}
-
 func TestCSharpGroupBRejectPromiseReachesTheStore(t *testing.T) {
 	store := &fakePromiseStore{}
 	got := mustFinish(t, runConformanceEntry(t, "b_reject_promise", entryRun{Input: `{"id":"p9","error":"nope"}`,
@@ -218,24 +197,6 @@ func TestCSharpGroupBRejectPromiseReachesTheStore(t *testing.T) {
 	if got["ok"] != true || len(store.rejected) != 1 || store.rejected[0].ID != "p9" || store.rejected[0].Value != "nope" {
 		t.Errorf("got %v, store rejected %+v", got, store.rejected)
 	}
-}
-
-func TestCSharpGroupBResolvePromiseFailureIsACallExceptionNotASilentSuccess(t *testing.T) {
-	got := mustFinish(t, runConformanceEntry(t, "b_resolve_promise", entryRun{Input: `{"id":"missing","value":"v"}`,
-		Options: []engine.EngineOption{engine.WithPromiseStore(&fakePromiseStore{resolveErr: engine.ErrPromiseNotFound})}}))
-	if got["ok"] == true || got["raised"] == nil {
-		t.Fatalf("a store failure was reported as success: %v", got)
-	}
-	t.Logf("a failed resolve surfaces as %v (code %v): %v", got["raised"], got["code"], got["message"])
-}
-
-func TestCSharpGroupBRejectPromiseFailureIsACallExceptionNotASilentSuccess(t *testing.T) {
-	got := mustFinish(t, runConformanceEntry(t, "b_reject_promise", entryRun{Input: `{"id":"missing","error":"nope"}`,
-		Options: []engine.EngineOption{engine.WithPromiseStore(&fakePromiseStore{rejectErr: engine.ErrPromiseNotFound})}}))
-	if got["ok"] == true || got["raised"] == nil {
-		t.Fatalf("a store failure was reported as success: %v", got)
-	}
-	t.Logf("a failed reject surfaces as %v (code %v): %v", got["raised"], got["code"], got["message"])
 }
 
 // ---- signals --------------------------------------------------------------------------------------------------------------------
@@ -288,19 +249,6 @@ func TestCSharpGroupBAwaitSignalsTimeoutIsATimeoutNotAnEmptySignal(t *testing.T)
 	}
 }
 
-func TestCSharpGroupBAwaitSignalsFreshWaitStopsTheGuestAtTheWait(t *testing.T) {
-	res := runConformanceEntry(t, "b_await_signals", entryRun{Input: signalIn, Options: []engine.EngineOption{engine.WithSignalStore(newFakeSignalStore())}})
-	if res.Err != nil {
-		t.Fatalf("the run FAILED where it should have suspended: %v", res.Err)
-	}
-	if res.Suspended == nil {
-		t.Fatalf("the run completed (%s); with no signal pending it should have suspended", res.Result)
-	}
-	if ops := opsOf(res); len(ops) != 0 {
-		t.Errorf("the guest ran on past the wait and made %v", ops)
-	}
-}
-
 // timeout_ms 0 is DO NOT WAIT, as it is for the host's await_signals (cleat#1331) and in every SDK (cleat#4144; before that this SDK
 // mapped 0 to "wait indefinitely", and this test pinned it). With no signal pending the run completes with a timeout at once.
 func TestCSharpGroupBAwaitSignalsZeroTimeoutDoesNotWait(t *testing.T) {
@@ -308,36 +256,6 @@ func TestCSharpGroupBAwaitSignalsZeroTimeoutDoesNotWait(t *testing.T) {
 		Options: []engine.EngineOption{engine.WithSignalStore(newFakeSignalStore())}}))
 	if got["timed_out"] != true || got["name"] != "" || got["payload"] != "" {
 		t.Errorf("timeout_ms 0: got %v, want timed_out=true and nothing else (it must not wait)", got)
-	}
-}
-
-// CONTROL for the test above: waiting without a limit is explicit, and the largest count the guest can pass is that wait. With no signal
-// pending the run must SUSPEND at the wait. Without this row, "completes with a timeout" is also what a host that never waits does.
-func TestCSharpGroupBAwaitSignalsTheLargestTimeoutWaitsWithoutALimit(t *testing.T) {
-	res := runConformanceEntry(t, "b_await_signals", entryRun{Input: `{"names":["approve"],"timeout_ms":9223372036854775807}`,
-		Options: []engine.EngineOption{engine.WithSignalStore(newFakeSignalStore())}})
-	if res.Err != nil {
-		t.Fatalf("the run FAILED where it should have suspended: %v", res.Err)
-	}
-	if res.Suspended == nil {
-		t.Fatalf("the largest timeout completed (%s): it did not wait", res.Result)
-	}
-	if ops := opsOf(res); len(ops) != 0 {
-		t.Errorf("the guest ran on past the wait and made %v", ops)
-	}
-}
-
-func TestCSharpGroupBPollSignalFindsAPendingSignalAndReportsNoneAsNotFound(t *testing.T) {
-	sigs := newFakeSignalStore()
-	sigs.pending("approve", "yes")
-	opts := []engine.EngineOption{engine.WithSignalStore(sigs)}
-	got := mustFinish(t, runConformanceEntry(t, "b_poll_signal", entryRun{Input: `{"name":"approve"}`, Options: opts}))
-	if got["found"] != true || got["payload"] != "yes" {
-		t.Errorf("pending: got %v", got)
-	}
-	got = mustFinish(t, runConformanceEntry(t, "b_poll_signal", entryRun{Input: `{"name":"nothing"}`, Options: opts}))
-	if got["found"] != false || got["payload"] != "" {
-		t.Errorf("none pending: got %v", got)
 	}
 }
 

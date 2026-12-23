@@ -5,6 +5,9 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,11 +18,15 @@ import (
 	cleatwasm "github.com/cleat-team/cleat/wasm"
 )
 
-// GoGuestPath and PythonGuestPath are the script guests, relative to the repository root (section 5.2).
+// GoGuestPath, PythonGuestPath and TypeScriptGuestPath are the script guests, relative to the repository root (section 5.2).
 const (
-	GoGuestPath     = "tests/hostcalls/testdata/guests/go"
-	PythonGuestPath = "tests/hostcalls/testdata/guests/python"
-	JavaGuestPath   = "tests/hostcalls/testdata/guests/java"
+	GoGuestPath         = "tests/hostcalls/testdata/guests/go"
+	PythonGuestPath     = "tests/hostcalls/testdata/guests/python"
+	JavaGuestPath       = "tests/hostcalls/testdata/guests/java"
+	TypeScriptGuestPath = "tests/hostcalls/testdata/guests/typescript"
+	// CSharpGuestPath is the C# conformance project: ONE project and one component, holding the script guest (ConformanceScript*.cs, entry
+	// `conformance_script`) beside every Group*.cs entry tests/csharp drives.
+	CSharpGuestPath = "packages/cleat-csharp/conformance"
 )
 
 var (
@@ -34,7 +41,31 @@ var (
 	javaGuestOnce sync.Once
 	javaGuest     []byte
 	javaGuestErr  error
+
+	typeScriptGuestOnce sync.Once
+	typeScriptGuest     []byte
+	typeScriptGuestErr  error
+
+	csharpGuestOnce sync.Once
+	csharpGuest     []byte
+	csharpGuestErr  error
 )
+
+// ErrBuildFailed and ErrBuildUnmeasured separate the two ways a `cleat build --target csharp` can end badly, because they send the reader to
+// different places. `cleat build` exits 1 when the PROJECT was refused (the determinism vet, or a compile error: a finding about the guest) and 2
+// when the TOOLCHAIN could not run (docker, the pinned image, the toolchain directory: a failure of the check, not a finding about the guest). Both fail
+// the leg and neither may read as a pass; a caller says UNMEASURED only for the second.
+var (
+	ErrBuildFailed     = errors.New("the build refused the guest (cleat build exit 1: a finding about the project)")
+	ErrBuildUnmeasured = errors.New("the build could not run (cleat build exit 2 or no exit status: a failure of the toolchain, not a finding about the guest)")
+)
+
+// declaredLanguage maps an SDK's inventory name to the language its build stamps into `cleat.metadata`, for the SDKs where the two differ. A TypeScript
+// module is built by the JavaScript toolchain and declares "javascript" (packages/cleat-ts/build.sh; engine.WasmtimeLanguages), so the check below
+// compares against the mapped value; an SDK absent here declares its own name. Append-only: one key per SDK that needs one.
+var declaredLanguage = map[string]string{
+	"typescript": "javascript",
+}
 
 // RepoRoot is the root of the git worktree the runner is running in.
 func RepoRoot() (string, error) {
@@ -173,6 +204,75 @@ func BuildJavaGuest(ctx context.Context) ([]byte, error) {
 	return javaGuest, javaGuestErr
 }
 
+// BuildCSharpGuest builds the C# script guest once per process with `cleat build --target csharp`, as tests/csharp/conformance_harness_test.go does,
+// and returns the component. It needs docker and the pinned .NET toolchain image (the first build downloads it); the caller gates on docker by name
+// before calling, as the engine's Python tests gate on componentize-py. The component holds every entry of the conformance project, and the leg runs the
+// one named CSharpEntry.
+//
+// The build is `go build` of cmd/cleat and then an exec of that binary, never `go run`: `go run` collapses a child's exit status 2 into 1, and the
+// two are the whole point of ErrBuildFailed against ErrBuildUnmeasured.
+func BuildCSharpGuest(ctx context.Context) ([]byte, error) {
+	csharpGuestOnce.Do(func() {
+		csharpGuest, csharpGuestErr = buildCSharpGuest(ctx, nil)
+	})
+	return csharpGuest, csharpGuestErr
+}
+
+// buildCSharpGuest is BuildCSharpGuest's body without the once, so a test can build against a stub toolchain through extraEnv (CLEAT_CSHARP_DIR).
+func buildCSharpGuest(ctx context.Context, extraEnv []string) ([]byte, error) {
+	root, err := RepoRoot()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	work, err := os.MkdirTemp("", "hostcalls-csharp-guest-")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	defer os.RemoveAll(work)
+	// `go test ./tests/hostcalls/...` runs the root package and this one as two processes, and a csharp leg builds in both. build.sh writes obj/ and bin/
+	// INSIDE the read-write-mounted project, so two concurrent builds would race on them. The lock is per project directory, so two worktrees do not wait
+	// for each other. tests/csharp does not take it (out of scope): do not run it beside this leg in one worktree.
+	sum := sha256.Sum256([]byte(filepath.Join(root, CSharpGuestPath)))
+	unlock, err := lockFile(filepath.Join(os.TempDir(), "cleat-hostcalls-csharp-"+hex.EncodeToString(sum[:6])+".lock"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: taking the build lock: %v", ErrBuildUnmeasured, err)
+	}
+	defer unlock()
+
+	bin := filepath.Join(work, "cleat")
+	goBuild := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/cleat")
+	goBuild.Dir = root
+	if out, err := goBuild.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("%w: building cmd/cleat in %s: %v\n%s", ErrBuildFailed, root, err, out)
+	}
+	outDir := filepath.Join(work, "out")
+	// Flags BEFORE the path: `cleat build` exits 1 on a flag after the project (cmd/cleat/trailing_flags.go).
+	cmd := exec.CommandContext(ctx, bin, "build", "--target", "csharp", "-o", outDir, "--version", "1", CSharpGuestPath)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), extraEnv...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return nil, fmt.Errorf("%w: cleat build --target csharp %s:\n%s", ErrBuildFailed, CSharpGuestPath, out)
+		}
+		return nil, fmt.Errorf("%w: cleat build --target csharp %s: %v\n%s", ErrBuildUnmeasured, CSharpGuestPath, err, out)
+	}
+	// The output file is named after the project's AssemblyName (`conformance.wasm`); exactly one is required.
+	files, err := filepath.Glob(filepath.Join(outDir, "*.wasm"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	if len(files) != 1 {
+		return nil, fmt.Errorf("%w: building the C# script guest in %s produced %d .wasm files, want exactly one:\n%s", ErrBuildUnmeasured, root, len(files), out)
+	}
+	wasm, err := os.ReadFile(files[0])
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	return wasm, nil
+}
+
 // CheckDeclaredLanguage says whether the guest the leg built declared itself the SDK it names (section 5.2). CheckLanguage reads the ABI's
 // version word, which separates a core module from a component; this reads the build's own `cleat.metadata` language stamp, which separates two
 // component SDKs. Both are needed: a Python leg handed a C# component would pass CheckLanguage and measure C# twice, which is the failure
@@ -185,8 +285,12 @@ func CheckDeclaredLanguage(wasm []byte, sdk string) *Unmeasured {
 	if meta.Language == "" {
 		return &Unmeasured{fmt.Sprintf("the %s guest's cleat.metadata declares no language, so the leg cannot tell which SDK's guest it would run", sdk)}
 	}
-	if meta.Language != sdk {
-		return &Unmeasured{fmt.Sprintf("the %s leg's guest declares language %q, want %q: the leg would run another SDK's guest", sdk, meta.Language, sdk)}
+	want := sdk
+	if mapped, ok := declaredLanguage[sdk]; ok {
+		want = mapped
+	}
+	if meta.Language != want {
+		return &Unmeasured{fmt.Sprintf("the %s leg's guest declares language %q, want %q: the leg would run another SDK's guest", sdk, meta.Language, want)}
 	}
 	return nil
 }
@@ -205,4 +309,68 @@ func CheckLanguage(wasm []byte, sdk, abi string) *Unmeasured {
 		return &Unmeasured{fmt.Sprintf("the %s leg is a %s ABI but the guest's version word is % x, want % x: the leg would run another SDK's guest", sdk, abi, wasm[4:8], want)}
 	}
 	return nil
+}
+
+// BuildTypeScriptGuest builds the TypeScript script guest once per process with packages/cleat-ts/build.sh, as tests/typescript does, and returns the
+// core module. The entry is `run`; build.sh writes `<OUT_DIR>/workflow.wasm`. The caller gates on the toolchain by name first
+// (MissingTypeScriptTools). A failure to build, build.sh's exit 2 included, is the leg's UNMEASURED, never a pass.
+func BuildTypeScriptGuest(ctx context.Context) ([]byte, error) {
+	typeScriptGuestOnce.Do(func() {
+		root, err := RepoRoot()
+		if err != nil {
+			typeScriptGuestErr = err
+			return
+		}
+		dir, err := os.MkdirTemp("", "hostcalls-typescript-guest-")
+		if err != nil {
+			typeScriptGuestErr = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		// The source is named relative to `root` and resolved by the child against cmd.Dir, as BuildPythonGuest does, so nothing read from outside this
+		// package reaches the command line (gosec G204); the only variable argument is `dir`, a temp directory this function just created.
+		src := "./" + TypeScriptGuestPath + "/workflow.ts"
+		cmd := exec.CommandContext(ctx, "./packages/cleat-ts/build.sh", src, "run")
+		cmd.Dir = root
+		// build.sh keeps its intermediates in the package's own `.work/` under OUT_NAME, so a name of this leg's own keeps them from `workflow.*` there,
+		// which tests/typescript writes: a local run of both would otherwise interleave on one file name.
+		cmd.Env = append(os.Environ(), "OUT_DIR="+dir, "OUT_NAME=hostcalls-guest")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			typeScriptGuestErr = fmt.Errorf("building the TypeScript script guest in %s (run packages/cleat-ts/bootstrap.sh first): %v\n%s", root, err, out)
+			return
+		}
+		files, err := filepath.Glob(filepath.Join(dir, "*.wasm"))
+		if err != nil {
+			typeScriptGuestErr = err
+			return
+		}
+		if len(files) != 1 {
+			typeScriptGuestErr = fmt.Errorf("building the TypeScript script guest in %s produced %d .wasm files, want exactly one", root, len(files))
+			return
+		}
+		typeScriptGuest, typeScriptGuestErr = os.ReadFile(files[0])
+	})
+	return typeScriptGuest, typeScriptGuestErr
+}
+
+// MissingTypeScriptTools names what a TypeScript guest build needs and this checkout or PATH lacks, or "" when all of it is there: the package's own
+// Javy binary under `.tools/`, its bundler under `node_modules/.bin/` (both installed by packages/cleat-ts/bootstrap.sh), `cargo`, `node`, and the
+// Rust target wasm32-wasip1. It is the same set tests/typescript/typescript_build_test.go gates on, and lives here rather than in a test file because
+// scripts/check-typescript-tier.py keeps the toolchain's name out of every test file outside tests/typescript/.
+func MissingTypeScriptTools(root string) string {
+	var missing []string
+	for _, rel := range []string{".tools/javy", "node_modules/.bin/esbuild"} {
+		if _, err := os.Stat(filepath.Join(root, "packages", "cleat-ts", rel)); err != nil {
+			missing = append(missing, "packages/cleat-ts/"+rel)
+		}
+	}
+	for _, tool := range []string{"cargo", "node"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			missing = append(missing, tool)
+		}
+	}
+	if out, err := exec.Command("rustup", "target", "list", "--installed").Output(); err != nil || !strings.Contains(string(out), "wasm32-wasip1") {
+		missing = append(missing, "the Rust target wasm32-wasip1")
+	}
+	return strings.Join(missing, ", ")
 }

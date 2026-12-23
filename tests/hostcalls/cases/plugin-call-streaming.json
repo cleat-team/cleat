@@ -11,12 +11,12 @@
     "F.code2",
     "F.code4",
     "V.plugin-name",
-    "V.function-name"
+    "V.function-name",
+    "L.payload.at",
+    "L.payload.over"
   ],
   "na": {
-    "L.payload.at": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.payload.over": "n/a: no payload-size limit is measured for this call yet (issue #5164)",
-    "L.response.over": "n/a: no response-size limit is measured for this call yet (issue #5164)",
+    "L.response.over": "UNMEASURED, not inapplicable: the response is the runner's fake plugin registry answer (a fixed PluginEchoOutput {\"ok\":true}; two fixed chunks for streaming, runner/fakes.go:479-540), which host.script does not script (it carries only updates) and host.service does not answer (it fills RecordingCaller, not plugins), so no case can size the response without a harness change (a plugin that echoes the request, or a scripted plugin store). Whether this call reaches code 7 is not measured",
     "V.input": "n/a: empty input is legitimate -- a streaming function that takes none is registered like any other -- so the host never refuses it and there is no validation outcome to observe"
   },
   "codes": {
@@ -36,7 +36,7 @@
       "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a streaming plugin call has no policy"
     },
     "7": {
-      "na": "n/a: truncation needs a response larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling (wasm/adapter_component.go); no case file carries a stream that large"
+      "na": "UNMEASURED, not inapplicable: see L.response.over. The fake plugin registry answers a fixed size, so no case can size the response without a harness change; on the core the first call is cut at the Go adapter's 64 KiB output-buffer floor (wasm/adapter_component.go:214-216)"
     },
     "8": {
       "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a call that supplies a buffer and a response that fits does not reach it"
@@ -396,6 +396,216 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "stream/payload-at",
+      "why": "a `input` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `plugin_input` is the same string, compared byte for byte",
+      "host": {
+        "stores": [
+          "plugin"
+        ]
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "plugin_call_streaming",
+          "args": {
+            "plugin": "conformance",
+            "function": "chunks",
+            "input": {
+              "$fill": "at"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.at",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {
+          "plugin.stream": [
+            "conformance/chunks"
+          ]
+        },
+        "history": [
+          {
+            "n": 0,
+            "plugin_input": {
+              "$fill": "at"
+            }
+          }
+        ],
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 plugin_call_streaming",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "plugin.stream": []
+        }
+      }
+    },
+    {
+      "id": "stream/payload-over-core",
+      "why": "a `input` one byte over the payload limit is refused BEFORE the host is asked, so no effect is made and no event is recorded; the core reader answers errBadParam, a plain error word that carries no code and no message",
+      "host": {
+        "stores": [
+          "plugin"
+        ]
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "plugin_call_streaming",
+          "args": {
+            "plugin": "conformance",
+            "function": "chunks",
+            "input": {
+              "$fill": "over"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "only_abi": {
+        "abis": [
+          "core"
+        ],
+        "why": "the two ABIs refuse the same oversize payload in different words (core: errBadParam; component: code 4 with text)",
+        "split": "stream/payload-over-component"
+      },
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 plugin_call_streaming",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "stream/payload-over-component",
+      "why": "a `input` one byte over the payload limit is refused BEFORE the host is asked, so no effect is made and no event is recorded; the component dispatcher answers err(failed) code 4 with a sentence naming the limit (engine/component_cgo.go refuseOversizeWithCallFailure)",
+      "host": {
+        "stores": [
+          "plugin"
+        ]
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "plugin_call_streaming",
+          "args": {
+            "plugin": "conformance",
+            "function": "chunks",
+            "input": {
+              "$fill": "over"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "only_abi": {
+        "abis": [
+          "component"
+        ],
+        "why": "the two ABIs refuse the same oversize payload in different words (core: errBadParam; component: code 4 with text)",
+        "split": "stream/payload-over-core"
+      },
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 4,
+            "text_contains": "over the configured limit"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 plugin_call_streaming",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
     }
   ]
 }

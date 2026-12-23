@@ -30,7 +30,7 @@
       "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
     },
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
     },
     "7": {
       "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
@@ -149,6 +149,92 @@
         }
       ],
       "want": {}
+    },
+    {
+      "id": "poll-signal/found-then-none-pending",
+      "why": "a pending signal is found with its payload and a name nobody delivered is not found, in the same run (engine/signaller.go:579-590): the second poll is the control that a binding answering 'found' for everything, or for nothing, cannot pass. Neither poll consumes anything, so the replay peeks both again (R.reenter)",
+      "host": {
+        "signals": {
+          "deliveries": [
+            {
+              "name": "approve",
+              "payload": "{\"ok\":true}"
+            }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "op": "poll_signal",
+          "args": {
+            "name": "approve"
+          }
+        },
+        {
+          "op": "poll_signal",
+          "args": {
+            "name": "nothing"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.reenter",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "ok": true
+            }
+          },
+          {
+            "kind": "not_found"
+          }
+        ],
+        "effects": {
+          "signal_store.poll": [
+            "approve",
+            "nothing"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 poll_signal",
+              "close 0",
+              "open 1",
+              "1 poll_signal",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "reenter",
+        "effects": {
+          "signal_store.poll": [
+            "approve",
+            "nothing"
+          ]
+        }
+      }
     }
   ]
 }

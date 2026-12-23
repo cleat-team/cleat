@@ -292,8 +292,16 @@ public final class ScriptGuest {
                 }
                 return Boolean.TRUE.equals(r.getValue()) ? ok() : outcome("not_found");
             }
-            case "poll_signal":
-                return document(h.pollSignal(str(st, step, "name", "")));
+            case "poll_signal": {
+                // The binding reports "no such signal pending" as an error whose text is exactly this (HostCalls.pollSignal), the same answer
+                // Go and Python give as not-found, so it is the one error this arm states as `not_found` rather than `raised`.
+                String name = str(st, step, "name", "");
+                CleatResult<String> r = h.pollSignal(name);
+                if (r.isErr() && r.getError().equals("signal not found: " + name)) {
+                    return outcome("not_found");
+                }
+                return document(r);
+            }
             case "poll_update": {
                 CleatResult<String> r = h.pollUpdate();
                 if (r.isErr()) {

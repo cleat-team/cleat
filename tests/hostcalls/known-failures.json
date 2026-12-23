@@ -136,6 +136,959 @@
       ]
     },
     {
+      "sdk": "csharp",
+      "call": "continue-as-new-versioned",
+      "case": "can/suspends",
+      "mode": "fresh",
+      "issue": 5203,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`end suspended continue_as_new` where the sequence has `close 0`"
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "continue-as-new-versioned",
+      "case": "can/suspends",
+      "mode": "replay",
+      "issue": 5203,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`end suspended continue_as_new` where the sequence has `close 0`"
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-await-all-children",
+      "case": "await-all-children/defer-scaffold",
+      "mode": "g1",
+      "issue": 4537,
+      "abi_cite": "ABI.md:714",
+      "departures": [
+        {
+          "assertion": "effects.service",
+          "observed": [
+            "svc/body",
+            "svc/newer_before",
+            "svc/newer_after",
+            "svc/older"
+          ]
+        },
+        {
+          "assertion": "trace",
+          "observed": "`close 1.1` where the template has `end suspended await_all_children(await-all-children_defer-scaffold-c1)`"
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-await-all-children",
+      "case": "await-all-children/defer-scaffold",
+      "mode": "h",
+      "issue": 4537,
+      "abi_cite": "ABI.md:714",
+      "departures": [
+        {
+          "assertion": "effects.service",
+          "observed": [
+            "svc/newer_before",
+            "svc/newer_after",
+            "svc/older"
+          ]
+        },
+        {
+          "assertion": "trace",
+          "observed": "`close 1.1` where the template has `open 0.0`"
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-await-any-child",
+      "case": "await-any-child/defer-scaffold",
+      "mode": "g1",
+      "issue": 4537,
+      "abi_cite": "ABI.md:714",
+      "departures": [
+        {
+          "assertion": "effects.service",
+          "observed": [
+            "svc/body",
+            "svc/newer_before",
+            "svc/newer_after",
+            "svc/older"
+          ]
+        },
+        {
+          "assertion": "trace",
+          "observed": "`close 1.1` where the template has `end suspended await_any_child([\"await-any-child_defer-scaffold-c1\"])`"
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-await-any-child",
+      "case": "await-any-child/defer-scaffold",
+      "mode": "h",
+      "issue": 4537,
+      "abi_cite": "ABI.md:714",
+      "departures": [
+        {
+          "assertion": "effects.service",
+          "observed": [
+            "svc/newer_before",
+            "svc/newer_after",
+            "svc/older"
+          ]
+        },
+        {
+          "assertion": "trace",
+          "observed": "`close 1.1` where the template has `open 0.0`"
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-await-child",
+      "case": "await-child/defer-scaffold",
+      "mode": "g1",
+      "issue": 4537,
+      "abi_cite": "ABI.md:714",
+      "departures": [
+        {
+          "assertion": "effects.service",
+          "observed": [
+            "svc/body",
+            "svc/newer_before",
+            "svc/newer_after",
+            "svc/older"
+          ]
+        },
+        {
+          "assertion": "trace",
+          "observed": "`close 1.1` where the template has `end suspended await_child(await-child_defer-scaffold-c1)`"
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-await-child",
+      "case": "await-child/defer-scaffold",
+      "mode": "h",
+      "issue": 4537,
+      "abi_cite": "ABI.md:714",
+      "departures": [
+        {
+          "assertion": "effects.service",
+          "observed": [
+            "svc/newer_before",
+            "svc/newer_after",
+            "svc/older"
+          ]
+        },
+        {
+          "assertion": "trace",
+          "observed": "`close 1.1` where the template has `open 0.0`"
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "fresh",
+      "issue": 5205,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_heartbeat code=4`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "replay",
+      "issue": 5205,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_heartbeat code=4`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "fresh",
+      "issue": 5205,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "replay",
+      "issue": 5205,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-continue-as-new",
+      "case": "can/suspends",
+      "mode": "fresh",
+      "issue": 5203,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`end suspended continue_as_new` where the sequence has `close 0`"
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-continue-as-new",
+      "case": "can/suspends",
+      "mode": "replay",
+      "issue": 5203,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`end suspended continue_as_new` where the sequence has `close 0`"
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-defer",
+      "case": "defer/registers",
+      "mode": "fresh",
+      "issue": 5204,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "csharp",
+      "call": "durable-defer",
+      "case": "defer/registers",
+      "mode": "replay",
+      "issue": 5204,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "continue-as-new-versioned",
+      "case": "can/suspends",
+      "mode": "fresh",
+      "issue": 5212,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`end suspended continue_as_new` where the sequence has `close 0`"
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "continue-as-new-versioned",
+      "case": "can/suspends",
+      "mode": "replay",
+      "issue": 5212,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`end suspended continue_as_new` where the sequence has `close 0`"
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-any-child",
+      "case": "await-any-child/completed",
+      "mode": "fresh",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "result": "r1",
+            "run_id": "await-any-child_completed-c1"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-any-child",
+      "case": "await-any-child/completed",
+      "mode": "replay",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "result": "r1",
+            "run_id": "await-any-child_completed-c1"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-any-child",
+      "case": "await-any-child/wake",
+      "mode": "wake",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "result": "r1",
+            "run_id": "await-any-child_wake-c1"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-promise",
+      "case": "await-promise/produced-then-awaited",
+      "mode": "fresh",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@2.value",
+          "observed": {
+            "result": "v1"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-promise",
+      "case": "await-promise/produced-then-awaited",
+      "mode": "replay",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@2.value",
+          "observed": {
+            "result": "v1"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-promise",
+      "case": "await-promise/resolved",
+      "mode": "fresh",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "result": "v1"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-promise",
+      "case": "await-promise/resolved",
+      "mode": "replay",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "result": "v1"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-promise",
+      "case": "await-promise/wake",
+      "mode": "wake",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "result": "v1"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-promise",
+      "case": "await-promise/wake-max-timeout",
+      "mode": "wake",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "result": "v1"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-signals",
+      "case": "await-signals/delivered",
+      "mode": "fresh",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "name": "approve",
+            "payload": {
+              "ok": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-signals",
+      "case": "await-signals/delivered",
+      "mode": "replay",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "name": "approve",
+            "payload": {
+              "ok": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-signals",
+      "case": "await-signals/max-timeout-waits",
+      "mode": "fresh",
+      "issue": 5214,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`end suspended await_signals([\"approve\"], 9007199254740991ms)` where the sequence has `end suspended await_signals([\"approve\"], 9223372036854775807ms)`"
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-signals",
+      "case": "await-signals/max-timeout-waits",
+      "mode": "replay",
+      "issue": 5214,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`end suspended await_signals([\"approve\"], 9007199254740991ms) [replayed]` where the sequence has `end suspended await_signals([\"approve\"], 9223372036854775807ms) [replayed]`"
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-signals",
+      "case": "await-signals/wake",
+      "mode": "wake",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "name": "approve",
+            "payload": {
+              "ok": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-signals",
+      "case": "await-signals/wake-max-timeout",
+      "mode": "fresh",
+      "issue": 5214,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`end suspended await_signals([\"approve\"], 9007199254740991ms)` where the sequence has `end suspended await_signals([\"approve\"], 9223372036854775807ms)`"
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-await-signals",
+      "case": "await-signals/wake-max-timeout",
+      "mode": "wake",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "name": "approve",
+            "payload": {
+              "ok": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call",
+      "case": "call/cancelled-before-dispatch",
+      "mode": "fresh",
+      "issue": 5196,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call",
+      "case": "call/cancelled-before-dispatch",
+      "mode": "replay",
+      "issue": 5196,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call",
+      "case": "call/service-fails",
+      "mode": "fresh",
+      "issue": 5196,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call",
+      "case": "call/service-fails",
+      "mode": "replay",
+      "issue": 5196,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "fresh",
+      "issue": 5216,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_heartbeat code=4`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/invalid-interval",
+      "mode": "replay",
+      "issue": 5216,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_heartbeat code=4`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails",
+      "mode": "fresh",
+      "issue": 5196,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails",
+      "mode": "replay",
+      "issue": 5196,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call-retry",
+      "case": "retry/budget-exceeded",
+      "mode": "fresh",
+      "issue": 5215,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`0 !core:cleat_call` where the sequence has `close 0`"
+        },
+        {
+          "assertion": "outcome@0.kind",
+          "observed": "ok"
+        },
+        {
+          "assertion": "effects.service",
+          "observed": "boundary service has 1 access the case did not name"
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call-retry",
+      "case": "retry/budget-exceeded",
+      "mode": "replay",
+      "issue": 5215,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`0 !core:cleat_call` where the sequence has `close 0`"
+        },
+        {
+          "assertion": "outcome@0.kind",
+          "observed": "ok"
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "fresh",
+      "issue": 5216,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call-retry",
+      "case": "retry/max-attempts-refused",
+      "mode": "replay",
+      "issue": 5216,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call-retry",
+      "case": "retry/policy-exhausted",
+      "mode": "fresh",
+      "issue": 5196,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call-retry",
+      "case": "retry/policy-exhausted",
+      "mode": "replay",
+      "issue": 5196,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-call-retry",
+      "case": "retry/refused-in-a-defer-segment",
+      "mode": "d0",
+      "issue": 5215,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 1` where the template has `drain host`"
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-continue-as-new",
+      "case": "can/suspends",
+      "mode": "fresh",
+      "issue": 5212,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`end suspended continue_as_new` where the sequence has `close 0`"
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-continue-as-new",
+      "case": "can/suspends",
+      "mode": "replay",
+      "issue": 5212,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`end suspended continue_as_new` where the sequence has `close 0`"
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-defer",
+      "case": "defer/registers",
+      "mode": "fresh",
+      "issue": 5213,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-defer",
+      "case": "defer/registers",
+      "mode": "replay",
+      "issue": 5213,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-list-crons",
+      "case": "list/answers",
+      "mode": "fresh",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@1.value",
+          "observed": [
+            {
+              "cron_expr": "* * * * *",
+              "enabled": true,
+              "input": {},
+              "schedule_id": "cron-724982caa53994bf9704",
+              "timezone": "UTC",
+              "workflow_name": "w"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-list-crons",
+      "case": "list/answers",
+      "mode": "replay",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@1.value",
+          "observed": [
+            {
+              "cron_expr": "* * * * *",
+              "enabled": true,
+              "input": {},
+              "schedule_id": "cron-724982caa53994bf9704",
+              "timezone": "UTC",
+              "workflow_name": "w"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-poll-child",
+      "case": "poll-child/completed",
+      "mode": "fresh",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "result": "r",
+            "status": "completed"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "durable-poll-child",
+      "case": "poll-child/completed",
+      "mode": "replay",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "result": "r",
+            "status": "completed"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "set-scope",
+      "case": "scope/two-scopes",
+      "mode": "fresh",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "instance_key": "",
+            "object_type": ""
+          }
+        },
+        {
+          "assertion": "outcome@1.value",
+          "observed": {
+            "instance_key": "o-1",
+            "object_type": "order"
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "call": "set-scope",
+      "case": "scope/two-scopes",
+      "mode": "replay",
+      "issue": 5211,
+      "departures": [
+        {
+          "assertion": "outcome@0.value",
+          "observed": {
+            "instance_key": "",
+            "object_type": ""
+          }
+        },
+        {
+          "assertion": "outcome@1.value",
+          "observed": {
+            "instance_key": "o-1",
+            "object_type": "order"
+          }
+        }
+      ]
+    },
+    {
       "sdk": "java",
       "call": "durable-call",
       "case": "call/cancelled-before-dispatch",
@@ -339,6 +1292,242 @@
       "departures": [
         {
           "assertion": "outcome@0.value",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/payload-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/payload-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/response-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call",
+      "case": "call/response-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/payload-over",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/payload-over",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails-carries-the-text",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-heartbeat",
+      "case": "heartbeat/service-fails-carries-the-text",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/budget-exceeded-names-the-refusal",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/budget-exceeded-names-the-refusal",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/one-attempt-is-one-call",
+      "mode": "fresh",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/one-attempt-is-one-call",
+      "mode": "replay",
+      "issue": 5208,
+      "departures": [
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/payload-at",
+      "mode": "fresh",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.kind",
+          "observed": "raised"
+        },
+        {
+          "assertion": "effects.service",
+          "observed": []
+        },
+        {
+          "assertion": "history.0.n",
+          "observed": "history has 0 rows"
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/payload-at",
+      "mode": "replay",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.kind",
+          "observed": "raised"
+        },
+        {
+          "assertion": "history.0.n",
+          "observed": "history has 0 rows"
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/payload-over",
+      "mode": "fresh",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
+          "observed": null
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-call-retry",
+      "case": "retry/payload-over",
+      "mode": "replay",
+      "issue": 5232,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`close 0` where the sequence has `0 call_retry`"
+        },
+        {
+          "assertion": "outcome@0.code",
           "observed": null
         }
       ]
