@@ -1164,7 +1164,7 @@
         },
         "core:cleat_defer_phase": {
           "status": "listed",
-          "reason": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, so no Ctx member an arm can call dispatches it #5192"
+          "reason": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, so no Ctx member an arm can call dispatches it; the typescript leg is pending (#5207) #5239"
         },
         "core:cleat_delete_cron": {
           "status": "covered"

@@ -4244,7 +4244,7 @@ class HostCalls:
         What it does, read from the engine and not from a run: it sets the
         host's per-session defer-phase flag and the host answers nothing, so it
         returns ``None`` whatever the value. It records no event and takes no
-        step. Called outside a drain it has three consequences:
+        step. Called outside a drain it has these consequences:
 
         * Events the host records while the flag is on carry ``in_defer_phase``,
           which dead-letter classification reads and which the stoppable-event
@@ -4256,6 +4256,12 @@ class HostCalls:
           that keeps calling after a swallowed suspension can record calls that
           run again on resume. Pair every ``defer_phase(True)`` with a
           ``defer_phase(False)`` and call nothing that can suspend between them.
+        * On the component path (the one this binding uses), while the flag is
+          on, an invalid name or an oversize payload on ``durable-poll-signal``,
+          ``durable-await-child`` or ``durable-poll-child`` answers an empty
+          string instead of trapping (``engine/component_cgo.go``'s
+          ``refuseWithoutAResult``): a hard failure becomes a plausible empty
+          answer. A Go core module does not reach that path.
 
         The SDK's own guard flag (:func:`~cleat_sdk.defer.in_defer_phase`, which
         makes ``continue_as_new`` and ``defer_func`` refuse inside a drain) is
