@@ -34,7 +34,7 @@ func TestD0KnownPositive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sdk := range []string{"go", "python", "csharp"} {
+	for _, sdk := range []string{"go", "python", "csharp", "rust"} {
 		t.Run(sdk, func(t *testing.T) {
 			knownPositiveD0(t, ctx, tree, template, omitted, sdk)
 		})
@@ -56,6 +56,11 @@ func knownPositiveD0(t *testing.T, ctx context.Context, tree guard.Tree, templat
 		if err != nil {
 			t.Fatalf("building the Go script guest: %v", err)
 		}
+		id = map[string]string{"0": "core:cleat_defer", "1": "core:cleat_call", "2": "core:cleat_call", "0.0": "core:cleat_call"}
+	case "rust":
+		// A core guest like Go's: the same identities, and the host's drain runs the defer body (`__cleat_run_deferred`) on the same instance, which is
+		// what makes this arm the one that exercises the guest's stale-flag clearing.
+		wasm = rustGuestOrSkip(t)
 		id = map[string]string{"0": "core:cleat_defer", "1": "core:cleat_call", "2": "core:cleat_call", "0.0": "core:cleat_call"}
 	case "python", "csharp":
 		var err error

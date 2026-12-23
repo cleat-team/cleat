@@ -430,6 +430,13 @@ func TestPollToleranceIsPerSDKAndPerOp(t *testing.T) {
 		{"csharp", "await_promise", true},
 		{"csharp", "await_all_children", false},
 		{"csharp", "await_any_child", false},
+		// Rust's four are cleat_sleep_ms, await_signals_ms, await_child and await_promise_ms; the two list awaits have none (host_calls.rs:689,929,969,1297).
+		{"rust", "sleep", true},
+		{"rust", "await_signals", true},
+		{"rust", "await_child", true},
+		{"rust", "await_promise", true},
+		{"rust", "await_all_children", false},
+		{"rust", "await_any_child", false},
 		{"go", "call", false},
 	} {
 		e := &Env{Tree: tree, SDK: tc.sdk}

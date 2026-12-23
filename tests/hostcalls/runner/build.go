@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -27,6 +28,8 @@ const (
 	// CSharpGuestPath is the C# conformance project: ONE project and one component, holding the script guest (ConformanceScript*.cs, entry
 	// `conformance_script`) beside every Group*.cs entry tests/csharp drives.
 	CSharpGuestPath = "packages/cleat-csharp/conformance"
+	// RustGuestPath is the Rust script guest: one cdylib crate whose `#[cleat_entry] fn run` is the entry, built to a core module.
+	RustGuestPath = "tests/hostcalls/testdata/guests/rust"
 )
 
 var (
@@ -49,6 +52,10 @@ var (
 	csharpGuestOnce sync.Once
 	csharpGuest     []byte
 	csharpGuestErr  error
+
+	rustGuestOnce sync.Once
+	rustGuest     []byte
+	rustGuestErr  error
 )
 
 // ErrBuildFailed and ErrBuildUnmeasured separate the two ways a `cleat build --target csharp` can end badly, because they send the reader to
@@ -265,6 +272,89 @@ func buildCSharpGuest(ctx context.Context, extraEnv []string) ([]byte, error) {
 	}
 	if len(files) != 1 {
 		return nil, fmt.Errorf("%w: building the C# script guest in %s produced %d .wasm files, want exactly one:\n%s", ErrBuildUnmeasured, root, len(files), out)
+	}
+	wasm, err := os.ReadFile(files[0])
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	return wasm, nil
+}
+
+// MissingRustTools names what the Rust guest's build needs and this machine lacks, or "" when it is there: `cargo` on PATH and the
+// `wasm32-unknown-unknown` target installed (`cleat build --target rust` compiles for that target, cmd/cleat/build_rust.go, and not for wasip1).
+// Both packages that build the guest gate on it, so a job that declared rust and has neither FAILS and one that did not declare it skips.
+func MissingRustTools() string {
+	if _, err := exec.LookPath("cargo"); err != nil {
+		return "cargo"
+	}
+	installed, err := exec.Command("rustup", "target", "list", "--installed").Output()
+	if err != nil {
+		return "rustup (`rustup target list --installed` failed: " + err.Error() + ")"
+	}
+	if !slices.Contains(strings.Fields(string(installed)), "wasm32-unknown-unknown") {
+		return "the wasm32-unknown-unknown target (rustup target add wasm32-unknown-unknown)"
+	}
+	return ""
+}
+
+// BuildRustGuest builds the Rust script guest once per process with `cleat build --target rust` and returns the core module. The build is a
+// `go build` of cmd/cleat and then an exec of that binary, never `go run`: `go run` collapses a child's exit status 2 into 1. For `--target rust`
+// `cleat build` exits 1 for every failure it reports, a determinism finding, a missing Cargo.toml, `cargo` not found and a failed cargo build
+// alike (cmd/cleat/build_rust.go); it never exits 2. So exit 1 is mapped to ErrBuildFailed, and a failure to start or run the binary at all (not
+// an *exec.ExitError) to ErrBuildUnmeasured. Both fail the leg and neither may read as a pass.
+//
+// `go test ./tests/hostcalls/...` runs the root package and this one as two processes, and a rust leg builds in both. cargo writes `target/`
+// inside the guest's crate directory (gitignored) and locks its own build, but `cleat build` reads the .wasm after cargo exits and has released
+// that lock, so the lock taken here (per project path, as BuildCSharpGuest takes one) serialises the two packages' builds.
+func BuildRustGuest(ctx context.Context) ([]byte, error) {
+	rustGuestOnce.Do(func() {
+		rustGuest, rustGuestErr = buildRustGuest(ctx)
+	})
+	return rustGuest, rustGuestErr
+}
+
+func buildRustGuest(ctx context.Context) ([]byte, error) {
+	root, err := RepoRoot()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	work, err := os.MkdirTemp("", "hostcalls-rust-guest-")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	defer os.RemoveAll(work)
+	sum := sha256.Sum256([]byte(filepath.Join(root, RustGuestPath)))
+	unlock, err := lockFile(filepath.Join(os.TempDir(), "cleat-hostcalls-rust-"+hex.EncodeToString(sum[:6])+".lock"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: taking the build lock: %v", ErrBuildUnmeasured, err)
+	}
+	defer unlock()
+	bin := filepath.Join(work, "cleat")
+	goBuild := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/cleat")
+	goBuild.Dir = root
+	if out, err := goBuild.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("%w: building cmd/cleat in %s: %v\n%s", ErrBuildFailed, root, err, out)
+	}
+	outDir := filepath.Join(work, "out")
+	// The source is named relative to root and resolved by the child against cmd.Dir, as BuildGoGuest names the Go guest (gosec G204). Flags BEFORE
+	// the path: `cleat build` exits 1 on a flag after the project (cmd/cleat/trailing_flags.go).
+	cmd := exec.CommandContext(ctx, bin, "build", "--target", "rust", "-o", outDir, "./"+RustGuestPath)
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return nil, fmt.Errorf("%w: cleat build --target rust %s:\n%s", ErrBuildFailed, RustGuestPath, out)
+		}
+		return nil, fmt.Errorf("%w: cleat build --target rust %s: %v\n%s", ErrBuildUnmeasured, RustGuestPath, err, out)
+	}
+	// The output file is named after the crate (`hostcalls_rust_guest.wasm`); exactly one is required.
+	files, err := filepath.Glob(filepath.Join(outDir, "*.wasm"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBuildUnmeasured, err)
+	}
+	if len(files) != 1 {
+		return nil, fmt.Errorf("%w: building the Rust script guest in %s produced %d .wasm files, want exactly one:\n%s", ErrBuildUnmeasured, root, len(files), out)
 	}
 	wasm, err := os.ReadFile(files[0])
 	if err != nil {

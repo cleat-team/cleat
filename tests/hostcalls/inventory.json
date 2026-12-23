@@ -846,252 +846,224 @@
     },
     "rust": {
       "abi": "core",
-      "leg": "pending: S5 supply the rust conformance guest and required leg #4193",
+      "leg": "required",
       "failure_surface": [
         "code",
-        "retryable",
         "text"
       ],
-      "failure_gaps": {},
-      "expected_unsupported": {},
+      "failure_gaps": {
+        "retryable": "pending: no Rust binding exposes a retryable flag; a failed call reaches the workflow as text, or as RetryPolicyTooLong/OutputTruncated with a code only #5197"
+      },
+      "expected_unsupported": {
+        "core:cleat_fetch": "pending: HostCalls::cleat_fetch decodes the reply into FetchResult, so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); the same shape as Java #5233 and C# #5223",
+        "core:cleat_interrupt_requested": "pending: the Rust SDK declares no cleat_interrupt_requested import, so the op has no binding #5199"
+      },
       "identities": {
         "core:cleat_acquire_lock": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_acquire_lock through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_all_children": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_all_children through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_any_child": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_any_child through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_child": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_child through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_promise": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_promise through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_await_signals": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_await_signals through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_call": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_call through the rust script guest #4193"
+          "reason": "pending: the Rust binding drops the call-error code and returns the failure as message text, so a case that states the failure code departs at outcome@0.code #5197"
         },
         "core:cleat_call_heartbeat": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_call_heartbeat through the rust script guest #4193"
+          "reason": "pending: the Rust binding drops the call-error code and returns the failure as message text, so a case that states the failure code departs at outcome@0.code #5197"
         },
         "core:cleat_call_retry": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_call_retry through the rust script guest #4193"
+          "reason": "pending: only RetryPolicyTooLong carries a code, so a case that states another failure code departs at outcome@0.code #5197, and a retry call refused in a defer segment runs on past the stop (close 1 where the template has drain host) #5198"
         },
         "core:cleat_child_workflow": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_child_workflow through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_child_workflow_with_options": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_child_workflow_with_options through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_complete": {
           "status": "listed",
           "reason": "pending: runtime completion handshake is generated around the workflow entry #4193"
         },
         "core:cleat_complete_update": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_complete_update through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_continue_as_new": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_continue_as_new through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_continue_as_new_versioned": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_continue_as_new_versioned through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_create_promise": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_create_promise through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_defer": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_defer through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_defer_phase": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_defer_phase through the rust script guest #4193"
+          "reason": "pending: Rust binds it only as the module function set_defer_phase, which the defer drain calls around each drain and a workflow does not call; no arm can #5192"
         },
         "core:cleat_delete_cron": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_delete_cron through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_fetch": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_fetch through the rust script guest #4193"
+          "reason": "pending: HostCalls::cleat_fetch decodes the reply into FetchResult, so an arm cannot state the fetch case's outcome value (the raw reply JSON document the runner's fake answers); the same shape as Java #5233 and C# #5223"
         },
         "core:cleat_get_scope": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_get_scope through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_interrupt_requested": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_interrupt_requested through the rust script guest #4193"
+          "reason": "pending: the Rust SDK declares no cleat_interrupt_requested import, so the op has no binding #5199"
         },
         "core:cleat_json_parse": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_json_parse through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_json_stringify": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_json_stringify through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_list_crons": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_list_crons through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_log": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_log through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_min_version": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_min_version through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_now": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_now through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_cancellation": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_cancellation through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_child": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_child through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_signal": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_signal through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_update": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_poll_update through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_poll_work": {
           "status": "listed",
           "reason": "pending: legacy worker polling handshake has no workflow guest entry #4193"
         },
         "core:cleat_random": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_random through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_register_query_handler": {
           "status": "listed",
           "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
         },
         "core:cleat_register_update_handler": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_register_update_handler through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_reject_promise": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_reject_promise through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_release_lock": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_release_lock through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_resolve_promise": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_resolve_promise through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_run_detached": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_run_detached through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_run_id": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_run_id through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_schedule_cron": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_schedule_cron through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_schedule_invoke": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_schedule_invoke through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_send": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_send through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_set_scope": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_set_scope through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_side_effect": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_side_effect through the rust script guest #4193"
+          "reason": "pending: the call row has no cases (no direct cleat_side_effect binding on Go or Python), and Rust's side_effect has none yet #5169"
         },
         "core:cleat_side_effect_recorded": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_side_effect_recorded through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_signal_workflow": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_signal_workflow through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_sleep": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_sleep through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_start_detached": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_start_detached through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_uuid": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_uuid through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_version": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_version through the rust script guest #4193"
+          "status": "covered"
         },
         "core:cleat_wait_for_event": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_wait_for_event through the rust script guest #4193"
+          "reason": "pending: the call row has no cases (no public binding on Go or Python dispatches core:cleat_wait_for_event), and Rust's wait_for_event has none yet #5181"
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
-          "reason": "pending: S5 will measure cleat_wait_for_event_resumable through the rust script guest #4193"
+          "reason": "pending: the row declares D3.answers but its export refuses first (inline gate), and no code-9 re-entry is reachable through the runner #5183"
         },
         "core:cleat_workflow_id": {
-          "status": "listed",
-          "reason": "pending: S5 will measure cleat_workflow_id through the rust script guest #4193"
+          "status": "covered"
         },
         "core:plugin_call": {
-          "status": "listed",
-          "reason": "pending: S5 will measure plugin_call through the rust script guest #4193"
+          "status": "covered"
         },
         "core:plugin_call_streaming": {
-          "status": "listed",
-          "reason": "pending: S5 will measure plugin_call_streaming through the rust script guest #4193"
+          "status": "covered"
         },
         "core:set_query_state": {
-          "status": "listed",
-          "reason": "pending: S5 will measure set_query_state through the rust script guest #4193"
+          "status": "covered"
         }
       },
       "method_surface": {
         "count": 77,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
+      },
+      "ambient": {
+        "outside": {
+          "core:cleat_defer_phase": "the entry wrapper runs run_deferred() before it reports, and run_deferred tells the host the drain has begun and ended with cleat_defer_phase(1) then (0) (crates/cleat-sdk/src/defer.rs:170-174, host_calls.rs:581-584), after the script's return bracket and outside every step",
+          "core:cleat_json_stringify": "the #[cleat_entry] wrapper normalises the workflow's result through the host's json_stringify before it writes it (crates/cleat-macro/src/entry.rs:263), after the guest's return bracket and the defer drain, outside every step"
+        },
+        "in_step": {
+          "side_effect_recorded": [
+            {
+              "op": "@side-effect",
+              "reason": "HostCalls.side_effect_with asks cleat_side_effect_recorded first and, on a fresh run, then writes the value with cleat_side_effect inside the same step (crates/cleat-sdk/src/host_calls.rs:2831-2836 side_effect_with, cleat#4113)"
+            }
+          ]
+        }
       }
     },
     "typescript": {
