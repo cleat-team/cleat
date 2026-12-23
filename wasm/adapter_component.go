@@ -459,6 +459,9 @@ func generateField(buf *bytes.Buffer, hf HostFunction, adef adapterDef) {
 			args = append(args, fmt.Sprintf("%sPtr, %sLen", dp.Name, dp.Name))
 		case kindOutString:
 			args = append(args, fmt.Sprintf("unsafe.Pointer(unsafe.SliceData(%sBuf)), uint32(len(%sBuf))", dp.Name, dp.Name))
+		case kindInt32:
+			// The import is declared uint32 (importParamDecl); the adapter parameter is wider, so narrow here.
+			args = append(args, fmt.Sprintf("uint32(%s)", dp.Name))
 		case kindInt64:
 			if adapterParamType[dp.Name] == "int" {
 				args = append(args, fmt.Sprintf("int64(%s)", dp.Name))
