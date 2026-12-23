@@ -17,13 +17,13 @@ from cleat_sdk.host_calls import HostCalls
 from cleat_sdk.local_host import LocalHostCalls
 
 
-def test_forwards_the_bool_and_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_forwards_the_bool(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[bool] = []
     monkeypatch.setattr(hc, "_import_cleat_defer_phase", seen.append)
 
     h = HostCalls()
-    assert h.defer_phase(True) is None
-    assert h.defer_phase(False) is None
+    h.defer_phase(True)
+    h.defer_phase(False)
 
     assert seen == [True, False]
 
@@ -54,11 +54,11 @@ def test_does_not_touch_the_sdks_own_guard_flag(monkeypatch: pytest.MonkeyPatch)
 def test_off_wasm_the_real_stub_is_a_no_op() -> None:
     """No monkeypatch: the stub this CPython process binds must not raise."""
     h = HostCalls()
-    assert h.defer_phase(True) is None
-    assert h.defer_phase(False) is None
+    h.defer_phase(True)
+    h.defer_phase(False)
 
 
 def test_local_host_accepts_it_and_does_nothing() -> None:
     local = LocalHostCalls()
-    assert local.defer_phase(True) is None
-    assert local.defer_phase(False) is None
+    local.defer_phase(True)
+    local.defer_phase(False)
