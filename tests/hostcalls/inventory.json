@@ -471,7 +471,7 @@
         },
         "core:cleat_call_retry": {
           "status": "listed",
-          "reason": "pending: a failed call reaches the workflow as message text only, so a case that states the failure code departs at outcome@0.code #5208"
+          "reason": "pending: a failed call reaches the workflow as message text only, so a case that states the failure code departs at outcome@0.code (and the retry payload rows, also #5232) #5208"
         },
         "core:cleat_child_workflow": {
           "status": "covered"

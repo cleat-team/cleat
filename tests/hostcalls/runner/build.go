@@ -18,7 +18,7 @@ import (
 	cleatwasm "github.com/cleat-team/cleat/wasm"
 )
 
-// GoGuestPath, PythonGuestPath and TypeScriptGuestPath are the script guests, relative to the repository root (section 5.2).
+// GoGuestPath, PythonGuestPath, JavaGuestPath, TypeScriptGuestPath and CSharpGuestPath are the script guests, relative to the repository root (section 5.2).
 const (
 	GoGuestPath         = "tests/hostcalls/testdata/guests/go"
 	PythonGuestPath     = "tests/hostcalls/testdata/guests/python"

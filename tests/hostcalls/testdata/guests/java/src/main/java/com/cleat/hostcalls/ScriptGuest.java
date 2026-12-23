@@ -34,11 +34,17 @@ import java.util.Map;
  *
  * <p>There is deliberately NO arm for {@code interrupt_requested}: the Java SDK has no binding for it, so an arm would be a
  * fabricated {@code ok} rather than a conformance result. The step reports {@code unsupported}, which the leg accepts only
- * for an identity the inventory declares in {@code expected_unsupported}. {@code fetch}, {@code defer_phase} and
- * {@code wait_for_event} have call-table rows that are not cases, so they have no arm either.
+ * for an identity the inventory declares in {@code expected_unsupported}. {@code fetch} has no arm for a different reason: it is
+ * a case, and the binding dispatches {@code cleat_fetch}, but {@code HostCalls.cleatFetch} decodes the reply into a
+ * {@code FetchResult}, so no arm can state the case's outcome value (cleat#5233); it is declared in {@code expected_unsupported}
+ * and in the runner's {@code NoArm["java"]}. {@code defer_phase}, {@code wait_for_event}, {@code wait_for_event_resumable} and
+ * {@code side_effect} have call-table rows that are not cases, so they have no arm either.
  *
- * <p>The guest never matches on error text: a {@link CleatResult} error is the step's {@code raised} outcome, whatever the
- * message says, so a binding that reports an absence as an error reports it as {@code raised} here. Nor does it catch the SDK's
+ * <p>The guest matches error text in exactly one place: {@code poll_signal}. The binding reports "no such signal pending" as a
+ * {@link CleatResult} error whose text is {@code "signal not found: " + name}, so that one error is the step's {@code not_found}
+ * outcome, a function of the SDK's native result (section 3.4). Every other error, in that arm and in every other, is the step's
+ * {@code raised} outcome whatever the message says, so a binding that reports an absence as an error reports it as
+ * {@code raised} here. Nor does the guest catch the SDK's
  * stop, {@link SuspendSignal}: the generated entry wrapper owns that exception, and a step that stops the run unwinds through
  * it, so no outcome list is written. It never catches {@code Error} or {@code Throwable} either.
  */
@@ -332,7 +338,9 @@ public final class ScriptGuest {
                 // Decode the response ONCE, as Object: String.class strips a JSON string literal's quotes and unescapes it, and
                 // document(r) then parsed the stripped text again, so a JSON-string response like "12" became the number 12
                 // (cleat#4193 S5-java review). Object.class returns the parsed JSON value, matching Go's okDocument for strings,
-                // objects, arrays and numbers; okValue states it without a second parse.
+                // objects, arrays and numbers; okValue states it without a second parse. A response that is not valid JSON (or is empty) fails
+                // inside the binding's own parse and comes back as an error, so it is `raised` here where Go and Python's okDocument report
+                // `ok` with the text: the SDK's native result (section 3.4), the same family as #5232. No current case answers with plain text.
                 CleatResult<Object> r = h.cleatCallWithRetry(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), request, Object.class, policy);
                 return r.isOk() ? okValue(r.getValue()) : raised(r.getError());
             }
