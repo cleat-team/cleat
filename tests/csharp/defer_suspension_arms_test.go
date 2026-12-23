@@ -69,6 +69,9 @@ func TestCSharpDeferSuspensionRuleErrorPath(t *testing.T) {
 	g2 := runCSDeferArm(t, "G2", fmt.Sprintf("[arm=G2 sdk=csharp entry=%s wf=%s defer_phase=no history=%d clock=+1h]", entry, wf, len(hist)), entry,
 		entryRun{WorkflowID: wf, Replay: hist, Options: []engine.EngineOption{hourOn()}})
 
+	if g1.Res.Err != nil {
+		t.Errorf("csharp arm G1 (R1, error path): err = %v, want nil (the engine reports the recorded suspension, not the thrown error)", g1.Res.Err)
+	}
 	if !slices.Equal(g1.Ops, deferSuspensionWantG1) {
 		msg := ""
 		if len(g1.Ops) > len(deferSuspensionWantG1) {
@@ -93,10 +96,12 @@ func TestCSharpDeferSuspensionRuleErrorPath(t *testing.T) {
 // R1 for a second suspension kind: NEWER waits on a signal (up to an hour) instead of sleeping. G1 must stop at the wait; the wake G2
 // runs on the REAL clock with a store that now holds the signal, so a missing delivery re-suspends instead of timing out. Delivery is
 // proven three ways (the request newer_after carried, the signal_received row, the drained queue) and G2-neg, the same wake with an
-// empty store, must suspend again: if it completed, the G2 checks could not tell a signal from a timeout. H is logged, not asserted.
+// empty store, must suspend again: if it completed, the G2 checks could not tell a signal from a timeout. H pins the engine's answer to a
+// signal wait inside a host drain (the timeout word), which is why R2's trigger does not occur for a signal wait.
 func TestCSharpDeferSuspensionRuleAwaitSignals(t *testing.T) {
 	const entry = "defer_awaits_signal_in_drain"
 	const wf = "wf-defer-suspension-rule-signal-g"
+	const wantSignalReason = `await_signals(["approve"], 3600000ms)`
 	sigOpts := func(s *fakeSignalStore) []engine.EngineOption {
 		return []engine.EngineOption{engine.WithSignalStore(s)}
 	}
@@ -117,8 +122,8 @@ func TestCSharpDeferSuspensionRuleAwaitSignals(t *testing.T) {
 	neg := runCSDeferArm(t, "G2-neg", fmt.Sprintf("[arm=G2-neg sdk=csharp entry=%s wf=%s defer_phase=no history=%d clock=real store=empty]", entry, wf, len(hist)), entry,
 		entryRun{WorkflowID: wf, Replay: hist, Options: sigOpts(newFakeSignalStore())})
 
-	// H (R2): the host drain continues past the signal wait, which the engine answers with the timeout word, and OLDER still runs. The
-	// suspension is the one the wait recorded.
+	// H: the host drain continues past the signal wait, which the engine answers with the timeout word, and OLDER still runs. The
+	// suspension is the one the wait recorded. This pins the engine's in-drain answer, not R2: no unwinding reaches the drain here.
 	var hAfter []recordedCall
 	for _, c := range h.Res.Calls {
 		if c.Operation == "newer_after" {
@@ -127,11 +132,11 @@ func TestCSharpDeferSuspensionRuleAwaitSignals(t *testing.T) {
 	}
 	t.Logf("H newer_after calls: %+v", hAfter)
 	if !slices.Equal(h.Ops, []string{"newer_before", "newer_after", "older"}) || h.Res.Err != nil || h.Res.Suspended == nil || !strings.Contains(h.reason(), "await_signals") {
-		t.Errorf("csharp arm H (R2, signal wait): ops=%v err=%v suspended=%t reason=%q, want [newer_before newer_after older], no error and the wait's suspension",
+		t.Errorf("csharp arm H (signal wait, in-drain timeout answer): ops=%v err=%v suspended=%t reason=%q, want [newer_before newer_after older], no error and the wait's suspension",
 			h.Ops, h.Res.Err, h.Res.Suspended != nil, h.reason())
 	}
 	if len(hAfter) != 1 || !strings.Contains(hAfter[0].Request, `"timed_out":true`) {
-		t.Errorf("csharp arm H (R2, signal wait): newer_after calls = %+v, want one whose request carries timed_out true (the host drain's answer to a wait)", hAfter)
+		t.Errorf("csharp arm H (signal wait, in-drain timeout answer): newer_after calls = %+v, want one whose request carries timed_out true (the host drain's answer to a wait)", hAfter)
 	}
 
 	// G1 (R1).
@@ -142,8 +147,8 @@ func TestCSharpDeferSuspensionRuleAwaitSignals(t *testing.T) {
 		t.Errorf("csharp arm G1 (R1, signal wait): err = %v, want nil", g1.Res.Err)
 	}
 	t.Logf("G1 suspension reason for a signal wait: %q", g1.reason())
-	if !strings.Contains(g1.reason(), "signal") {
-		t.Errorf("csharp arm G1 (R1, signal wait): reason = %q, want one that names the signal wait", g1.reason())
+	if g1.reason() != wantSignalReason {
+		t.Errorf("csharp arm G1 (R1, signal wait): reason = %q, want %q", g1.reason(), wantSignalReason)
 	}
 
 	// Negative control: with no signal the wake must suspend again at the same wait.
@@ -280,15 +285,15 @@ func TestCSharpAGuestDrainBehindAPendingChildAwaitReRunsItsRecordedDefersOnTheWa
 	}
 
 	d := runCSPendingChild(t, "defer_drain_awaits_a_pending_child", "wf-defer-suspension-o1-drain")
-	if d.pendingStep < 0 || d.drainRows < 1 {
-		t.Fatalf("PRECONDITION FAILED (UNMEASURED): segment 1 left no empty await_child row with a defer-phase row after it (pendingStep=%d drainRows=%d)", d.pendingStep, d.drainRows)
+	if d.pendingStep < 0 || d.drainRows != 2 {
+		t.Fatalf("PRECONDITION FAILED (UNMEASURED): segment 1 left no empty await_child row with exactly two defer-phase rows after it (pendingStep=%d drainRows=%d, want 2)", d.pendingStep, d.drainRows)
 	}
 	if !d.answered {
 		t.Fatalf("UNMEASURED: the wake did not answer the pending row over with the finished child's result, so [B A] would not show that the finished child was seen")
 	}
 	// Segment 1: the drain did not stop at the pending await (it is answered with an empty value, O1), ran B's call and A's, and the
 	// segment is still recorded as suspended on the child.
-	if d.seg1.Res.Err != nil || d.seg1.Res.Suspended == nil || !strings.Contains(d.seg1.reason(), "await_child") || !slices.Equal(d.seg1.Ops, []string{"body", "B", "A"}) {
+	if d.seg1.Res.Err != nil || d.seg1.Res.Suspended == nil || d.seg1.reason() != "await_child(run-pending)" || !slices.Equal(d.seg1.Ops, []string{"body", "B", "A"}) {
 		t.Errorf("csharp O1 seg1: err=%v suspended=%t reason=%q ops=%v, want a suspension on the child after [body B A]", d.seg1.Res.Err, d.seg1.Res.Suspended != nil, d.seg1.reason(), d.seg1.Ops)
 	}
 	// Segment 2: the Python-measured outcome (cleat#4537): the wake runs the two already-recorded defer calls AGAIN, then the replayed
