@@ -28,6 +28,8 @@ export interface DetachedCtx {
    * the host's message; it does not suspend the workflow.
    *
    * Use `startDetached` when you need the run's id.
+   *
+   * `input` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    */
   runDetached(name: string, input?: unknown): Promise<void>;
   /**
@@ -35,6 +37,8 @@ export interface DetachedCtx {
    * durable. As with `runDetached`, nothing here waits for that run, and its failure is not this workflow's.
    *
    * The id on replay is the recorded one, so a workflow that stores it stores the same id every time rather than a fresh run's.
+   *
+   * `input` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    */
   startDetached(name: string, input?: unknown): Promise<string>;
 }
@@ -42,7 +46,7 @@ export interface DetachedCtx {
 export function makeDetached(h: Helpers): DetachedCtx {
   return {
     runDetached: (name, input) =>
-      h.settle<null>(__cleat_run_detached(name, h.encode(input ?? null))).then(() => undefined),
-    startDetached: (name, input) => h.settle<string>(__cleat_start_detached(name, h.encode(input ?? null))),
+      h.settle<null>(__cleat_run_detached(name, h.encodeArg(input ?? null))).then(() => undefined),
+    startDetached: (name, input) => h.settle<string>(__cleat_start_detached(name, h.encodeArg(input ?? null))),
   };
 }

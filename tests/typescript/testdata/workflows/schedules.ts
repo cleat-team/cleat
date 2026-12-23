@@ -1,4 +1,4 @@
-import { workflow } from "@cleat/ts";
+import { rawText, workflow } from "@cleat/ts";
 
 // cleat#3827, group F.
 
@@ -19,6 +19,8 @@ export const schedulesBadArgs = workflow<Record<string, never>, Record<string, s
     noName: await messageOf(ctx.scheduleCron("", "0 0 1 1 *")),
     // NaN cannot be JSON: refused in the guest before it reaches the host, as Go's encoding/json refuses it.
     badInput: await messageOf(ctx.scheduleCron("wf", "0 0 1 1 *", { input: { n: NaN } })),
+    // rawText sends the text as given, so malformed text reaches the host, which refuses it before it consults a store (cleat#5218).
+    rawBadInput: await messageOf(ctx.scheduleCron("wf", "0 0 1 1 *", { input: rawText("{bad") })),
   };
 });
 

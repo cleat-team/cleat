@@ -106,6 +106,8 @@ export interface ChildrenCtx {
    * ABI defines: a typo in either would otherwise start a child with a policy nobody chose.
    *
    * Replays from the recorded `child_workflow` event like `Ctx.child`: the id is the one the first execution got.
+   *
+   * `input` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    */
   startChildWithOptions<T = unknown>(name: string, input?: unknown, options?: ChildOptions): Promise<string>;
   /**
@@ -175,7 +177,7 @@ export function makeChildren(h: Helpers): ChildrenCtx {
       if (policy !== "" && !(POLICIES as readonly string[]).includes(policy)) {
         return Promise.reject(new TypeError(`startChildWithOptions: parentClosePolicy must be one of ${POLICIES.join(", ")}, got "${policy}"`));
       }
-      return h.settle<string>(__cleat_child_workflow_with_options(name, h.encode(input ?? null), options.version ?? 0, options.priority ?? 0, policy));
+      return h.settle<string>(__cleat_child_workflow_with_options(name, h.encodeArg(input ?? null), options.version ?? 0, options.priority ?? 0, policy));
     },
 
     awaitAll: <T>(runIds: string[]): Promise<ChildOutcome<T>[]> =>

@@ -21,13 +21,14 @@
 // step reports `unsupported`, which the leg accepts only for an identity the inventory declares in `expected_unsupported`.
 //
 // ARGUMENTS. A member that takes text gets the case's text unchanged (`callRaw`, `canonical`, `jsonParse`). A member that takes an
-// `unknown` (the SDK encodes it) gets `value(text)`: the text parsed as JSON when it is JSON, else the string itself. A re-encode
-// that changes the bytes the case named (`ok` becoming `"ok"`) is a departure the leg measures; it is never patched here.
+// `unknown` the SDK would encode and accepts a `rawText` gets `rawText(text)`: the case's text unchanged, as Go sends it (cleat#5241,
+// cleat#5218). A member that takes a value and no raw text gets `value(text)`: the text parsed as JSON when it is JSON, else the string
+// itself. A re-encode that changes the bytes the case named (`ok` becoming `"ok"`) is a departure the leg measures; it is never patched here.
 //
 // STOPS. The guest never catches a stop. A suspension never settles a promise, so the awaiting step simply never returns and no
 // outcome or close bracket is written. In a HOST drain (a defer body running after a stop) `settle` rejects with a SuspendSignal
 // instead; that is the one Error subclass that is not the SDK's CleatError, and it is rethrown, never reported as `raised`.
-import { CleatError, workflow } from "@cleat/ts";
+import { CleatError, rawText, workflow } from "@cleat/ts";
 import type { Ctx } from "@cleat/ts";
 
 type Json = unknown;
@@ -203,50 +204,48 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
         maxIntervalMs: int(st, step, "max_interval_ms", 30000),
         nonRetryableErrors: nonRetryable === "" ? [] : nonRetryable.split(","),
       };
-      return ok(await ctx.callRetry(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), value(str(st, step, "request", "{}")), policy));
+      return ok(await ctx.callRetry(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), rawText(str(st, step, "request", "{}")), policy));
     }
     case "call_heartbeat":
       return ok(
-        await ctx.callHeartbeat(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), value(str(st, step, "request", "{}")), int(st, step, "heartbeat_interval_ms", 1000)),
+        await ctx.callHeartbeat(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), rawText(str(st, step, "request", "{}")), int(st, step, "heartbeat_interval_ms", 1000)),
       );
     case "send":
-      await ctx.send(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), value(str(st, step, "request", "{}")));
+      await ctx.send(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), rawText(str(st, step, "request", "{}")));
       return ok();
     case "schedule_invoke":
-      await ctx.scheduleInvoke(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), int(st, step, "delay_ms", 0), value(str(st, step, "request", "{}")));
+      await ctx.scheduleInvoke(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), int(st, step, "delay_ms", 0), rawText(str(st, step, "request", "{}")));
       return ok();
     case "signal":
-      await ctx.signalWorkflow(str(st, step, "target", ""), str(st, step, "signal_name", ""), value(str(st, step, "payload", "{}")));
+      await ctx.signalWorkflow(str(st, step, "target", ""), str(st, step, "signal_name", ""), rawText(str(st, step, "payload", "{}")));
       return ok();
     case "child_workflow_with_options":
       return okText(
-        await ctx.startChildWithOptions(str(st, step, "name", ""), value(str(st, step, "input", "{}")), {
+        await ctx.startChildWithOptions(str(st, step, "name", ""), rawText(str(st, step, "input", "{}")), {
           version: int(st, step, "version", 0),
           priority: int(st, step, "priority", 0),
         }),
       );
     case "run_detached":
-      await ctx.runDetached(str(st, step, "name", ""), value(str(st, step, "input", "{}")));
+      await ctx.runDetached(str(st, step, "name", ""), rawText(str(st, step, "input", "{}")));
       return ok();
     case "start_detached":
-      return okText(await ctx.startDetached(str(st, step, "name", ""), value(str(st, step, "input", "{}"))));
+      return okText(await ctx.startDetached(str(st, step, "name", ""), rawText(str(st, step, "input", "{}"))));
     case "create_promise":
       // The SDK's createPromise takes a name only, so a case's `ttl_ms` cannot be passed; any effect of that is measured.
       return okText(await ctx.createPromise(str(st, step, "name", "")));
     case "resolve_promise":
-      // `value` is an `unknown` the SDK JSON-encodes, so a text that is not JSON is stored quoted (#5218); passed on as the SDK takes it.
-      await ctx.resolvePromise(str(st, step, "id", ""), value(str(st, step, "value", "")));
+      await ctx.resolvePromise(str(st, step, "id", ""), rawText(str(st, step, "value", "")));
       return ok();
     case "reject_promise":
       await ctx.rejectPromise(str(st, step, "id", ""), str(st, step, "error", ""));
       return ok();
     case "cron_create":
-      // The four arguments are the call's replay identity as well as its parameters: each is passed as the case names it. `input` is an
-      // `unknown` the SDK JSON-encodes, so malformed input text cannot reach the host from here (#5218): cron/invalid-args departs.
+      // The four arguments are the call's replay identity as well as its parameters: each is passed as the case names it.
       return okText(
         await ctx.scheduleCron(str(st, step, "name", ""), str(st, step, "expr", ""), {
           timezone: str(st, step, "tz", ""),
-          input: value(str(st, step, "input", "{}")),
+          input: rawText(str(st, step, "input", "{}")),
         }),
       );
     case "cron_delete":
@@ -267,9 +266,9 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       );
     }
     case "plugin_call":
-      return ok(await ctx.pluginCall(str(st, step, "plugin", ""), str(st, step, "function", ""), value(str(st, step, "input", ""))));
+      return ok(await ctx.pluginCall(str(st, step, "plugin", ""), str(st, step, "function", ""), rawText(str(st, step, "input", ""))));
     case "plugin_call_streaming":
-      return ok(await ctx.pluginCallStreaming(str(st, step, "plugin", ""), str(st, step, "function", ""), value(str(st, step, "input", ""))));
+      return ok(await ctx.pluginCallStreaming(str(st, step, "plugin", ""), str(st, step, "function", ""), rawText(str(st, step, "input", ""))));
     case "sleep":
       await ctx.sleep(int(st, step, "duration_ms", 0));
       return ok();

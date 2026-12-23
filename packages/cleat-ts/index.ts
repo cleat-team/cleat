@@ -128,6 +128,44 @@ export class CleatError extends Error {
 }
 class SuspendSignal extends Error {}
 
+declare const rawTextBrand: unique symbol;
+
+/**
+ * Text that crosses to the host as it is, not JSON-encoded. Made by {@link rawText}. A plain `{ text: "x" }` is not one: the
+ * brand is not exported, and the SDK checks the instance.
+ */
+export interface RawText {
+  readonly text: string;
+  readonly [rawTextBrand]: true;
+}
+
+class RawTextValue {
+  constructor(readonly text: string) {}
+  // A RawText is the WHOLE argument of the members that accept one. Anywhere else it would be serialised as `{"text":...}` and
+  // the text would go out inside an object, so the encoder refuses it by name instead. This also fires in USER code that
+  // JSON.stringifies a structure holding one (logging, say).
+  toJSON(): never {
+    throw new TypeError(
+      "a rawText(...) value is accepted only as the whole payload argument of send, scheduleInvoke, callRetry, callHeartbeat, signalWorkflow, " +
+        "startChildWithOptions, runDetached, startDetached, pluginCall, pluginCallStreaming, resolvePromise and scheduleCron's options.input",
+    );
+  }
+}
+
+/**
+ * Pass `text` to the host exactly as given, where a member would otherwise JSON-encode a value: the way Go and Python take a string.
+ * Accepted as the whole argument of `send`, `scheduleInvoke`, `callRetry` and `callHeartbeat` (the request), `signalWorkflow` (the
+ * payload), `startChildWithOptions`, `runDetached`, `startDetached`, `pluginCall` and `pluginCallStreaming` (the input),
+ * `resolvePromise` (the value) and `scheduleCron` (`options.input`); anywhere else it throws a `TypeError`, as does a `text` that is not
+ * a string. The host sees the text byte for byte, so `rawText("{bad")` reaches it as malformed JSON, which `scheduleCron` is refused
+ * for, and `rawText("ok")` is stored by `resolvePromise` as `ok` where the value `"ok"` is stored as `"ok"`. A plain value keeps its
+ * JSON encoding on every member.
+ */
+export function rawText(text: string): RawText {
+  if (typeof text !== "string") throw new TypeError(`rawText: text must be a string, got ${typeof text}`);
+  return new RawTextValue(text) as unknown as RawText;
+}
+
 type Envelope = { ok?: unknown; err?: string; code?: number; suspended?: true };
 
 function settle<T>(raw: string): Promise<T> {
@@ -237,7 +275,10 @@ export interface Ctx extends UpdatesCtx, SignalsCtx, ChildrenCtx, DetachedCtx, L
   /** Wait for a promise. A rejection is a `CleatError`; an expired timeout resolves with `timedOut: true`. */
   /** `timeoutMs` defaults to 24 hours; pass `Infinity` to wait without a limit; `0` or less does not wait. A positive fraction rounds up (cleat#4144). */
   awaitPromise<T = unknown>(id: string, timeoutMs?: number): Promise<AwaitedPromise<T>>;
-  /** Settle a promise with a value. Rejects if the id is unknown to the host. */
+  /**
+   * Settle a promise with a value, JSON-encoded: `"ok"` is stored as `"ok"`, with its quotes. `rawText("ok")` stores the text `ok` as given, as
+   * Go and Python do. Rejects if the id is unknown to the host.
+   */
   resolvePromise(id: string, value: unknown): Promise<void>;
   /** Settle a promise with an error. Rejects if the id is unknown to the host. */
   rejectPromise(id: string, error: string): Promise<void>;
@@ -255,7 +296,7 @@ export interface Ctx extends UpdatesCtx, SignalsCtx, ChildrenCtx, DetachedCtx, L
 
 // What a group module is handed instead of importing this file. `settle`, `encode` and `parseJSON` are function declarations, so
 // they are available here although they are written above and below.
-const helpers: Helpers = { settle, encode, parseJSON };
+const helpers: Helpers = { settle, encode, encodeArg, isRawText, parseJSON };
 
 const ctx: Ctx = {
   workflowId: () => __cleat_workflow_id(),
@@ -301,7 +342,7 @@ const ctx: Ctx = {
       value: parseJSON(r.value) as T,
       timedOut: r.timedOut,
     })),
-  resolvePromise: (id, value) => settle<null>(__cleat_resolve_promise(id, encode(value))).then(() => undefined),
+  resolvePromise: (id, value) => settle<null>(__cleat_resolve_promise(id, encodeArg(value))).then(() => undefined),
   rejectPromise: (id, error) => settle<null>(__cleat_reject_promise(id, error)).then(() => undefined),
   defer: (fn, description = "deferred work") =>
     settle<string>(__cleat_defer(description)).then((id) => {
@@ -383,6 +424,16 @@ function encode(v: unknown): string {
     if (typeof x === "number" && !Number.isFinite(x)) throw new Error(`json: unsupported value: ${Number.isNaN(x) ? "NaN" : x > 0 ? "+Inf" : "-Inf"}`);
     return x;
   });
+}
+
+// A payload ARGUMENT as text: a top-level rawText(...) goes as its text, byte for byte, and anything else is `encode`d. Only the members
+// that accept a rawText call this; everything else calls `encode`, which refuses a RawText through its `toJSON`.
+function encodeArg(v: unknown): string {
+  return v instanceof RawTextValue ? v.text : encode(v);
+}
+
+function isRawText(v: unknown): boolean {
+  return v instanceof RawTextValue;
 }
 
 // The workflow's result as text. Canonical by default: parsed and re-encoded by the host (Go encoding/json), so a TS result is

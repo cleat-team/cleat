@@ -29,7 +29,7 @@ export interface SignalsCtx {
   /**
    * Send a signal to the run `targetRunId`, fire-and-forget: it resolves when the host has taken it and does not wait for the
    * target to receive it. `payload` is JSON-encoded (an omitted payload is sent as `null`), so a string round-trips as the same
-   * string through the target's `waitForSignal`.
+   * string through the target's `waitForSignal`; `rawText(text)` sends the text as given instead (see `rawText`).
    *
    * Recorded as a `signal_received` event, which on replay is matched and NOT delivered a second time. Refused in a defer
    * phase, which exists to clean up and not to start work.
@@ -42,6 +42,6 @@ export function makeSignals(h: Helpers): SignalsCtx {
     pollSignal: (name) =>
       h.settle<{ payload: string } | null>(__cleat_poll_signal(name)).then((r) => (r === null ? undefined : h.parseJSON(r.payload))),
     signalWorkflow: (targetRunId, name, payload) =>
-      h.settle<null>(__cleat_signal_workflow(targetRunId, name, h.encode(payload === undefined ? null : payload))).then(() => undefined),
+      h.settle<null>(__cleat_signal_workflow(targetRunId, name, h.encodeArg(payload === undefined ? null : payload))).then(() => undefined),
   };
 }
