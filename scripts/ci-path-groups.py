@@ -526,7 +526,27 @@ git init -q "$d" \\
   || echo "::warning::path classifier exited $? -- every step below runs"
 '''
 
-SHARDS_RUN = 'python3 scripts/ci-path-groups.py shards shards --github-output "$GITHUB_OUTPUT"'
+# cleat#5254: the summary's shards verdict script comes from BASE_SHA, the base branch,
+# never from the PR. Until then this step ran the PR's own scripts/ci-path-groups.py, and a
+# PR copy that printed mode=skipped would skip every step below (the every-test-on-one-shard
+# check, the Skip budget steps and the multi-db summary checks) while the job reported success.
+# There is deliberately NO fallback to the PR copy when BASE_SHA is empty: an unset mode
+# already reads as "not skipped", so the gated steps run (fail open).
+SHARDS_RUN = '''\
+# cleat#5254: the shards verdict script is read from BASE_SHA, the base branch, never
+# from the PR; any fault leaves mode unset and the summary steps below run (fail open).
+if [ -z "${BASE_SHA:-}" ]; then
+  echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- the summary steps below run"
+  exit 0
+fi
+d="$RUNNER_TEMP/ci-path-shards"
+git init -q "$d" \\
+  && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \\
+  && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \\
+  && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \\
+  && python3 "$d.py" shards shards --github-output "$GITHUB_OUTPUT" \\
+  || echo "::warning::shards script exited $? -- the summary steps below run"
+'''
 EDIT_SKIP_TRUE = "needs.edit-gate.outputs.skip == 'true'"
 EDIT_SKIP_NOT = "needs.edit-gate.outputs.skip != 'true'"
 RUN_NOT_FALSE = "steps.ci_paths.outputs.run != 'false'"
@@ -896,8 +916,14 @@ def _check_summary(wfname: str, jid: str, job: dict) -> List[str]:
         f.append("%s: 'Shards' path verdict' must immediately follow 'Every shard succeeded'" % where)
         return f
     s = steps[i]
-    if s.get("id") != "shard_paths" or str(s.get("run", "")).strip() != SHARDS_RUN:
+    if s.get("id") != "shard_paths" or str(s.get("run", "")).rstrip("\n") != SHARDS_RUN.rstrip("\n"):
         f.append("%s: 'Shards' path verdict' must be id shard_paths with the canonical run text" % where)
+    senv = s.get("env") or {}
+    if senv.get("BASE_SHA") != BASE_SHA_EXPR:
+        f.append("%s: 'Shards' path verdict' env must carry BASE_SHA exactly `%s`" % (where, BASE_SHA_EXPR))
+    extra = sorted(set(senv) - {"BASE_SHA"})
+    if extra:
+        f.append("%s: 'Shards' path verdict' env carries unexpected key(s) %s (only BASE_SHA)" % (where, extra))
     if _if(s) != _if(steps[i - 1]):
         f.append("%s: 'Shards' path verdict' must carry the same if as 'Every shard succeeded'" % where)
     for j, st in enumerate(steps):
@@ -1403,6 +1429,27 @@ def _wiring_fixtures(t: _T, tmp: str) -> None:
         s[-1]["if"] = "always()"
     mutated("wiring: a summary step after shard_paths without the mode clause",
             edit_wf("multi-db-ci.yml", drop_mode), "is not gated on `steps.shard_paths")
+
+    def shards_pr_copy(d):
+        for st in d["jobs"]["test-mysql-summary"]["steps"]:
+            if _sname(st) == "Shards' path verdict":
+                st["run"] = 'python3 scripts/ci-path-groups.py shards shards --github-output "$GITHUB_OUTPUT"'
+    mutated("wiring (cleat#5254): the shards verdict runs the PR's own script",
+            edit_wf("multi-db-ci.yml", shards_pr_copy), "canonical run text")
+
+    def shards_env_dropped(d):
+        for st in d["jobs"]["test-mysql-summary"]["steps"]:
+            if _sname(st) == "Shards' path verdict":
+                st.pop("env", None)
+    mutated("wiring (cleat#5254): the shards verdict step has no BASE_SHA env",
+            edit_wf("multi-db-ci.yml", shards_env_dropped), "BASE_SHA")
+
+    def shards_env_github_sha(d):
+        for st in d["jobs"]["test-mysql-summary"]["steps"]:
+            if _sname(st) == "Shards' path verdict":
+                st["env"] = {"BASE_SHA": "${{ github.sha }}"}
+    mutated("wiring (cleat#5254): the shards verdict BASE_SHA set to github.sha",
+            edit_wf("multi-db-ci.yml", shards_env_github_sha), "BASE_SHA")
 
     def add_job(d):
         d["jobs"]["zz-new"] = {"runs-on": "ubuntu-latest", "steps": [{"run": "true"}]}

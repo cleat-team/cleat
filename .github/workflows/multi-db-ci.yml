@@ -562,7 +562,22 @@ jobs:
       - name: Shards' path verdict
         id: shard_paths
         if: always() && (needs.edit-gate.outputs.skip != 'true')
-        run: python3 scripts/ci-path-groups.py shards shards --github-output "$GITHUB_OUTPUT"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          # cleat#5254: the shards verdict script is read from BASE_SHA, the base branch, never
+          # from the PR; any fault leaves mode unset and the summary steps below run (fail open).
+          if [ -z "${BASE_SHA:-}" ]; then
+            echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- the summary steps below run"
+            exit 0
+          fi
+          d="$RUNNER_TEMP/ci-path-shards"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
+            && python3 "$d.py" shards shards --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::shards script exited $? -- the summary steps below run"
 
       # The two failures a derived split can have that no green shard can see: a
       # test on no shard (runs nowhere) and a test on two (runs twice, and its
@@ -1020,7 +1035,22 @@ jobs:
       - name: Shards' path verdict
         id: shard_paths
         if: always() && (needs.edit-gate.outputs.skip != 'true')
-        run: python3 scripts/ci-path-groups.py shards shards --github-output "$GITHUB_OUTPUT"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          # cleat#5254: the shards verdict script is read from BASE_SHA, the base branch, never
+          # from the PR; any fault leaves mode unset and the summary steps below run (fail open).
+          if [ -z "${BASE_SHA:-}" ]; then
+            echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- the summary steps below run"
+            exit 0
+          fi
+          d="$RUNNER_TEMP/ci-path-shards"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
+            && python3 "$d.py" shards shards --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::shards script exited $? -- the summary steps below run"
 
       # The two failures a derived split can have that no green shard can see:
       # a test on no shard (runs nowhere) and a test on two (runs twice, and its
