@@ -58,6 +58,15 @@
 #                    favour of never having to reason about which leg owns
 #                    it -- see cleat#3301's PR description if that trade
 #                    needs revisiting once real timings are in.
+#   tier1-typescript-postgres | -mysql | -mssql
+#                    three literal jobs (cleat#4185), one per dialect, each
+#                    running `scripts/tier-gate.sh --typescript <dialect>`:
+#                    ./tests/typescript/..., the only tier-1 package that needs
+#                    the TypeScript toolchain. Literal jobs rather than a matrix
+#                    because check-workflow-guards.py inspects literal `services:`
+#                    blocks, and one dialect per run because the suite reads
+#                    CLEAT_TS_DIALECT once. Each provisions only its own database.
+#                    The rest pool excludes this package, so no rest shard runs it.
 #   tier1            the aggregator. Named exactly "Tier 1 Gate" -- the
 #                    required status context -- so branches/develop/protection
 #                    needs no edit. `if: always()`, and a verdict
@@ -92,16 +101,23 @@
 #                    Python-using tests live in wasm/, cmd/cleat-worker/ and
 #                    cmd/cleat/ as well as engine/.
 #
-# What these jobs are meant NOT to depend on: Rust, Node, a JDK or Gradle.
-# Those are tier-2 languages, and D5 decided the gate filters their tests out
-# rather than provisioning their toolchains -- see the note above
+# What the engine and rest jobs are meant NOT to depend on: Rust, Node, a JDK or
+# Gradle. Those are tier-2 languages, and D5 decided the gate filters their tests
+# out rather than provisioning their toolchains -- see the note above
 # tier1.exclude_tests in tiers.yaml. The short version is that tier 1's
 # contract makes every registry it depends on a release blocker, and on
 # 2026-08-06 alone Maven Central answered 429 and 403 on unrelated PRs and
 # actions/setup-go changed a cache key in a way that made one PR permanently
 # unmergeable. PyPI and the wasm-tools release are accepted here because
-# python IS tier 1; crates.io, npm and Maven Central are not, because their
-# languages are not.
+# python IS tier 1; crates.io, npm and Maven Central were not, because their
+# languages were not.
+#
+# TypeScript is the reversal (cleat#4185, D6 in tiers.yaml): it IS tier 1 since
+# 2026-12-23, so the three TypeScript jobs -- and only those -- provision Rust
+# with wasm32-wasip1, Node 24, and the sha256-pinned javy release and esbuild
+# (packages/cleat-ts/bootstrap.sh). npm, the javy release and crates.io are
+# release blockers for those three jobs, and for nothing else here. A JDK, Gradle
+# and Maven Central stay out: Java is still tier 2.
 #
 # That used to have one exception. The rest shards set up a JDK 17 and Rust with
 # wasm32-unknown-unknown because tests/crash's agent-loop acceptance built its
@@ -112,7 +128,7 @@
 # engine/tier2_toolchain_tests_in_every_tier1_package_test.go fails if one is not
 # and has no exceptions to name (cleat#3690).
 #
-# MERGE_GROUP SKIPS tier1-coverage, tier1-engine AND tier1-rest ENTIRELY
+# MERGE_GROUP SKIPS tier1-coverage, tier1-engine, tier1-rest AND the TypeScript jobs ENTIRELY
 # (owner-ordered, this change). The merge queue re-tests every required
 # check against a temporary `gh-readonly-queue/...` ref, which meant these
 # jobs -- two of them DB-backed, ~10-11 minute -- used to be STARTED on
@@ -122,13 +138,15 @@
 # paragraph was written (tier1-coverage, the 2-way tier1-engine matrix,
 # tier1-rest as one job, the tier1 aggregator) for ~3.5 minutes of real
 # work, on the critical path of every merge, in a queue depth where a
-# runner assignment is the scarce thing, not job time. Ten now that
-# tier1-rest is also a 4-way matrix (cleat#3301) -- re-derive with
-# `grep -c 'matrix:$' .github/workflows/tier1-gate.yml` (2, each expanding
-# to 4 legs) plus tier1-coverage and the aggregator, rather than trusting
-# either number in this paragraph as the two shards grow or shrink again.
+# runner assignment is the scarce thing, not job time. Ten once tier1-rest was
+# also a 4-way matrix (cleat#3301), thirteen with the three TypeScript jobs
+# (cleat#4185). The number is a census of a growing population: the predicate
+# it stands for is that every job the aggregator waits for, but tier1-coverage's
+# own, carries the job-level `if` that skips it on merge_group, and
+# scripts/tier1-verdict.py case 23 and case 27 hold the set the aggregator
+# waits for.
 #
-# All three now carry `if: github.event_name != 'merge_group'` at the JOB
+# The three TypeScript jobs carry the same job-level `if`. The first three carry `if: github.event_name != 'merge_group'` at the JOB
 # level, so on merge_group they are not started at all -- zero runner
 # assignments instead of the count above. The
 # tier1 aggregator's verdict (scripts/tier1-verdict.py, cleat#4766), below,
@@ -296,8 +314,8 @@ permissions:
   contents: read
 
 env:
-  # The wasm-tools pin, in ONE place for the two "Install wasm-tools" steps
-  # below (they were byte-identical copies). Pinned to the same version
+  # The wasm-tools pin, in ONE place for every "Install wasm-tools" step
+  # below (they are byte-identical copies). Pinned to the same version
   # scripts/docker/python-toolchain.Dockerfile installs, so the container a
   # developer runs this gate in and the runner agree; if those drift, a
   # developer's green is not evidence about CI's.
@@ -1177,6 +1195,488 @@ jobs:
           path: tier-gate-rest-${{ matrix.shard }}.log
           retention-days: 30
 
+  tier1-typescript-postgres:
+    name: Tier 1 Gate -- TypeScript (PostgreSQL)
+    needs: [tier1-coverage, edit-gate]
+    # Same job-level `if` as tier1-rest: on merge_group every step would reduce to nothing, so
+    # the job is not started (tier1's verdict reads that `skipped` as a pass on merge_group
+    # only). The edit-gate clause is at JOB level, as tier1-rest has it, which is the shape
+    # scripts/check-workflow-guards.py accepts for a job that is not itself a required context.
+    if: ${{ !cancelled() && needs.tier1-coverage.result == 'success' && github.event_name != 'merge_group' && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    # UNMEASURED: no run of this job existed when this was written. Derived, term by term,
+    # so Go's own -timeout (25m, GO_TEST_TIMEOUT below) fires BEFORE this cap and leaves a
+    # goroutine dump (the rule tier-gate.sh states above GO_TEST_TIMEOUT):
+    #    25m  go test, the value typescript-tier2.yml gives this dialect (:200, :469, :726)
+    #   + 10   what the tier-2 job's cap allows beyond its go timeout (35-25, 40-30): setup and the node harness
+    #   + 20   the gate's work before the first TypeScript test: the engine connection probe builds and runs
+    #          the ./engine/ test binary, and the exclusion check lists one test package; no measurement
+    #          exists, so this term is a budget and not a finding
+    #   + 5    the Python, PyYAML and wasm-tools installs this job adds over the tier-2 job
+    #   + 15   margin
+    # Lower it after two or three real runs, as tier1-rest's cap was (cleat#2876, cleat#3482).
+    timeout-minutes: 75
+    # ONE JOB PER DIALECT, not a matrix: scripts/check-workflow-guards.py inspects literal
+    # `services:` blocks (floating image tags, MSSQL_MEMORY_LIMIT_MB, the MySQL health start
+    # period), and a matrix that templated `image:` would route around every one of them.
+    services:
+      postgres:
+        # The rest leg's service, copied (D9): POSTGRES_USER is a superuser, which the
+        # scratch-database tests in tests/typescript need, and `cleat` is the database
+        # the engine probe in scripts/tier-gate.sh applies the schema to.
+        image: mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
+        env:
+          POSTGRES_USER: cleat
+          POSTGRES_PASSWORD: cleat
+          POSTGRES_DB: cleat
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      CGO_ENABLED: "1"
+      # Declared, so an absent toolchain, componentize-py or DSN is a FAILURE in tests/typescript
+      # and not a skip. scripts/tier-gate.sh --typescript refuses to run without all three.
+      CLEAT_REQUIRE_TOOLCHAINS: typescript,python,postgres
+      CLEAT_TEST_POSTGRES: postgres://cleat:cleat@127.0.0.1:5432/cleat?sslmode=disable
+      CLEAT_TEST_DB: postgres://cleat:cleat@127.0.0.1:5432/cleat?sslmode=disable
+      GO_TEST_TIMEOUT: 25m
+
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name != 'merge_group'
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        if: github.event_name != 'merge_group'
+        with:
+          go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: github.event_name != 'merge_group'
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+
+      # The TypeScript toolchain, as typescript-tier2.yml provisions it. tier1.languages names
+      # typescript (cleat#4185), so scripts/tier-gate.sh --typescript checks node, cargo, the
+      # wasm32-wasip1 target, javy and esbuild and FAILS on any that is missing. D6 in tiers.yaml
+      # records the price: npm, the sha256-pinned javy release and crates.io become release blockers.
+      - name: Setup Rust + wasm32-wasip1
+        if: github.event_name != 'merge_group'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+
+      - name: Setup Node
+        if: github.event_name != 'merge_group'
+        uses: actions/setup-node@v7
+        with:
+          # 24, as typescript-tier2.yml pins it: the URL conformance tests use Node as the oracle.
+          node-version: "24"
+
+      - name: Prove the checksum verifier refuses a tampered file
+        if: github.event_name != 'merge_group'
+        run: packages/cleat-ts/bootstrap.sh --self-test
+
+      - name: Install the pinned TypeScript toolchain
+        if: github.event_name != 'merge_group'
+        run: packages/cleat-ts/bootstrap.sh
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        if: github.event_name != 'merge_group'
+        with:
+          python-version: "3.12"
+
+      # componentize-py for the numbers test's Python twin, and PyYAML, which is a gate
+      # PRECONDITION: without it scripts/tier-gate.sh exits 2 at its first read of tiers.yaml.
+      # Same reasoning, and the same line, as the rest leg's step of this name. The rest leg also
+      # installs python-sdk; no test in tests/typescript imports it, and typescript-tier2.yml
+      # runs this suite without it, so it is left out.
+      - name: Install componentize-py and PyYAML
+        if: github.event_name != 'merge_group'
+        run: |
+          pip install --upgrade pip
+          bash scripts/install-componentize-py.sh
+          pip install pyyaml
+
+      # wasm-tools is checked by the gate's python arm (python stays tier 1), not used by the
+      # TypeScript tests. See the first "Restore wasm-tools tarball" step for the four-step shape.
+      - name: Restore wasm-tools tarball
+        id: wasm-tools-cache
+        if: github.event_name != 'merge_group'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/wasm-tools-cache
+          key: wasm-tools-${{ env.WASM_TOOLS_VERSION }}-${{ env.WASM_TOOLS_SHA256 }}
+
+      - name: Fetch wasm-tools
+        if: github.event_name != 'merge_group'
+        run: bash scripts/fetch-wasm-tools.sh "${RUNNER_TEMP}/wasm-tools-cache/wasm-tools.tar.gz"
+
+      - name: Save wasm-tools tarball
+        if: github.event_name != 'merge_group' && steps.wasm-tools-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/wasm-tools-cache
+          key: wasm-tools-${{ env.WASM_TOOLS_VERSION }}-${{ env.WASM_TOOLS_SHA256 }}
+
+      - name: Install wasm-tools
+        if: github.event_name != 'merge_group'
+        run: |
+          set -euo pipefail
+          tarball="${RUNNER_TEMP}/wasm-tools-cache/wasm-tools.tar.gz"
+          unpacked="${RUNNER_TEMP}/wasm-tools-unpacked"
+          mkdir -p "${unpacked}"
+          tar xzf "${tarball}" -C "${unpacked}" --strip-components=1
+          sudo mv "${unpacked}/wasm-tools" /usr/local/bin/wasm-tools
+          wasm-tools --version
+
+      - name: Tier 1 gate -- TypeScript (postgres)
+        if: github.event_name != 'merge_group'
+        env:
+          # A distinct local filename per job, as the engine and rest legs have, so
+          # tier1-push-failure-notifier.yml's merge-multiple download of tier-gate-log-* keeps all of them.
+          TIER_GATE_LOG: tier-gate-typescript-postgres.log
+        run: scripts/tier-gate.sh --typescript postgres
+
+      # continue-on-error for the reason tier1-engine's identical step gives (cleat#2834): this is
+      # evidence, not the gate -- the step above is what this job's result already is.
+      - name: Upload the tier-1 log
+        if: always() && github.event_name != 'merge_group'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: tier-gate-log-typescript-postgres-${{ github.sha }}-${{ github.run_attempt }}
+          path: tier-gate-typescript-postgres.log
+          retention-days: 30
+
+  tier1-typescript-mysql:
+    name: Tier 1 Gate -- TypeScript (MySQL)
+    needs: [tier1-coverage, edit-gate]
+    # Same job-level `if` as tier1-rest: on merge_group every step would reduce to nothing, so
+    # the job is not started (tier1's verdict reads that `skipped` as a pass on merge_group
+    # only). The edit-gate clause is at JOB level, as tier1-rest has it, which is the shape
+    # scripts/check-workflow-guards.py accepts for a job that is not itself a required context.
+    if: ${{ !cancelled() && needs.tier1-coverage.result == 'success' && github.event_name != 'merge_group' && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    # UNMEASURED: no run of this job existed when this was written. Derived, term by term,
+    # so Go's own -timeout (30m, GO_TEST_TIMEOUT below) fires BEFORE this cap and leaves a
+    # goroutine dump (the rule tier-gate.sh states above GO_TEST_TIMEOUT):
+    #    30m  go test, the value typescript-tier2.yml gives this dialect (:200, :469, :726)
+    #   + 10   what the tier-2 job's cap allows beyond its go timeout (35-25, 40-30): setup and the node harness
+    #   + 20   the gate's work before the first TypeScript test: the engine connection probe builds and runs
+    #          the ./engine/ test binary, and the exclusion check lists one test package; no measurement
+    #          exists, so this term is a budget and not a finding
+    #   + 5    the Python, PyYAML and wasm-tools installs this job adds over the tier-2 job
+    #   + 15   margin
+    # Lower it after two or three real runs, as tier1-rest's cap was (cleat#2876, cleat#3482).
+    timeout-minutes: 80
+    # ONE JOB PER DIALECT, not a matrix: scripts/check-workflow-guards.py inspects literal
+    # `services:` blocks (floating image tags, MSSQL_MEMORY_LIMIT_MB, the MySQL health start
+    # period), and a matrix that templated `image:` would route around every one of them.
+    services:
+      # `--health-start-period` is load-bearing (cleat#3936), and guarded by
+      # scripts/check-workflow-guards.py: copied from the rest leg, not retyped.
+      mysql:
+        image: mirror.gcr.io/library/mysql:8.4.11@sha256:b3b90af2a6552ae30c266fdb7d5dd55f3afb72404bb78d37fe8a23eb857fd3fb
+        env:
+          MYSQL_ROOT_PASSWORD: cleat
+          MYSQL_DATABASE: cleat
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u root -pcleat"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 15
+          --health-start-period 60s
+
+    env:
+      CGO_ENABLED: "1"
+      # Declared, so an absent toolchain, componentize-py or DSN is a FAILURE in tests/typescript
+      # and not a skip. scripts/tier-gate.sh --typescript refuses to run without all three.
+      CLEAT_REQUIRE_TOOLCHAINS: typescript,python,mysql
+      CLEAT_TEST_MYSQL: root:cleat@tcp(127.0.0.1:3306)/cleat?tls=false&parseTime=true
+      GO_TEST_TIMEOUT: 30m
+
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name != 'merge_group'
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        if: github.event_name != 'merge_group'
+        with:
+          go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: github.event_name != 'merge_group'
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+
+      # The TypeScript toolchain, as typescript-tier2.yml provisions it. tier1.languages names
+      # typescript (cleat#4185), so scripts/tier-gate.sh --typescript checks node, cargo, the
+      # wasm32-wasip1 target, javy and esbuild and FAILS on any that is missing. D6 in tiers.yaml
+      # records the price: npm, the sha256-pinned javy release and crates.io become release blockers.
+      - name: Setup Rust + wasm32-wasip1
+        if: github.event_name != 'merge_group'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+
+      - name: Setup Node
+        if: github.event_name != 'merge_group'
+        uses: actions/setup-node@v7
+        with:
+          # 24, as typescript-tier2.yml pins it: the URL conformance tests use Node as the oracle.
+          node-version: "24"
+
+      - name: Prove the checksum verifier refuses a tampered file
+        if: github.event_name != 'merge_group'
+        run: packages/cleat-ts/bootstrap.sh --self-test
+
+      - name: Install the pinned TypeScript toolchain
+        if: github.event_name != 'merge_group'
+        run: packages/cleat-ts/bootstrap.sh
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        if: github.event_name != 'merge_group'
+        with:
+          python-version: "3.12"
+
+      # componentize-py for the numbers test's Python twin, and PyYAML, which is a gate
+      # PRECONDITION: without it scripts/tier-gate.sh exits 2 at its first read of tiers.yaml.
+      # Same reasoning, and the same line, as the rest leg's step of this name. The rest leg also
+      # installs python-sdk; no test in tests/typescript imports it, and typescript-tier2.yml
+      # runs this suite without it, so it is left out.
+      - name: Install componentize-py and PyYAML
+        if: github.event_name != 'merge_group'
+        run: |
+          pip install --upgrade pip
+          bash scripts/install-componentize-py.sh
+          pip install pyyaml
+
+      # wasm-tools is checked by the gate's python arm (python stays tier 1), not used by the
+      # TypeScript tests. See the first "Restore wasm-tools tarball" step for the four-step shape.
+      - name: Restore wasm-tools tarball
+        id: wasm-tools-cache
+        if: github.event_name != 'merge_group'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/wasm-tools-cache
+          key: wasm-tools-${{ env.WASM_TOOLS_VERSION }}-${{ env.WASM_TOOLS_SHA256 }}
+
+      - name: Fetch wasm-tools
+        if: github.event_name != 'merge_group'
+        run: bash scripts/fetch-wasm-tools.sh "${RUNNER_TEMP}/wasm-tools-cache/wasm-tools.tar.gz"
+
+      - name: Save wasm-tools tarball
+        if: github.event_name != 'merge_group' && steps.wasm-tools-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/wasm-tools-cache
+          key: wasm-tools-${{ env.WASM_TOOLS_VERSION }}-${{ env.WASM_TOOLS_SHA256 }}
+
+      - name: Install wasm-tools
+        if: github.event_name != 'merge_group'
+        run: |
+          set -euo pipefail
+          tarball="${RUNNER_TEMP}/wasm-tools-cache/wasm-tools.tar.gz"
+          unpacked="${RUNNER_TEMP}/wasm-tools-unpacked"
+          mkdir -p "${unpacked}"
+          tar xzf "${tarball}" -C "${unpacked}" --strip-components=1
+          sudo mv "${unpacked}/wasm-tools" /usr/local/bin/wasm-tools
+          wasm-tools --version
+
+      - name: Tier 1 gate -- TypeScript (mysql)
+        if: github.event_name != 'merge_group'
+        env:
+          # A distinct local filename per job, as the engine and rest legs have, so
+          # tier1-push-failure-notifier.yml's merge-multiple download of tier-gate-log-* keeps all of them.
+          TIER_GATE_LOG: tier-gate-typescript-mysql.log
+        run: scripts/tier-gate.sh --typescript mysql
+
+      # continue-on-error for the reason tier1-engine's identical step gives (cleat#2834): this is
+      # evidence, not the gate -- the step above is what this job's result already is.
+      - name: Upload the tier-1 log
+        if: always() && github.event_name != 'merge_group'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: tier-gate-log-typescript-mysql-${{ github.sha }}-${{ github.run_attempt }}
+          path: tier-gate-typescript-mysql.log
+          retention-days: 30
+
+  tier1-typescript-mssql:
+    name: Tier 1 Gate -- TypeScript (SQL Server)
+    needs: [tier1-coverage, edit-gate]
+    # Same job-level `if` as tier1-rest: on merge_group every step would reduce to nothing, so
+    # the job is not started (tier1's verdict reads that `skipped` as a pass on merge_group
+    # only). The edit-gate clause is at JOB level, as tier1-rest has it, which is the shape
+    # scripts/check-workflow-guards.py accepts for a job that is not itself a required context.
+    if: ${{ !cancelled() && needs.tier1-coverage.result == 'success' && github.event_name != 'merge_group' && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    # UNMEASURED: no run of this job existed when this was written. Derived, term by term,
+    # so Go's own -timeout (30m, GO_TEST_TIMEOUT below) fires BEFORE this cap and leaves a
+    # goroutine dump (the rule tier-gate.sh states above GO_TEST_TIMEOUT):
+    #    30m  go test, the value typescript-tier2.yml gives this dialect (:200, :469, :726)
+    #   + 10   what the tier-2 job's cap allows beyond its go timeout (35-25, 40-30): setup and the node harness
+    #   + 20   the gate's work before the first TypeScript test: the engine connection probe builds and runs
+    #          the ./engine/ test binary, and the exclusion check lists one test package; no measurement
+    #          exists, so this term is a budget and not a finding
+    #   + 5    the Python, PyYAML and wasm-tools installs this job adds over the tier-2 job
+    #   + 15   margin
+    # Lower it after two or three real runs, as tier1-rest's cap was (cleat#2876, cleat#3482).
+    timeout-minutes: 80
+    # ONE JOB PER DIALECT, not a matrix: scripts/check-workflow-guards.py inspects literal
+    # `services:` blocks (floating image tags, MSSQL_MEMORY_LIMIT_MB, the MySQL health start
+    # period), and a matrix that templated `image:` would route around every one of them.
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server@sha256:ba4c8329f48fb8f02e1416be6a930ebfd71268caee78aa985f3af4315e457c89
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: CleatTest123!
+          # Bound as the rest leg binds it (cleat#2101; see multi-db-ci.yml's note).
+          MSSQL_MEMORY_LIMIT_MB: "2048"
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CleatTest123!' -Q 'SELECT 1' -C"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 15
+          --health-start-period 30s
+          --publish 1433:1433
+
+    env:
+      CGO_ENABLED: "1"
+      # Declared, so an absent toolchain, componentize-py or DSN is a FAILURE in tests/typescript
+      # and not a skip. scripts/tier-gate.sh --typescript refuses to run without all three.
+      CLEAT_REQUIRE_TOOLCHAINS: typescript,python,mssql
+      CLEAT_TEST_MSSQL: sqlserver://sa:CleatTest123!@localhost:1433?database=cleat
+      GO_TEST_TIMEOUT: 30m
+
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name != 'merge_group'
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        if: github.event_name != 'merge_group'
+        with:
+          go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: github.event_name != 'merge_group'
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+
+      # The TypeScript toolchain, as typescript-tier2.yml provisions it. tier1.languages names
+      # typescript (cleat#4185), so scripts/tier-gate.sh --typescript checks node, cargo, the
+      # wasm32-wasip1 target, javy and esbuild and FAILS on any that is missing. D6 in tiers.yaml
+      # records the price: npm, the sha256-pinned javy release and crates.io become release blockers.
+      - name: Setup Rust + wasm32-wasip1
+        if: github.event_name != 'merge_group'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+
+      - name: Setup Node
+        if: github.event_name != 'merge_group'
+        uses: actions/setup-node@v7
+        with:
+          # 24, as typescript-tier2.yml pins it: the URL conformance tests use Node as the oracle.
+          node-version: "24"
+
+      - name: Prove the checksum verifier refuses a tampered file
+        if: github.event_name != 'merge_group'
+        run: packages/cleat-ts/bootstrap.sh --self-test
+
+      - name: Install the pinned TypeScript toolchain
+        if: github.event_name != 'merge_group'
+        run: packages/cleat-ts/bootstrap.sh
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        if: github.event_name != 'merge_group'
+        with:
+          python-version: "3.12"
+
+      # componentize-py for the numbers test's Python twin, and PyYAML, which is a gate
+      # PRECONDITION: without it scripts/tier-gate.sh exits 2 at its first read of tiers.yaml.
+      # Same reasoning, and the same line, as the rest leg's step of this name. The rest leg also
+      # installs python-sdk; no test in tests/typescript imports it, and typescript-tier2.yml
+      # runs this suite without it, so it is left out.
+      - name: Install componentize-py and PyYAML
+        if: github.event_name != 'merge_group'
+        run: |
+          pip install --upgrade pip
+          bash scripts/install-componentize-py.sh
+          pip install pyyaml
+
+      # wasm-tools is checked by the gate's python arm (python stays tier 1), not used by the
+      # TypeScript tests. See the first "Restore wasm-tools tarball" step for the four-step shape.
+      - name: Restore wasm-tools tarball
+        id: wasm-tools-cache
+        if: github.event_name != 'merge_group'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/wasm-tools-cache
+          key: wasm-tools-${{ env.WASM_TOOLS_VERSION }}-${{ env.WASM_TOOLS_SHA256 }}
+
+      - name: Fetch wasm-tools
+        if: github.event_name != 'merge_group'
+        run: bash scripts/fetch-wasm-tools.sh "${RUNNER_TEMP}/wasm-tools-cache/wasm-tools.tar.gz"
+
+      - name: Save wasm-tools tarball
+        if: github.event_name != 'merge_group' && steps.wasm-tools-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/wasm-tools-cache
+          key: wasm-tools-${{ env.WASM_TOOLS_VERSION }}-${{ env.WASM_TOOLS_SHA256 }}
+
+      - name: Install wasm-tools
+        if: github.event_name != 'merge_group'
+        run: |
+          set -euo pipefail
+          tarball="${RUNNER_TEMP}/wasm-tools-cache/wasm-tools.tar.gz"
+          unpacked="${RUNNER_TEMP}/wasm-tools-unpacked"
+          mkdir -p "${unpacked}"
+          tar xzf "${tarball}" -C "${unpacked}" --strip-components=1
+          sudo mv "${unpacked}/wasm-tools" /usr/local/bin/wasm-tools
+          wasm-tools --version
+
+      - name: Create the cleat database on SQL Server
+        if: github.event_name != 'merge_group'
+        run: |
+          docker exec "$(docker ps -q --filter 'ancestor=mcr.microsoft.com/mssql/server@sha256:ba4c8329f48fb8f02e1416be6a930ebfd71268caee78aa985f3af4315e457c89')" \
+            /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CleatTest123!' -C \
+            -Q "IF DB_ID('cleat') IS NULL CREATE DATABASE cleat"
+
+      - name: Tier 1 gate -- TypeScript (mssql)
+        if: github.event_name != 'merge_group'
+        env:
+          # A distinct local filename per job, as the engine and rest legs have, so
+          # tier1-push-failure-notifier.yml's merge-multiple download of tier-gate-log-* keeps all of them.
+          TIER_GATE_LOG: tier-gate-typescript-mssql.log
+        run: scripts/tier-gate.sh --typescript mssql
+
+      # continue-on-error for the reason tier1-engine's identical step gives (cleat#2834): this is
+      # evidence, not the gate -- the step above is what this job's result already is.
+      - name: Upload the tier-1 log
+        if: always() && github.event_name != 'merge_group'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: tier-gate-log-typescript-mssql-${{ github.sha }}-${{ github.run_attempt }}
+          path: tier-gate-typescript-mssql.log
+          retention-days: 30
+
   # The required status context. Named exactly "Tier 1 Gate" so
   # branches/develop/protection needs no edit for the split above.
   #
@@ -1196,7 +1696,7 @@ jobs:
   # job on a fresh run; its results are printed and decide nothing.
   tier1:
     name: Tier 1 Gate
-    needs: [tier1-coverage, tier1-engine, tier1-rest, edit-gate]
+    needs: [tier1-coverage, tier1-engine, tier1-rest, tier1-typescript-postgres, tier1-typescript-mysql, tier1-typescript-mssql, edit-gate]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     # cleat#4766: this job was CANCELLED at 5m15s on run 47231572624 attempt 2 (job
@@ -1352,9 +1852,12 @@ jobs:
           NEEDS_COVERAGE: ${{ needs.tier1-coverage.result }}
           NEEDS_ENGINE: ${{ needs.tier1-engine.result }}
           NEEDS_REST: ${{ needs.tier1-rest.result }}
+          NEEDS_TS_POSTGRES: ${{ needs.tier1-typescript-postgres.result }}
+          NEEDS_TS_MYSQL: ${{ needs.tier1-typescript-mysql.result }}
+          NEEDS_TS_MSSQL: ${{ needs.tier1-typescript-mssql.result }}
         run: |
           set -uo pipefail
-          echo "needs (diagnostic, this attempt): coverage=$NEEDS_COVERAGE engine=$NEEDS_ENGINE rest=$NEEDS_REST"
+          echo "needs (diagnostic, this attempt): coverage=$NEEDS_COVERAGE engine=$NEEDS_ENGINE rest=$NEEDS_REST typescript=$NEEDS_TS_POSTGRES/$NEEDS_TS_MYSQL/$NEEDS_TS_MSSQL"
           if ! python3 scripts/tier1-verdict.py --self-test > tier1-verdict-selftest.txt 2>&1; then
             cat tier1-verdict-selftest.txt
             echo "::error title=Tier 1 verdict UNMEASURED::the verdict script's own self-test failed -- a failure of the check, not a finding about the tree"

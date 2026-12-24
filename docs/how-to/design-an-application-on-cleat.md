@@ -372,8 +372,8 @@ A tested pattern for upgrading open runs that wait on people is not yet document
 
 The skill, named cleat-app-design, is [skills/cleat-app-design/SKILL.md](../../skills/cleat-app-design/SKILL.md). It is a thin
 layer over this page: decision rules, patterns, anti-patterns and a checklist, each a link into it,
-and a starter template for each tier 1 SDK. [tiers.yaml](../../tiers.yaml) lists Go and
-Python as tier 1, so those two have a template; the other SDKs are tier 2 and have none. The skill
+and a starter template for Go and for Python. [tiers.yaml](../../tiers.yaml) lists Go, Python and
+TypeScript as tier 1; Go and Python have a template here and TypeScript does not yet; the other SDKs are tier 2 and have none. The skill
 holds no fact this page does not, and it states which cleat version it describes.
 
 To install it in a project, copy the directory into the project's own skills directory:

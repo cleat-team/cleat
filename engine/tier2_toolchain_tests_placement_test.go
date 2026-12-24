@@ -164,13 +164,13 @@ func TestEveryToolchainBuildingTestIsExcludedFromTier1AndRunByTheE2EJob(t *testi
 		if !matchesAny(name, excl) {
 			t.Errorf("%s builds the %s toolchain but is not excluded from the "+
 				"tier-1 gate.\n\n"+
-				"tier1-gate.yml provisions no %s toolchain and tiers.yaml's tier 1 "+
-				"declares languages [go, python] -- but the GitHub runner image "+
+				"tier1-gate.yml's engine and rest jobs provision no %s toolchain and "+
+				"%s is not one of the tier1.languages tiers.yaml names -- but the GitHub runner image "+
 				"preinstalls node/java/gradle, so this test RUNS there rather "+
 				"than skipping, and spends the tier-1 gate's budget on a tier-2 "+
 				"language. Add an anchored pattern to tiers.yaml exclude_tests, "+
 				"and add the name to E2E_SELECTOR in e2e-cross-language.yml in "+
-				"the same change.", name, lang, lang)
+				"the same change.", name, lang, lang, lang)
 		}
 		if !e2e.MatchString(name) {
 			t.Errorf("%s builds the %s toolchain but e2e-cross-language.yml's "+

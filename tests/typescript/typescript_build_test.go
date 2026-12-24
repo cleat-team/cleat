@@ -15,8 +15,9 @@ import (
 )
 
 // These tests run packages/cleat-ts/build.sh, which needs the TypeScript toolchain (the pinned javy and esbuild from
-// packages/cleat-ts/bootstrap.sh, cargo with wasm32-wasip1, python3, go). They live in this package, which is tier 2 and in
-// no tier-1 pattern, so a missing toolchain can never be a tier-1 failure.
+// packages/cleat-ts/bootstrap.sh, cargo with wasm32-wasip1, python3, go). They live in this package, which is a tier-1 package
+// (cleat#4185) that only the Tier 1 Gate's `tier-gate.sh --typescript` jobs run: the rest pool excludes it, and the gate checks the
+// toolchain BEFORE running and fails on a missing one, so a skip here is a failure there, as tier 1 requires.
 //
 // Absent toolchain: a SKIP, unless CLEAT_REQUIRE_TOOLCHAINS names "typescript", in which case it is a failure. The job
 // that provisions the toolchain sets that, so a setup that silently stopped installing it cannot turn every test here
@@ -57,7 +58,7 @@ func needToolchain(t *testing.T) (root string) {
 		if toolchainRequired("typescript") {
 			t.Fatalf("%s, but %s declares typescript, so this job installs the TypeScript toolchain: the setup step is broken, not the test", why, requireToolchainEnv)
 		}
-		t.Skip(why + " (run packages/cleat-ts/bootstrap.sh; only the TypeScript tier-2 job provisions this)")
+		t.Skip(why + " (run packages/cleat-ts/bootstrap.sh; only the TypeScript jobs provision this: the Tier 1 Gate's --typescript jobs and typescript-tier2.yml)")
 	}
 	for _, rel := range []string{".tools/javy", "node_modules/.bin/esbuild"} {
 		if _, err := os.Stat(filepath.Join(root, "packages", "cleat-ts", rel)); err != nil {

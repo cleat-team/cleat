@@ -81,7 +81,7 @@ func needDatabase(t *testing.T) string {
 			t.Fatalf("%s names %s, but %s is not set: the job's database service is broken, not the test",
 				requireToolchainEnv, d.name, d.env)
 		}
-		t.Skip(d.env + " is not set; only the TypeScript tier-2 job provides a database for these tests")
+		t.Skip(d.env + " is not set; only a TypeScript job (the Tier 1 Gate's --typescript jobs, or typescript-tier2.yml) provides a database for these tests")
 	}
 	return dsn
 }

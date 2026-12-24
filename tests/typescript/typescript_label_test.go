@@ -1,8 +1,9 @@
 // Package typescript holds the TypeScript guest's tests, and is the only place they may live.
 //
-// It is in tiers.yaml's tier2.packages and in no tier-1 pattern, so nothing here runs in the
-// Tier 1 gate, where a skip is a failure and a missing toolchain is a release blocker. Every
-// test that needs the TypeScript toolchain (Node, esbuild, Javy, wasm-tools) belongs here and
+// It is in tiers.yaml's tier1.packages (cleat#4185; it was in tier2.packages until then), and
+// ONLY the Tier 1 Gate's per-dialect `scripts/tier-gate.sh --typescript` jobs run it: the rest
+// pool excludes it, because a skip is a failure there and only those jobs provision the
+// toolchain. Every test that needs the TypeScript toolchain (Node, esbuild, Javy) belongs here and
 // is named TestTypeScript*; scripts/check-typescript-tier.py refuses a TestTypeScript* function
 // in any other package, and refuses to pass if this package holds none. See cleat#3825.
 package typescript

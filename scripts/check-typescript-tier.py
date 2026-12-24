@@ -1,29 +1,38 @@
 #!/usr/bin/env python3
-"""Two structural rules for the TypeScript guest's tier-2 scaffolding (cleat#3825).
+"""Two structural rules for the TypeScript guest's tier placement (cleat#3825, moved to tier 1 by cleat#4185).
 
-  1. DOCS CLAIM NO MORE THAN tiers.yaml GRANTS. LANGUAGE_SUPPORT.md's language table is read
-     row by row and each row's Tier and Status cells are compared with what tiers.yaml says
+  1. DOCS CLAIM NO MORE, AND NO LESS, THAN tiers.yaml GRANTS. LANGUAGE_SUPPORT.md's language table is
+     read row by row and each row's Tier and Status cells are compared with what tiers.yaml says
      about that language. tiers.yaml is the source of truth for support; a row that says
      Tier 2 or "Shipped" for a language tiers.yaml marks IN DEVELOPMENT or NOT SUPPORTED is
      the defect this repo's CLAUDE.md opens with (prose that claims what the manifest does
-     not grant). Nothing checked this before. It fails CLOSED on wording it does not
-     recognise: a Tier cell must be a bare 1, 2 or a dash, and a language tiers.yaml does not
-     grant must carry a status that says it is not built, in development or not supported.
-     README.md is also scanned, line by line, for TypeScript or JavaScript paired with a support
-     word or a check mark. That is a LINE HEURISTIC, not a parser: it misses a claim split over two
-     lines and one hidden by a negation of another language on the same line. NOT
-     covered: the rest of docs/ -- a scan there measured two hits, both comparisons with
-     other products, so it is left out rather than made noisy.
+     not grant). TypeScript is tier 1 (`tier1.languages`), so its row must say 1: a row that
+     still says 2 is refused, which is the same comparison in the other direction. It fails
+     CLOSED on wording it does not recognise: a Tier cell must be a bare 1, 2 or a dash, and a
+     language tiers.yaml does not grant must carry a status that says it is not built, in
+     development or not supported.
+     README.md is also scanned, line by line, for TypeScript or JavaScript. While tiers.yaml grants
+     TypeScript nothing, a support word or check mark beside it is refused; while it grants tier 1,
+     a line that pairs it with "tier 2" is refused. That is a LINE HEURISTIC, not a parser: it
+     misses a claim split over two lines and one hidden by a negation of another language on the
+     same line. NOT covered: the rest of docs/ -- a scan there measured two hits, both comparisons
+     with other products, so it is left out rather than made noisy.
 
-  2. TypeScript tests live in ONE tier-2 package. A test function whose name starts with
-     TestTypeScript, TestJavaScript, TestJavy or TestQuickJS, and any test file that names the
-     toolchain (javy, esbuild, quickjs), must be under tests/typescript/. That package must be
-     in tiers.yaml's tier2.packages and must NOT be selected by any tier-1 pattern -- decided by
-     asking `go list`, not by comparing strings, because a pattern can reach the package
-     without containing its name (`./tests/typescript`, `./tests/typescript/`,
-     `./tests/type...`). A tier-2 test in a tier-1 package has leaked three times in this
-     repo; the exclusion is structural, so there is no pattern list to rot. The rule also
-     refuses to pass over zero tests, and over a `go list` that cannot show engine in tier 1.
+  2. TypeScript tests live in ONE tier-1 package, and it is the ONLY pattern that reaches it. A test
+     function whose name starts with TestTypeScript, TestJavaScript, TestJavy or TestQuickJS, and
+     any test file that names the toolchain (javy, esbuild, quickjs), must be under
+     tests/typescript/. That package must be in tiers.yaml's tier1.packages (and so
+     `typescript` in tier1.languages, and the reverse: each without the other is a finding), must
+     resolve to exactly that package, must NOT be in tier2.packages, and NO OTHER tier-1 pattern
+     may reach it -- decided by asking `go list`, not by comparing strings, because a pattern can
+     reach the package without containing its name (`./tests/typescript`, `./tests/typescript/`,
+     `./tests/type...`). The last clause is the one that replaced the old rule: while the
+     package was tier 2 the question was "does tier 1 reach it at all", and a test needing a
+     toolchain in a tier-1 package leaked three times. Now the toolchain IS provisioned, but only
+     in the Tier 1 Gate's per-dialect TypeScript jobs (scripts/tier-gate.sh --typescript), and the
+     rest pool excludes the package by its literal string, so a second pattern would run it in a
+     rest shard with no toolchain and no CLEAT_TS_DIALECT. The rule also refuses to pass over zero
+     tests, and over a `go list` that cannot show engine in tier 1.
 
 Exit statuses (CLAUDE.md, "give 'I could not look' its own exit status"):
   0  passed
@@ -89,6 +98,7 @@ TIER_CELL = re.compile(r"^(?:\*{0,2})([12]|[\u2014\u2013-])(?:\*{0,2})$")
 # rest is review's job. The tiers.yaml entry says the same.
 README_CLAIM = re.compile(r"typescript|javascript", re.I)
 README_SUPPORT = re.compile(r"\bsupport(s|ed)?\b|\bships?\b|\bshipped\b|\bproduction\b|\btier [12]\b|\bstable\b|\u2705", re.I)
+README_TIER2 = re.compile(r"\btier[- ]?2\b", re.I)
 README_NEGATION = re.compile(r"not supported|in development|not built|unsupported", re.I)
 
 NAME_PREFIX = re.compile(r"^func (Test(?:TypeScript|JavaScript|Javy|QuickJS)\w*)\(", re.M)
@@ -201,6 +211,13 @@ def check_docs(tiers, doc_text, readme_text=""):
             if README_CLAIM.search(line) and README_SUPPORT.search(line) and not README_NEGATION.search(line):
                 findings.append(f"README.md:{i} pairs TypeScript/JavaScript with a support claim, but tiers.yaml grants TypeScript "
                                 f"no support: {line.strip()[:100]}")
+    elif lv.get("typescript", 0) == 1:
+        # The other direction (cleat#4185): the sentence that said TypeScript was tier 2 outlived the move
+        # in prose once already. A line that names TypeScript and tier 2 together is stale while tiers.yaml
+        # grants tier 1. Only that pairing: a line about C# beside a TypeScript link is not read as a claim.
+        for i, line in enumerate(readme_text.splitlines(), 1):
+            if re.search(r"typescript", line, re.I) and README_TIER2.search(line):
+                findings.append(f"README.md:{i} pairs TypeScript with tier 2, but tiers.yaml grants it tier 1: {line.strip()[:100]}")
     return findings
 
 
@@ -209,24 +226,40 @@ def check_placement(tiers, test_files, resolve, ts_pkg_path, exempt=None):
     resolve(patterns) -> set of package import paths, as `go list` would answer.
     ts_pkg_path: the import path of tests/typescript."""
     findings = []
-    t2 = (tiers.get("tier2") or {}).get("packages") or []
     t1 = (tiers.get("tier1") or {}).get("packages") or []
-    if TS_PATTERN not in t2:
-        findings.append(f"tiers.yaml tier2.packages does not list {TS_PATTERN}")
-    else:
+    t2 = (tiers.get("tier2") or {}).get("packages") or []
+    langs = [str(x) for x in (tiers.get("tier1") or {}).get("languages") or []]
+    has_lang = "typescript" in langs
+    has_pkg = TS_PATTERN in t1
+    # The pairing (cleat#4185). scripts/tier-gate.sh --typescript exits 2 on the same disagreement; naming it
+    # here fails it in Lint, before a gate run has to.
+    if has_pkg and not has_lang:
+        findings.append(f"tiers.yaml tier1.packages lists {TS_PATTERN} but tier1.languages does not name typescript "
+                        f"(a package without its language: the gate would run it and demand no toolchain)")
+    if has_lang and not has_pkg:
+        findings.append(f"tiers.yaml tier1.languages names typescript but tier1.packages does not list {TS_PATTERN} "
+                        f"(a language without its package: nothing in the Tier 1 Gate would run a TypeScript test)")
+    if not has_pkg and not has_lang:
+        findings.append(f"tiers.yaml tier1.packages does not list {TS_PATTERN}, and tier1.languages does not name typescript")
+    if has_pkg:
         got = resolve([TS_PATTERN])
         if got != {ts_pkg_path}:
-            findings.append(f"tier2 pattern {TS_PATTERN} resolves to {sorted(got)}, want exactly {ts_pkg_path}")
+            findings.append(f"tier1 pattern {TS_PATTERN} resolves to {sorted(got)}, want exactly {ts_pkg_path}")
     t1_set = resolve(t1)
     # The positive control: a resolver that returns nothing, or cannot see engine, would make
-    # "the TypeScript package is not in tier 1" true of everything.
+    # "no other tier-1 pattern reaches the TypeScript package" true of everything.
     if not any(p.endswith("/engine") for p in t1_set):
         raise Unmeasured("resolving tier1.packages did not include engine, so the resolver cannot be trusted to "
-                         "say the TypeScript package is absent")
-    if ts_pkg_path in t1_set:
-        via = [p for p in t1 if ts_pkg_path in resolve([p])]
-        findings.append(f"tier1.packages selects the TypeScript package (via {via}); its tests would run in the "
-                        f"Tier 1 gate, where a skip is a failure")
+                         "say no second pattern reaches the TypeScript package")
+    others = [p for p in t1 if p != TS_PATTERN and ts_pkg_path in resolve([p])]
+    if others:
+        findings.append(f"tier1.packages selects the TypeScript package a second time (via {others}); the Tier 1 Gate's rest "
+                        f"pool excludes it by the literal string {TS_PATTERN}, so a second pattern would run it in a rest "
+                        f"shard, which has no TypeScript toolchain and no CLEAT_TS_DIALECT, where a skip is a failure")
+    in_t2 = [p for p in t2 if ts_pkg_path in resolve([p])]
+    if in_t2:
+        findings.append(f"tiers.yaml tier2.packages still selects the TypeScript package (via {in_t2}); it is a tier-1 "
+                        f"package now, and listing it in both tiers claims two contracts for one suite")
     inside = 0
     for path, src in sorted(test_files.items()):
         in_pkg = path.startswith(TS_PKG + "/")
@@ -235,10 +268,11 @@ def check_placement(tiers, test_files, resolve, ts_pkg_path, exempt=None):
                 inside += 1
             else:
                 findings.append(f"{path}: {m.group(1)} is outside {TS_PKG}/ (a TypeScript test in another "
-                                f"package can run in Tier 1, where a skip is a failure)")
+                                f"package has no TypeScript toolchain and no CLEAT_TS_DIALECT, which the Tier 1 Gate provisions only for that package)")
         if not in_pkg and TOOLCHAIN.search(src) and path not in (TOOLCHAIN_EXEMPT if exempt is None else exempt):
             findings.append(f"{path} names the TypeScript toolchain (javy, esbuild or quickjs) but is outside "
-                            f"{TS_PKG}/; a test that needs it cannot run in Tier 1")
+                            f"{TS_PKG}/; the TypeScript toolchain is provisioned only for that package, by the Tier 1 Gate's "
+                            f"--typescript jobs, so a test that needs it anywhere else has no toolchain and no CLEAT_TS_DIALECT")
     if inside == 0:
         raise Unmeasured(f"{TS_PKG}/ holds no TestTypeScript* function, so the placement rule examined nothing "
                          f"and 'must run' would be satisfied by an empty package")
@@ -317,11 +351,10 @@ def _fake_resolve(patterns):
 
 _TS = _MOD + "/" + TS_PKG
 _TIERS = {
-    "tier1": {"languages": ["go", "python"], "packages": ["./engine/...", "./cmd/..."]},
-    "tier2": {"packages": ["./plugins/...", TS_PATTERN],
+    "tier1": {"languages": ["go", "python", "typescript"], "packages": ["./engine/...", "./cmd/...", TS_PATTERN]},
+    "tier2": {"packages": ["./plugins/..."],
               "components": [
                   {"id": "sdk-rust"},
-                  {"id": "sdk-typescript", "status": "IN DEVELOPMENT -- NOT SUPPORTED"},
               ]},
 }
 _DOC = """# Language support
@@ -330,13 +363,18 @@ _DOC = """# Language support
 | **Go** | go | Shipped | ~4 MB | 1 |
 | **Python** | componentize-py | Shipped | 18 MB | 1 |
 | **Rust** | cargo | Shipped | ~50 KB | 2 |
-| **TypeScript** (real) | Javy/QuickJS | In development, not supported | ~1.1 MB | — |
+| **TypeScript** (real) | Javy/QuickJS | Shipped (tier 1) | ~1.1 MB | 1 |
+| **C#/.NET** | componentize-dotnet | In development, not supported | ~1 MB | — |
 
 after the table
 """
-_README = "# cleat\nA durable workflow engine. Go and Python are tier 1.\n"
+_README = "# cleat\nA durable workflow engine. Go, Python and TypeScript are tier 1.\n"
+_README_NO_TS = "# cleat\nA durable workflow engine. Go and Python are tier 1.\n"
 _TESTS = {"tests/typescript/a_test.go": "package typescript\nfunc TestTypeScriptLabel(t *testing.T) {}\n",
           "engine/x_test.go": "package engine\nfunc TestSomething(t *testing.T) {}\n"}
+# The row every "ungranted language" case edits. TypeScript is granted now, so the wording rules are
+# exercised on C#/.NET, which _TIERS does not grant.
+_UNGRANTED_ROW = "| **C#/.NET** | componentize-dotnet | In development, not supported | ~1 MB | — |"
 
 
 def self_test():
@@ -365,42 +403,62 @@ def self_test():
     def place(t=_TIERS, f=_TESTS):
         return check_placement(t, f, _fake_resolve, _TS)
 
+    def ungranted_row(status, tier="\u2014"):
+        return _DOC.replace(_UNGRANTED_ROW, f"| **C#/.NET** | componentize-dotnet | {status} | ~1 MB | {tier} |")
+
+    def without_typescript():
+        t = copy.deepcopy(_TIERS)
+        t["tier1"]["languages"].remove("typescript")
+        t["tier1"]["packages"].remove(TS_PATTERN)
+        t["tier2"]["packages"].append(TS_PATTERN)
+        return t
+
     print("-- negative control")
     expect("a consistent tree passes both rules", docs() + place(), None)
 
     print("-- rule 1: the doc table")
-    d = _DOC.replace("| In development, not supported | ~1.1 MB | — |", "| Shipped | ~1.1 MB | 2 |")
-    expect("known-positive: tier 2 and Shipped", docs(d), "tier '2' for TypeScript")
-    expect("known-positive: Shipped with a dash tier", docs(_DOC.replace("In development, not supported", "Shipped")),
-           "must say not built")
+    ts_row = "| Shipped (tier 1) | ~1.1 MB | 1 |"
+    expect("known-positive: the TypeScript row still says tier 2 while tiers.yaml grants tier 1",
+           docs(_DOC.replace(ts_row, "| Shipped (tier 2) | ~1.1 MB | 2 |")), "tier '2' for TypeScript (real)")
+    expect("known-positive: the TypeScript row says a dash while tiers.yaml grants tier 1",
+           docs(_DOC.replace(ts_row, "| Shipped (tier 1) | ~1.1 MB | \u2014 |")), "tier '\u2014' for TypeScript (real)")
+    expect("known-positive: the doc OVER-claims TypeScript when tiers.yaml grants it nothing",
+           docs(t=without_typescript(), d=_DOC.replace(ts_row, "| Shipped | ~1.1 MB | 1 |")), "tier '1' for TypeScript (real)")
+    expect("known-positive: Shipped with a dash tier", docs(ungranted_row("Shipped")), "must say not built")
     for wording in ("Beta", "Available", "Stable, released", "Supported on Linux", "Experimental"):
         expect(f"known-positive: status '{wording}' is not an allowed non-claiming wording",
-               docs(_DOC.replace("In development, not supported", wording)), "must say not built")
+               docs(ungranted_row(wording)), "must say not built")
     expect("known-positive: a bold **2** is read as the digit (bold is formatting) and refused as a tier mismatch",
-           docs(_DOC.replace("~1.1 MB | — |", "~1.1 MB | **2** |")), "says tier '**2**' for TypeScript")
+           docs(ungranted_row("In development, not supported", "**2**")), "says tier '**2**' for C#/.NET")
     for cell in ("Tier 2", "Beta", "2 (beta)", ""):
-        d = _DOC.replace("~1.1 MB | — |", f"~1.1 MB | {cell} |")
-        expect(f"known-positive: Tier cell '{cell}' is not a bare 1, 2 or dash", docs(d), "not a bare")
+        expect(f"known-positive: Tier cell '{cell}' is not a bare 1, 2 or dash", docs(ungranted_row("In development, not supported", cell)), "not a bare")
     for wording in ("In development; supported on Linux", "Not built, but shipped in beta", "Planned (production in Q3)",
                     "In development \u2705 supported"):
         expect(f"known-positive: status '{wording}' starts well and claims support later",
-               docs(_DOC.replace("In development, not supported", wording)), "must say not built")
+               docs(ungranted_row(wording)), "must say not built")
     for wording in ("Not built", "In development, not supported", "Planned", "Not supported", "In development; not yet supported"):
-        expect(f"negative control: status '{wording}' is fine for an ungranted language",
-               docs(_DOC.replace("In development, not supported", wording)), None)
-    expect("negative control: a bold dash tier cell is fine", docs(_DOC.replace("~1.1 MB | — |", "~1.1 MB | **—** |")), None)
-    d = _DOC.replace("| **Rust** | cargo | Shipped | ~50 KB | 2 |", "| **Rust** | cargo | Shipped | ~50 KB | — |")
-    expect("known-positive: the doc UNDER-claims a tier-2 language", docs(d), "tier '—' for Rust")
+        expect(f"negative control: status '{wording}' is fine for an ungranted language", docs(ungranted_row(wording)), None)
+    expect("negative control: a bold dash tier cell is fine", docs(ungranted_row("In development, not supported", "**\u2014**")), None)
+    d = _DOC.replace("| **Rust** | cargo | Shipped | ~50 KB | 2 |", "| **Rust** | cargo | Shipped | ~50 KB | \u2014 |")
+    expect("known-positive: the doc UNDER-claims a tier-2 language", docs(d), "tier '\u2014' for Rust")
     d = _DOC.replace("| **TypeScript**", "| **Brainfuck** | x | Shipped | 1 B | 1 |\n| **TypeScript**")
     expect("known-positive: a language the guard does not know", docs(d), "not in this guard's language map")
-    t = copy.deepcopy(_TIERS); t["tier2"]["components"][1]["status"] = "supported"
-    expect("known-positive: tiers.yaml grants TypeScript tier 2 but the doc says dash", docs(t=t), "tier '—' for TypeScript")
+    t = copy.deepcopy(_TIERS)
+    t["tier1"]["languages"].remove("typescript")
+    t["tier2"]["components"].append({"id": "sdk-typescript", "status": "supported"})
+    expect("known-positive: tiers.yaml grants TypeScript tier 2 but the doc says tier 1", docs(t=t), "tier '1' for TypeScript (real)")
     print("-- rule 1: README")
     for line in ("cleat supports TypeScript workflows.", "TypeScript is production-ready (tier 2).", "TypeScript: stable.",
                  "| TypeScript | \u2705 |", "JavaScript workflows are supported."):
-        expect(f"known-positive: README line '{line}'", docs(r=_README + line + "\n"), "README.md:3")
+        expect(f"known-positive (TypeScript ungranted): README line '{line}'",
+               docs(t=without_typescript(), d=_DOC.replace(ts_row, "| Not built | ~1.1 MB | \u2014 |"), r=_README_NO_TS + line + "\n"), "README.md:3")
     for line in ("TypeScript is in development and not supported.", "We write the dashboard in TypeScript."):
-        expect(f"negative control: README line '{line}'", docs(r=_README + line + "\n"), None)
+        expect(f"negative control (TypeScript ungranted): README line '{line}'",
+               docs(t=without_typescript(), d=_DOC.replace(ts_row, "| Not built | ~1.1 MB | \u2014 |"), r=_README_NO_TS + line + "\n"), None)
+    for line in ("TypeScript is tier 2.", "[TypeScript](docs/x.md) and C# (the last two are tier 2)", "Tier-2: TypeScript"):
+        expect(f"known-positive (TypeScript tier 1): README line '{line}' still says tier 2", docs(r=_README + line + "\n"), "README.md:3")
+    for line in ("C# is tier 2: see `tiers.yaml`.", "TypeScript is tier 1.", "We write the dashboard in TypeScript."):
+        expect(f"negative control (TypeScript tier 1): README line '{line}'", docs(r=_README + line + "\n"), None)
 
     print("-- rule 2: placement")
     f = dict(_TESTS); f["engine/ts_test.go"] = "package engine\nfunc TestTypeScriptThing(t *testing.T) {}\n"
@@ -423,17 +481,29 @@ def self_test():
     print("  ok    negative control: a present exemption path does not raise")
     f = dict(_TESTS); f["internal/plugingen/typescript_test.go"] = "package plugingen\nfunc TestGenerateTypeScript_Simple(t *testing.T) {}\n"
     expect("negative control: TestGenerateTypeScript_* (the client generator) is not a guest test", place(f=f), None)
-    t = copy.deepcopy(_TIERS); t["tier2"]["packages"].remove(TS_PATTERN)
-    expect("known-positive: package missing from tier2.packages", place(t=t), "does not list")
-    for pat in ("./tests/...", "./tests/typescript", "./tests/typescript/", "./tests/type...", "./tests/typescript/..."):
+    t = copy.deepcopy(_TIERS); t["tier1"]["packages"].remove(TS_PATTERN)
+    expect("known-positive: the package is missing from tier1.packages (the language is still named)", place(t=t), "language without its package")
+    t = copy.deepcopy(_TIERS); t["tier1"]["languages"].remove("typescript")
+    expect("known-positive: the package is listed and the language is not", place(t=t), "package without its language")
+    t = copy.deepcopy(_TIERS); t["tier1"]["languages"].remove("typescript"); t["tier1"]["packages"].remove(TS_PATTERN)
+    expect("known-positive: neither the package nor the language is in tier 1 (a demotion that left this guard behind)",
+           place(t=t), "does not list")
+    t = copy.deepcopy(_TIERS); t["tier2"]["packages"].append(TS_PATTERN)
+    expect("known-positive: the package is still in tier2.packages", place(t=t), "tier2.packages still selects")
+    t = copy.deepcopy(_TIERS); t["tier2"]["packages"].append("./tests/typescript")
+    expect("known-positive: tier 2 reaches the package by another spelling", place(t=t), "tier2.packages still selects")
+    for pat in ("./tests/...", "./tests/typescript", "./tests/typescript/", "./tests/type..."):
         t = copy.deepcopy(_TIERS); t["tier1"]["packages"].append(pat)
-        expect(f"known-positive: tier 1 gains '{pat}'", place(t=t), "selects the TypeScript package")
+        expect(f"known-positive: tier 1 gains a second pattern '{pat}'", place(t=t), "a second time")
     for pat in ("./tests/integrity/...", "./tests/typea..."):
         t = copy.deepcopy(_TIERS); t["tier1"]["packages"].append(pat)
         expect(f"negative control: tier 1 gains '{pat}', which does not reach it", place(t=t), None)
+    t = copy.deepcopy(_TIERS)
+    t["tier1"]["packages"] = ["./engine/...", "./tests/typescript/...", "./tests/typescript/..."]
+    expect("negative control: the package named twice by the SAME string is not a second pattern", place(t=t), None)
     expect_unmeasured("UNMEASURED: tests/typescript/ holds no TestTypeScript* test",
                       lambda: place(f={"engine/x_test.go": _TESTS["engine/x_test.go"]}))
-    t = copy.deepcopy(_TIERS); t["tier1"]["packages"] = ["./nothing/..."]
+    t = copy.deepcopy(_TIERS); t["tier1"]["packages"] = ["./nothing/...", TS_PATTERN]
     expect_unmeasured("UNMEASURED: tier-1 resolution cannot show engine (the positive control)", lambda: place(t=t))
     expect_unmeasured("UNMEASURED: the doc has no language table", lambda: doc_rows("# nothing here\n"))
     expect_unmeasured("UNMEASURED: the table has no rows",

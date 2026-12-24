@@ -106,7 +106,7 @@ All READ at `b19cc225`.
 17. **Isolation.** The PG publish path is `beginTxWithRLS` → `s.db.BeginTx(ctx, nil)` (`engine/db.go:367-368`;
     `engine/store_publish_query_state.go:28`), at the server default. No PG Go path sets a level
     (`grep -rn 'Isolation:' --include='*.go' engine cmd | grep -v _test.go` lists only MySQL and SQL Server sites).
-18. `tiers.yaml:480-483`: PG `>=16`, MySQL `>=8.0` (tested 8.4), SQL Server `>=2022`.
+18. `tiers.yaml` `dialect_versions`: PG `>=16`, MySQL `>=8.0` (tested 8.4), SQL Server `>=2022`.
 
 **The issue's measurements (READ-ISSUE; cleat#4647, 2026-11-30; one tenant, 250,000 runs, three keys, one session; PostgreSQL
 16.14 native, MySQL 8.4 native, SQL Server 2022 under amd64 emulation, so compare each column with its own row A; median of

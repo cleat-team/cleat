@@ -46,8 +46,8 @@ This document uses that split for the audience of every row. In the HTTP API the
 start and signal routes are the developer contract; `/api/admin/*` is the operator contract.
 
 **Which packages "the SDKs" are.** The rule is checkable only if the set is named. READ from
-`tiers.yaml` (`sdk-rust :667`, `sdk-java :686`, `sdk-typescript :748`, `sdk-csharp :844`) and
-`LANGUAGE_SUPPORT.md:262-272` (Go and Python tier 1; Rust, Java/Kotlin, TypeScript and C# tier 2):
+`tiers.yaml` (`tier1.languages`; the `sdk-rust`, `sdk-java` and `sdk-csharp` components) and
+`LANGUAGE_SUPPORT.md`'s language table (Go, Python and TypeScript tier 1 since cleat#4185, which moved TypeScript out of tier 2; Rust, Java/Kotlin and C# tier 2):
 
 | SDK | package | notes |
 |---|---|---|
@@ -55,7 +55,7 @@ start and signal routes are the developer contract; `/api/admin/*` is the operat
 | Python | `python-sdk/cleat_sdk` | the WIT form of the ABI is `python-sdk/wit/cleat.wit` (`package cleat:host-calls;`) |
 | Rust | `crates/cleat-sdk`, with `crates/cleat-macro` and `crates/cleat-test` | |
 | Java | `crates/cleat-java` | |
-| TypeScript | `packages/cleat-ts` | |
+| TypeScript | `packages/cleat-ts` | tier 1 since cleat#4185 |
 | C# | `packages/cleat-csharp` | tier 2, prerelease toolchain |
 
 `docs/reference/sdk-api.md:5` says "Four language SDKs are covered here" and its table at `:11-16`
@@ -400,7 +400,7 @@ calls `/api/workflows/batch-history`, for which no Go route turned up in `cmd/` 
 
 **An in-tree client depends on the storage-shaped fields.** `web/src/lib/types.ts:11-12` declares
 `assigned_to` and `next_wake_at`; `WorkflowList.svelte:146` and `WorkflowDetail.svelte:84,87-88` render
-them (MEASURED by grep; `state_version` has zero hits in `web/src`). `tiers.yaml:983` names
+them (MEASURED by grep; `state_version` has zero hits in `web/src`). `tiers.yaml` names
 `admin-dashboard` a tier-2 component. So removing a field is a deprecation, and a declared wire type
 with the same fields is the smallest change.
 

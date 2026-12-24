@@ -1,4 +1,4 @@
-// This file runs untagged in the TypeScript tier-2 jobs (cleat#4184): the differential sweep is part of the suite, not a
+// This file runs untagged in every TypeScript job (cleat#4184): the differential sweep is part of the suite, not a
 // tag-gated experiment. Every difference it finds is disposed of in one place that this file checks -- a pin in the tables
 // below whose DIVERGENCES.md row has Kind loud, a block's sweepFixes/sweepWrappers entry, or a sweepVendorReported entry for
 // a conversion the guest cannot intercept -- so an area with an unlisted difference still fails the job, and a case that

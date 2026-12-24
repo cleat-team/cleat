@@ -134,8 +134,10 @@ type agentClient struct {
 	build func(*testing.T) []byte
 }
 
-// agentClients are the TIER-1 clients: Go and Python, the two languages tiers.yaml's
-// tier1.languages names. Tier 1 runs these and nothing that needs another toolchain.
+// agentClients are the TIER-1 clients: Go and Python. tiers.yaml's tier1.languages names
+// typescript as well since cleat#4185, and it has no client here: the move did not add one, and
+// a TypeScript client would need the toolchain only the Tier 1 Gate's --typescript jobs provision.
+// Tier 1 runs these and nothing that needs another toolchain.
 //
 // The tier-2 clients are tierTwoAgentClients, in a table and a top-level test of
 // their own, and that separation is the point (cleat#3692): `go test -skip` takes
@@ -237,7 +239,7 @@ func tierTwoAgentClients() []agentClient {
 }
 
 // TestCrashMidAgentLoopResumesWithoutReaskingTheModel is the acceptance, for the
-// two tier-1 languages. The tier-2 clients run the same scenario in
+// tier-1 languages that have a client here (Go and Python). The tier-2 clients run the same scenario in
 // TestCrashMidAgentLoopInATierTwoLanguageResumesWithoutReaskingTheModel.
 func TestCrashMidAgentLoopResumesWithoutReaskingTheModel(t *testing.T) {
 	runAgentCrashAcceptance(t, agentClients())

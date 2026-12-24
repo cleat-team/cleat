@@ -11,7 +11,7 @@ import (
 
 // These tests cover the CLI's own logic -- argument parsing, finding the toolchain, passing the arguments through, and keeping
 // the build script's exit statuses distinct -- against a FAKE build script in a FAKE toolchain directory. They run in Tier 1
-// because they need no real toolchain; what the real build does is tested in tests/typescript (tier 2).
+// because they need no real toolchain; what the real build does is tested in tests/typescript, which runs in the Tier 1 Gate's --typescript jobs.
 
 // fakeTSToolchain writes a toolchain directory whose build.sh records how it was called and exits with $FAKE_BUILD_EXIT. With
 // bootstrapped, it also creates the files a bootstrapped toolchain has.

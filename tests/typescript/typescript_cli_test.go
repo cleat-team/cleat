@@ -65,8 +65,10 @@ func TestTypeScriptCleatBuildTargetTSProducesTheModuleTheScriptDoes(t *testing.T
 		if got := sha(t, filepath.Join(out, "sleeper.wasm")); got != wantRooted {
 			t.Errorf("the command's module differs from the script's with the same source root: %s vs %s", got, wantRooted)
 		}
-		if !strings.Contains(text, "tier-2") || !strings.Contains(text, "not supported") {
-			t.Errorf("the command does not say the target is tier 2 and not supported:\n%s", text)
+		// TypeScript is tier 1 (cleat#4185): the build used to print a notice that it was a tier-2 target, in development and not
+		// supported. A tier-1 language's build says nothing of the kind, as the Go and Python builds do not.
+		if strings.Contains(text, "not supported") || strings.Contains(text, "tier-2") {
+			t.Errorf("the command still prints the tier-2 notice for a tier-1 language:\n%s", text)
 		}
 	})
 

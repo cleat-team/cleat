@@ -250,8 +250,8 @@ walkthrough with a real-world example.
   drivers compiled into the worker and run in-process with lifecycle hooks.
 - **WASM workflows** -- write in Go, Rust, Python, Java,
   [TypeScript](docs/tutorials/typescript-quick-start.md), or
-  [C#](docs/tutorials/csharp-quick-start.md) (the last two are tier 2: see
-  `tiers.yaml`), compile to WebAssembly. wasmtime is the only WASM backend cleat has, and it requires CGO --
+  [C#](docs/tutorials/csharp-quick-start.md) (Go, Python and TypeScript are tier 1; the
+  others are tier 2: see `tiers.yaml`), compile to WebAssembly. wasmtime is the only WASM backend cleat has, and it requires CGO --
   CPU/wall-clock/memory limits come from epoch interruption, fuel, and store limits.
   There is no fallback: a `CGO_ENABLED=0` build has no backend at all, and
   `cleat-worker` exits 1 at startup rather than running unfenced (check any worker
