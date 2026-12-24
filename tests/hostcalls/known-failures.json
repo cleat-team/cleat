@@ -5,7 +5,7 @@
       "call": "durable-await-child",
       "case": "await-child/defer-scaffold",
       "mode": "g1",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {
@@ -28,7 +28,7 @@
       "call": "durable-await-child",
       "case": "await-child/defer-scaffold",
       "mode": "h",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {
@@ -50,7 +50,7 @@
       "call": "durable-await-all-children",
       "case": "await-all-children/defer-scaffold",
       "mode": "g1",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {
@@ -73,7 +73,7 @@
       "call": "durable-await-all-children",
       "case": "await-all-children/defer-scaffold",
       "mode": "h",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {
@@ -95,7 +95,7 @@
       "call": "durable-await-any-child",
       "case": "await-any-child/defer-scaffold",
       "mode": "g1",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {
@@ -118,7 +118,7 @@
       "call": "durable-await-any-child",
       "case": "await-any-child/defer-scaffold",
       "mode": "h",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {
@@ -166,7 +166,7 @@
       "call": "durable-await-all-children",
       "case": "await-all-children/defer-scaffold",
       "mode": "g1",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {
@@ -189,7 +189,7 @@
       "call": "durable-await-all-children",
       "case": "await-all-children/defer-scaffold",
       "mode": "h",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {
@@ -211,7 +211,7 @@
       "call": "durable-await-any-child",
       "case": "await-any-child/defer-scaffold",
       "mode": "g1",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {
@@ -234,7 +234,7 @@
       "call": "durable-await-any-child",
       "case": "await-any-child/defer-scaffold",
       "mode": "h",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {
@@ -256,7 +256,7 @@
       "call": "durable-await-child",
       "case": "await-child/defer-scaffold",
       "mode": "g1",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {
@@ -279,7 +279,7 @@
       "call": "durable-await-child",
       "case": "await-child/defer-scaffold",
       "mode": "h",
-      "issue": 4537,
+      "issue": 5185,
       "abi_cite": "ABI.md:714",
       "departures": [
         {

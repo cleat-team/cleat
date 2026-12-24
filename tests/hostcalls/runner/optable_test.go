@@ -436,7 +436,7 @@ func TestArmImportsDropsExactlyTheNoArmIdentities(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := map[string]bool{"cleat_log": true, "cleat_uuid": true, "plugin_call": true}
-	for _, id := range []string{"cleat_child_workflow", "cleat_await_child", "cleat_poll_update", "cleat_complete_update", "cleat_interrupt_requested"} {
+	for _, id := range []string{"cleat_child_workflow", "cleat_await_child", "cleat_poll_update", "cleat_complete_update", "cleat_interrupt_requested", "cleat_random"} {
 		all[id] = true
 	}
 	got := ArmImports(tree, "typescript", all)

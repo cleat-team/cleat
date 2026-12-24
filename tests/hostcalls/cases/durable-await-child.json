@@ -229,7 +229,7 @@
     },
     {
       "id": "await-child/defer-scaffold",
-      "why": "the defer rule (ABI.md section 2.10c) with a child await as the suspending body call: the guest drain stops (D1.stop), the wake finishes (D1.wake), and the host drain continues (D2.continue). On a component the engine answers this await with an empty value inside a drain, not a stop (ABI.md:714, cleat#4537)",
+      "why": "the defer rule (ABI.md section 2.10c) with a child await as the suspending body call: the guest drain stops (D1.stop), the wake finishes (D1.wake), and the host drain continues (D2.continue). On a component the engine answers this await with an empty value inside a drain, not a stop (ABI.md:714, cleat#5185)",
       "scaffold": "defer",
       "host": {
         "seed": {

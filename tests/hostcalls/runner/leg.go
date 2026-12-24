@@ -13,6 +13,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bytecodealliance/wasmtime-go/v51"
@@ -1577,16 +1578,29 @@ func orNull(raw json.RawMessage) json.RawMessage {
 	return raw
 }
 
+// shapeHolds reports whether a guest outcome's value has the shape a case asks for.
+//
+// `u64` and `epoch-ms` are one grammar: the raw bytes are an unquoted JSON integer in [0, 2^64-1]. `epoch-ms` is unsigned (milliseconds
+// since 1970, for a run after 1970), so `-1` holds for neither. A quoted number (`"123"`) is refused, and that is the point: cleat#5255 found
+// that decoding into json.Number and calling Int64() accepted `"123"` and `-1` and refused `18446744073709551615`, so a binding that answers
+// the i64 as a decimal string (TypeScript's random(), cleat#5219) passed the check meant to catch it. No json.Number decode happens here, so a
+// quoted token never reaches a number parser; ParseUint already refuses it, and json.Valid refuses `01`, which ParseUint accepts.
+//
+// One caveat, read from the code on 2026-12-24 and not a rule: core `cleat_random` is `(result i64)` and the component's durable-random is `u64`,
+// the same 64 bits, and the engine derives it from a hash of the workflow id, step and sequence. A value with the top bit set therefore reads
+// negative on a core SDK (refused here) and >= 2^63 on a component SDK. Observed on 2026-12-24: `random/value` answered 4876692497598294835 on the Go leg
+// and 3111073492220272980 on the TypeScript leg, both below 2^63. The two differ because the engine's seed ends in the random sequence number, and Go's guest
+// reaches the arm at sequence 4 (WASI `random_get` advances it) where TypeScript's reaches it at 0. Rust's and Java's `random/value` values were NOT observed:
+// both return an i64 and both legs are required, so a seed with the top bit set would read negative here and refuse. That would be this per-ABI gap, not an SDK defect.
+// The `answered-in-a-defer-segment` tuple asserts no shape (`want: {}`) and `checkD0` compares tokens and effects, never outcomes: its d0 run does write an
+// outcome, but its value was not measured.
 func shapeHolds(shape string, g GuestOutcome) bool {
-	var n json.Number
 	switch shape {
 	case "u64", "epoch-ms":
-		d := json.NewDecoder(bytes.NewReader(g.Value))
-		d.UseNumber()
-		if d.Decode(&n) != nil {
+		if !json.Valid(g.Value) {
 			return false
 		}
-		_, err := n.Int64()
+		_, err := strconv.ParseUint(string(g.Value), 10, 64)
 		return err == nil
 	case "uuid":
 		var s string
