@@ -10,6 +10,384 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
+### UPGRADE NOTES
+- **TypeScript `ctx.continueAsNew` now returns, where it never settled (cleat#5212).** The promise resolves once the host accepts the continuation, as Go's and Python's calls return, so its type is `Promise<void>` and not `Promise<never>`: `return await ctx.continueAsNew(...)` no longer type-checks as a value of the workflow's result type. Code after the call now runs, up to the next call the host refuses (it records nothing for the replaced run); a body that returns after the call runs its defers; and `continueAsNew` and `defer` inside a defer body now reject before any host call, as in Go and Rust, where a defer body's `continueAsNew` used to stall a host-run drain. A second `continueAsNew` in one body never settles, and the first input stands. Treat the call as a `return`, as before.
+- **Breaking: `durable-delete-cron` returns `result<_, call-failure>` and `durable-list-crons` returns `result<string, call-failure>` on the component path; rebuild Python and C# workflows built before 0.8.0 that call `delete_cron`/`DeleteCron` or `list_crons`/`ListCrons` (cleat#5176, cleat#5177).**
+  `durable-delete-cron` had no return value, so a delete the host failed or refused in a defer segment reached no guest: the call
+  returned normally and the guest ran on past it. `durable-list-crons` was `-> string`, so a store failure (or no workflow store) arrived
+  as a successful string holding the message. A component built against either old signature is refused at that call, by name, before
+  the host runs it (unlike `durable-poll-update`, neither call is made by the SDK on the guest's behalf, so only a workflow that calls
+  `delete_cron` or `list_crons` is affected); rebuild it with the 0.8.0 SDK or later, and let in-flight runs that replay such a call
+  finish before upgrading the workers that run them. In Python, `delete_cron` returns `None` and now raises `SuspendSentinel` for a
+  stop and `CleatCallError` for a store failure, and a delete of an id that is not a valid name raises `CleatCallPermanentError` (code
+  4) where it used to trap the instance; `list_crons` raises `CleatCallError` with the host's message where it used to try to parse
+  that message as JSON. In C#, `DeleteCron` and `ListCrons` throw `CleatSuspendException` and `CleatCallException` instead of leaking a
+  raw `WitException`. The core ABI, and the Go, Rust, Java and TypeScript SDKs, are unchanged.
+- **Python components built before 0.8.0 are refused at `durable-create-promise`, and a C# `CreatePromise` failure now
+  raises a catchable exception (cleat#5170).** The WIT import `durable-create-promise` was
+  `func(name: string, ttl-ms: u64) -> string`; it is now `-> result<string, call-failure>`, because a `string` had no
+  case for a defer-segment stop or a host failure, so on the component path a refusal arrived as an `""` promise id and
+  the workflow ran on, and a replay divergence arrived as the divergence message used as the id. Rebuild any Python
+  workflow with the 0.8.0 SDK or later: a component built against the old signature is refused at the call, by name,
+  before the host runs — its `create_promise` events are not replayed onto a host that would hand it an empty id. The
+  C# SDK's `CreatePromise` now translates the failure half into `CleatCallException` (a stop into
+  `CleatSuspendException`) instead of letting a raw `WitException` escape, so an existing `catch (CleatCallException)`
+  around a create starts catching store refusals it used to miss. **Before upgrading, run the pre-upgrade query**
+  `scripts/find-histories-with-a-call-after-a-pending-await.sql`: it now lists `create_promise` too (cleat#4285),
+  because a create recorded after a pending child await is refused at replay, and that query is how an operator finds
+  those workflows before upgrading.
+- **Breaking: `durable-poll-update` and `set-scope` return `result<string, call-failure>` on the component path; rebuild Python and C# workflows built before 0.8.0, and drain runs in flight, before upgrading a worker (cleat#5145).**
+  Both WIT imports were `-> string`, which had no case for a stop or a failure: a poll or a set-scope refused in a defer segment
+  arrived as the empty string, which a poll reads as "nothing pending" and a set-scope as "no previous scope", so the guest ran on
+  past a call the host had refused. A component built against the old signature is refused at the call, by name, before the host
+  runs. This reaches more workflows than `durable-poll-update` itself: the 0.7.1 Python and C# SDKs call `durable-poll-update`
+  before every sleep and await (six dispatch points in the Python SDK; C# `Sleep`, `AwaitPromise`, `AwaitChild` and
+  `AwaitSignals`), so any Python or C# workflow built before 0.8.0 that sleeps or awaits — not only one that calls `poll_update`
+  or `set_scope` directly — is refused at its first wait. That includes a run in flight whose old module bytes replay on an
+  upgraded worker: rebuild the workflow with the 0.8.0 SDK or later, and let in-flight runs finish (or drain them) before
+  upgrading the workers that run them. In Python, `poll_update` and `set_scope` now raise `SuspendSentinel` for a stop and
+  `CleatCallError` (a `CleatCallPermanentError` for a bad name) for a refusal; `set_scope` leaves its local scope prefix alone
+  when it raises. A `set_scope` store failure or replay divergence used to return `""` or the divergence text as the previous
+  scope and now raises; the run still suspends on a store failure. In C#, `PollUpdate` and `SetScope` throw
+  `CleatSuspendException` and `CleatCallException` instead of leaking a raw `WitException`. The core ABI, and the Go, Rust,
+  Java and TypeScript SDKs, are unchanged. `set-scope`'s previous scope is the host's own `vo:{type}:{key}:` spelling; the
+  WIT comment that called it JSON was wrong.
+- **The Go SDK's `wasmtest` harness uses `[]wasmtest.Event` for `Execute` and `Replay` (cleat#4938).** This breaks callers that explicitly use
+  `[]engine.EventRecord` for harness history. The only known consumers are the in-tree cross-language and plugin-harness tests, which now use the
+  SDK event type. The remaining engine-specific hooks are documented as outside the SDK contract.
+- **Plugin dependency refusals now use snake_case keys (cleat#4935).** The
+  deploy and library install HTTP 422 responses send `name`, `constraint`,
+  and `declared_by` in `missing_plugins` entries. Upgrade backendkit with
+  the worker so library install errors continue to populate `DeclaredBy`.
+  Run, history, promise, schedule, library install and plugin discovery
+  success responses use declared types with their existing fields.
+- **`cleat setup-wasmtime` no longer writes anything; only `--check` remains (cleat#4926, cleat#4928).** The command wrote the wasmtime library a
+  release cleat carries into a per-user cache and pointed a project's `go.work` at it, because Go 1.27.4's linker rejected the library the
+  wasmtime-go module ships (`disallowed LTO section`). Go 1.27.4 was the last toolchain that needed it: Go 1.27.5 links that library, and 1.27.4
+  and earlier are out of support. A bare `cleat setup-wasmtime` now exits 2 with a message naming `--check`, and `--force` was removed; drop the
+  command from any script that runs it. `cleat setup-wasmtime --check` behaves as before (0 set up or nothing to set up, 1 not set up, 2 the
+  check could not run), and a project an earlier cleat set up keeps working. `cleat init` no longer prints a line telling you to run it.
+- **Removed the exported Go field `plugin.CallContext.DB` (cleat#4879).**
+  The field exposed the engine's pool and was used only in in-tree test
+  fixtures. Plugins that referenced the field or set it in a struct literal
+  must update their source. Keep the scoped `Environment.DB` handle supplied
+  at `Init` and pass the operation's context to `Exec` and `Query`. A nil
+  handle means the plugin received no database access.
+- **Prepare PostgreSQL shards before enabling state-ordered listings (cleat#4647).**
+  Each shard needs explicitly byte-ordered run ID columns and a validated run ID shape constraint.
+  Follow the [shard setup instructions](docs/how-to/find-a-run.md#order-by-a-published-state-key).
+- **Go function-value validation changed (cleat#4525).** The analyzer now allows indirect calls with verified local origins and checks named
+  functions and concrete methods referenced as values. Opaque calls through function fields, indexed values, pointers, and function results
+  previously bypassed E009. Use a direct call or a traceable local callback for those calls. Referenced bodies can also surface workflow errors
+  such as E003, including when a named callback is passed to SideEffect.
+
+### Added
+- **`HostCalls.DeferPhase(on bool)` in Go and `HostCalls.defer_phase(on)` in Python, a public binding for the host's defer-phase bracket (cleat#5192).** The host call the SDKs' own defer drains make around each deferred function had no method a workflow could call: Go reached it only through the generated defer table, and Python bound only the module function `run_deferred` calls. Both are now public, low-level calls. Calling one outside a drain marks the events the host records while it is on as `in_defer_phase`, which dead-letter classification reads, and, after a suspension, exempts calls made while a phase that began earlier is on from the cleat#4285 refusal. Workflow code should not need either; pair every `true` with a `false`. Neither touches the SDK's own guard flag, and off WASM both are no-ops. The host's behaviour is unchanged.
+- **`HostCalls.SideEffectWrite(value)` in Go and `HostCalls.host_side_effect(value)` in Python, a direct binding of the side-effect write (cleat#5169).** `SideEffect`/`side_effect(fn)` ask the host for a recorded value first and, on a replay, answer from it without ever dispatching the write, so a workflow had no call that was the write alone. Both new methods dispatch only `cleat_side_effect`: no lookup and no function. The caller owns the lookup/replay pairing, the host returns the recorded value on replay whatever is passed (use the return value), and the argument is still evaluated on every replay, so a computation that must not run again belongs in `SideEffect`. `Caller` gains the Go method, so an external implementation of that interface must add it. The host's behaviour is unchanged.
+- PostgreSQL and SQL Server now install schedule coverage evidence tables. Workers can read current permits and historical topology marks, while separate platform roles publish permits and append marks (cleat#5116).
+- **`cleat capability-check` judges a built workflow against a tier's advertised capabilities (cleat#4946).** It reads the `.wasm`'s own import section
+  (never a source-level prediction) and classifies every import: an `env.*` function the developer contract defines requires a `call.*` id, `teavm.*` and
+  `env.abort` are support imports, and `wasi_snapshot_preview1.*` produces a notice. For components, functions declared by imported Cleat interfaces
+  map through the registry's `wit:` entries and imported WASI interfaces produce notices. Imports outside the contract produce `not-in-registry`
+  findings. The required ids are judged
+  against a tier advertisement file (`--deployment-tier`) or a running worker's served form (`--worker-url`), giving `tier-lacks-capability`,
+  `no-tier-implements` (which subsumes the first when no known tier advertises the id), `disabled-by-deployment` naming the flag or setting, or
+  `invalid-tier-set`. Exit 0 means every required id is in the target, 1 is a finding, and 2 is `UNMEASURED` — an artefact ABI newer than the tool, an input
+  whose import sections cannot be read, an unreadable target, or an invalid tier set — and the message says it is a failure of the
+  check rather than a finding about the workflow. `--json` prints a declared schema, and the text report prints the preconditions beside every verdict so
+  "checked" and "never looked" cannot read alike. The `--worker-url` credential comes from `CLEAT_API_KEY_FILE` or `CLEAT_API_KEY` and is never printed;
+  a URL carrying userinfo or a query is refused rather than echoed, and a redirect to a different host is refused rather than followed.
+- **The worker advertises its tier capability set at `GET /api/admin/capabilities` (cleat#4946).** The body is a declared JSON wire type listing
+  the capability ids this process serves now (`capabilities`), the ones implemented but turned off here (`disabled`, naming the flag or database
+  setting), and the ones the database tier does not grant for this process's dialect or sharding (`unavailable`). The route is on the same
+  `--enable-admin-api` gate as `/api/admin/health`, and the change feed's state is read per request, so an administrator flipping its switch is
+  reflected without a restart. The developer-contract registry it is judged against ships as `contract/capabilities.yaml` (one `call.*` row per
+  engine export, two `guarantee.*` rows), and the database tier's claims ship as `deploy/capabilities/database.yaml`. A new Lint guard,
+  `scripts/check-capabilities.py`, keeps the registry equal to the exports and the component WIT, resolves every `spec:` anchor, and reports any
+  id a deployment shape does not claim against a shrink-only baseline.
+- **`cleat conformance-report` links a contract-suite run to a capability set (cleat#4946).** Given a `go test -json` run of `tests/contractsuite` and a capability form, it reports each advertised id as `demonstrated`, `failed` or `unmeasured`, and exits 1 on a failed scenario, or 2 under `--require-demonstrated` when an id is unmeasured.
+- **Black-box HTTP contract suite (cleat#4883).** The Contract Suite CI job starts a real worker on PostgreSQL, MySQL, and SQL Server, deploys an SDK-built workflow over HTTP, and verifies the result read back from the API.
+- The worker can select a dedicated PostgreSQL database for plugins with
+  `--plugin-db` and validate separate migration credentials with
+  `--plugin-migrate-db` (cleat#4879). The plugin database must be distinct
+  from the engine database and on the same cluster. The feature remains
+  unreleasable until S3–S6 complete.
+- **A workflow definition now stores the task queue it was deployed with (cleat#4878).** `WorkflowDef` gained a `TaskQueue` field, written by `DeployWorkflowDef` on all three databases and read back by every definition read. New instances already took their queue from the stored definition, so a definition deployed with a queue now routes its runs there. An empty value keeps the queue already stored (the schema default `default` on a first deploy), so an older caller's redeploy changes nothing. The field is not on the wire yet; the deploy API gains it in a follow-up.
+- **`POST /api/definitions` accepts `task_queue`, `max_history_length` and `entry_point_schemas` (cleat#4878).** The request used to carry none of them, so a definition deployed over HTTP could not name its queue, cap its history or store the build's schemas. An omitted or empty queue keeps the stored one on a redeploy and is `default` on a new definition. A value one of the supported databases cannot hold is refused with a `400` before anything is written, instead of failing in the database as a `500`: a history length outside 0-2147483647; a queue over 255 UTF-16 code units or with a NUL; and schema text with invalid UTF-8, `\u0000`, an unpaired surrogate, more than 16 MiB, nesting deeper than 100, a key over 65,535 bytes, or a number outside the range every database stores. The upload also stores the binary's ABI and minimum compatible version; it used to store 1 and 0, so `min_version` on an HTTP-uploaded row changes from 0 to the binary's value (or 1).
+- **Deploy workflows through a worker with `cleat deploy --worker-url` (cleat#4878).** The command accepts `CLEAT_API` as a fallback, uses a tenant API key, and checks the worker's upload schema before sending the workflow.
+- **`cleat deploy --db` deploys directly to MySQL and SQL Server (cleat#4878).** It takes the engine's store path, scoped to the resolved tenant, so a redeploy keeps the row's `exposure`, `disabled_at`, `gc_eligible` and `input_validation_disabled` (the engine gained `WorkflowDef.CarryForwardOnConflict` for this; writers that leave it unset keep their policy). MySQL takes the native form `user:password@tcp(host:3306)/database` (a `mysql://` URL is refused with that form), SQL Server a `sqlserver://` URL or an ADO string. A connection string that can be read as more than one database is refused before anything opens, with the unambiguous spelling of each. The success line names the dialect for MySQL and SQL Server. MySQL has one tenant, so `--tenant` other than the zero UUID is refused. Credentials are never printed: a driver message that holds any spelling of the password is replaced by fixed text. For a PostgreSQL string with no password in it (trust or peer authentication, `PGPASSWORD`, a password file) every driver message is withheld too, because the driver may have read a password cleat cannot see: such a developer now sees the stage and class of a connection-stage failure (a refused connection, a missing relation) but not the driver's text. Refusals the CLI or the engine wrote, such as an open-runs conflict with its `--force` advice or the names of missing plugins, are always printed. The other commands (`versions`, `rollback`, `schedule`, `lock`, `plugin`) still accept PostgreSQL only.
+- **`GET /api/openapi.json` declares the core, admin and infrastructure response and request bodies it used to leave as a
+  placeholder (cleat#4877).** The infrastructure probes, the worker-level admin routes, keys, tenant policy, schedules,
+  definitions, libraries, the OpenAPI document itself and the seven engine-installed version routes now publish typed success
+  bodies and, where the endpoint decodes one, a declared request body with the requiredness the handler actually enforces.
+  Responses the server serialises whole are declared as mirrors over the storage types, compared against them in both
+  directions so a field added to either side fails by name; replies whose shape was an anonymous struct or a map became named
+  wire types with identical JSON. `WorkflowDefWire.gc_eligible` is marked `x-cleat-non-contract` as the interim position that
+  cleat#4935 replaces. No route, response, status or body changes.
+- **`GET /api/openapi.json` declares the run and history response bodies it used to leave as a placeholder (cleat#4877).** Seven
+  operations now publish a typed success body — `GET /api/workflows`, `GET /api/workflows/{id}/terminal`,
+  `GET /api/workflows/{id}/history`, `GET /api/dead-letters`, `GET /api/instances/{id}`, `GET /api/instances/{id}/state` and
+  `GET /api/instances/{id}/events` — as references to the new `WorkflowInstanceWire` and `EventRecordWire` components, with the
+  pagination headers those handlers actually set (`X-Total-Count`, and `X-Next-Cursor` on the run listing). Properties that exist
+  only because of how the engine stores or leases a row are marked `x-cleat-non-contract` and the document explains the marking;
+  cleat#4935 replaces those with declared wire types. A generated client can now type these responses instead of receiving `{}`.
+- **`GET /api/openapi.json` now types the rest of the run surface: signals, cancels, retries, promises, routing, tags, allowed
+  signals, query state, the DAG, the change feed, updates and the SSE stream (cleat#4877).** The twenty-three operations left on
+  the placeholder publish a success body as a reference to a declared component — `SignalReplyWire`, `SettleReplyWire`,
+  `RetryReplyWire`, `ReprocessReplyWire`, `PromiseInfoWire`, `RoutingRuleWire`, `RoutingWriteReplyWire`, `TagWriteReplyWire`,
+  `WorkflowTagsWire`, `AllowedSignalsWire`, `DAGWire`, `QueryStateKeyWire`, `QueryStateMapWire`, `ChangeFeedPageWire`,
+  `UpdateReplyWire`, `SSEStream` and the shared `StatusReplyWire` — with the two-shape replies (`GET /api/workflows/{id}`, and
+  `/query` with and without a key) published as `anyOf`. Their request bodies are declared components the handlers decode into,
+  with requiredness taken from what each endpoint enforces rather than from a struct tag, and every response header the handlers
+  set (including the SSE stream's three and the conditional `X-Run-Status` and `X-State-Version`) is documented.
+- Worker metrics now expose `cleat_state_version_waiters_in_flight` for active `min_state_version` waits and `cleat_state_version_waiter_refusals_total` for HTTP 429 responses caused by the waiter cap (cleat#4679).
+- PostgreSQL workflow versions can declare immutable sortable state keys through the definition upload API or the repeatable `cleatctl deploy workflow --sortable-state-key` flag (cleat#4647). Deployment replies echo the stored keys. PostgreSQL projects declared string values as workflows publish state and clears the projection when payload encryption is marked.
+- MySQL workflows can declare immutable sortable query-state keys after migration 029. Declared values are projected when the run publishes state, and deploy replies echo the stored declaration.
+- **SQL Server workflow versions can declare immutable sortable state keys (cleat#4647).** Migration 046 maintains their byte projections as workflows publish state.
+- **Workflow listings can order by a declared published state key (cleat#4647).**
+  Use `order_by=state.<key>` with cursor pagination. Absent values sort last in either direction.
+  Deployments that seal published state return HTTP 422 for state ordering.
+- **Workers sealing published state can order a PostgreSQL window by state key (cleat#4647).**
+  Use `order_by=state.<key>` on a single PostgreSQL store to sort the newest configured
+  query-state window in either direction. Pages use offsets and report coverage in the
+  query-state response headers.
+- SQL Server transaction replays emit a warning with the operation, one-based retry number, and whether a deadlock or snapshot conflict triggered the replay (cleat#4385).
+- **`await_promise` waits are now held on the worker, so a promise settlement wakes the run in place instead of after a suspension and a replay (cleat#4301).** A promise wait joins the signal wait as a store-driven wait: a run whose promise is due to settle within the residency window keeps its instance and is woken by a non-consuming `GetPromise` read, once straight after the hold and then every `--poll` (and at once on PostgreSQL, where `ResolvePromise` sends the `cleat_dispatch` NOTIFY the worker already listens for). The read is a pure `SELECT`: it does not settle, claim or advance the promise, and the call's own read after the wake records and delivers the outcome exactly once. A promise settled after the last read and before the run is sent back is not lost: the release already compares `promise_seq` with its value at claim and wakes the run at once. Measured on scratch PostgreSQL, MySQL and SQL Server: a held wait resumed 44, 42 and 39 to 49 ms after a real resolution against a 40 ms interval. Requires residency to be on (`--resident-max-runs` above zero, its default); a refusal still suspends exactly as before.
+- **Added crash coverage for direct workflow fetch (cleat#4281).** The PostgreSQL chaos harness kills a worker after a Rust workflow records its fetch and checks that reclaim completes without a second HTTP request.
+- Workers now report `cleat_workflow_guest_linear_memory_bytes`, a Prometheus histogram of peak core Wasmtime guest linear memory by workflow definition name and language (cleat#4202). Each invocation with a readable `memory` export contributes one sample at exit.
+- **`cleat deploy --max-memory-mb N` lowers guest linear memory for a workflow version (cleat#4202).** Omit the flag or pass zero to restore the worker default on redeploy. Worker HTTP validates against the worker's configured default. Direct database deployments use the built-in 256 MiB cap, and execution still clamps to the worker's configured default. Deploy rejects C# requests below the measured 52 MiB .NET startup minimum. PostgreSQL deploy roles using column-level grants need INSERT and UPDATE on `workflow_defs.max_memory_mb`.
+- **Workers enforce workflow definitions' guest memory limits on fresh Wasmtime executions (cleat#4202).** Unset limits and requests above the worker's configured limit use the worker's limit.
+- **Workflow definitions store a per-version guest-memory request (cleat#4202).** PostgreSQL, SQL Server, and MySQL store the request in MiB. Zero selects the operator default, including for existing definitions.
+- **The host-call conformance suite runs in CI for Go and Python (cleat#4193).** A new `Host-call conformance` workflow
+  runs one leg per SDK and an aggregate job that fails unless every required leg concluded `success` and its results
+  reconcile against the checked-out case files, so the suite cannot pass by running nothing. Both SDKs' legs are
+  `required` in the suite's inventory. The same branch carries the conformance trace's half of cleat#5145: a component's
+  string and variant callbacks used to drop the packed status word they unpack, so the Python leg failed five tuples
+  where the core ABI reported `code=`, and the trace now reports it for `durable-poll-cancellation`,
+  `durable-poll-update` and `side-effect-recorded`; what the guest is handed is unchanged there, and the refusal half of
+  #5145 is closed by the typing change in `changelog.d/5145-string-callbacks-result.md` (`ABI.md` 2.26c).
+- The Wasmtime engine can emit test-only host call traces for the cross-SDK conformance suite (cleat#4193).
+- **Cross-SDK host-call conformance inventory (cleat#4193).** The tree guard now verifies the host-call table against engine exports and WIT declarations, and checks case applicability and coverage requirements.
+- **Cross-SDK host-call conformance: the Go script guest and the K3 read cases (cleat#4193).** `tests/hostcalls` now builds a Go script guest, runs it through the real engine and the real Wasmtime backend with `CLEAT_HOSTCALLS_SDK=go`, and checks 17 whole case files (the K3 reads) against hand-written expected traces, in fresh, replay and defer-segment modes. The four identities Go never dispatches (`uuid`, `json_parse`, `json_stringify`, `interrupt_requested`) report `unsupported`, declared, and earn no credit.
+- **The cross-SDK host-call conformance suite now measures the cron and plugin calls (cleat#4193).** Four K1 case files cover
+  `durable-schedule-cron`, `durable-list-crons`, `plugin-call` and `plugin-call-streaming` on the Go and Python script guests: the value each
+  answers, its recorded replay, a replay divergence, the unconfigured-store refusal, the refused arguments and the defer-segment refusal. Their
+  eight identities move from `listed` to `covered` in `tests/hostcalls/inventory.json`; `durable-delete-cron` and `fetch` were listed pending
+  on cleat#5176 and cleat#5166, and both were covered later in this release (cleat#5195, cleat#5222). The Go SDK's `cleat_fetch` stays a recorded `permanent:` row,
+  because its `Fetch*` methods go through `cleat_call`.
+- **The cross-SDK host-call conformance suite now measures the waits (cleat#4193).** Six K2 case files cover `durable-sleep`,
+  `durable-await-signals`, `durable-await-child`, `durable-await-all-children`, `durable-await-any-child` and `durable-await-promise` on the Go and
+  Python script guests: the value each answers and its recorded replay, the timeout rows (a timeout of zero or less does not wait, the largest value
+  still waits), the suspension and its wake, the defer rule's `g1`/`g2`/`h` scaffold, and the defer segment's answer. Their identities move from `listed`
+  to `covered` in `tests/hostcalls/inventory.json`, except Python's three child awaits, which stay `listed pending` on cleat#5185's mechanism with
+  their `g1` and `h` tuples in `tests/hostcalls/known-failures.json`, and the two `wait_for_event` imports, which stay pending on cleat#5181 and
+  cleat#5183. The host-call trace of a component `durable-await-promise` dispatch now records the value the host handed the guest as its answer,
+  as the core ABI's does; nothing a workflow sees changes.
+- **The cross-SDK host-call conformance suite now measures the lifecycle and state calls (cleat#4193).** Ten K4 case files cover
+  `durable-continue-as-new`, `continue-as-new-versioned`, `durable-defer`, `durable-defer-phase`, `set-scope`, `durable-acquire-lock`, `durable-release-lock`, `set-query-state`,
+  `durable-register-update-handler` and `durable-complete-update` on the Go and Python script guests: the value each answers and its recorded
+  replay, a continuation that ends the run, a contended lock that is recorded and not a suspension, a virtual object another workflow holds,
+  and the defer segment's refusal or answer. Their identities move from `listed` to `covered` in `tests/hostcalls/inventory.json`.
+  `continue-as-new-versioned` is measured on both: the Go SDK's generated import of `cleat_continue_as_new_versioned` took an `i64` where the host
+  registers an `i32`, and later in this release it was aligned to the host's `i32` (cleat#5190), so Go no longer declares the identity as an expected
+  gap. `durable-defer-phase` is covered too, on a public binding added later in this release (cleat#5192). Nothing a workflow sees changes.
+- **Provision and confirm tenants with `cleatctl` (cleat#3552).** The new `provision-tenant` and `confirm-tenant` commands use the worker HTTP API without a database connection.
+  Provision saves the one-time secret to a new private file before printing the confirmation command.
+- **Create role-isolated PostgreSQL tenants through the admin API (cleat#3552).** Configure a dedicated PostgreSQL connection with `--tenant-role-provision-db-file` to create the tenant login, schema, and provisional API key in one transaction.
+- **BackendKit can provision a tenant and settle its first API key across retries (cleat#3552).** Supply a durable `KeyStore` and a deadline to `Provisioner.EnsureAndConfirm`. The helper stores a provisional key before confirming it and reloads the record after a tenant credential is refused, so a stale replica can pick up a replacement key. The tenant key probe and retirement requests send a W3C `traceparent` when the caller supplies a trace in the context.
+- **BackendKit can list, mint, revoke, and rotate tenant API keys (cleat#3552).** Supply a durable KeyStore and a context deadline to RotateKey. It verifies the replacement before promoting it, resumes durable progress after interruption, and fences concurrent replicas by record version.
+- **Live tenant key listing.** `GET /api/keys?live=true` returns all enabled, unexpired keys for the authenticated tenant and sets `live_only` to `true`. This includes live keys outside the default listing’s recent history window.
+- **BackendKit can adopt admin-issued tenant recovery keys (cleat#3552).** AdoptRecoveryKey stores the recovery credential before rotating it to a permanent key. A retry can recognize a recent completed adoption from the KeyStore without contacting the worker.
+- Backendkit now has operator helpers to suspend a tenant, preview a drop, and drop a tenant with explicit acceptance of possible audit loss. The drop reply includes both audit chain heads for comparison with the operator's export (cleat#3552).
+- **Tenant drop plans report unsettled internal runs.** PostgreSQL and SQL Server workers include `unsettled_internal_runs` alongside the total `unsettled_runs` count (cleat#3552).
+- **Added internal audit checks for checked tenant drops.** The PostgreSQL and SQL Server implementations inventory audit data, acquire the same head locks as audit writers and verify audit deletion (cleat#3552).
+- **Offline audit expectations and incarnation-bound tenant drops (cleat#3552).** `cleatctl audit expect` builds an expectation from exported audit checkpoints. BackendKit can send that expectation with an incarnation-bound drop request to workers serving `drop-checked`.
+- **Read and conditionally replace tenant quotas over HTTP (cleat#3552).** The admin API and BackendKit support ETag preconditions for quota creation and replacement. Provision-scoped keys can manage quotas for tenants their principal created.
+
+### Changed
+- **TypeScript `ctx.callRetry` no longer runs a retry policy the host refused (cleat#5215).** When the host declined a policy as too long for the tenant's host-retry budget (call-error 6), the binding fell back to a loop of its own, one attempt per segment, so a call the host had refused ended `ok`, and a refusal that stopped the run was answered to the workflow as an error rather than a suspension. It now rejects with a `CleatError` whose `code` is 6, dispatches nothing, and treats a stop as a suspension, as Go's `DurableCallWithRetry` and Python's `call_with_retry` do. A workflow that relied on a long policy running in the SDK writes the loop with `ctx.sleep` between `ctx.call`s.
+- **A defer-segment refusal of `create_promise` now raises instead of returning an empty id, and a promise create is a
+  stop point (cleat#5170).** Typed `-> string`, the import carried a stop as `""`, which a Python guest could not tell
+  from a reply and ran on past; it now arrives as `err(call-failure.suspended)`, so `create_promise` raises
+  `SuspendSentinel` and the guest unwinds — `send_signal_and_wait_ms` no longer sends an empty reply id after a refused
+  create. A host refusal or a replay divergence is `err(call-failure.failed)` and raises the SDK's call-error class.
+  Because a component guest can now receive the refusal, `create_promise` (`EventTypeCreatePromise`) is a
+  defer-segment stop point, so a killed run whose last effect was a create cuts its defer segment at that call rather
+  than at an earlier one.
+- **`POST /api/definitions` refuses a definition whose module requires a capability no worker in the pool has ever
+  served (cleat#4946).** A core-module guest's imported `env.cleat_*` functions are `call.*` capability requirements; each
+  is checked against `admin.registered_capabilities`, which workers write at registration and nothing deletes from. An id
+  with no row is refused `422` with `code: "tier-lacks-capability"`; one only ever recorded as disabled is refused
+  `disabled-by-deployment`, naming the flag or setting in `detail`. The refusal body is declared:
+  `{error, missing_capabilities: [{id, code, detail}]}`. `allow_missing_capabilities: true` on the request deploys anyway,
+  logs at `WARN` and writes one append-only row to `admin.capability_admission_overrides` (kept after a tenant drop); if that
+  row cannot be written, or the pool record cannot be read while there is something to check, the deploy is refused `501`
+  and nothing is written. Because the record is written by workers, **a first deploy of a core-module guest must come after
+  a worker serving what it calls has started once** — every core-module guest imports at least one `env.cleat_*` — or the
+  deploy must carry the override. A component's required set is not judged yet: it is admitted with
+  `capability_check: {status: "unmeasured", reason}` on the success body (201, or the 200 no-op), a `WARN`, and nothing
+  recorded.
+  **Scope, because it matters for reading this entry.** The check runs at `POST /api/definitions` only. `cleatctl deploy
+  workflow` and `deploy-workflow` are not capability-gated, and `cleat deploy` prints the unmeasured warning and admits.
+  The `--enable-workflow-fetch` case changes at the POST: a workflow importing `cleat_fetch` is refused
+  `disabled-by-deployment` only while the pool has never recorded `call.cleat_fetch` as served; once any worker has served
+  it, the deploy is admitted even if every current worker has the flag off, and the run is released at claim time by a
+  worker that cannot serve it.
+  **This is the design's advisory pass, not yet a gate.** The deploy check refuses the clearly unservable; a met check is
+  advisory until the claim-time backstop that re-derives a run's required ids against a claiming worker's own served set
+  lands. Between this change and that one, a met deploy is not a promise that a run will start.
+- **A claiming worker now refuses a run whose module requires a capability that worker does not serve, and a run no worker
+  in the pool serves ends `failed` instead of cycling for ever (cleat#4946).** The claiming worker re-derives the run's
+  required `call.*` ids from the module it loaded and checks them against its own served set. A miss releases the run for
+  another worker, counting the release in a new `capability_check_releases` column (its own column, never the
+  `plugin_check` one); after 60 consecutive such releases — about five minutes at the default
+  `--unservable-release-backoff` — a claim fails the run with `capability_check_releases_exhausted`, `error_op =
+  "capability_check"`, naming the required ids no claiming worker served. The run ends `failed`, not `dead_lettered`, so
+  `RetryWorkflow` does not bring it back once a capable worker is deployed.
+  **This makes the deploy-time capability check advisory rather than a promise.** A definition admitted because the pool
+  had recorded the capability once can still be released at claim time by every worker currently running that does not
+  serve it; the claim check is the one that decides. A component, an artefact whose import section does not parse, and an
+  artefact newer than the worker's ABI are admitted and the claim check is skipped for them (a component is exempt until
+  the component reader lands), the same unmeasured treatment the deploy check gives them.
+- **`cleat versions` and `cleat schedule` take a worker target, and `cleat build` says which database or worker it reads child versions from (cleat#4937).** Pass `--worker-url` (or `--api-addr`) before the subcommand, or set `CLEAT_API`, with a tenant key in `CLEAT_API_KEY_FILE` or `CLEAT_API_KEY`; `--db` and `CLEAT_DATABASE_URL` keep their meaning and win over an ambient `CLEAT_API`. `cleat build` needs no database, and when it resolves child versions it prints one line naming the source, never the connection string. Behaviour that changed with it: with any target set, including an ambient `CLEAT_API`, the default channel is `stable` in every build, a childless one included; an explicit `--tenant` with `CLEAT_API` set now fails a build that has children (it used to be ignored); `build` and `cleat run` honour `--db-credential-provider` and refuse a provider that produces no connection string; an explicit `--worker-url` before a command that does not take one is refused, and an empty one is refused everywhere; `cleat rollback` and the `plugin` catalogue commands are refused over a worker with a tracked issue (#5027, #5028), so `plugin install` with only `CLEAT_API` set no longer downloads and skips; `schedule add --input` must be valid JSON. A `cleat build` with child workflows and an ambient `CLEAT_API` now contacts the worker instead of reading `cleat.lock` or warning: it fails when neither `CLEAT_API_KEY_FILE` nor `CLEAT_API_KEY` is set, and with a key it rewrites `cleat.lock`, so a committed pin moves to the worker's current channel version; unset `CLEAT_API` (or pass `--db`) to keep the old behaviour.
+- **With `--plugin-db` set, plugin migrations and plugin schema verification run against the plugin database (cleat#4879).** `--plugin-db` used to choose only the runtime pool, and the worker refused it with `--migrate-only` and `--migrate-on-start`. The plugin database's cluster must be PostgreSQL 16 or later. `--migrate-only` with `--plugin-db` and `--plugin-migrate-db` now initialises the plugin database (its schema, history, registry and the runtime role's grants), and a start that serves refuses a plugin database whose runtime role can write the plugin history or registry, or `CREATE` in it. Nothing plugin-related runs against the engine database in that mode; without `--plugin-db` the one-database behaviour is unchanged. The option is not releasable yet.
+- **`cleat deploy` on PostgreSQL now keeps a definition's queue on redeploy unless `--task-queue` is passed, reads the next version from the tenant's own rows, and refuses to connect while `PQGO_DEBUG` is set (cleat#4878).** Before, a redeploy rewrote the queue to `default`, and the next-version read saw every tenant's versions on a connection that bypasses row-level security. An explicit empty `--task-queue` is refused. A connection string `cleat deploy` cannot parse now fails before the artefact is read, with fixed text instead of the driver's message, dry runs included. Unset `PQGO_DEBUG` to deploy: the PostgreSQL driver prints the connection settings, password included, while it is set.
+- **Python workflow builds accept a package import root (cleat#4549).** For an entry in `src/cleat_first/wf/hello.py`, use `cleat build --target python --path src cleat_first.wf.hello`. The default artifact and sidecar now use the `@cleat_entry` registry name. For example, `@cleat_entry("ok")` on `wf` produces `ok.wasm` and `ok.wasm.schema.json`. Use `-o DIR` for an output directory or `--output FILE` for an exact WASM path. The SDK build script can compile, stamp metadata and emit the schema without Go. For an already compiled WASM, `python -m cleat_sdk.build` accepts the same package root and entry and also stamps the source digest.
+- **The C# SDK enables GC memory conservation with 8 MiB segments (cleat#4440).** On Linux arm64, a rebuilt C# workflow used about 33 MiB per
+  held instance after large-object churn, down from 57 MiB (2026-12-16, fit with `python3 testdata/heldmem-gc/hm_fit.py docs/benchmarks/csharp-gc-options/sdk-arm64.jsonl`).
+  The worker charge drops from 59 to 34 MiB per held C# run. Rebuild C# components to get the reduction. Set `CleatGcConserveMemoryHex=0` in
+  the workflow project to opt out. Older and opted-out builds receive the same charge and can use more memory.
+- **A held core module (Go) is charged the linear memory it measured at its wait, not the table's 24 MiB (cleat#4426).** The resident-memory budget now charges a
+  held run its guest's linear-memory size at `sleep`, `await_signals`, `wait_for_event` or `await_promise`, plus 1 MiB for the store and session. An idle Go guest
+  measured about 4.75 MiB, so the same budget holds several times as many idle runs; a guest holding 16 MiB is charged about 21.5 MiB, so it too is held more often than at 24 MiB (19 runs against 17 at a 410 MiB budget). Only a guest whose measured linear memory is more
+  than 23 MiB (plus the 1 MiB allowance makes 24) is charged more than the old 24 MiB figure and held less often; how much live data that is depends on the guest's heap overhead. A guest's charge is bounded by the per-store memory limit plus 1 MiB, which can exceed the table's dearest figure. A deliberately crafted module that keeps memory outside linear memory (tables, GC objects) is charged less than it uses; `--memory-soft-limit` is the backstop. A core module with a second memory keeps the table figure. Components (Python, C#) keep their table figure. The eviction policy and the budget's default are unchanged.
+- **The bundled wasmtime moved from 48.0.10 to 51.0.2, and the `wasmtime-go` module from v48 to v51 (cleat#4384).** Container images,
+  release binaries and Homebrew-installed workers link the official wasmtime 51.0.2 C library, whose archives are digest-checked for all four
+  platforms; a checkout prepares the same release with `make wasmtime-archive`. No behaviour changed: the Go API is identical, the default memory
+  initialization is still copy-on-write, and the one Component Model C call that changed in 51 was ported. Compiling a large Go guest with
+  `memory_init_cow` disabled already worked on the pinned 48.0.10 and keeps working; the abort the issue reports is specific to the 48.0.0 library
+  that the `wasmtime-go` module ships, which cleat does not link.
+- **TypeScript is a tier-1 guest language (cleat#4185).** It was tier 2 from 2026-11-17. `tiers.yaml` now names it in `tier1.languages` beside Go and Python, and the Tier 1 Gate runs the whole `tests/typescript` suite on PostgreSQL, MySQL and SQL Server in three jobs of its own, failing a run whose toolchain (Node 24, Rust with `wasm32-wasip1`, the pinned javy and esbuild) is absent rather than skipping its tests. `cleat build --target ts` no longer prints the notice that the target is tier 2, in development and not supported, which had been stale since 2026-11-17. The three `TypeScript Tier 2` required contexts keep their names and are classified tier 1.
+- **Tenant creation in role isolation mode.** Workers using `--tenant-isolation=role` now refuse authorized `POST /api/admin/tenants` requests with HTTP 501 and reason `role_provisioning_unsupported`. The worker cannot provision the required database role. The refusal creates no tenant, key, or access audit record.
+- Tenant drop plans include an incarnation. The checked admin drop route binds the request to that incarnation and can verify audit heads and event counts before deleting data. Plain tenant DELETE now requires `X-Audit-Loss: accepted`.
+- Tenant tombstone release now refuses while the dropped id still has audit rows. The audit reference tool can compare the rows returned by a disposal transaction with the kept exports before the operator commits.
+- **Cross-tenant claims reuse spare batch capacity (cleat#3552).** After the first round of tenant visits, the worker can make one extra claim per tenant that filled its share, up to the dispatch tick's batch limit.
+- **A component guest is now held to a WASI preview 2 allowlist, default-fatal (cleat#1381).** Until now the component path offered every preview 2 interface wasmtime has and shadowed only the clock and entropy. A component that imports a `wasi:*` interface cleat does not list, at any version outside 0.2.x, or any `wasi:http` interface, is now refused at instantiation with a permanent error naming the interface. A guest that CALLS a socket root (`instance-network`, `create-tcp-socket`, `create-udp-socket`) now traps with the policy's wording. `wasi:filesystem/preopens` `get-directories` stays callable and is answered with an empty list, as before (cleat preopens nothing); the table now records both the empty-list answer and why trapping it was rejected (wasi-libc calls it on the first path operation, which turned a missing Python module into a policy trap instead of `ModuleNotFoundError`). The shipped Python and C# guests import and run as before. Every interface and its reason are in `wasiPreview2Policy` (`engine/wasi_policy.go`).
+
+### Fixed
+- **A module that imports a table followed by another import is no longer misread as corrupt when its imports are listed (cleat#5257).** The import-name reader skipped a table import's reference type and limits flag but never consumed the required limits minimum, so the next import was read from the wrong byte. A legal module importing `env.__indirect_function_table` (`70 00 01`) followed by any other import failed with `corrupt WASM import ... field name overflows section`. `DetectLanguage` treats that error as "no component-model imports", so its component-import fallback was defeated and the module silently took the `go` default. The table descriptor is now read as reftype, limits flag, minimum and optional maximum, every read bounded by the import section, as the strict import reader does. A descriptor that ends early used to panic when the section ended at the table kind byte, and is now refused with a named error. A reference type other than funcref or externref, and a limits flag other than `0x00` or `0x01` (shared or 64-bit tables), are refused by name. One consequence: a module whose last import is such a table, after a `cleat:` import, was detected as `python` and is now detected as `go`.
+- **A durable defer the host refused after a suspension was registered anyway, in Rust, Java and TypeScript (cleat#5253).** The host refuses a defer registration once the run has suspended, a continue-as-new included (cleat#4285), and answers with the stop word. Rust's `HostCalls::cleat_defer` and Java's `cleatDefer` read that word as error code 0 and returned an empty, successful id, so `defer_func` and `deferFunc` registered the closure and the continuation's own drain ran a body the host never recorded; TypeScript's `ctx.defer` reaches the same Rust binding, so `await ctx.continueAsNew(..); await ctx.defer(fn)` ran `fn` too. `cleat_defer` now returns the refusal (and marks the segment suspended, as its siblings do), `cleatDefer` throws `SuspendSignal` (so `cleatDefer` and `deferFunc` can now throw it, as the other host calls do), and the refused registration's body does not run. Go, Python and C# already decoded the stop. **A cleanup registered BEFORE the continuation also no longer runs when a `defer` is refused after it**: the refused call suspends the run, and an SDK's own drain is skipped on a suspension, as it already is for every other refused call after continue-as-new (measured on 2026-12-23: `defer(A); continueAsNew; defer(B)` ran A and B before this change and neither after, in Rust and Java; `go test ./tests/plugin-harness -run 'TestHostCalls(Rust|Java)ADeferAfterContinueAsNewIsRefused/Combined' -v` prints it). A defer registered before the continuation, with nothing refused after it, still runs. The engine's rule that a continuation's defers must run is the follow-up.
+- **TypeScript members that JSON-encode their argument could not send text as given (cleat#5241, cleat#5218).** `send`, `scheduleInvoke`, `callRetry`, `callHeartbeat`, `signalWorkflow`, `startChildWithOptions`, `runDetached`, `startDetached`, `pluginCall`, `pluginCallStreaming`, `resolvePromise` and `scheduleCron`'s `options.input` always ran their argument through `JSON.stringify`. A text of exactly the host's payload limit therefore reached the host as limit + 2 bytes and was refused (Go and Python pass it whole), `scheduleCron` could not be handed malformed input (so the host's `input is not valid JSON` refusal was unreachable), and `resolvePromise(id, "ok")` stored `"ok"` with its quotes where Go and Python store `ok`. The new `rawText(text)` export, given as the whole argument of one of those twelve members, sends the text byte for byte; a plain value keeps its JSON encoding. A `rawText` anywhere else throws a `TypeError` naming it. The plugin's `callRetry` binding no longer re-serialises (or refuses) a request marked raw. See `packages/cleat-ts/DIVERGENCES.md` D4.
+- **TypeScript `ctx.callHeartbeat` and `ctx.callRetry` refused invalid arguments before the host was asked (cleat#5216).** A zero or negative heartbeat interval threw a `TypeError`, and `maxAttempts` below 1 threw one too (and the plugin refused a negative retry interval or count of its own), where the host answers code 4 and dispatches nothing. The SDK and the plugin no longer check those numbers: `maxAttempts` below 1 and a non-positive heartbeat interval now reject with a `CleatError` carrying code 4. A negative retry interval is now accepted and its backoff is floored to 1 ms, as in Go and Python (the plugin used to refuse it with a text-only error). A non-finite heartbeat interval is still a `TypeError`, because it has no integer form to send.
+- **The TypeScript SDK returned only decoded values where Go and Python return the host's text, resolved `ctx.defer` with nothing, and clamped a wait to 2^53-1 ms (cleat#5211, cleat#5213, cleat#5214).** `waitForSignal`, `awaitPromise`, `awaitAll`, `awaitAny`, `pollChild` and `listCrons` now also give the host's text byte for byte beside the decoded value (`payloadText`, `valueText`, `inputText`), and `setScope` resolves with the previous scope's `text`; each decoded field is unchanged. `ctx.defer` resolves with the host's id (`defer-<step>`). `waitForSignal` and `awaitPromise` accept a `bigint` timeout, so the host's largest (`9223372036854775807n`) can be stated; a `number` above 2^53-1 is still sent as 2^53-1.
+- **The `hostcalls (typescript)` conformance leg runs again, as required (cleat#5207).** The TypeScript guest's QuickJS runtime polls the host's interrupt flag from its bytecode loop (the soft kill, cleat#3922), so `core:cleat_interrupt_requested` was dispatched inside a step bracket in about one tuple in eleven, at a position that moved with every edit to the guest, the SDK or the plugin, and the trace comparison read it as an undeclared in-step dispatch; the leg had been withheld. The conformance inventory now declares that poll in the SDK's new `ambient.anywhere` set, so it is listed in the result row and is neither a token, a step's dispatch nor a credit, wherever it lands. Any other dispatch inside a step is still a token, and the declaration is per SDK, so the Go, Python and C# traces are unchanged. The leg's guest build now takes a lock, so the two test processes of one `go test ./tests/hostcalls/...` no longer interleave on the package's build directory. The engine, the guest runtime and the SDK are unchanged: the poll still runs and still kills a runaway step.
+- **A failed TypeScript `ctx.call`, `ctx.callRaw`, `ctx.callHeartbeat` or `ctx.callRetry` carried only message text (cleat#5196).** The JS plugin's envelope held the failure's message and nothing else, so `CleatError` had no `code` and no `retryable`, where Go and Python expose both. The plugin now answers `{"err":...,"code":<n>}` for those three bindings, `CleatError` has `code` (the host's call-error code, 0 included) and `retryable` (true for codes 1 and 2, as in Go and Python), and a failure that has no host code (every other binding's) is exactly the text-only error it was. The cleat-sdk crate gained three `#[doc(hidden)]` functions the plugin uses to keep the code; the Rust SDK's own methods are unchanged.
+- **A `set_scope` on a virtual object another workflow holds stopped nothing inside a defer drain (cleat#5191).** The host armed the 5-second suspension and answered an ordinary word, the previous scope, so no stop signal reached the drain loop and the later cleanup bodies kept running past a scope the host had refused. A drain, unlike an ordinary run, is exempt from the refusal of the next call, which is what stops everything after an ordinary contended scope. Inside a defer drain the call now answers the stop word (bit 31 on the core ABI, `err(suspended)` on the component path), so a guest-run drain stops at the call and a host-run drain moves on to its next body, as for a sleep. Outside a drain nothing changes: the ordinary word, then the next call is refused. The suspension reason (`virtual object scope vo:<type>:<instance> held by another workflow`) and its 5 seconds are unchanged. The only behaviour removed is cleanup bodies running after a scope the host refused, which no workflow can correctly rely on.
+- **A Go workflow that called `ContinueAsNewWithVersion` could not be instantiated (cleat#5190).** The import the Go build generated for `cleat_continue_as_new_versioned` was `(i32 i32 i64)` while the host registers `(i32 i32 i32)` and ABI.md §2.18 says `new_version` is an `i32`, so any Go guest that used the call failed at instantiation with `incompatible import type for env::cleat_continue_as_new_versioned`. The generated import now takes the version as an `i32`. The Go method keeps its `int64` parameter and now returns an error, before the host call, for a version outside 0..2147483647 (a value the `i32` cannot carry, and one wasmtime and wazero would have read differently). A new test compares every generated import's signature with the wasmtime registration, and the conformance case `continue-as-new-versioned` now runs on Go.
+- **`engine.WithPluginCallObserver`'s observer is called (cleat#5167).** The option's doc comment promised an observer "called after every plugin
+  function invocation" and the engine called it after none, so an embedder that set one measured nothing. It now fires on both plugin call paths, after
+  the function has run: on a unary call with the function's own duration and error, and on a streaming call once the stream has finished draining -- so a
+  streaming call's duration includes the drain, can outlast the function on a cancelled stream whose producer is slow to close, and is not
+  reported at all on a stream that never closes. It
+  does not fire where no function ran -- a replay serving a recorded answer, or a call refused before the function was reached. No shipped binary sets
+  the option, and its public shape is unchanged.
+- **A `WaitForEvent` whose timeout spans an event-cap continue-as-new now times out at its original deadline (cleat#5050, cleat#3806).** The continuation restarted the guest from its original input, so a wait longer than the time the run took to reach `--max-quota-events` began again at full length each time and never expired. The engine now records the deadline of every wait in flight on the continuation and writes it as an engine row at step 0 of the successor's own history (never into the guest's input); the successor's wait takes it when it is reached along the same recorded path as the original, and still times out at `min(original deadline, its own timeout)`. A guest whose path to the wait depends on data that differs between runs (a generated id, a timestamp, an earlier wait answered on a different slice) is not covered and keeps today's restarting window. **Operator-visible:** compaction now defers a pass that would front-truncate a successor whose wait has not made its first claim yet (an Error-level line naming cleat#5050, counted as `refused_skipped`, expected and self-ending once the run passes that point). Two new payload-only fields (`wait_deadlines_owed` on the continuation, `wait_deadline_ms` on a carried wait's claim) are inside the event checksum: an older worker replaying a successor whose wait took a carried deadline, or a predecessor whose continuation had not yet committed, fails checksum verification, so a rollback with such runs in flight needs `--disable-checksum-verification` until they drain.
+- **`cleat capability-check` no longer refuses a valid module that imports a table (cleat#4973).** The strict import reader read a table import's
+  descriptor as a memory's — limits immediately after the kind byte — but a table's descriptor is `reftype limits`: the element type byte (`0x70`
+  funcref, `0x6f` externref) comes first. It therefore took the element type for the limits flags and left the real limits as trailing bytes, so a
+  legal module importing a table exited 2 with an "UNMEASURED" verdict instead of being judged. Measured on the 23 bytes `wasm-tools parse` emits
+  for `(module (import "env" "tbl" (table 1 funcref)))` (wasm-tools 1.261.0). The same misreading could also accept a malformed descriptor: a table
+  carrying a reference type and limits flags but no minimum parsed as valid. A shared (`0x02`/`0x03`) or 64-bit (`0x04`/`0x05`) table limits flag,
+  and an element type other than funcref or externref, are now refused by name, where before they were refused as trailing bytes.
+- **Release binaries are built with Go 1.27.5, which fixes six standard-library vulnerabilities published 2026-12-08 (cleat#4926).** Five are in
+  `net/http` and `mime/multipart` (`GO-2026-7052`, `GO-2026-7051`, `GO-2026-7049`, `GO-2026-7039`, `GO-2026-7037`) and one in `encoding/json`
+  (`GO-2026-7038`); govulncheck v1.9.0 reported all six reachable with the previous toolchain. `golang.org/x/net` moves to v0.64.0 for
+  `GO-2026-7051`'s module half, and the Dockerfiles' builder stages move to `golang:1.27.5-bookworm` by digest.
+- **An event flush refused because no tenant was set was retried to the deadline (cleat#4919).** A refusal from the row-security
+  check that a statement ran with no tenant (`cleat.tenant_id is not set`, SQLSTATE P0001) was treated as transient, so the flush retried it
+  for the whole retry window (`--flush-retry-window`, 750ms by default) before failing, although no later attempt could succeed. The refusal
+  was reported only after the whole window, and is now reported after one attempt. Other P0001 errors are still retried.
+- **The adaptive flusher's batch writes now run in a transaction that sets the tenant first, so they succeed under row-level security (cleat#4919).** Above the
+  batch-mode enter rate (500 steps/s by default) the flusher wrote events with one statement that carried the tenant in a `WITH … set_config(…)` CTE. Once its
+  `ON CONFLICT … WHERE NOT EXISTS (… update_received)` subquery was part of that statement, the row-level security policy on the subquery's scan of
+  `event_history` ran without the tenant, so on a database role that does not bypass row-level security every batch write failed with `cleat.tenant_id is not set`.
+  Both the first attempt and its retry now begin a transaction, set the tenant, insert and commit, as the fence check and the per-step path already did. Present
+  since v0.7.0; a deployment whose database role bypasses row-level security was not affected.
+- **MySQL parent-close enforcement locked unrelated runs while checking their parent (cleat#4410).**
+  The enforcement now reads children through `idx_instances_parent_policy`, so closing a parent no
+  longer scans a tenant-wide index or locks rows of workflows unrelated to it; the deadlock retry
+  test now forces a cycle between the closing parent's two children.
+- **The Python LangChain example triggered a spurious `cleat vet` PY014 warning (cleat#4361).**
+  The example now imports `datetime` at module scope.
+- **Wake held signal waits on the receiving worker (cleat#4302).** A fresh HTTP signal delivery prompts the local hold for the recipient run to recheck the store immediately. PostgreSQL notifications prompt rechecks across workers, and periodic polling covers missed wakeups on every database.
+- **The memory monitor's last-resort source can see workflow memory (cleat#4196).** On a host with neither a cgroup v2 limit nor `/proc/meminfo` — macOS,
+  and containers with neither — the monitor read the Go runtime's own heap (`HeapInuse` against `Sys`), which does not include the linear memory a wasm
+  guest allocates through wasmtime, so `--memory-soft-limit` and `--memory-hard-limit` could not fire on the memory guests use and a parked instance was
+  invisible to them. The third source is now this process's **current RSS against the machine's total** (`procrss`: `/proc/self/statm` on Linux, the
+  `proc_info` syscall on macOS, with `sysinfo`/`hw.memsize` as the total), with cgroup v2 and `/proc/meminfo` still preferred in that order. The Go heap
+  remains the fallback when no source can be read, and the worker now logs a start-up warning on such a host saying that the two limits cannot see
+  workflow memory; a reading that falls back while the chosen source is failing also logs one warning per check interval rather than degrading silently.
+  Where `procrss` is the source, three recorded metrics change meaning: `cleat_memory_rss_bytes` is now this process's real RSS (it includes guest
+  memory), `cleat_memory_total_bytes` is the machine's RAM, and `cleat_memory_available_bytes` is the machine's RAM **minus this process's RSS, counting
+  no other process** — on a host that is full of other workloads it reads as almost all available, so an alert on it would never fire. Alert on
+  `cleat_memory_rss_bytes` or `cleat_memory_pressure` instead. The per-workflow memory estimate and the residency pressure now include parked guests'
+  memory, and `--component-precompile-parallel=auto` now compiles in parallel on a Mac, because the total it reads is real RAM rather than the Go heap's
+  few MiB.
+- **A Go guest refused on a send, a scheduled invocation or a signal now unwinds instead of running on (cleat#4193).** `DurableSend`,
+  `ScheduleInvoke` and `SignalWorkflow` decoded the host's result without testing bit 31 first, so the engine's suspend sentinel arrived as
+  `errCode 0x80000000`, the guest reported an ordinary error and carried on to do the work the defer segment exists to prevent. All three now
+  prefix the sentinel test through `withSuspendCheck`, as `ResolvePromise`, `RejectPromise` and `RunDetached` already did.
+- **The TypeScript guest orders ASCII strings the way Node does, and refuses the collation and regex shapes it cannot answer (cleat#4184).**
+  QuickJS compared `String#localeCompare` by code unit, so `"a".localeCompare("B")` was `1` where Node says `-1` and sorting punctuation and
+  digits gave a different order. `localeCompare` now computes the ICU-root order for any two ASCII primitive strings — the weightless code
+  units, the below-space controls, the 95 printables, then the digits and the case-insensitive letters, compared by primary sequence then by
+  case — and agrees with Node on a 2,400-member generated family of ASCII pairs and on the full printable alphabet sorted through it. The
+  shapes a guest cannot honour throw a `RangeError` naming the method, the shape and the sweep row instead of silently ignoring the
+  argument: `localeCompare` on a non-ASCII operand or with a non-default locale, a locale array, an options object or a non-default options
+  value, and `String#toLocaleUpperCase`/`toLocaleLowerCase` with a locale spelling other than `en-US` (`'tr'` was silently wrong: Node
+  upper-cases `i` to `İ`). Separately, a `v`-flag regular expression whose character class uses a set operation (`&&` intersection, `--`
+  subtraction) now throws a `RangeError` from the global `RegExp` instead of returning a silently wrong match: QuickJS has no set-operation
+  parser, so `[\w&&\d]` was the union `\w ∪ {&} ∪ \d` and matched `"ab12"` where Node matches `"12"`. Both are the owner decision of
+  2026-12-17 — loud by design, no silent rows — and the follow-up Intl subset remains cleat#5131.
+- **`Number#toLocaleString` in a TypeScript guest now answers the en-US default shape, and refuses the shapes it cannot honour (cleat#4184).**
+  QuickJS's implementation read no argument and printed `ToString(value)`, so `(1234.5).toLocaleString()` was `"1234.5"` where Node says
+  `"1,234.5"`, `Infinity` was `"Infinity"` where Node says `"∞"`, and `-0` lost its sign. The prelude now formats from the same shortest
+  digits Node rounds, with three fraction digits, half-expand, en-US grouping, the specials and the negative-zero sign, so the default shape
+  agrees on a 2,400-member generated family of doubles. By owner decision (2026-12-17) the shapes a guest cannot honour — an option object,
+  a locale array, or any locale other than `'en-US'` — throw a `RangeError` naming the shape and the value instead of silently ignoring the
+  argument; `DIVERGENCES.md` records each of them.
+- **The TypeScript guest prints a default-formatted date the way Node does, and refuses the locale shapes it cannot answer (cleat#4184).** QuickJS zero-padded the default en-US shape (`01/02/2024, 03:04:05 AM`) where Node prints `1/2/2024, 3:04:05 AM`. `Date#toLocaleString`, `Date#toLocaleDateString` and `Date#toLocaleTimeString` now drop the leading zero of the month, day, hour and year, so a default call agrees with Node for every year from 1 to 275760 (measured against Node 24.24.0 and 26.4.0; the sweep's three seeded families compare 2,100 generated instants per method on each run). The shapes the guest cannot reproduce now throw a `RangeError` naming the method and the argument shape instead of silently returning the default format: an options object (`{}`, `{timeZone:'UTC'}`, `{hour12:false}`), a locale array, a locale spelling other than `en-US` (`'de-DE'`, `'en-GB'`, `'tr'`, `'en-us'`, `''`), and a year of zero or less, which Node folds by era. This is the owner decision of 2026-12-17 — loud by design, no silent rows. A call with no argument, `undefined`, `'en-US'`, or a primitive that Node ignores is unchanged. Internal callers inherit the throws: `Array#toLocaleString` forwards `(locales, options)` to each element's `toLocaleString`, so an array containing a Date called with a non-default spelling now throws `RangeError` out of the array.
+- **The TypeScript guest printed a `Date` without Node's zone name (cleat#4184).** `Date#toString` and `Date#toTimeString` ended at `GMT+0000` where Node continues ` (Coordinated Universal Time)`, and so did every conversion that goes through them: `date + 1`, a template literal, `String(date)` and `date[Symbol.toPrimitive]("default")`. The guest now returns Node's text for every valid Date (an Invalid Date is unchanged). The fix is the first block of the new `packages/cleat-ts/builtins.ts`, which every guest build now imports first, and the engine pin's `sdk_sha256` is now the hash of `index.ts` followed by `builtins.ts`. TypeScript is a tier-2 guest, in development and not supported (`tiers.yaml`).
+- **A Go workflow's host-run defer drain now continues past a defer body that suspends (cleat#4183).** Before this
+  change, in a defer segment or after a kill, the drain stopped at the first defer body that suspended (a durable
+  sleep, say), and the defers registered before it were consumed without running: a lock not released, a charge not
+  refunded. The workflow's own drain, after the workflow returns, still stops at a suspending body and finishes on
+  resume. The rule every SDK follows is ABI.md §2.10c.
+- **A Java workflow's host-run defer drain (`__cleat_run_deferred`) now continues past a defer body that suspends (cleat#4183).** Before this
+  change, in a defer segment or after a kill, the drain stopped at the first defer body that suspended (a durable
+  sleep, say), and the defers registered before it were consumed without running: a lock not released, a charge not
+  refunded. The workflow's own drain still stops at a suspending body and finishes on resume. The rule every SDK
+  follows is ABI.md §2.10c.
+- **The generated Java wrapper's error handlers now return the suspension when a defer suspends (cleat#4183).** After a workflow body threw, a
+  defer that then suspended was drained through the host's entry, which swallowed the suspension and returned the
+  error code. The handlers now drain as the workflow's own drain does and return the suspension marker, so the
+  defer finishes on the wake and the error is reported then. The engine already reported such a run as suspended,
+  so the visible change is in what the wrapper returns to the host, not in the run's outcome.
+- **A Rust workflow's own defer drain now stops at a defer body that suspends, and finishes on the wake (cleat#4183).**
+  Before this change the drain the `#[cleat_entry]` wrapper runs carried on past a body that suspended (a durable
+  sleep, say): the defers registered before it ran in the segment that suspended, ahead of the suspending body's own
+  remaining work, and on the wake that body's post-sleep call never reached the host (measured 2026-12-14 with
+  `TestRustDeferSuspensionRule`'s fixture). The drain the host runs (a defer segment, or after a
+  kill) still continues past a suspending body. When the stopped drain is in a defer segment (a terminated workflow),
+  the bodies it had not started stay in the table and the host drain that follows runs them once; in an ordinary
+  segment the replay on the wake re-registers them. The rule every SDK follows is ABI.md §2.10c.
+- **A TypeScript workflow's host-run defer drain now continues past a defer body that suspends on the ordinary call path, such as a durable sleep (cleat#4183).** Before this change, in a defer segment or after a kill, such a body awaited a promise that never settled, so the drain stopped there and the defers registered before it did not run: a lock not released, a charge not refunded. Each body of a host drain now starts with the suspension cleared, and a suspending body ends at its wait. A `finally` or `catch` around that wait now runs, where before it never did; its service calls are refused and its reads (`now`, `uuid` and the like) still answer, but a wait made there (a sleep, or an await of a signal, child or promise) never completes and stops the host drain again, so do not wait in one. A body that suspends through an update dispatch still stops a host drain; `continueAsNew` in a defer body now rejects before any host call (cleat#5212), so it no longer suspends one. The workflow's own drain is unchanged: it stops at a suspending body and finishes on resume. The rule every SDK follows is ABI.md §2.10c.
+- **A killed TypeScript workflow runs its defers when its work stayed inside native built-ins (cleat#4182).** The guest's QuickJS polled the host's stop request only once per ~10,000 bytecode operations, so a loop of `"x".repeat(1_000_000)`, `JSON.parse`, `sort`, `join`, `split` or a long string comparison reached no poll in 400M fuel, ended on the hard trap, and lost its defers. QuickJS now counts native work and polls on that count, and four long operations poll from inside. Nothing JavaScript can observe changes; a workflow close to `--wasm-instruction-limit` may reach it sooner, because the counting and the polls cost fuel: measured 2026-12-14 on four ordinary finite workloads, between 3% and 15% more fuel to completion (a call-heavy loop +3.4%, JSON round trips +6.8%, string and regex work +9.7%, sort/join/split +14.8%). The remaining limit is a single native operation that is longer than the kill reserve by itself, which no SDK can interrupt, including releasing a graph of tens of thousands of objects at once on a metered budget; it is recorded in `packages/cleat-ts/DIVERGENCES.md` (D1). Workflow modules built after this change differ from earlier ones because the guest runtime does. Releasing a large object graph (a loop that parses and drops a 200,000-object `JSON.parse` result) also stops once the host has asked the guest to stop, so its defers run.
+- **Long idle `WaitForEvent` calls stop growing their event count and compaction state (cleat#3806).** After the seven backoff slices, the wait parks for the rest of its budget and still wakes on a matching signal. It makes a final claim at expiry. The event-triggers reconciler retries failed signal delivery during the parked wait. For a claim plugin without delivery repair, a lost wake after the backoff can defer the next claim until expiry. A cooperative cancel (preemptive false) is likewise read by a guest polling PollCancellation at the wait's expiry rather than within 300 s; pre-emptive cancel is unaffected.
+- The scheduler plugin returns HTTP 500 when it cannot finish reading the schedule list (cleat#3552).
+
 ## [0.7.1] - 2026-12-10
 
 ### UPGRADE NOTES
@@ -3641,7 +4019,8 @@ and everything that changed in them is recorded here.
 - Tenant isolation with schema-per-tenant support
 - Workflow versioning with minimum version support
 
-[Unreleased]: https://github.com/cleat-team/cleat/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/cleat-team/cleat/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/cleat-team/cleat/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/cleat-team/cleat/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/cleat-team/cleat/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/cleat-team/cleat/compare/v0.6.0...v0.6.1

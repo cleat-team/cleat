@@ -1,4 +1,0 @@
----
-section: added
----
-- **`HostCalls.SideEffectWrite(value)` in Go and `HostCalls.host_side_effect(value)` in Python, a direct binding of the side-effect write (cleat#5169).** `SideEffect`/`side_effect(fn)` ask the host for a recorded value first and, on a replay, answer from it without ever dispatching the write, so a workflow had no call that was the write alone. Both new methods dispatch only `cleat_side_effect`: no lookup and no function. The caller owns the lookup/replay pairing, the host returns the recorded value on replay whatever is passed (use the return value), and the argument is still evaluated on every replay, so a computation that must not run again belongs in `SideEffect`. `Caller` gains the Go method, so an external implementation of that interface must add it. The host's behaviour is unchanged.
