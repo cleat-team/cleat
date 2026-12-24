@@ -65,6 +65,13 @@ jobs:
   # inventory marks `required`: for each, a latest non-skipped conclusion must exist and be `success`. Reading the
   # inventory rather than a second list means a leg made required in a later slice is required by this gate in the
   # same PR, with nothing to keep equal.
+  #
+  # cleat#5254: WHOSE script, and WHOSE inventory. The gate script comes from the BASE commit, so a PR cannot edit
+  # the thing that decides whether its own body edit may skip this workflow. The inventory is read twice, both as
+  # DATA that `pr-edit-already-green.py --require-inventory` parses and validates and nothing executes: the base
+  # commit's, so a PR cannot drop a leg that is already required, and the PR's own (`pr-data/`), so a leg the PR
+  # adds or makes required is required on that PR's own edits. A leg that never ran on the head is then
+  # `skip=false`, which is the safe cost. An unreadable or malformed inventory exits 2 and the gate runs everything.
   # ---------------------------------------------------------------------------
   edit-gate:
     name: PR edit gate
@@ -76,11 +83,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           # `tests`, not `tests/hostcalls`: a bare path under tests is a by-path invocation of an untracked path to
           # scripts/check-workflow-invoked-executables.py. `scripts` carries the gate itself.
           sparse-checkout: |
             scripts
             tests
+      # The PR's own inventory, DATA ONLY (see the header above). The default ref is the merge commit, which is also
+      # what works for a fork. If this checkout fails the job is red, `skip` is unset and every dependent runs.
+      - name: The PR's own inventory, as data
+        uses: actions/checkout@v7
+        with:
+          path: pr-data
+          persist-credentials: false
+          sparse-checkout: tests
       - name: Has this head already passed this workflow?
         id: gate
         env:
@@ -94,30 +110,20 @@ jobs:
           # script exits 2 -- before `rc=$?` -- leaving the job RED with an empty output. The output still fails open,
           # but a red gate check holds the PR un-CLEAN until the next push.
           #
-          # The required names come from the checked-out inventory, inside this step's own `run:` block: a separate
-          # step could only hand them over as a step-output expression interpolated into script text, which is
-          # exactly what tier2-gate.yml:189-196 forbids. An unreadable inventory fails closed (`skip=false`), as a
-          # `gh` failure does.
+          # The required names come from the two inventories, parsed by the gate script itself (`--require-inventory`),
+          # not from an inline interpreter call: that call ran over the PR's tree. An unreadable or malformed
+          # inventory makes the script exit 2 (UNMEASURED), which fails closed (`skip=false`) below, as a `gh`
+          # failure does.
           rc=0
-          # One line, not a heredoc: a heredoc body inside a YAML block scalar keeps the YAML indentation, and
-          # Python reads that as an unexpected indent. Any failure here (missing file, bad JSON) exits non-zero and
-          # fails the gate closed below.
-          required_names=$(python3 -c 'import json; d = json.load(open("tests/hostcalls/inventory.json", encoding="utf-8")); print("\n".join(["hostcalls aggregate"] + ["hostcalls (%s)" % s for s, r in sorted(d["sdks"].items()) if r.get("leg") == "required"]))') || rc=$?
-          if [ "$rc" -ne 0 ]; then
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          required=()
-          while IFS= read -r name; do
-            if [ -n "$name" ]; then required+=(--require "$name"); fi
-          done <<< "$required_names"
           out=$(python3 scripts/pr-edit-already-green.py \
                   --repo "$GITHUB_REPOSITORY" \
                   --workflow hostcalls.yml \
                   --sha "${{ github.event.pull_request.head.sha }}" \
                   --branch "$HEAD_REF" \
                   --exclude-run "${{ github.run_id }}" \
-                  "${required[@]}") || rc=$?
+                  --require "hostcalls aggregate" \
+                  --require-inventory tests/hostcalls/inventory.json \
+                  --require-inventory pr-data/tests/hostcalls/inventory.json) || rc=$?
           echo "$out"
           if [ "$rc" -ne 0 ]; then
             # UNMEASURED: a gate that could not look must not skip.

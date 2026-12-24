@@ -2291,6 +2291,97 @@ def self_test() -> int:
     # toward a violation NOT reported, never toward a false one. Flip this to 1 when it is modelled.
     wasmfetch("KNOWN LIMIT: behind an `if` keyword", [{"run": "if bash scripts/fetch-wasm-tools.sh /tmp/w.tgz; then echo ok; fi"}], 0)
 
+    # --- which copy of a gate script runs (cleat#5254, G1-G5) ---------------
+    # Each rule gets a known-positive that must name it, and one known-negative -- the shape the tree ships.
+    # The text is asserted, not only the count: a second, correct rule could otherwise supply the finding.
+    good_gate = """
+jobs:
+  edit-gate:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: scripts
+      - uses: actions/checkout@v7
+        with:
+          path: pr-data
+      - id: gate
+        run: |
+          names=$(python3 scripts/tier1-verdict.py --print-required \\
+                    .github/workflows/tier1-gate.yml \\
+                    pr-data/.github/workflows/tier1-gate.yml) || rc=$?
+          # python3 pr-data/x.py would be refused, but a comment is not a command
+          python3 scripts/pr-edit-already-green.py --repo r "${required[@]}"
+"""
+
+    def trust(label: str, fname: str, text: str, want: list[str]):
+        nonlocal cases
+        cases += 1
+        got = find_edit_gate_trust_violations(".github/workflows/" + fname, yaml.safe_load(text))
+        joined = "\n".join(got)
+        if want:
+            missing = [w for w in want if w not in joined]
+            if not got or missing:
+                failures.append(f"{label}: want a finding naming {want}; got {got}")
+        elif got:
+            failures.append(f"{label}: want no finding; got {got}")
+
+    trust("KNOWN-NEGATIVE (G1-G4): the shape tier1-gate.yml ships", "tier1-gate.yml", good_gate, [])
+    trust("KNOWN-POSITIVE G1: the gate's `if` loses `edited`", "tier1-gate.yml",
+          good_gate.replace(" && github.event.action == 'edited'", ""), ["G1", "edited"])
+    trust("KNOWN-POSITIVE G1: the gate's `if` loses the base-change clause", "tier1-gate.yml",
+          good_gate.replace(" && !github.event.changes.base", ""), ["G1", "changes.base"])
+    trust("KNOWN-POSITIVE G2: the first checkout has no ref (the PR's own merge commit)", "tier1-gate.yml",
+          good_gate.replace("          ref: ${{ github.event.pull_request.base.sha }}\n", ""), ["G2", "first checkout"])
+    trust("KNOWN-POSITIVE G2: the first checkout is `github.sha`", "tier1-gate.yml",
+          good_gate.replace("github.event.pull_request.base.sha", "github.sha", 1), ["G2"])
+    trust("KNOWN-POSITIVE G3: a data checkout at the workspace root", "tier1-gate.yml",
+          good_gate.replace("          path: pr-data\n", "          sparse-checkout: x\n"), ["G3", "workspace root"])
+    trust("KNOWN-POSITIVE G3: a script run out of the data checkout", "tier1-gate.yml",
+          good_gate.replace("python3 scripts/pr-edit-already-green.py", "python3 pr-data/scripts/pr-edit-already-green.py"),
+          ["G3", "pr-data/scripts/pr-edit-already-green.py"])
+    trust("KNOWN-POSITIVE G3: `python3 -c`", "tier1-gate.yml",
+          good_gate.replace("python3 scripts/pr-edit-already-green.py", "python3 -c 'print(1)'"), ["G3", "inline"])
+    trust("KNOWN-POSITIVE G3: `python3 -m`", "tier1-gate.yml",
+          good_gate.replace("python3 scripts/pr-edit-already-green.py", "python3 -m json.tool"), ["G3"])
+    trust("KNOWN-POSITIVE G3: `source` of a data file", "tier1-gate.yml",
+          good_gate.replace("python3 scripts/pr-edit-already-green.py", "source pr-data/env.sh;\n          python3 scripts/pr-edit-already-green.py"),
+          ["G3", "pr-data/env.sh"])
+    trust("KNOWN-POSITIVE G3: a bare `.` of a data file", "tier1-gate.yml",
+          good_gate.replace("python3 scripts/pr-edit-already-green.py", ". pr-data/env.sh\n          python3 scripts/pr-edit-already-green.py"),
+          ["G3", "pr-data/env.sh"])
+    trust("KNOWN-POSITIVE G3: ./x by path", "tier1-gate.yml",
+          good_gate.replace("python3 scripts/pr-edit-already-green.py", "./pr-data/run.sh"), ["G3", "by path"])
+    trust("KNOWN-POSITIVE G3: the call is inside `$(` and spans a continuation, as the real gate step's does",
+          "tier1-gate.yml", good_gate.replace("python3 scripts/tier1-verdict.py", "python3 pr-data/scripts/tier1-verdict.py"),
+          ["G3", "pr-data/scripts/tier1-verdict.py"])
+    trust("KNOWN-POSITIVE G4: the tier1 gate step without its --print-required", "tier1-gate.yml",
+          good_gate.replace("--print-required", "--list"), ["G4", "--print-required"])
+    trust("KNOWN-POSITIVE G4: the tier1 gate step without `\"${required[@]}\"`", "tier1-gate.yml",
+          good_gate.replace('"${required[@]}"', ""), ["G4", "required[@]"])
+    trust("KNOWN-POSITIVE G4: the hostcalls gate step without the PR's inventory", "hostcalls.yml",
+          good_gate.replace("print-required", "x"), ["G4", "pr-data/tests/hostcalls/inventory.json"])
+    trust("KNOWN-NEGATIVE G4: a workflow with no table entry is not asked for a derivation", "ci.yml", good_gate, [])
+    umbrella = """
+jobs:
+  tier1:
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+          path: trusted
+      - run: python3 trusted/scripts/tier1-verdict.py --repo r
+"""
+    trust("KNOWN-NEGATIVE G5: the umbrella runs the base commit's verdict", "tier1-gate.yml", umbrella, [])
+    trust("KNOWN-POSITIVE G5: the umbrella runs the PR's own verdict script", "tier1-gate.yml",
+          umbrella.replace("python3 trusted/scripts", "python3 scripts"), ["G5", "scripts/tier1-verdict.py"])
+    trust("KNOWN-POSITIVE G5: the trusted checkout's ref is the PR's own commit", "tier1-gate.yml",
+          umbrella.replace("pull_request.base.sha || github.event.merge_group.base_sha || github.sha", "sha"), ["G5"])
+    trust("KNOWN-POSITIVE G5: no trusted checkout at all", "tier1-gate.yml",
+          umbrella.replace("path: trusted", "path: other"), ["G5"])
+
     # WIRING. Every case above calls the finder helpers directly, so deleting a
     # guard's call from main() leaves this self-test green AND the real-tree run
     # clean with a violation planted -- "a mechanism wired to nothing reads as
@@ -2469,6 +2560,121 @@ def find_edit_gate_violations(path: str, doc: dict, required: list[str]) -> list
     return errors
 
 
+# cleat#5254: WHICH COPY OF A GATE SCRIPT RUNS. An edit-gate decides whether a body edit may skip a whole
+# workflow, and until this guard every one of them checked out the PR's own merge commit and ran the
+# PR's copy of the script that decides it. The rules, one finding text each:
+#   G1 the job runs only on a `pull_request` `edited` whose base did not change (so on merge_group and push it
+#      is skipped and cannot skip anything);
+#   G2 its first checkout is the BASE commit, at the root;
+#   G3 every other checkout in it sits in a subdirectory (data), and no `run:` executes anything outside
+#      `scripts/`: no `python3 -c`/`-m`, and every `python3`/`bash`/`sh`/`source`/`.`/`./` operand starts `scripts/`;
+#   G4 a workflow whose gate must carry a required-name derivation says so in the gate step's text;
+#   G5 tier1-gate.yml's umbrella computes the verdict with the BASE commit's script (`trusted/`).
+EDIT_GATE_BASE_REF = "${{ github.event.pull_request.base.sha }}"
+VERDICT_BASE_REF = "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}"
+EDIT_GATE_REQUIRE = {
+    "tier1-gate.yml": [
+        "scripts/tier1-verdict.py --print-required .github/workflows/tier1-gate.yml pr-data/.github/workflows/tier1-gate.yml",
+        '"${required[@]}"',
+    ],
+    "hostcalls.yml": [
+        "--require-inventory tests/hostcalls/inventory.json",
+        "--require-inventory pr-data/tests/hostcalls/inventory.json",
+        '--require "hostcalls aggregate"',
+    ],
+}
+# An interpreter (or `source`, or a bare `.`) followed by its operand, after any option words. The lookbehind
+# keeps `xpython3` and `a/python3` out; `(`, `` ` `` and `;` before it are command starts.
+_INVOKE_RE = re.compile(r"(?<![\w./-])(python3?|bash|sh|source)((?:\s+-[A-Za-z-]+)*)\s+([^\s;|&)`]+)")
+_DOT_RE = re.compile(r"(?:^|[;&|(`]\s*)\.\s+([^\s;|&)`]+)", re.M)
+_DOTSLASH_RE = re.compile(r"(?<![\w./-])(\./[^\s;|&)`]*)")
+
+
+def joined_shell(run: str) -> str:
+    """A run block as the shell reads it: line continuations joined, comment lines dropped (CLAUDE.md: a question
+    about a shell command in a workflow is asked of THIS text, never the raw lines)."""
+    kept = [ln for ln in str(run).split("\n") if not ln.lstrip().startswith("#")]
+    return re.sub(r"\\\n\s*", " ", "\n".join(kept))
+
+
+def find_edit_gate_trust_violations(path: str, doc: dict) -> list[str]:
+    errors: list[str] = []
+    jobs = doc.get("jobs") or {}
+    base = os.path.basename(path)
+    gate = jobs.get("edit-gate")
+    if isinstance(gate, dict):
+        cond = str(gate.get("if") or "")
+        for want in ("github.event_name == 'pull_request'", "github.event.action == 'edited'",
+                     "!github.event.changes.base"):
+            if want not in cond:
+                errors.append(f"{path}: edit-gate `if:` lacks `{want}`: it must run only for a pull_request body/title "
+                              f"edit, so on merge_group and push it is skipped and cannot skip anything (cleat#5254, G1)")
+        steps = [st for st in (gate.get("steps") or []) if isinstance(st, dict)]
+        checkouts = [st for st in steps if str(st.get("uses") or "").startswith("actions/checkout")]
+        if not checkouts:
+            errors.append(f"{path}: edit-gate has no actions/checkout, so it has no scripts to run (cleat#5254, G2)")
+        else:
+            first = checkouts[0].get("with") or {}
+            if str(first.get("ref") or "") != EDIT_GATE_BASE_REF:
+                errors.append(f"{path}: edit-gate's first checkout has ref {first.get('ref')!r}, not `{EDIT_GATE_BASE_REF}`: "
+                              f"the gate script would be the PR's own copy (cleat#5254, G2)")
+            if str(first.get("path") or "") not in ("", "."):
+                errors.append(f"{path}: edit-gate's first checkout sets path {first.get('path')!r}; the scripts must be at "
+                              f"the root, from the base commit (cleat#5254, G2)")
+            for extra in checkouts[1:]:
+                w = extra.get("with") or {}
+                if str(w.get("path") or "") in ("", "."):
+                    errors.append(f"{path}: edit-gate has a second checkout at the workspace root: it would overlay the "
+                                  f"base commit's scripts with the PR's. Put it in a subdirectory and read it as data (cleat#5254, G3)")
+        for st in steps:
+            text = joined_shell(st.get("run") or "")
+            for m in _INVOKE_RE.finditer(text):
+                interp, flags, operand = m.group(1), m.group(2), m.group(3)
+                if re.search(r"-[A-Za-z]*[cm]\b", flags):
+                    errors.append(f"{path}: edit-gate runs `{m.group(0)[:60]}`: an inline or module invocation is not a "
+                                  f"script from the base commit (cleat#5254, G3)")
+                elif not operand.startswith("scripts/") and not operand.startswith("-"):
+                    errors.append(f"{path}: edit-gate runs `{interp} {operand}`, which is outside scripts/ (cleat#5254, G3)")
+            for m in _DOT_RE.finditer(text):
+                if not m.group(1).startswith("scripts/"):
+                    errors.append(f"{path}: edit-gate sources `{m.group(1)}`, outside scripts/ (cleat#5254, G3)")
+            for m in _DOTSLASH_RE.finditer(text):
+                errors.append(f"{path}: edit-gate runs `{m.group(1)}` by path (cleat#5254, G3)")
+        want_texts = EDIT_GATE_REQUIRE.get(base)
+        if want_texts:
+            gate_step = next((st for st in steps if st.get("id") == "gate"), None)
+            body = " ".join(joined_shell((gate_step or {}).get("run") or "").split())
+            for want in want_texts:
+                if want not in body:
+                    errors.append(f"{path}: edit-gate's `gate` step does not contain `{want}`: its required names would not "
+                                  f"come from the base commit's script and both copies of the data (cleat#5254, G4)")
+    if base == "tier1-gate.yml" and isinstance(jobs.get("tier1"), dict):
+        umbrella = jobs["tier1"]
+        usteps = [st for st in (umbrella.get("steps") or []) if isinstance(st, dict)]
+        trusted = [st for st in usteps if str(st.get("uses") or "").startswith("actions/checkout")
+                   and (st.get("with") or {}).get("path") == "trusted"]
+        if not trusted or any(str((st.get("with") or {}).get("ref") or "") != VERDICT_BASE_REF for st in trusted):
+            errors.append(f"{path}: the `tier1` umbrella has no checkout at path `trusted` of `{VERDICT_BASE_REF}`: the verdict "
+                          f"would be computed by the PR's own script (cleat#5254, G5)")
+        for st in usteps:
+            text = joined_shell(st.get("run") or "")
+            for m in _INVOKE_RE.finditer(text):
+                if m.group(3).endswith("tier1-verdict.py") and not m.group(3).startswith("trusted/"):
+                    errors.append(f"{path}: the `tier1` umbrella runs `{m.group(3)}`, not `trusted/scripts/tier1-verdict.py` "
+                                  f"(cleat#5254, G5)")
+    return errors
+
+
+def guard_edit_gate_trust(errors) -> None:
+    """Every edit-gate runs the BASE commit's scripts, and the tier1 umbrella its base verdict (cleat#5254)."""
+    for path in workflow_files():
+        try:
+            doc = load(path)
+        except (Unexpandable, yaml.YAMLError):
+            continue  # already reported by another guard
+        errors.extend(find_edit_gate_trust_violations(path, doc))
+
+
 def guard_edit_gate_dependents(errors) -> None:
     """A workflow's jobs must implement the PR-edit gate the same way twice.
 
@@ -2556,6 +2762,7 @@ def main() -> int:
     guard_image_labels_come_from_the_shared_script(errors)
     guard_mysql_health_start_period(errors)
     guard_edit_gate_dependents(errors)
+    guard_edit_gate_trust(errors)
     guard_wasmtime_prepare_follows_setup_go(errors)
     guard_fetch_wasm_tools_is_pinned(errors)
 

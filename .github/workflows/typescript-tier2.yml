@@ -16,7 +16,8 @@ name: TypeScript Tier 2
 # runs scripts/ci-path-groups.py's `typescript` group, every later step is gated on its verdict, a docs-only diff
 # skips the steps and the job still reports SUCCESS, and every code change runs the whole suite -- no rule maps a
 # code path to `false` for this group, so the catch-all runs. The classifier is a COST CONTROL, not a boundary: it
-# fetches and runs the PR's OWN copy of the table at GITHUB_SHA, so a change to the table takes effect in the same PR.
+# fetches and runs the BASE commit's copy of the table (BASE_SHA, cleat#5254), so a change to the table takes effect
+# once it merges; until then the PR that edits it runs everything. It used to run the PR's own copy at GITHUB_SHA.
 #
 # The gate is policed by tests/typescript/typescript_dialect_jobs_test.go: it fails if a job filters the package,
 # omits a package or a node test file, is disabled by a condition, carries any `if:` the classifier gate does not
@@ -128,22 +129,33 @@ jobs:
     steps:
       # step 0, and it must be: scripts/ci-path-groups.py --check accepts the classifier only here (or at step 1
       # behind an edit-gate sentinel, which these jobs do not have), and compares this text byte for byte with
-      # CLASSIFIER_RUN. It needs no checkout -- it fetches the script from the remote at GITHUB_SHA.
+      # CLASSIFIER_RUN. It needs no checkout -- it fetches the script from the remote at BASE_SHA, the base commit.
       - name: Path classifier
         id: ci_paths
         env:
           CI_PATH_GROUP: typescript
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -407,22 +419,33 @@ jobs:
     steps:
       # step 0, and it must be: scripts/ci-path-groups.py --check accepts the classifier only here (or at step 1
       # behind an edit-gate sentinel, which these jobs do not have), and compares this text byte for byte with
-      # CLASSIFIER_RUN. It needs no checkout -- it fetches the script from the remote at GITHUB_SHA.
+      # CLASSIFIER_RUN. It needs no checkout -- it fetches the script from the remote at BASE_SHA, the base commit.
       - name: Path classifier
         id: ci_paths
         env:
           CI_PATH_GROUP: typescript
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -664,22 +687,33 @@ jobs:
     steps:
       # step 0, and it must be: scripts/ci-path-groups.py --check accepts the classifier only here (or at step 1
       # behind an edit-gate sentinel, which these jobs do not have), and compares this text byte for byte with
-      # CLASSIFIER_RUN. It needs no checkout -- it fetches the script from the remote at GITHUB_SHA.
+      # CLASSIFIER_RUN. It needs no checkout -- it fetches the script from the remote at BASE_SHA, the base commit.
       - name: Path classifier
         id: ci_paths
         env:
           CI_PATH_GROUP: typescript
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"

@@ -235,6 +235,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # cleat#5254: the BASE commit, so the gate script that decides whether a body edit may skip this
+          # workflow is not one the PR can edit. The default ref is the PR's own merge commit.
+          ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: scripts
       - name: Has this head already passed this workflow?
         id: gate
@@ -1625,6 +1628,10 @@ jobs:
           bash -e <<'LINT_GUARD_EOF' || echo "Workflow integrity guards" >> "$LINT_FAILURES_FILE"
           scripts/check-workflow-guards.py --self-test
           scripts/check-workflow-guards.py
+          # cleat#5254: these two run from the BASE commit in the gates themselves, so nothing there
+          # exercises the PR's own copy -- this is where a change to either is tested.
+          python3 scripts/pr-edit-already-green.py --self-test
+          python3 scripts/tier1-verdict.py --self-test
           LINT_GUARD_EOF
 
       # The per-PR path gate and its 4-hourly mirror. `--self-test` runs the
@@ -2333,17 +2340,28 @@ jobs:
         id: ci_paths
         env:
           CI_PATH_GROUP: examples
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -2594,17 +2612,28 @@ jobs:
         id: ci_paths
         env:
           CI_PATH_GROUP: scenarios
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -2692,17 +2721,28 @@ jobs:
         id: ci_paths
         env:
           CI_PATH_GROUP: scenarios
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -2792,17 +2832,28 @@ jobs:
         id: ci_paths
         env:
           CI_PATH_GROUP: scenarios
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -2904,17 +2955,28 @@ jobs:
         id: ci_paths
         env:
           CI_PATH_GROUP: scenarios
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -3028,17 +3090,28 @@ jobs:
         id: ci_paths
         env:
           CI_PATH_GROUP: scenarios
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -3128,17 +3201,28 @@ jobs:
         id: ci_paths
         env:
           CI_PATH_GROUP: scenarios
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -3208,17 +3292,28 @@ jobs:
         id: ci_paths
         env:
           CI_PATH_GROUP: scenarios
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -4266,17 +4361,28 @@ jobs:
         id: ci_paths
         env:
           CI_PATH_GROUP: crash
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -4463,7 +4569,22 @@ jobs:
       - name: Shards' path verdict
         id: shard_paths
         if: always()
-        run: python3 scripts/ci-path-groups.py shards shards --github-output "$GITHUB_OUTPUT"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          # cleat#5254: the shards verdict script is read from BASE_SHA, the base branch, never
+          # from the PR; any fault leaves mode unset and the summary steps below run (fail open).
+          if [ -z "${BASE_SHA:-}" ]; then
+            echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- the summary steps below run"
+            exit 0
+          fi
+          d="$RUNNER_TEMP/ci-path-shards"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
+            && python3 "$d.py" shards shards --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::shards script exited $? -- the summary steps below run"
 
       # THE TWO FAILURES A STATIC SHARD LIST CAN HAVE, neither of which any
       # green shard can see: a test on no shard (runs nowhere) and a test on two
@@ -4846,17 +4967,28 @@ jobs:
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         env:
           CI_PATH_GROUP: fuzz
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -5012,17 +5144,28 @@ jobs:
         id: ci_paths
         env:
           CI_PATH_GROUP: wasmtime_e2e
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -5094,17 +5237,28 @@ jobs:
         id: ci_paths
         env:
           CI_PATH_GROUP: release
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
           # step below and the job still reports success; full-matrix.yml runs
           # this job every 4 hours on develop. Nothing here can fail the job:
           # any fault leaves run unset or true, and every step below compares
-          # with != 'false', so it RUNS (fail open).
+          # with != 'false', so it RUNS (fail open). The classifier is read from
+          # BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+          # to it takes effect after it merges, and its own PR runs everything.
+          if [ -z "${BASE_SHA:-}" ]; then
+            case "$GITHUB_EVENT_NAME" in
+              pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+              *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+            esac
+            exit 0
+          fi
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
             && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"

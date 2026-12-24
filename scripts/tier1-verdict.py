@@ -118,6 +118,33 @@ def required_groups(doc, umbrella="tier1", exclude=("edit-gate",)):
     return groups
 
 
+def required_names(doc, umbrella="tier1"):
+    """The job names an edit-gate must demand of an already-green head (cleat#5254): every leg
+    of every job the umbrella needs, AND the umbrella's own name. `required_groups` leaves the
+    umbrella out by construction, and it is the one required context this workflow reports -- a
+    head whose shards all passed but whose umbrella never started would otherwise read as green."""
+    names = set()
+    for g in required_groups(doc, umbrella):
+        names.update(g.legs)
+    uname = ((doc or {}).get("jobs") or {}).get(umbrella, {}).get("name")
+    if not isinstance(uname, str) or not uname:
+        raise Unmeasured(f"umbrella job {umbrella!r} has no `name:`")
+    names.add(uname)
+    return sorted(names)
+
+
+def print_required(paths):
+    """--print-required: the sorted UNION of required_names over every file given, one per
+    line. Two files are the edit-gate's use: the base commit's workflow and the PR's own, read
+    as data, so a job the PR adds is required on its own edits and one it removes still is."""
+    names = set()
+    for path in paths:
+        names.update(required_names(load_workflow(path)))
+    for n in sorted(names):
+        print(n)
+    return 0
+
+
 def fold(jobs):
     """name -> row with the greatest `id` (every filter=latest row carries the
     run's current run_attempt, so run_attempt cannot order rows)."""
@@ -449,6 +476,7 @@ def selftest():
     print(f"case 22 {'ok  ' if okc else 'FAIL'} two concatenated pages parse to their rows")
     results.append((23, real_tree_case()))
     results.append((27, real_tree_typescript_case()))
+    results.append((28, print_required_case()))
     selftest_retry(results, groups, S, F)
     bad = [n for n, o in results if not o]
     print(f"{len(results) - len(bad)}/{len(results)} self-test cases passed" + (f"; failing: {bad}" if bad else ""))
@@ -613,6 +641,97 @@ def real_tree_case():
     return not probs
 
 
+def print_required_case():
+    """Case 28 (cleat#5254, S2): what the Tier 1 edit-gate demands of an already-green head.
+    T1 the real tree's set covers every leg of every needed job AND the umbrella; T2 the union
+    keeps a job only the PR's copy has; T3 keeps one only the base copy has; T4 an unreadable
+    file is UNMEASURED; T5 end to end -- with the set, a head that never ran a TypeScript job is
+    NOT skipped, and with no set it is (the hole, pinned); T6 the edit-gate row on merge_group
+    is neither required nor able to change the verdict."""
+    import contextlib
+    import importlib.util
+    import io
+    import os
+    import tempfile
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, "..", ".github", "workflows", "tier1-gate.yml")
+    probs = []
+
+    def printed(*paths):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main(["--print-required", *paths])
+        return rc, buf.getvalue()
+
+    try:
+        doc = load_workflow(path)
+        groups = required_groups(doc)
+    except Unmeasured as e:
+        print(f"case 28 FAIL UNMEASURED: could not read the workflow: {e}")
+        return False
+    rc, out = printed(path)
+    got = set(out.split("\n")) - {""}
+    want = {leg for g in groups for leg in g.legs} | {doc["jobs"]["tier1"]["name"]}
+    if rc != 0 or got != want:
+        probs.append(f"T1 real tree: rc={rc} missing={sorted(want - got)} extra={sorted(got - want)}")
+    for needed in ("Tier 1 Gate -- TypeScript (PostgreSQL)", "Tier 1 Gate -- TypeScript (MySQL)",
+                   "Tier 1 Gate -- TypeScript (SQL Server)", "Tier 1 Gate"):
+        if needed not in got:
+            probs.append(f"T1 {needed!r} is not required")
+    if "PR edit gate" in got:
+        probs.append("T6 the edit-gate's own name is required")
+    with tempfile.TemporaryDirectory() as tmp:
+        def write(name, text):
+            fp = os.path.join(tmp, name)
+            open(fp, "w").write(text)
+            return fp
+        base = write("base.yml", FIXTURE_WF)
+        head = write("head.yml", FIXTURE_WF.replace("  tier1:\n", "  tier1-new:\n    name: Tier 1 New Job\n    runs-on: x\n  tier1:\n")
+                     .replace("[tier1-coverage, tier1-engine, tier1-rest, edit-gate]",
+                              "[tier1-coverage, tier1-engine, tier1-rest, tier1-new, edit-gate]"))
+        dropped = write("dropped.yml", FIXTURE_WF.replace("tier1-rest, ", ""))
+        rc, out = printed(base, head)
+        if rc != 0 or "Tier 1 New Job" not in out.split("\n") or "Tier 1 Shard Coverage" not in out.split("\n"):
+            probs.append(f"T2 union: rc={rc} out={out!r}")
+        rc, out = printed(base, dropped)
+        if rc != 0 or "Tier 1 Gate -- rest shard 5/8" not in out.split("\n"):
+            probs.append(f"T3 a job only the base copy has is dropped: rc={rc} out={out!r}")
+        rc, out = printed(base, os.path.join(tmp, "missing.yml"))
+        if rc != 2 or "UNMEASURED" not in out:
+            probs.append(f"T4 a missing second file: rc={rc} out={out!r}")
+        rc, out = printed(write("bad.yml", "jobs: [unterminated"), base)
+        if rc != 2 or "UNMEASURED" not in out:
+            probs.append(f"T4 an unparseable first file: rc={rc} out={out!r}")
+        rc, out = printed(write("nojobs.yml", "name: x\n"))
+        if rc != 2:
+            probs.append(f"T4 a workflow with no umbrella: rc={rc} out={out!r}")
+    spec = importlib.util.spec_from_file_location("pr_edit_already_green", os.path.join(here, "pr-edit-already-green.py"))
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    ts = "Tier 1 Gate -- TypeScript (PostgreSQL)"
+    legs = sorted(got - {ts})
+    runs = [{"id": 1, "status": "completed", "conclusion": "success", "created_at": "a",
+             "jobs": [{"name": n, "conclusion": "success"} for n in legs]}]
+    skip, why = gate.verdict(runs, set(), sorted(got))
+    if skip or ts not in why:
+        probs.append(f"T5 with the required set a head that never ran {ts} must not skip: skip={skip} why={why}")
+    skip, why = gate.verdict(runs, set(), ())
+    if not skip:
+        probs.append("T5 control: with NO required set the same head skips (the pinned hole) -- it did not")
+    umb = [{"id": 1, "status": "completed", "conclusion": "success", "created_at": "a",
+            "jobs": [{"name": n, "conclusion": "skipped" if n == "Tier 1 Gate" else "success"} for n in sorted(got)]}]
+    skip, why = gate.verdict(umb, set(), sorted(got))
+    if skip or "Tier 1 Gate" not in why:
+        probs.append(f"T5 an umbrella whose only conclusion is skipped must not let the head skip: skip={skip} why={why}")
+    mg = [{"id": i, "name": n, "status": "completed", "conclusion": "skipped" if n == "PR edit gate" else "success"}
+          for i, n in enumerate(sorted(got | {"PR edit gate"}), 1)]
+    rcv, lines = verdict(groups, mg, "merge_group")
+    if rcv != 0:
+        probs.append(f"T6 a skipped edit-gate row on merge_group changed the verdict: rc={rcv} {lines}")
+    print(f"case 28 {'FAIL' if probs else 'ok  '} edit-gate required set: real tree, union, UNMEASURED, S2 end to end" + "".join(f"\n   {p}" for p in probs))
+    return not probs
+
+
 def real_tree_typescript_case():
     """Case 27 (cleat#4185): the real workflow's three literal TypeScript jobs, which are non-matrix
     rows with parentheses in their names. They must be required (a failure fails the verdict), a
@@ -669,6 +788,8 @@ def real_tree_typescript_case():
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--print-required", nargs="+", metavar="WORKFLOW",
+                    help="print the job names an edit-gate must require, the union over every file given (cleat#5254)")
     ap.add_argument("--workflow", default=".github/workflows/tier1-gate.yml")
     ap.add_argument("--event")
     ap.add_argument("--repo")
@@ -683,6 +804,11 @@ def main(argv):
         except Exception as e:  # a case that cannot establish its input is a failing case
             print(f"FAIL: self-test could not run: {type(e).__name__}: {e}")
             return 1
+    if a.print_required:
+        try:
+            return print_required(a.print_required)
+        except Unmeasured as e:
+            return unmeasured_exit(str(e))
     if not a.event or not (a.jobs_json or (a.repo and a.run_id)):
         return unmeasured_exit("--event and (--repo and --run-id, or --jobs-json) are required")
     return run(a)

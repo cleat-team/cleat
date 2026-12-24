@@ -31,6 +31,12 @@ FAIL OPEN. Every consumer compares `steps.ci_paths.outputs.run != 'false'`, so a
 unset output, a crashed classifier or a failed fetch RUNS the job. Only a
 positive `false` skips.
 
+TRUST (cleat#5254). The classifier a gated job runs is read from the BASE commit
+(BASE_SHA: the pull_request base, or the merge_group base), never from the PR's own
+merge commit, so a PR cannot choose its own verdict by editing it. An empty BASE_SHA
+(schedule, workflow_dispatch, push) runs every step. The self-test executes the real
+CLASSIFIER_RUN text against a throwaway origin to prove it.
+
 Python 3.9 compatible (the runner image and the dev laptops differ). The stdlib
 only, except `--write`, `--check` and `--self-test`, which import PyYAML lazily.
 """
@@ -466,7 +472,45 @@ def _emit(path: Optional[str], k: str, v: str) -> None:
 # Canonical step text, shared by the rewrite, the generator and --check (b)
 # ----------------------------------------------------------------------------
 
+BASE_SHA_EXPR = "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+
+# cleat#5254: THE SCRIPT COMES FROM THE BASE COMMIT, NEVER FROM THE PR. Until then this step
+# fetched $GITHUB_SHA (the PR's own merge commit) and ran the classifier it found there, so a PR
+# that edited the classifier chose its own verdict -- the `ALL` rule for an edit to the classifier
+# lives inside the file that edit replaces. The changed paths are DATA and still come from
+# $GITHUB_SHA (classify diffs it against its parent). On merge_group BASE_SHA is the queue's base
+# commit, the field merge_group_changed_paths already reads; with entries ahead of it that is the
+# commit that will be on the base branch before this entry lands, which is the same trust.
+# There is deliberately NO fallback to $GITHUB_SHA when BASE_SHA is empty: that fallback is the hole.
 CLASSIFIER_RUN = '''\
+# cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+# step below and the job still reports success; full-matrix.yml runs
+# this job every 4 hours on develop. Nothing here can fail the job:
+# any fault leaves run unset or true, and every step below compares
+# with != 'false', so it RUNS (fail open). The classifier is read from
+# BASE_SHA, the base branch, and never from the PR (cleat#5254); an edit
+# to it takes effect after it merges, and its own PR runs everything.
+if [ -z "${BASE_SHA:-}" ]; then
+  case "$GITHUB_EVENT_NAME" in
+    pull_request|merge_group) echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- every step below runs" ;;
+    *) echo "event $GITHUB_EVENT_NAME has no base commit -- every step below runs" ;;
+  esac
+  exit 0
+fi
+d="$RUNNER_TEMP/ci-path-classifier"
+git init -q "$d" \\
+  && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \\
+  && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \\
+  && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \\
+  && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \\
+  && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \\
+       --github-output "$GITHUB_OUTPUT" \\
+  || echo "::warning::path classifier exited $? -- every step below runs"
+'''
+
+# The text this step had before cleat#5254, kept ONLY as a self-test fixture: it is the known-positive
+# that shows the executed fixtures below can see the hole. --check never accepts it.
+_PRE_5254_RUN = '''\
 # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
 # step below and the job still reports success; full-matrix.yml runs
 # this job every 4 hours on develop. Nothing here can fail the job:
@@ -482,7 +526,27 @@ git init -q "$d" \\
   || echo "::warning::path classifier exited $? -- every step below runs"
 '''
 
-SHARDS_RUN = 'python3 scripts/ci-path-groups.py shards shards --github-output "$GITHUB_OUTPUT"'
+# cleat#5254: the summary's shards verdict script comes from BASE_SHA, the base branch,
+# never from the PR. Until then this step ran the PR's own scripts/ci-path-groups.py, and a
+# PR copy that printed mode=skipped would skip every step below (the every-test-on-one-shard
+# check, the Skip budget steps and the multi-db summary checks) while the job reported success.
+# There is deliberately NO fallback to the PR copy when BASE_SHA is empty: an unset mode
+# already reads as "not skipped", so the gated steps run (fail open).
+SHARDS_RUN = '''\
+# cleat#5254: the shards verdict script is read from BASE_SHA, the base branch, never
+# from the PR; any fault leaves mode unset and the summary steps below run (fail open).
+if [ -z "${BASE_SHA:-}" ]; then
+  echo "::warning::no base commit in this $GITHUB_EVENT_NAME event -- the summary steps below run"
+  exit 0
+fi
+d="$RUNNER_TEMP/ci-path-shards"
+git init -q "$d" \\
+  && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \\
+  && git -C "$d" fetch -q --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" \\
+  && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \\
+  && python3 "$d.py" shards shards --github-output "$GITHUB_OUTPUT" \\
+  || echo "::warning::shards script exited $? -- the summary steps below run"
+'''
 EDIT_SKIP_TRUE = "needs.edit-gate.outputs.skip == 'true'"
 EDIT_SKIP_NOT = "needs.edit-gate.outputs.skip != 'true'"
 RUN_NOT_FALSE = "steps.ci_paths.outputs.run != 'false'"
@@ -790,8 +854,18 @@ def _check_gated_job(wfname: str, jid: str, job: dict, group: str, is_shard: boo
         else:
             f.append("%s: step %d must be the 'Path classifier' (id ci_paths)" % (where, k))
         return f
-    if (c.get("env") or {}).get("CI_PATH_GROUP") != group:
+    cenv = c.get("env") or {}
+    if cenv.get("CI_PATH_GROUP") != group:
         f.append("%s: classifier CI_PATH_GROUP must be %s" % (where, group))
+    # cleat#5254: BASE_SHA is the trusted ref the classifier script is read from. Absent, a
+    # different expression (`github.sha` is the hole itself) or an extra key is each its own defect.
+    if "BASE_SHA" not in cenv:
+        f.append("%s: classifier env has no BASE_SHA -- the script would have no trusted ref" % where)
+    elif cenv["BASE_SHA"] != BASE_SHA_EXPR:
+        f.append("%s: classifier BASE_SHA must be exactly `%s`, not %r" % (where, BASE_SHA_EXPR, cenv["BASE_SHA"]))
+    extra = sorted(set(cenv) - {"CI_PATH_GROUP", "BASE_SHA"})
+    if extra:
+        f.append("%s: classifier env carries unexpected key(s) %s (only CI_PATH_GROUP and BASE_SHA)" % (where, extra))
     if str(c.get("run", "")).rstrip("\n") != CLASSIFIER_RUN.rstrip("\n"):
         f.append("%s: classifier run text differs from the canonical text in %s" % (where, SELF))
     if k == 1 and _if(c) != EDIT_SKIP_NOT:
@@ -842,8 +916,14 @@ def _check_summary(wfname: str, jid: str, job: dict) -> List[str]:
         f.append("%s: 'Shards' path verdict' must immediately follow 'Every shard succeeded'" % where)
         return f
     s = steps[i]
-    if s.get("id") != "shard_paths" or str(s.get("run", "")).strip() != SHARDS_RUN:
+    if s.get("id") != "shard_paths" or str(s.get("run", "")).rstrip("\n") != SHARDS_RUN.rstrip("\n"):
         f.append("%s: 'Shards' path verdict' must be id shard_paths with the canonical run text" % where)
+    senv = s.get("env") or {}
+    if senv.get("BASE_SHA") != BASE_SHA_EXPR:
+        f.append("%s: 'Shards' path verdict' env must carry BASE_SHA exactly `%s`" % (where, BASE_SHA_EXPR))
+    extra = sorted(set(senv) - {"BASE_SHA"})
+    if extra:
+        f.append("%s: 'Shards' path verdict' env carries unexpected key(s) %s (only BASE_SHA)" % (where, extra))
     if _if(s) != _if(steps[i - 1]):
         f.append("%s: 'Shards' path verdict' must carry the same if as 'Every shard succeeded'" % where)
     for j, st in enumerate(steps):
@@ -1086,6 +1166,12 @@ def _self_test(tmp: str) -> int:
     print("git fixtures")
     _git_fixtures(t, tmp, one)
 
+    print("executed classifier step (cleat#5254)")
+    try:
+        _exec_fixtures(t, tmp)
+    except (Unmeasured, RuntimeError, OSError) as e:
+        t.ok("executed classifier fixtures could run", False, str(e))
+
     print("shards fixtures")
     def shard_case(name, ran, skipped, total, want_rc, want_mode, text=None):
         d = tempfile.mkdtemp(dir=tmp)
@@ -1119,6 +1205,115 @@ def _self_test(tmp: str) -> int:
 
     print("self-test: %d checks, %d failed" % (t.n, len(t.failures)))
     return 1 if t.failures else 0
+
+
+_STUB_CLASSIFIER = (b"import sys\nprint('HEAD-COPY-RAN')\n"
+                    b"o = sys.argv[sys.argv.index('--github-output') + 1]\n"
+                    b"open(o, 'a').write('run=false\\nverdict=stub\\n')\n")
+
+
+def _exec_fixtures(t: _T, tmp: str) -> None:
+    """Run the REAL CLASSIFIER_RUN text (bash -e -c) against a throwaway origin, and read what the
+    step did rather than what its text says (cleat#5254). The PR head carries a classifier that
+    prints HEAD-COPY-RAN and writes run=false; the base carries this file's own bytes. If the
+    step runs the head's copy, the marker appears."""
+    ex = os.path.join(tmp, "exec")
+    os.makedirs(ex)
+    work = os.path.join(ex, "work")
+    os.makedirs(work)
+    _g(work, "init", "-q")
+    me = open(os.path.abspath(__file__), "rb").read()
+
+    def commit(files: Dict[str, bytes], msg: str) -> str:
+        for pth, c in files.items():
+            os.makedirs(os.path.dirname(os.path.join(work, pth)) or work, exist_ok=True)
+            with open(os.path.join(work, pth), "wb") as fh:
+                fh.write(c)
+        _g(work, "add", "-A")
+        _g(work, "commit", "-q", "-m", msg)
+        return _g(work, "rev-parse", "HEAD")
+
+    b0 = commit({"scripts/ci-path-groups.py": me, "docs/a.md": b"a"}, "base 0")
+    b1 = commit({"unrelated/x.txt": b"x"}, "base moves")
+    _g(work, "checkout", "-q", "-b", "pr-evil", b0)
+    commit({"scripts/ci-path-groups.py": _STUB_CLASSIFIER}, "PR edits the classifier")
+    _g(work, "checkout", "-q", "-b", "pr-docs", b0)
+    commit({"docs/b.md": b"b"}, "PR edits docs only")
+    _g(work, "checkout", "-q", "-b", "m-evil", b1)
+    _g(work, "merge", "-q", "--no-ff", "-m", "merge ref (evil)", "pr-evil")
+    m_evil = _g(work, "rev-parse", "HEAD")
+    _g(work, "checkout", "-q", "-b", "m-docs", b1)
+    _g(work, "merge", "-q", "--no-ff", "-m", "merge ref (docs)", "pr-docs")
+    m_docs = _g(work, "rev-parse", "HEAD")
+    _g(work, "checkout", "-q", "-b", "q-evil", b1)
+    q_evil = commit({"scripts/ci-path-groups.py": _STUB_CLASSIFIER}, "queue head edits the classifier")
+    _g(work, "checkout", "-q", "-b", "q-docs", b1)
+    q_docs = commit({"docs/a.md": b"a2"}, "queue head edits docs only")
+    _g(work, "checkout", "-q", "--orphan", "bare-root")
+    _g(work, "rm", "-rf", "-q", ".")
+    root = commit({"README.txt": b"no scripts here"}, "a commit with no scripts/")
+    origin = os.path.join(ex, "exec-origin.git")
+    _g(ex, "init", "-q", "--bare", origin)
+    _g(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+    _g(origin, "config", "uploadpack.allowFilter", "true")
+    for br in ("m-evil", "m-docs", "q-evil", "q-docs", "bare-root", "pr-evil", "pr-docs"):
+        _g(work, "push", "-q", origin, "%s:refs/heads/%s" % (br, br))
+    t.ok("exec fixture: BASE_SHA == M^1 is the shape under test (the common production one)",
+         _g(work, "rev-parse", m_evil + "^1") == b1)
+    bindir = os.path.join(ex, "bin")
+    os.makedirs(bindir)
+    os.symlink(sys.executable, os.path.join(bindir, "python3"))
+
+    def step(run_text: str, sha: str, base: str, event: str, payload: Optional[dict] = None
+             ) -> Tuple[int, Optional[str], str]:
+        rt = tempfile.mkdtemp(dir=ex)  # a fresh RUNNER_TEMP per row: `git remote add` fails on a reused dir
+        gh_out = os.path.join(rt, "gh-output")
+        open(gh_out, "w").close()
+        pp = os.path.join(rt, "event.json")
+        json.dump(payload or {}, open(pp, "w"))
+        env = dict(os.environ)
+        env.update(_GIT_ENV)
+        env.update({"PATH": bindir + os.pathsep + env.get("PATH", ""), "RUNNER_TEMP": rt,
+                    "GITHUB_OUTPUT": gh_out, "GITHUB_SHA": sha, "BASE_SHA": base,
+                    "GITHUB_EVENT_NAME": event, "GITHUB_EVENT_PATH": pp,
+                    "GITHUB_SERVER_URL": "file://" + ex, "GITHUB_REPOSITORY": "exec-origin.git",
+                    "CI_PATH_GROUP": "multidb"})
+        p = subprocess.run(["bash", "-e", "-c", run_text], env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, cwd=ex)
+        run = (parse_github_output(open(gh_out).read()).get("run") or [None])[-1]
+        return p.returncode, run, p.stdout.decode()
+
+    def row(name: str, got: Tuple[int, Optional[str], str], want_run: Optional[str],
+            has: Iterable[str] = (), lacks: Iterable[str] = ()) -> None:
+        rc, run, out = got
+        good = rc == 0 and run == want_run and all(x in out for x in has) and not any(x in out for x in lacks)
+        t.ok(name, good, "rc=%s run=%s out=%r" % (rc, run, out[-400:]))
+
+    mg_evil = {"merge_group": {"base_sha": b1}}
+    HEAD = "HEAD-COPY-RAN"
+    row("E1 exec: a PR that edits the classifier still RUNS, and its copy never executes",
+        step(CLASSIFIER_RUN, m_evil, b1, "pull_request"), "true", ["scripts/ci-path-groups.py"], [HEAD])
+    row("E1b exec: same with BASE_SHA an older base commit, not M^1",
+        step(CLASSIFIER_RUN, m_evil, b0, "pull_request"), "true", ["scripts/ci-path-groups.py"], [HEAD])
+    row("E2 exec KNOWN-POSITIVE: the pre-#5254 text runs the PR's copy and skips (the hole, visible)",
+        step(_PRE_5254_RUN, m_evil, b1, "pull_request"), "false", [HEAD])
+    row("E3 exec: an empty BASE_SHA on pull_request runs everything and says why",
+        step(CLASSIFIER_RUN, m_evil, "", "pull_request"), None,
+        ["::warning::no base commit in this pull_request event"], [HEAD, "path classifier exited"])
+    row("E4 exec: a BASE_SHA the origin does not have fails open",
+        step(CLASSIFIER_RUN, m_evil, "0" * 40, "pull_request"), None, ["path classifier exited"], [HEAD])
+    row("E5 exec: a base commit with no scripts/ fails open",
+        step(CLASSIFIER_RUN, m_evil, root, "pull_request"), None, ["path classifier exited"], [HEAD])
+    row("E6 exec NEGATIVE CONTROL: a docs-only PR is still skipped by the base copy (M^1 base)",
+        step(CLASSIFIER_RUN, m_docs, b1, "pull_request"), "false", ["not affected"])
+    row("E6b exec: a docs-only PR is still skipped (an older base commit)",
+        step(CLASSIFIER_RUN, m_docs, b0, "pull_request"), "false", ["not affected"])
+    row("E7 exec: a merge_group queue head that edits the classifier RUNS",
+        step(CLASSIFIER_RUN, q_evil, b1, "merge_group", mg_evil), "true", ["scripts/ci-path-groups.py"], [HEAD])
+    row("E8 exec: a docs-only merge_group queue head is skipped",
+        step(CLASSIFIER_RUN, q_docs, b1, "merge_group", mg_evil), "false", ["not affected"])
+    row("E9 exec: a schedule run has no base commit, runs everything, and raises no warning",
+        step(CLASSIFIER_RUN, m_evil, "", "schedule"), None, ["has no base commit"], [HEAD, "::warning::"])
 
 
 def _git_fixtures(t: _T, tmp: str, one) -> None:
@@ -1235,6 +1430,27 @@ def _wiring_fixtures(t: _T, tmp: str) -> None:
     mutated("wiring: a summary step after shard_paths without the mode clause",
             edit_wf("multi-db-ci.yml", drop_mode), "is not gated on `steps.shard_paths")
 
+    def shards_pr_copy(d):
+        for st in d["jobs"]["test-mysql-summary"]["steps"]:
+            if _sname(st) == "Shards' path verdict":
+                st["run"] = 'python3 scripts/ci-path-groups.py shards shards --github-output "$GITHUB_OUTPUT"'
+    mutated("wiring (cleat#5254): the shards verdict runs the PR's own script",
+            edit_wf("multi-db-ci.yml", shards_pr_copy), "canonical run text")
+
+    def shards_env_dropped(d):
+        for st in d["jobs"]["test-mysql-summary"]["steps"]:
+            if _sname(st) == "Shards' path verdict":
+                st.pop("env", None)
+    mutated("wiring (cleat#5254): the shards verdict step has no BASE_SHA env",
+            edit_wf("multi-db-ci.yml", shards_env_dropped), "BASE_SHA")
+
+    def shards_env_github_sha(d):
+        for st in d["jobs"]["test-mysql-summary"]["steps"]:
+            if _sname(st) == "Shards' path verdict":
+                st["env"] = {"BASE_SHA": "${{ github.sha }}"}
+    mutated("wiring (cleat#5254): the shards verdict BASE_SHA set to github.sha",
+            edit_wf("multi-db-ci.yml", shards_env_github_sha), "BASE_SHA")
+
     def add_job(d):
         d["jobs"]["zz-new"] = {"runs-on": "ubuntu-latest", "steps": [{"run": "true"}]}
     mutated("wiring: a new job in none of the sets", edit_wf("multi-db-ci.yml", add_job),
@@ -1247,6 +1463,33 @@ def _wiring_fixtures(t: _T, tmp: str) -> None:
     def rm(r):
         os.remove(os.path.join(r, "full-matrix.yml"))
     mutated("a missing full-matrix.yml is UNMEASURED (rc 2)", rm, "UNMEASURED", 2)
+
+    def revert_run(d):
+        for st in d["jobs"]["fuzz"]["steps"]:
+            if _sname(st) == "Path classifier":
+                st["run"] = _PRE_5254_RUN
+    mutated("wiring (cleat#5254): the run text reverted to FETCH_HEAD", edit_wf("ci.yml", revert_run),
+            "classifier run text differs")
+
+    def drop_base(d):
+        for st in d["jobs"]["fuzz"]["steps"]:
+            if _sname(st) == "Path classifier":
+                st["env"].pop("BASE_SHA")
+    mutated("wiring (cleat#5254): BASE_SHA env removed", edit_wf("ci.yml", drop_base), "no BASE_SHA")
+
+    def sha_is_head(d):
+        for st in d["jobs"]["fuzz"]["steps"]:
+            if _sname(st) == "Path classifier":
+                st["env"]["BASE_SHA"] = "${{ github.sha }}"
+    mutated("wiring (cleat#5254): BASE_SHA set to github.sha (the hole itself)", edit_wf("ci.yml", sha_is_head),
+            "BASE_SHA must be exactly")
+
+    def extra_key(d):
+        for st in d["jobs"]["fuzz"]["steps"]:
+            if _sname(st) == "Path classifier":
+                st["env"]["EXTRA"] = "1"
+    mutated("wiring (cleat#5254): an extra env key on the classifier step", edit_wf("ci.yml", extra_key),
+            "unexpected key")
 
     def extra_on(d):
         d["on" if "on" in d else True]["push"] = {"branches": ["x"]}
