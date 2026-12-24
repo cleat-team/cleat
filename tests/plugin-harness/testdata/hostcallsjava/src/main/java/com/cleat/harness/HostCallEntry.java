@@ -24,6 +24,10 @@ public class HostCallEntry {
     private static final Class<?> AWAIT_THEN_CALL_EXPORT_REF =
         HostCallFixture_awaitThenCall_Export.class;
 
+    // cleat#5253: the fourth entry point, which defers on either side of a continuation. Same reason once more.
+    private static final Class<?> DEFER_AROUND_CAN_EXPORT_REF =
+        HostCallFixture_deferAroundContinueAsNew_Export.class;
+
     public static void main(String[] args) {
         System.out.println("Cleat host-call fixture: " + HostCallFixture.class.getName());
     }

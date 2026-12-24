@@ -86,6 +86,36 @@ public class HostCallFixture {
         return "{\"reached\":true}";
     }
 
+    /**
+     * cleat#5253: a {@code deferFunc} registered on one side of an ACCEPTED {@code continueAsNew}, and the body's own durable call.
+     *
+     * <p>The host refuses every fresh effect after a suspension, a defer registration included (cleat#4285), and answers the stop word. The input
+     * is {@code {"call":"Before"|"After"|"Combined"}}. {@code Before} registers first and continues second: nothing is refused, the continuation's
+     * own drain runs the body, so it is the control that shows the harness can see a drain. {@code After} continues first and registers second, the
+     * refused case, whose body must not run. {@code Combined} registers {@code defer_body_a}, continues, then registers {@code defer_body}. The
+     * result of {@code continueAsNew} is dropped on purpose: the guest that carries on after the call is the case under test. A refused
+     * {@code deferFunc} throws {@code SuspendSignal}, which the generated wrapper turns into a suspension, so nothing after it runs.
+     * Keep this entry point; tests/plugin-harness/defer_after_continue_as_new_test.go is its only caller.
+     */
+    @CleatEntry(name = "defer_around_continue_as_new")
+    public static String deferAroundContinueAsNew(HostCalls h, String input) {
+        String which = extractCall(input);
+        if (which.equals("Before")) {
+            h.deferFunc(() -> h.cleatCall("harness-service", "defer_body", "{}"));
+            h.continueAsNew("{}");
+        } else if (which.equals("After")) {
+            h.continueAsNew("{}");
+            h.deferFunc(() -> h.cleatCall("harness-service", "defer_body", "{}"));
+        } else if (which.equals("Combined")) {
+            h.deferFunc(() -> h.cleatCall("harness-service", "defer_body_a", "{}"));
+            h.continueAsNew("{}");
+            h.deferFunc(() -> h.cleatCall("harness-service", "defer_body", "{}"));
+        } else {
+            return "{\"error\":\"fixture: unknown order " + which + "\"}";
+        }
+        return "{\"returned\":true}";
+    }
+
     @CleatEntry(name = "exercise_host_call")
     public static String exerciseHostCall(HostCalls h, String input) {
         String call = extractCall(input);

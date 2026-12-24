@@ -16,7 +16,7 @@ import (
 )
 
 const continuationEntries = "continuation,continuation_versioned,continuation_bad_version,continuation_late,continuation_then_another_call,continuation_versioned_then_another_call," +
-	"continuation_defer_then_return,continuation_then_return_value,continuation_in_defer_body,continuation_twice"
+	"continuation_defer_then_return,continuation_then_return_value,continuation_in_defer_body,continuation_twice,continuation_then_defer"
 
 func buildContinuation(t *testing.T) []byte {
 	t.Helper()
@@ -202,6 +202,34 @@ func TestTypeScriptADeferRunsWhenTheBodyReturnsAfterContinueAsNew(t *testing.T) 
 	e, closeRT := newEngineWith(t, engine.WithPromiseStore(newMemPromises()))
 	defer closeRT()
 	_, history2, susp2, _, _, err := e.Replay(context.Background(), wasm, "continuation_defer_then_return", json.RawMessage(`{}`), history)
+	if err != nil || susp2 == nil || susp2.Reason != "continue_as_new" {
+		t.Fatalf("Replay: susp=%+v err=%v, want the same continue_as_new", susp2, err)
+	}
+	if a, b := strings.Join(continuationTypes(history), ","), strings.Join(continuationTypes(history2), ","); a != b {
+		t.Errorf("replay recorded a different history: first %s, replay %s", a, b)
+	}
+}
+
+// cleat#5253: a defer registered after an accepted continuation is refused by the host (cleat#4285). The SDK used to read the refusal as an empty
+// successful id, push the closure, and the continuation's drain ran a body the host never recorded. The run now suspends at the refused call, so
+// the history is the continuation alone: no `defer` registration and no `create_promise` from the body. The control for "a defer registered
+// BEFORE the continuation still runs" is TestTypeScriptADeferRunsWhenTheBodyReturnsAfterContinueAsNew above.
+func TestTypeScriptADeferRegisteredAfterContinueAsNewIsRefusedAndItsBodyDoesNotRun(t *testing.T) {
+	wasm := buildContinuation(t)
+	raw, history, susp, _ := continuationRun(t, wasm, "continuation_then_defer")
+	if susp == nil || susp.Reason != "continue_as_new" {
+		t.Fatalf("PRECONDITION FAILED: suspension = %+v, want continue_as_new, so the run was not in the state under test", susp)
+	}
+	if raw != "" {
+		t.Errorf("the run returned %q: a run that continues as new has no result of its own", raw)
+	}
+	if got := strings.Join(continuationTypes(history), ","); got != "continue_as_new" {
+		t.Fatalf("history = %s, want exactly continue_as_new: the refused defer registration was taken and its body ran in the drain (cleat#5253)", got)
+	}
+	// Replayed, the same history yields the same suspension and records nothing more.
+	e, closeRT := newEngineWith(t, engine.WithPromiseStore(newMemPromises()))
+	defer closeRT()
+	_, history2, susp2, _, _, err := e.Replay(context.Background(), wasm, "continuation_then_defer", json.RawMessage(`{}`), history)
 	if err != nil || susp2 == nil || susp2.Reason != "continue_as_new" {
 		t.Fatalf("Replay: susp=%+v err=%v, want the same continue_as_new", susp2, err)
 	}

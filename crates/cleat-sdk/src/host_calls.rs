@@ -898,6 +898,14 @@ impl HostCalls {
                 memory::out_buf_cap(),
             )
         };
+        // cleat#5253 (cleat#4285): the host refuses a registration after a suspension, in the segment of a continue-as-new or in a defer segment.
+        // Read as an error code the stop word is a success, an empty id, and `defer_func` would then register a body the host never recorded.
+        if stop_requested(result) {
+            return (
+                String::new(),
+                Some("cleat: host refused this call -- the workflow has already suspended or is running its defer phase".to_string()),
+            );
+        }
         let (id_len, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
             return (String::new(), Some(memory::host_message_or(&id_buf, id_len, format!("defer(description=\"{}\") failed: host error code {}. Check that the defer description is valid.", description, err_code))));
