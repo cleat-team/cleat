@@ -1589,8 +1589,11 @@ func orNull(raw json.RawMessage) json.RawMessage {
 // One caveat, read from the code on 2026-12-24 and not a rule: core `cleat_random` is `(result i64)` and the component's durable-random is `u64`,
 // the same 64 bits, and the engine derives it from a hash of the workflow id, step and sequence. A value with the top bit set therefore reads
 // negative on a core SDK (refused here) and >= 2^63 on a component SDK. Observed on 2026-12-24: `random/value` answered 4876692497598294835 on the Go leg
-// and 3111073492220272980 on the TypeScript leg, both below 2^63. The `answered-in-a-defer-segment` tuple's value was not observed (that run writes no
-// outcome) and asserts no shape.
+// and 3111073492220272980 on the TypeScript leg, both below 2^63. The two differ because the engine's seed ends in the random sequence number, and Go's guest
+// reaches the arm at sequence 4 (WASI `random_get` advances it) where TypeScript's reaches it at 0. Rust's and Java's `random/value` values were NOT observed:
+// both return an i64 and both legs are required, so a seed with the top bit set would read negative here and refuse. That would be this per-ABI gap, not an SDK defect.
+// The `answered-in-a-defer-segment` tuple asserts no shape (`want: {}`) and `checkD0` compares tokens and effects, never outcomes: its d0 run does write an
+// outcome, but its value was not measured.
 func shapeHolds(shape string, g GuestOutcome) bool {
 	switch shape {
 	case "u64", "epoch-ms":

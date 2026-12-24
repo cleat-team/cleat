@@ -378,9 +378,9 @@ var OpTable = map[string][]OpRow{
 	},
 }
 
-// NoArm is, per SDK, the ops that deliberately have no arm. Three reasons, and an entry's comment says which: the op is a K3 call-table row whose binding
-// does not dispatch the host call (an arm would be a fabricated `ok`, section 3.4), the binding answers a different JSON type by design (TypeScript's `random`, cleat#5219), or the binding is the SDK's own drain bracket and not a workflow-facing call, so the
-// guest deliberately has no arm (`defer_phase` on C#, Rust and Java, cleat#5242). Until cleat#5190 aligned the import, `continue_as_new_versioned` on Go was a third kind: a guest that imported it could not
+// NoArm is, per SDK, the ops that deliberately have no arm. Three reasons, and an entry's comment says which: (1) the op is a K3 call-table row whose binding
+// does not dispatch the host call (an arm would be a fabricated `ok`, section 3.4), (2) the binding answers a different JSON type by design (TypeScript's `random`, cleat#5219), or (3) the binding is the SDK's own drain bracket and not a workflow-facing call, so the
+// guest deliberately has no arm (`defer_phase` on C#, Rust and Java, cleat#5242). Until cleat#5190 aligned the import, `continue_as_new_versioned` on Go was a further kind (a fourth, now gone): a guest that imported it could not
 // be instantiated, so one arm would have made every Go tuple UNMEASURED; Go has the arm now and the op is no longer listed. Each is declared in the SDK's `expected_unsupported`. `fetch` has no arm on Go (the Go
 // guest's comment says so), but is not listed for Go here: Go's `core:cleat_fetch` is a `permanent:` record of its own, and Python's `fetch` row is
 // `host_fetch` (the `fetch()` method routes through call("http", "fetch") and is the durable-call row's op). Rust, Java and C# had `fetch` listed here
@@ -397,7 +397,7 @@ var NoArm = map[string][]string{
 	// each drain, and no Ctx member does, so the guest has no arm for it.
 	// `side_effect` is the same shape as the first group (cleat#5169, #5243): `ctx.sideEffect` asks `__cleat_side_effect_recorded` first and no public member dispatches only the write,
 	// so the guest has no arm and the case's defer-segment tuple would otherwise read as "X did not enter the host".
-	// `random` is the third reason: `ctx.random()` does dispatch the identity but answers the i64 as a decimal string where Go and Python answer a number, so the `u64`
+	// `random` is the second reason: `ctx.random()` does dispatch the identity but answers the i64 as a decimal string where Go and Python answer a number, so the `u64`
 	// shape refuses it since cleat#5255; the guest has no arm until the SDK's type is decided (cleat#5219).
 	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested", "defer_phase", "side_effect", "random"},
 	// C#: a component guest has no import set, so unsupportedSteps reads this list for a defer-body step. `defer_phase`: C# binds the call only as the internal
