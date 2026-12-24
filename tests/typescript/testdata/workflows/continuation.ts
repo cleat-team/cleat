@@ -98,3 +98,13 @@ export const continuationTwice = workflow(async (ctx) => {
   ctx.continueAsNew("b");
   ctx.log("after both");
 });
+
+// cleat#5253: a defer registered AFTER an accepted continuation. The host refuses it (cleat#4285), so the registration must not take and the body
+// must not run in the continuation's drain. The body records a promise, the one event that tells a drain that ran it from one that did not.
+export const continuationThenDefer = workflow(async (ctx) => {
+  await ctx.continueAsNew({ n: 1 });
+  await ctx.defer(async () => {
+    await ctx.createPromise("refused-defer-ran");
+  }, "after-continue");
+  return "returned";
+});

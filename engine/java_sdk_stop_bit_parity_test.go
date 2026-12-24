@@ -81,6 +81,8 @@ var javaCallsTheHostCanRefuse = []sdkRefusableCall{
 	{"completeUpdate", "DurableCompleteUpdate"},
 	// The plain call goes through step, so its refusal is the dispatcher's and the host method is the site (cleat#4152, G3).
 	{"cleatCall", "DurableCall"},
+	// cleatDefer joined in cleat#5253: a registration after a suspension (a continue-as-new, cleat#4285) is refused, and read as error code 0 the stop word is an empty, successful id.
+	{"cleatDefer", "DurableDefer"},
 	// sideEffect(Supplier) asks cleat_side_effect_recorded first (cleat#4113); a fresh lookup in a stopped workflow is refused.
 	{"sideEffectOnce", "SideEffectRecorded"},
 	{"cleatCallWithRetry", "DurableCallWithRetry"},

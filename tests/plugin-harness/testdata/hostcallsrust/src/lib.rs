@@ -362,3 +362,42 @@ fn exercise_host_call(h: &HostCalls, input: Request) -> Result<Outcome, String> 
 fn _assert_call_error_displays(e: CallError) -> String {
     e.to_string()
 }
+
+/// cleat#5253: a `defer_func` registered on one side of an ACCEPTED `continue_as_new`, and the body's own durable call.
+///
+/// The host refuses every fresh effect after a suspension, a defer registration included (cleat#4285), and answers the stop word. `Before`
+/// registers first and continues second, so nothing is refused and the continuation's own drain runs the body: it is the control that shows the
+/// harness can see a drain at all. `After` continues first and registers second, which is the refused case: the registration must not take, so
+/// the body must not run. `Combined` registers `defer_body_a`, continues, then registers `defer_body`, so one run reports both what the refusal
+/// did to the later body and what it did to the earlier one. The result of `continue_as_new` is dropped on purpose, as `awaitThenCall` drops
+/// its await: the guest that carries on after the call is the case under test. Keep this entry point;
+/// tests/plugin-harness/defer_after_continue_as_new_test.go is its only caller.
+///
+/// Entry point: `defer_around_continue_as_new`
+#[cleat_entry]
+fn defer_around_continue_as_new(h: &HostCalls, input: Request) -> Result<Outcome, String> {
+    fn body(op: &'static str) -> impl FnOnce() -> Result<(), CallError> + 'static {
+        move || {
+            let _ = cleat_sdk::HostCalls.cleat_call("harness-service", op, "{}");
+            Ok(())
+        }
+    }
+    let call = input.call.as_str();
+    match call {
+        "Before" => {
+            let _ = h.defer_func(body("defer_body"));
+            let _ = h.continue_as_new("{}");
+        }
+        "After" => {
+            let _ = h.continue_as_new("{}");
+            let _ = h.defer_func(body("defer_body"));
+        }
+        "Combined" => {
+            let _ = h.defer_func(body("defer_body_a"));
+            let _ = h.continue_as_new("{}");
+            let _ = h.defer_func(body("defer_body"));
+        }
+        other => return bad(other, format!("fixture: unknown order {other:?}")),
+    }
+    ok(call, "returned".to_string())
+}
