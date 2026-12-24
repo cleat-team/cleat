@@ -284,6 +284,18 @@ func TestAssertionDepartures(t *testing.T) {
 	}
 }
 
+// TestU64ShapeHoldsOnARealGuestAnswer: the Go guest's durable-version answer is an unquoted integer, so the stricter u64 grammar (cleat#5255)
+// still passes a real run. The refused rows are in shape_test.go; this is the positive that goes through the guest.
+func TestU64ShapeHoldsOnARealGuestAnswer(t *testing.T) {
+	tree := loadTree(t)
+	edited := editCase(t, tree, "durable-version", "version/value", func(c *guard.Case) {
+		c.Want.Outcomes = []guard.Outcome{{Kind: "ok", Shape: "u64"}, c.Want.Outcomes[1]}
+	})
+	if got := runOne(t, edited, versionFresh); got.Status != guard.StatusPass {
+		t.Errorf("u64 shape on a real version answer: %s %s", got.Status, got.Reason)
+	}
+}
+
 // TestLedgerWiredToLeg: a tuple whose failed set equals its ledger entry is known; one extra failure makes it fail.
 func TestLedgerWiredToLeg(t *testing.T) {
 	tree := loadTree(t)

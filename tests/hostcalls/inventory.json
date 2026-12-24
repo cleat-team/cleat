@@ -23,15 +23,15 @@
         },
         "wit:durable-await-all-children": {
           "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await (issue #5185) #4537"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
         },
         "wit:durable-await-any-child": {
           "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await (issue #5185) #4537"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
         },
         "wit:durable-await-child": {
           "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #4537"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #5185"
         },
         "wit:durable-await-promise": {
           "status": "covered"
@@ -678,15 +678,15 @@
         },
         "wit:durable-await-all-children": {
           "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await (issue #5185) #4537"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
         },
         "wit:durable-await-any-child": {
           "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await (issue #5185) #4537"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
         },
         "wit:durable-await-child": {
           "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #4537"
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #5185"
         },
         "wit:durable-await-promise": {
           "status": "covered"
@@ -1077,6 +1077,7 @@
         "core:cleat_defer_phase": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, the SDK's own drain bracket, so no Ctx member an arm can call dispatches it; the guest deliberately has no arm #5239",
         "core:cleat_interrupt_requested": "permanent: polled by the plugin's own QuickJS interrupt handler (crates/cleat-js-plugin/src/lib.rs), never through a __cleat_* global (packages/cleat-ts/host-calls.json)",
         "core:cleat_poll_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201",
+        "core:cleat_random": "pending: ctx.random() returns the i64 as a decimal string where Go and Python return a number, which the u64 shape refuses since cleat#5255; the guest has no arm until the SDK's type is decided #5219",
         "core:cleat_side_effect": "pending: ctx.sideEffect asks __cleat_side_effect_recorded first, and no public member dispatches only the write #5243"
       },
       "ambient": {
@@ -1206,7 +1207,7 @@
         },
         "core:cleat_random": {
           "status": "listed",
-          "reason": "pending: the SDK returns the i64 as a decimal string where Go and Python return a number, and the shape check accepts a quoted number #5219"
+          "reason": "pending: ctx.random() returns the i64 as a decimal string where Go and Python return a number, which the u64 shape refuses since cleat#5255; the guest has no arm until the SDK's type is decided #5219"
         },
         "core:cleat_register_query_handler": {
           "status": "listed",

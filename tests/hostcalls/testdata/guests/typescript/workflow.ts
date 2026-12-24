@@ -19,6 +19,8 @@
 // `dispatchUpdates` polls AND completes, and the plugin's interrupt handler polls the interrupt flag without any `__cleat_*` global,
 // so an arm through one of them would dispatch more than the identity under test: a fabricated `ok`, not a conformance result. The
 // step reports `unsupported`, which the leg accepts only for an identity the inventory declares in `expected_unsupported`.
+// There is also no `random` arm. `ctx.random()` dispatches the identity but answers a decimal string by design, so the arm was removed when
+// cleat#5255 made the `u64` shape refuse a quoted number; it is declared pending cleat#5219.
 //
 // ARGUMENTS. A member that takes text gets the case's text unchanged (`callRaw`, `canonical`, `jsonParse`). A member that takes an
 // `unknown` the SDK would encode and accepts a `rawText` gets `rawText(text)`: the case's text unchanged, as Go sends it (cleat#5241,
@@ -147,9 +149,6 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       return ok();
     case "now":
       return num(ctx.now());
-    case "random":
-      // The SDK returns the i64 as a decimal STRING where Go and Python return a number; the arm passes it on as the SDK gave it (#5219).
-      return okText(ctx.random());
     case "version":
       return num(ctx.version());
     case "min_version":
