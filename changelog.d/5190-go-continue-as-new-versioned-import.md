@@ -1,4 +1,0 @@
----
-section: fixed
----
-- **A Go workflow that called `ContinueAsNewWithVersion` could not be instantiated (cleat#5190).** The import the Go build generated for `cleat_continue_as_new_versioned` was `(i32 i32 i64)` while the host registers `(i32 i32 i32)` and ABI.md §2.18 says `new_version` is an `i32`, so any Go guest that used the call failed at instantiation with `incompatible import type for env::cleat_continue_as_new_versioned`. The generated import now takes the version as an `i32`. The Go method keeps its `int64` parameter and now returns an error, before the host call, for a version outside 0..2147483647 (a value the `i32` cannot carry, and one wasmtime and wazero would have read differently). A new test compares every generated import's signature with the wasmtime registration, and the conformance case `continue-as-new-versioned` now runs on Go.
