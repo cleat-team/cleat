@@ -91,6 +91,9 @@ func TestReadImportModuleNames_TableImport(t *testing.T) {
 		{"flag 0x03 (shared, with maximum)", tableImpMod(tableImport(0x70, 0x03, 0x01, 0x02), cleatFuncImport()), nil, "unsupported table limits flags 0x03"},
 		{"flag 0x04 (table64)", tableImpMod(tableImport(0x70, 0x04, 0x01), cleatFuncImport()), nil, "unsupported table limits flags 0x04"},
 		{"flag 0x05 (table64, with maximum)", tableImpMod(tableImport(0x70, 0x05, 0x01, 0x02), cleatFuncImport()), nil, "unsupported table limits flags 0x05"},
+		// The flag is one byte, not a ULEB: 0x80 is refused as 0x80. A ULEB
+		// reader would read flag 0 from 0x80 0x00, then min 0x01, and accept.
+		{"flag 0x80 (continuation bit; the flag is one byte, not ULEB)", tableImpMod(tableImport(0x70, 0x80, 0x00, 0x01), cleatFuncImport()), nil, "unsupported table limits flags 0x80"},
 		{"reftype 0x6e (anyref)", tableImpMod(tableImport(0x6e, 0x00, 0x01), cleatFuncImport()), nil, "unsupported table reference type 0x6e"},
 		{"reftype 0x63 (typed reference)", tableImpMod(tableImport(0x63, 0x00, 0x01), cleatFuncImport()), nil, "unsupported table reference type 0x63"},
 	}
