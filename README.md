@@ -241,11 +241,15 @@ walkthrough with a real-world example.
   MySQL has no row-level security feature at all, so it is documented single-tenant
   only rather than emulating isolation the database can't back up (see
   `docs/reference/multi-tenancy.md`).
-  **All of the above is engine support, not CLI support**: the `cleat` CLI (`deploy`,
-  `versions`, `rollback`, `schedule`, `lock`, `plugin`) only connects to PostgreSQL
-  today, and refuses a MySQL or SQL Server connection string with an explicit error
-  rather than a confusing driver failure. `cmd/deploy-workflow --driver mysql|mssql`
-  is the one multi-dialect entry point, and it covers `deploy` only (see `tiers.yaml`).
+  **All of the above is engine support, not CLI support**: which database or worker a
+  `cleat` command can reach depends on the command. `cleat deploy` takes PostgreSQL,
+  MySQL or SQL Server directly (`--db`), or a worker (`--worker-url` or `CLEAT_API`).
+  `versions` and `schedule` take a worker or direct PostgreSQL. `rollback`, `lock` and
+  `plugin install|list|update|uninstall` are direct PostgreSQL, and a command given a
+  connection string it cannot use refuses it with an explicit error rather than a
+  confusing driver failure. `cmd/deploy-workflow --driver mysql|mssql` is one more way
+  to deploy. See [`docs/reference/cli.md`](docs/reference/cli.md) for each command's
+  targets.
 - **Plugin system** -- LLM, Slack, webhooks and other capabilities are in-tree
   drivers compiled into the worker and run in-process with lifecycle hooks.
 - **WASM workflows** -- write in Go, Rust, Python, Java,

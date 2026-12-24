@@ -361,7 +361,19 @@ from the Rust and Java SDKs), so this applies to every core-module workflow, not
 
 **This check runs at `POST /api/definitions`.** Worker-targeted `cleat deploy`
 uses that endpoint and is subject to capability admission. Direct `cleat deploy`,
-`cleatctl deploy workflow` and `deploy-workflow` bypass the endpoint and its gate.
+`cleatctl deploy workflow`, `deploy-workflow` and library install
+(`POST /api/libraries/{library}/install`) bypass the endpoint and its gate.
+
+**Library install is a bypass with bounds, and 0.8.0 ships it as an owner waiver** (cleat#5258). The install writes
+a tenant's definitions from the bundle's members and runs no capability admission. What still stands behind it:
+
+- a **core-module** member is caught at claim time, by the backstop behind this check: a worker that does not
+  serve a required id releases the run, up to `MaxConsecutiveCapabilityCheckReleases` (60) times, and the next
+  claim fails it (`failed`, not dead-lettered);
+- a **component** member is checked at **neither** layer, because a component is exempt from claim-time
+  derivation, as it is unmeasured at deploy (see "A component's required set is not judged yet" below).
+
+Admission on install is cleat#5260.
 
 At that endpoint, each required id is checked against the pool's capability record, which workers write when
 they register (and which nothing deletes from):
@@ -450,6 +462,10 @@ member of the bundle, naming the member it came from and holding no bytes of its
   tenant the operator has not opted in.
 
 Every published library is installable by every tenant. A `404` means that library has no such bundle.
+
+An install runs **no capability admission**: a member's required `call.*` ids are not checked against the pool
+record. See [Capabilities are checked at deploy](#capabilities-are-checked-at-deploy) for what catches it
+later, and for the 0.8.0 waiver.
 
 > A **sharded** deployment answers `501` to an install: serving many tenants on a sharded worker is not
 > supported yet. A library can still be **published to every shard**, ready for when it is; see
