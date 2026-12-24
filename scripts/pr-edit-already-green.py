@@ -38,6 +38,7 @@ does not control:
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 import urllib.parse
@@ -118,6 +119,40 @@ def verdict(runs, want, require=()):
     want_note = sorted(set(want) - set(latest))
     note = f"; {len(want_note)} job(s) have never run" if want_note else ""
     return True, f"every job that ran on this head passed ({len(latest)} job(s)){note}"
+
+
+SDK_KEY = re.compile(r"^[A-Za-z0-9_.+-]{1,64}$")
+
+
+def inventory_required(path):
+    """The `hostcalls (<sdk>)` names a hostcalls inventory marks `leg: required`, read as DATA.
+
+    cleat#5254: the workflow used to build this list with an inline `python3 -c` over the
+    PR's checked-out inventory, and ran the PR's copy of this script. Now this script comes
+    from the base commit and the inventory is just a file it parses: an SDK key must look
+    like a name (it becomes a `--require` operand and a job name, never shell text), and any
+    shape it does not recognise is UNMEASURED -- the gate then says skip=false and runs.
+    """
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        raise Unmeasured(f"cannot read the inventory {path}: {e}")
+    sdks = d.get("sdks") if isinstance(d, dict) else None
+    if not isinstance(sdks, dict) or not sdks:
+        raise Unmeasured(f"{path}: `sdks` is not a non-empty mapping")
+    names = []
+    for k, v in sorted(sdks.items()):
+        if not isinstance(k, str) or not SDK_KEY.match(k):
+            raise Unmeasured(f"{path}: sdk key {k!r} is not a plain name")
+        if not isinstance(v, dict):
+            raise Unmeasured(f"{path}: sdk {k!r} is not a mapping")
+        leg = v.get("leg")
+        if leg is not None and not isinstance(leg, str):
+            raise Unmeasured(f"{path}: sdk {k!r} has a non-string `leg`")
+        if leg == "required":
+            names.append(f"hostcalls ({k})")
+    return names
 
 
 # --------------------------------------------------------------------------- io
@@ -286,7 +321,79 @@ def self_test():
         mark = "ok " if ok else "FAIL"
         print(f"  {mark} {name}: skip={got} want={want}" + (f" naming {want_reason}" if want_reason else "") + f" -- {why}")
 
-    total = len(cases) + len(q_cases) + len(require_cases)
+    # --require-inventory (cleat#5254). P1 a base inventory yields the required legs only; P2 the
+    # union picks up a leg only the PR's copy has (the new-leg case); P3 a leg the PR drops stays
+    # required; P4 every malformed shape is UNMEASURED, never a shorter list.
+    import os
+    import tempfile
+    inv_ok = 0
+    inv_total = 0
+
+    def inv_check(name, ok, detail=""):
+        nonlocal inv_ok, inv_total
+        inv_total += 1
+        inv_ok += 1 if ok else 0
+        print(f"  {'ok ' if ok else 'FAIL'} {name}" + ("" if ok else f" -- {detail}"))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        def inv(name, text):
+            fp = os.path.join(tmp, name)
+            with open(fp, "w", encoding="utf-8") as f:
+                f.write(text)
+            return fp
+        base = inv("base.json", '{"sdks": {"go": {"leg": "required"}, "zig": {"leg": "optional"}, "rust": {"leg": "required"}}}')
+        head = inv("head.json", '{"sdks": {"go": {"leg": "required"}, "swift": {"leg": "required"}}}')
+        inv_check("P1 base inventory: the required legs only",
+                  inventory_required(base) == ["hostcalls (go)", "hostcalls (rust)"], str(inventory_required(base)))
+        union = sorted(set(inventory_required(base)) | set(inventory_required(head)))
+        inv_check("P2 the union has the leg only the PR adds", "hostcalls (swift)" in union, str(union))
+        runs = [run("a", [("hostcalls (go)", "success"), ("hostcalls (rust)", "success")])]
+        got, why = verdict(runs, set(), union)
+        inv_check("P2 a new leg that never ran on the head is not skipped, and is named",
+                  not got and "hostcalls (swift)" in why, f"skip={got} {why}")
+        inv_check("P3 a leg the PR drops stays required (the base copy is always read)",
+                  "hostcalls (rust)" in union, str(union))
+        for label, text in [
+                ("a key that is shell text", '{"sdks": {"go) ; x": {"leg": "required"}}}'),
+                ("a non-dict sdks", '{"sdks": ["go"]}'),
+                ("an empty sdks", '{"sdks": {}}'),
+                ("not JSON", "{sdks"),
+                ("a non-string leg", '{"sdks": {"go": {"leg": 3}}}'),
+                ("a non-dict entry", '{"sdks": {"go": "required"}}'),
+                ("a top-level list", "[]")]:
+            try:
+                inventory_required(inv("bad.json", text))
+                inv_check(f"P4 {label} is UNMEASURED", False, "accepted")
+            except Unmeasured:
+                inv_check(f"P4 {label} is UNMEASURED", True)
+        try:
+            inventory_required(os.path.join(tmp, "absent.json"))
+            inv_check("P4 a missing file is UNMEASURED", False, "accepted")
+        except Unmeasured:
+            inv_check("P4 a missing file is UNMEASURED", True)
+        rc = main(["--repo", "o/r", "--workflow", "w.yml", "--sha", "0" * 40,
+                   "--require-inventory", inv("bad2.json", "{sdks")])
+        inv_check("P4 via main: a bad inventory exits 2 before any network read", rc == 2, f"rc={rc}")
+        # Through main, with the network read replaced: the union of BOTH files must reach verdict().
+        # A main that read only the first --require-inventory would pass P2 above, which builds the
+        # union itself, and fail here.
+        import contextlib
+        import io
+        saved = globals()["collect"]
+        globals()["collect"] = lambda *a, **k: runs
+        buf, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+                rc = main(["--repo", "o/r", "--workflow", "w.yml", "--sha", "0" * 40,
+                           "--require-inventory", base, "--require-inventory", head])
+        finally:
+            globals()["collect"] = saved
+        inv_check("P2 via main: the leg only the PR's inventory has is required (skip=false, named)",
+                  rc == 0 and buf.getvalue().strip() == "skip=false" and "hostcalls (swift)" in err.getvalue(),
+                  f"rc={rc} out={buf.getvalue()!r} err={err.getvalue()!r}")
+    failures += inv_total - inv_ok
+
+    total = len(cases) + len(q_cases) + len(require_cases) + inv_total
     print(f"{total - failures}/{total} self-test cases passed")
     return 1 if failures else 0
 
@@ -304,6 +411,9 @@ def main(argv):
                     help="a job name that must have a latest non-skipped conclusion and it "
                          "must be success; repeatable. Without it, a job that never ran is a "
                          "note and not a reason to run (design section 7.2)")
+    ap.add_argument("--require-inventory", action="append", default=[], metavar="PATH",
+                    help="a hostcalls inventory.json, read as data: adds `hostcalls (<sdk>)` for every "
+                         "`leg: required`; repeatable, and the names are unioned (cleat#5254)")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
@@ -313,8 +423,13 @@ def main(argv):
               "[--branch REF] [--require JOB ...]", file=sys.stderr)
         return 2
     try:
+        require = list(a.require)
+        for inv_path in a.require_inventory:
+            for n in inventory_required(inv_path):
+                if n not in require:
+                    require.append(n)
         runs = collect(a.repo, a.workflow, a.sha, a.exclude_run, a.branch)
-        skip, why = verdict(runs, set(), a.require)
+        skip, why = verdict(runs, set(), require)
     except Unmeasured as e:
         print(f"UNMEASURED: {e}", file=sys.stderr)
         print("this is a failure of the check, not a finding about the tree", file=sys.stderr)

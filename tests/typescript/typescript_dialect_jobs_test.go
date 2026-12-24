@@ -18,7 +18,7 @@ package typescript
 //     off it, which scripts/check-develop-push-was-queued.py relies on);
 //   - exactly one job per dialect (postgres, mysql, mssql), none disabled by an `if`, `needs` or `continue-on-error`;
 //   - step 0 is the `Path classifier` (id ci_paths, CI_PATH_GROUP typescript, no `if`, no continue-on-error, no
-//     working-directory), and its run text extracts scripts/ci-path-groups.py from FETCH_HEAD and invokes `classify`
+//     working-directory), and its run text reads scripts/ci-path-groups.py from the base commit (BASE_SHA, cleat#5254) and invokes `classify`
 //     with --github-output. Nothing else may be named `Path classifier`;
 //   - the steps it names (Tests, node, skip budget, bootstrap) are gated on
 //     `steps.ci_paths.outputs.run != 'false'`, the Read step on `always() && that`, and NO step after the
@@ -40,7 +40,7 @@ package typescript
 //     RELEVANT. One classifier step is the only way out, which is deliberate and is the reason these jobs can be
 //     required contexts at all (a job-level or workflow-level filter would report `skipped`, and a skipped required
 //     context beside a success twin on the same SHA leaves the PR un-mergeable -- cleat#3958).
-//   - It does not prove the classifier's TABLE is right, that this checkout's copy is the one that ran, or that the
+//   - It does not prove the classifier's TABLE is right, that the base copy actually ran (scripts/ci-path-groups.py --self-test executes the step text for that), or that the
 //     tests pass: scripts/ci-path-groups.py --check holds the step byte for byte and the table's own self-test covers
 //     the rules, and CI proves the pass.
 //   - A Go TypeScript test package outside tests/typescript/ is out of scope by construction;
@@ -778,6 +778,9 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles, modDirs []string) []s
 			if s.Env["CI_PATH_GROUP"] != "typescript" {
 				add(id, "the `Path classifier` step sets CI_PATH_GROUP to %q, not `typescript`: it would classify for another job's group", s.Env["CI_PATH_GROUP"])
 			}
+			if s.Env["BASE_SHA"] != "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}" {
+				add(id, "the `Path classifier` step sets BASE_SHA to %q, not the pull_request/merge_group base expression: the classifier script is read from that commit, and any other value (github.sha is the PR's own commit) lets a PR choose its own verdict (cleat#5254)", s.Env["BASE_SHA"])
+			}
 			if s.If != "" {
 				add(id, "the `Path classifier` step carries an `if` (%q): it must run first and unconditionally, or the gate it writes is unset and every step below reads the same unset value", s.If)
 			}
@@ -788,14 +791,14 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles, modDirs []string) []s
 				add(id, "the `Path classifier` step sets working-directory %q, so its $RUNNER_TEMP paths may not be the runner's", s.WorkingDir)
 			}
 			for _, want := range []string{
-				"show FETCH_HEAD:scripts/ci-path-groups.py",
+				`show "$BASE_SHA:scripts/ci-path-groups.py"`,
 				"classify",
 				`--github-output "$GITHUB_OUTPUT"`,
 			} {
 				if !strings.Contains(s.Run, want) {
 					// %s, not %q: the wanted text can itself contain quotes (`--github-output "$GITHUB_OUTPUT"`),
 					// and %q would escape them, so a planted case asserting on the message could not match it.
-					add(id, "the `Path classifier` step's run text does not contain `%s`: it must fetch scripts/ci-path-groups.py from FETCH_HEAD, run `classify`, and write --github-output $GITHUB_OUTPUT (the canonical text is scripts/ci-path-groups.py:CLASSIFIER_RUN, which --check compares byte for byte)", want)
+					add(id, "the `Path classifier` step's run text does not contain `%s`: it must read scripts/ci-path-groups.py from the base commit (BASE_SHA, never the PR's own commit: cleat#5254), run `classify`, and write --github-output $GITHUB_OUTPUT (the canonical text is scripts/ci-path-groups.py:CLASSIFIER_RUN, which --check compares byte for byte)", want)
 				}
 			}
 		default:
@@ -1179,11 +1182,12 @@ const fixtureClassifier = `      - name: Path classifier
         id: ci_paths
         env:
           CI_PATH_GROUP: typescript
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # the canonical text is in scripts/ci-path-groups.py
           d="$RUNNER_TEMP/ci-path-classifier"
           git init -q "$d" \
-            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && git -C "$d" show "$BASE_SHA:scripts/ci-path-groups.py" > "$d.py" \
             && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
                  --github-output "$GITHUB_OUTPUT" \
             || echo "::warning::path classifier exited $? -- every step below runs"
@@ -1336,8 +1340,11 @@ func TestTypeScriptJobGuardSeesEveryPlantedShape(t *testing.T) {
 		{"57 a toolchain step gains an if", pg, gateOf("Install the pinned toolchain"), off("Install the pinned toolchain") + "        if: ${{ !cancelled() }}\n", []string{"Install the pinned toolchain", "does not permit"}},
 		{"58 a step is inserted before the classifier", mssql, fixtureClassifier, "      - name: Ahead of it\n        run: echo hi\n" + fixtureClassifier, []string{"step 0"}},
 		{"59 the classifier sets continue-on-error", mssql, "        id: ci_paths\n", "        id: ci_paths\n        continue-on-error: true\n", []string{"continue-on-error"}},
-		{"60 the classifier no longer extracts the script", pg, "show FETCH_HEAD:scripts/ci-path-groups.py", "show FETCH_HEAD:ci-path-groups.py", []string{"show FETCH_HEAD:scripts/ci-path-groups.py", "does not contain"}},
+		{"60 the classifier no longer extracts the script", pg, `show "$BASE_SHA:scripts/ci-path-groups.py"`, `show "$BASE_SHA:ci-path-groups.py"`, []string{`show "$BASE_SHA:scripts/ci-path-groups.py"`, "does not contain"}},
 		{"61 the classifier no longer writes the gate's output", pg, `--github-output "$GITHUB_OUTPUT"`, `--github-output "$OUT"`, []string{`--github-output "$GITHUB_OUTPUT"`, "does not contain"}},
+		{"62a the classifier reads the PR's own commit again", pg, `show "$BASE_SHA:scripts/ci-path-groups.py"`, `show FETCH_HEAD:scripts/ci-path-groups.py`, []string{`show "$BASE_SHA:scripts/ci-path-groups.py"`, "does not contain"}},
+		{"62b the classifier's BASE_SHA is the PR's own commit", pg, "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}", "          BASE_SHA: ${{ github.sha }}", []string{"BASE_SHA", "github.sha", "cleat#5254"}},
+		{"62c the classifier has no BASE_SHA", pg, "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}\n", "", []string{"BASE_SHA", "cleat#5254"}},
 		{"62 the classifier carries an if", mysql, "        id: ci_paths\n", "        id: ci_paths\n        if: always()\n", []string{"Path classifier", "`if`"}},
 		{"63 the classifier sets working-directory", mysql, "        id: ci_paths\n", "        id: ci_paths\n        working-directory: sub\n", []string{"Path classifier", "working-directory"}},
 

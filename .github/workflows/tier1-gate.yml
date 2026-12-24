@@ -377,9 +377,25 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
     steps:
+      # cleat#5254: the BASE commit, so the scripts that decide whether a body edit may skip this
+      # workflow are not ones the PR can edit. The default ref is the PR's own merge commit.
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: scripts
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: |
+            scripts
+            .github/workflows
+      # The PR's own copy of this workflow, DATA ONLY: scripts/tier1-verdict.py --print-required
+      # parses it for job names and nothing in it is executed. Reading it is what lets a job the PR
+      # adds to `tier1.needs` be required on that PR's own edits. The default ref (the merge commit)
+      # is also what works for a fork. If this checkout fails the job is red, `skip` is unset, and
+      # every dependent runs: the same fail-safe direction as every other fault here.
+      - name: The PR's own workflow file, as data
+        uses: actions/checkout@v7
+        with:
+          path: pr-data
+          persist-credentials: false
+          sparse-checkout: .github/workflows
       - name: Has this head already passed this workflow?
         id: gate
         env:
@@ -397,12 +413,33 @@ jobs:
           # The output still fails open (nothing publishes skip=true), but a red
           # gate check holds the PR un-CLEAN until the next push (cleat-review).
           rc=0
+          # cleat#5254 (S2): without `--require`, a job that never ran on the head is a NOTE, and
+          # tier1-verdict.py reads a job-level `skipped` as a pass, so a head that never ran the
+          # TypeScript jobs read as already green. The names are every leg of every job `tier1`
+          # needs plus the umbrella's own, from the base commit's workflow UNIONED with the PR's:
+          # a job the PR adds is required on its own edits, and one it removes still is (it never
+          # ran on the head, so the gate says skip=false and the suite runs -- the safe cost).
+          # PyYAML is preinstalled on ubuntu-latest, as for the verdict step below; without it
+          # this exits 2, skip=false, and a body edit runs the suite again.
+          names=$(python3 scripts/tier1-verdict.py --print-required \
+                    .github/workflows/tier1-gate.yml \
+                    pr-data/.github/workflows/tier1-gate.yml) || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "$names"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          required=()
+          while IFS= read -r name; do
+            if [ -n "$name" ]; then required+=(--require "$name"); fi
+          done <<< "$names"
           out=$(python3 scripts/pr-edit-already-green.py \
                   --repo "$GITHUB_REPOSITORY" \
                   --workflow tier1-gate.yml \
                   --sha "${{ github.event.pull_request.head.sha }}" \
                   --branch "$HEAD_REF" \
-                  --exclude-run "${{ github.run_id }}") || rc=$?
+                  --exclude-run "${{ github.run_id }}" \
+                  "${required[@]}") || rc=$?
           echo "$out"
           if [ "$rc" -ne 0 ]; then
             # UNMEASURED: a gate that could not look must not skip.
@@ -1746,6 +1783,25 @@ jobs:
             scripts
             .github/workflows
 
+      # cleat#5254: THE VERDICT IS COMPUTED BY THE BASE COMMIT'S SCRIPT. This job is the only place
+      # the required `Tier 1 Gate` context is decided, and on merge_group every shard is skipped
+      # and counted as a pass, so the pull_request run is the only time the shards are judged. A PR
+      # whose own scripts/tier1-verdict.py exits 0 would turn that context green over a red shard.
+      # The workflow file the verdict reads (`--workflow`, the checkout above) is the PR's own and is
+      # DATA. The cost is that a PR which changes what the verdict models (a matrix shape it does not
+      # know) is UNMEASURED, red, until the script change has merged on its own. A push has no base,
+      # and github.sha is the branch's own commit. The PR's copy of the script is self-tested in Lint.
+      - name: Checkout the base commit's verdict script
+        if: ${{ always() && needs.edit-gate.outputs.skip != 'true' }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+          path: trusted
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github/workflows
+
       # cleat#3949 step 1: REPORT ONLY. This supplies the numbers a skip budget needs,
       # from the job that will be gated, because check-skip-budget.sh has no derive mode
       # and its own header says a local run can confirm a line does not error but cannot
@@ -1858,14 +1914,14 @@ jobs:
         run: |
           set -uo pipefail
           echo "needs (diagnostic, this attempt): coverage=$NEEDS_COVERAGE engine=$NEEDS_ENGINE rest=$NEEDS_REST typescript=$NEEDS_TS_POSTGRES/$NEEDS_TS_MYSQL/$NEEDS_TS_MSSQL"
-          if ! python3 scripts/tier1-verdict.py --self-test > tier1-verdict-selftest.txt 2>&1; then
+          if ! python3 trusted/scripts/tier1-verdict.py --self-test > tier1-verdict-selftest.txt 2>&1; then
             cat tier1-verdict-selftest.txt
             echo "::error title=Tier 1 verdict UNMEASURED::the verdict script's own self-test failed -- a failure of the check, not a finding about the tree"
             exit 2
           fi
           tail -1 tier1-verdict-selftest.txt
           rc=0
-          python3 scripts/tier1-verdict.py --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --event "$EVENT" || rc=$?
+          python3 trusted/scripts/tier1-verdict.py --workflow .github/workflows/tier1-gate.yml --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --event "$EVENT" || rc=$?
           case "$rc" in
             0) ;;
             1) echo "::error::Tier 1 Gate: at least one required shard did not succeed"; exit 1 ;;
