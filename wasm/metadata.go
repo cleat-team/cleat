@@ -885,17 +885,42 @@ func readImportModuleNames(wasmBytes []byte) ([]string, error) {
 				}
 				offset += nn
 			case 1: // table
-				offset++ // elem type byte
-				flags, nn := decodeULEB128(wasmBytes[offset:])
-				if nn <= 0 {
-					return nil, fmt.Errorf("corrupt WASM import %d: bad table limits", i)
+				// A table's descriptor is `reftype limits`, and limits are
+				// `0x00 min` or `0x01 min max`. This reader used to skip the
+				// minimum, so the next import was read from the wrong byte and a
+				// legal module importing a table followed by another import was
+				// refused as corrupt (cleat#5257). The acceptance mirrors
+				// StrictImportList on purpose: a reference type other than 0x70
+				// or 0x6f and a flag other than 0x00 or 0x01 are refused by name.
+				// skipImportDesc stays lenient on both because it only has to find
+				// the next import. Every read is bounded by sectionEnd.
+				if offset >= sectionEnd {
+					return nil, fmt.Errorf("corrupt WASM import %d: truncated table reference type", i)
 				}
-				offset += nn
-				if flags&0x01 != 0 { // has max
-					if _, nn := decodeULEB128(wasmBytes[offset:]); nn <= 0 {
+				reftype := wasmBytes[offset]
+				offset++
+				if reftype != 0x70 && reftype != 0x6f {
+					return nil, fmt.Errorf("corrupt WASM import %d: unsupported table reference type 0x%02x", i, reftype)
+				}
+				if offset >= sectionEnd {
+					return nil, fmt.Errorf("corrupt WASM import %d: truncated table limits flags", i)
+				}
+				limitsFlag := wasmBytes[offset]
+				offset++
+				if limitsFlag != 0x00 && limitsFlag != 0x01 {
+					return nil, fmt.Errorf("corrupt WASM import %d: unsupported table limits flags 0x%02x", i, limitsFlag)
+				}
+				_, minLen := decodeULEB128(wasmBytes[offset:sectionEnd])
+				if minLen <= 0 {
+					return nil, fmt.Errorf("corrupt WASM import %d: bad table min", i)
+				}
+				offset += minLen
+				if limitsFlag == 0x01 { // has max
+					_, maxLen := decodeULEB128(wasmBytes[offset:sectionEnd])
+					if maxLen <= 0 {
 						return nil, fmt.Errorf("corrupt WASM import %d: bad table max", i)
 					}
-					offset += nn
+					offset += maxLen
 				}
 			case 2: // memory
 				flags, nn := decodeULEB128(wasmBytes[offset:])
