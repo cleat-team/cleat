@@ -69,8 +69,9 @@ func (e *Engine) backendForWasm(wasmBytes []byte) WasmBackend {
 //	Execute   returned a clean error, having been given a nil check the other
 //	          two never got.
 //
-// tiers.yaml grants no language outside WasmtimeLanguages (tier 1 is
-// [go, python], tier 2 adds rust, java), so failing closed here
+// tiers.yaml grants no language outside WasmtimeLanguages (compare its
+// tier1.languages and the tier-2 sdk-* components with that list; "javascript" is
+// the guest language TypeScript declares), so failing closed here
 // can only reject what was never claimed to work.
 func (e *Engine) resolveBackend(wasmBytes []byte) (WasmBackend, error) {
 	e.warnIfModuleWantsANewerABI(wasmBytes)

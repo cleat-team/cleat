@@ -2,7 +2,7 @@
   "name": "@cleat/ts",
   "private": true,
   "version": "0.0.0",
-  "description": "The cleat TypeScript SDK (cleat#3825). In development, not supported, not published: see tiers.yaml.",
+  "description": "The cleat TypeScript SDK (cleat#3825). A tier-1 guest language (tiers.yaml); not published to npm.",
   "devDependencies": {
     "esbuild": "0.28.2"
   },

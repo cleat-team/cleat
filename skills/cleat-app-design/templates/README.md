@@ -5,8 +5,8 @@ request id and returns JSON, a withdraw signal, and a deadline that escalates. T
 guide's rules in miniature; read [the guide](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md)
 for why each choice is made.
 
-Go and Python are tier 1 ([tiers.yaml](https://github.com/cleat-team/cleat/blob/develop/tiers.yaml)). The other SDKs are tier 2 and have no
-template here.
+Go, Python and TypeScript are tier 1 ([tiers.yaml](https://github.com/cleat-team/cleat/blob/develop/tiers.yaml)); only Go and Python have a
+template here. The other SDKs are tier 2 and have none.
 
 CI compiles neither template. Against the cleat version named in [the skill](../SKILL.md), the Go
 template was built with `cleat build -o out .` (it produced a WASM module), and for the Python template

@@ -448,6 +448,7 @@ def selftest():
     results.append((22, okc))
     print(f"case 22 {'ok  ' if okc else 'FAIL'} two concatenated pages parse to their rows")
     results.append((23, real_tree_case()))
+    results.append((27, real_tree_typescript_case()))
     selftest_retry(results, groups, S, F)
     bad = [n for n, o in results if not o]
     print(f"{len(results) - len(bad)}/{len(results)} self-test cases passed" + (f"; failing: {bad}" if bad else ""))
@@ -584,7 +585,8 @@ def real_tree_case():
         return False
     ids = [x.job_id for x in g]
     probs = []
-    if ids != ["tier1-coverage", "tier1-engine", "tier1-rest"]:
+    if ids != ["tier1-coverage", "tier1-engine", "tier1-rest",
+               "tier1-typescript-postgres", "tier1-typescript-mysql", "tier1-typescript-mssql"]:
         probs.append(f"job ids are {ids}; edit scripts/tier1-verdict.py and this case together")
     for x in g:
         if x.is_matrix and "${{ matrix." not in x.raw_name:
@@ -608,6 +610,59 @@ def real_tree_case():
         if "tier1-verdict.py" not in run_text:
             probs.append("the aggregate step does not run tier1-verdict.py")
     print(f"case 23 {'FAIL' if probs else 'ok  '} real tree: groups {ids}, needs.* diagnostic-only" + "".join(f"\n   {p}" for p in probs))
+    return not probs
+
+
+def real_tree_typescript_case():
+    """Case 27 (cleat#4185): the real workflow's three literal TypeScript jobs, which are non-matrix
+    rows with parentheses in their names. They must be required (a failure fails the verdict), a
+    job-level skip must read as a pass on merge_group only, and a missing row must be UNMEASURED."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows", "tier1-gate.yml")
+    try:
+        groups = required_groups(load_workflow(path))
+    except Unmeasured as e:
+        print(f"case 27 FAIL UNMEASURED: could not read the workflow: {e}")
+        return False
+    ts = [g for g in groups if g.job_id.startswith("tier1-typescript-")]
+    probs = []
+    if sorted(g.job_id for g in ts) != ["tier1-typescript-mssql", "tier1-typescript-mysql", "tier1-typescript-postgres"]:
+        probs.append(f"the TypeScript groups are {[g.job_id for g in ts]}")
+    for g in ts:
+        if g.is_matrix or len(g.legs) != 1 or "${{" in g.legs[0]:
+            probs.append(f"{g.job_id}: expected one literal non-matrix row, got {g.legs}")
+    if probs:
+        print("case 27 FAIL real tree:" + "".join(f"\n   {p}" for p in probs))
+        return False
+
+    def rows_for(conclusion, drop=None, only=None):
+        rows, i = [], 1
+        for g in groups:
+            for leg in g.legs:
+                if (only and g.job_id not in only) or g.job_id == drop:
+                    continue
+                rows.append({"id": i, "name": leg, "status": "completed", "conclusion": conclusion})
+                i += 1
+        return rows
+
+    def expect(label, rc_want, rows, event, text):
+        rc, lines = verdict(groups, rows, event)
+        out = "\n".join(lines)
+        if rc != rc_want or text not in out:
+            probs.append(f"{label}: want rc={rc_want} with [{text}], got rc={rc}: {out}")
+
+    expect("all success", 0, rows_for("success"), "pull_request", "PASS")
+    ts_ids = {g.job_id for g in ts}
+    broken = rows_for("success")
+    for r in broken:
+        if r["name"] == ts[0].legs[0]:
+            r["conclusion"] = "failure"
+    expect("one TypeScript job failed", 1, broken, "pull_request", ts[0].legs[0] + ": failure")
+    expect("TypeScript jobs skipped on a pull_request", 1, rows_for("skipped", only=ts_ids), "pull_request", "skipped")
+    merged = [dict(r, conclusion="skipped") if r["name"] in {g.legs[0] for g in ts} else r for r in rows_for("success")]
+    expect("TypeScript jobs skipped on merge_group", 0, merged, "merge_group", "PASS")
+    expect("a TypeScript job with no row", 2, rows_for("success", drop=ts[0].job_id), "pull_request", "no row")
+    print(f"case 27 {'FAIL' if probs else 'ok  '} real tree: the three TypeScript jobs are required, literal, and judged like the others" + "".join(f"\n   {p}" for p in probs))
     return not probs
 
 

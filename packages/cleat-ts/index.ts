@@ -1,4 +1,4 @@
-// cleat-ts (in development, not supported: see tiers.yaml, cleat#3825): the TypeScript layer over the globals the cleat-js plugin installs.
+// cleat-ts (a tier-1 guest language: see tiers.yaml, cleat#4185; started as cleat#3825): the TypeScript layer over the globals the cleat-js plugin installs.
 // Plan section 4.1/4.4. Nothing here is supported or claimed.
 //
 // SUSPENSION: a host call that suspends the workflow returns {"suspended":true}; the promise this layer hands back for it

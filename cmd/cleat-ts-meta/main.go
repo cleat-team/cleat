@@ -1,5 +1,5 @@
 // tsmeta stamps a cleat.metadata section and the entry-point list onto a linked Javy module, using the repository's
-// own wasm package so the section is byte-for-byte what `cleat build` would write. In development, not supported: see tiers.yaml (cleat#3825).
+// own wasm package so the section is byte-for-byte what `cleat build` would write. TypeScript is a tier-1 language: see tiers.yaml (cleat#4185).
 package main
 
 import (

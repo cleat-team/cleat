@@ -1,6 +1,6 @@
 # TypeScript quick start
 
-> **Status: tier 2.** (`tiers.yaml`.) This page describes what exists and was measured. The known differences from Node are
+> **Status: tier 1.** (`tiers.yaml`, `tier1.languages`; it was tier 2 until 2026-12-23, cleat#4185.) This page describes what exists and was measured. The known differences from Node are
 > listed in `packages/cleat-ts/DIVERGENCES.md`, and the limits below are not a complete list.
 
 Cleat runs a TypeScript workflow as a WASM module: your code runs on QuickJS (through Javy, in static mode) inside the
@@ -14,22 +14,23 @@ do: it was 1,446,426 on 2026-11-17.
 
 | | Measured | Where |
 |---|---|---|
-| Build chain, harness, worker tests | Linux and macOS arm64 | `.github/workflows/typescript-tier2.yml` |
-| **PostgreSQL** | yes | the `TypeScript Tier 2 (Linux x86_64)` job |
-| **MySQL** | yes, the whole package and the harness tests | the `TypeScript Tier 2 (Linux x86_64, MySQL)` job |
-| **SQL Server** | yes, the whole package and the harness tests | the `TypeScript Tier 2 (Linux x86_64, SQL Server)` job |
+| Build chain, harness, worker tests | Linux and macOS arm64 | `.github/workflows/typescript-tier2.yml`, and the Tier 1 Gate's three `--typescript` jobs (`.github/workflows/tier1-gate.yml`) |
+| **PostgreSQL** | yes | the `TypeScript Tier 2 (Linux x86_64)` job and `Tier 1 Gate -- TypeScript (PostgreSQL)` |
+| **MySQL** | yes, the whole package and the harness tests | the `TypeScript Tier 2 (Linux x86_64, MySQL)` job; the package alone in `Tier 1 Gate -- TypeScript (MySQL)` |
+| **SQL Server** | yes, the whole package and the harness tests | the `TypeScript Tier 2 (Linux x86_64, SQL Server)` job; the package alone in `Tier 1 Gate -- TypeScript (SQL Server)` |
 
 Until cleat#4181 the MySQL and SQL Server jobs ran only the tests that start a worker against a database. They now run every
 test in `tests/typescript` and the node harness tests, with a missing toolchain or database a failure and not a skip.
 `TestTypeScriptEveryJobRunsTheWholeSuiteOnItsDialect` fails if a job filters the package, omits a test file, carries a
 condition the path classifier's gate does not permit, or does not declare what it needs.
 
-The three display names above are **declared required status checks** (`tiers.yaml`'s `required_contexts` and
-`.github/required-checks.txt`); the branch-protection change that makes them live is the repository owner's and was still
-outstanding on 2026-12-18. Because a required context has to report on every pull request, the workflow has no `paths:`
+The three `TypeScript Tier 2` display names above are **required status checks** (`tiers.yaml`'s `required_contexts`, which
+classifies them `covers: tier1`, and `.github/required-checks.txt`), live in branch protection since 2026-12-19; the name keeps
+"Tier 2" because renaming a live context is a branch-protection change. Tier 1 Gate also runs the package once per dialect, with
+a missing toolchain a failure. Because a required context has to report on every pull request, the workflow has no `paths:`
 filter: it runs on every change, and a `Path classifier` step (`scripts/ci-path-groups.py`, group `typescript`) decides
 which changes need the suite. A docs-only diff skips the suite's steps and the job still reports success; every code change
-runs all of it. The language is **still tier 2** — being gated is not a tier change, which is the owner's call (#4185).
+runs all of it. The language is **tier 1** (cleat#4185): the Tier 1 Gate's `--typescript` jobs run the package on every dialect with no skip allowed.
 
 Cleat treats multi-database support as a portability discipline. What is measured here is what the package's tests do on each database; nothing else about the guest was run on MySQL or SQL Server.
 
@@ -94,8 +95,7 @@ global, and nothing is written (`TestTypeScriptCleatBuildTargetTSProducesTheModu
 cleat build --target ts -o /tmp/out examples/ts-workflow/workflow.ts:greet
 ```
 
-The argument is `file.ts:entry`; the entry is the exported name. The command prints that the target is tier 2 and not
-supported. `cleat build` finds the toolchain by walking up from the working directory, or from the `cleat` executable, to
+The argument is `file.ts:entry`; the entry is the exported name. The command prints no support notice, as the Go and Python builds do not. `cleat build` finds the toolchain by walking up from the working directory, or from the `cleat` executable, to
 `packages/cleat-ts/build.sh`. To build from elsewhere, set `CLEAT_TS_DIR` to the `packages/cleat-ts` directory **of a full checkout**,
 because `build.sh` builds Rust crates and a Go check from the checkout around it (`cmd/cleat/build_ts.go` `findTSToolchain`).
 
@@ -177,6 +177,6 @@ PostgreSQL-only (cleat#4005). The full how-to, including the version and plugin 
 [deploy-workflows](../how-to/deploy-workflows.md).
 
 `TestTypeScriptRunsAllThreeSuspensionsOnARealWorker`, `TestTypeScriptRunSurvivesAKillInTheMiddleOfExecution` and
-`TestTypeScriptDeferSegmentRunsOnARealWorker` in `tests/typescript/` do this on a real worker, and the tier-2 CI jobs run them
+`TestTypeScriptDeferSegmentRunsOnARealWorker` in `tests/typescript/` do this on a real worker, and the TypeScript CI jobs run them
 against PostgreSQL, MySQL and SQL Server. On MySQL and SQL Server they deploy through `deploy-workflow`, so that command is exercised by CI
 on those databases. `cleatctl deploy workflow` on them was measured by cleat#4004's own tests, not by these jobs. `CLEAT_TS_DIALECT` (cleat#3992) selects the database when you run them yourself.

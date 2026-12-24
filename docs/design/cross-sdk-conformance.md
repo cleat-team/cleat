@@ -94,7 +94,7 @@ Line numbers are at that pin except for six constructs whose cites were refreshe
 | `tests/typescript/typescript_bindings_test.go:137,139,266,289` | the bound-or-listed guard this design extends |
 | `tests/conformance/quorum_cases.json`, `python-sdk/tests/test_quorum_conformance.py` | the precedent for one table consumed by several SDKs |
 | `cmd/cleat/build_rust.go:61-62` and the other `cmd/cleat/build_*.go` | which ABI each SDK's guest is built to (section 5.2) |
-| `tiers.yaml:404,406,667,686,748,844` | which SDKs are tier 1 and tier 2 |
+| `tiers.yaml` `tier1.languages`, and the `sdk-rust`, `sdk-java` and `sdk-csharp` components under `tier2.components` | which SDKs are tier 1 and tier 2 (the `sdk-typescript` component this once listed left with the move to tier 1, cleat#4185) |
 | `wasm/hostfunctions_completeness_test.go:18,40,44-46,49`; `cleat/runtime_workflow.go:229-237` | the host calls the Go SDK does not reach (`cleat_defer_phase` left the list in cleat#5192, when `DeferPhase` bound it): `cleat_interrupt_requested`, `cleat_uuid` (derived in Go from the workflow id and seed by SHA-256, no host call), `cleat_json_parse` and `cleat_json_stringify` (Go uses `encoding/json`), and `cleat_fetch` (routed to `cleat_call`) (section 3.4) |
 | `engine/component_cgo.go:1228-1231,1267-1273`; `engine/component_callbacks.go:354-357,741,820,896,1462` | how a component callback hands a stop to the guest: every stop becomes `callOutcome{suspended: true}`, set by `decodeCallOutcome` or by the five callbacks that test the mask themselves, and written by `setResultCallOutcome` (section 5.4, the `stop` source) |
 | `engine/children.go:335,437-450`, `engine/store_children.go:235-236`; `engine/promises.go:258`, `engine/store_promises.go:159-160` | a child or promise handle is looked up in its store by id, with no history check, and an unknown id reads as a running child or a pending promise (section 3.3, handles) |
@@ -259,7 +259,7 @@ Three per-call decisions that the floor cannot make, written here so they are no
 - **`await-child` inside a drain on a component guest** is answered with an empty value, not a stop (O1, `ABI.md:714`, cleat#4537). Its
   `D1` and `D2` cases are written to the rule. Python and C# carry them in `known-failures.json` against cleat#4537, and
   `wit:durable-await-child` is `listed pending: … #4537` for both, so neither claims it covered (section 7.5). **Python is tier 1**
-  (`tiers.yaml:404`), and this is the one kind of entry a tier-1 SDK may carry: a departure that `ABI.md` itself records as open and as
+  (`tiers.yaml` `tier1.languages`), and this is the one kind of entry a tier-1 SDK may carry: a departure that `ABI.md` itself records as open and as
   produced by the engine rather than by the SDK (section 7.5). No case pins the departure.
 
 **Non-deterministic reads** (`durable-now`, `-random`, `uuid`, `side-effect` with a value the closure computes) cannot state a `value`. Their
@@ -1308,7 +1308,7 @@ every other row is a **tree** row and runs in both (section 6.5):
 | a `listed` entry with no reason, a reason without `pending:`/`permanent:`, or a `pending:` with no issue number | the identity and SDK | always |
 | an inventory entry whose identity is not in the universe (renamed or removed) | the entry | always |
 | a `permanent:` entry for an identity that is neither one of the four K5 names nor recorded in its SDK's `permanentFor`, or whose cite is untracked, does not exist, or does not carry the export name; a `permanentFor` entry its SDK's inventory does not carry | the identity | always |
-| a tier-1 SDK (`tiers.yaml:404`) whose `leg` is not `required` | the SDK | gated milestone |
+| a tier-1 SDK (`tiers.yaml` `tier1.languages`) whose `leg` is not `required` | the SDK | gated milestone |
 | a `known-failures.json` entry for a tier-1 SDK that is not a recorded departure; any entry whose `departures` is empty or names `precondition` (section 7.5) | the SDK, case and mode | from S1b-2 (the ledger exists from then) |
 | a `failure_gaps` entry without `pending:` and an issue; a field in both `failure_surface` and `failure_gaps` | the SDK and field | always |
 | an `expected_unsupported` entry without `pending:` and an issue or a `permanent:` record under its SDK's `permanentFor`; one whose identity is not in the SDK's universe; one whose identity is not `listed` for that SDK with a `pending:` reason carrying the same issue number, or with the same `permanent:` text as the value | the SDK, the identity and both issue numbers | always |
@@ -1594,12 +1594,12 @@ table, because each is a rule the tree already enforces.
 
 | SDK | tier (`tiers.yaml`) | Leg | Gate |
 |---|---|---|---|
-| Go | tier 1 (`:404`) | `hostcalls (go)` | blocking; a skip is a failure; a known failure only as a recorded departure (section 7.5) |
-| Python | tier 1 (`:404`) | `hostcalls (python)`, `CLEAT_REQUIRE_TOOLCHAINS=python` (as `chaos.yml:331`) | same |
-| Rust | tier 2 (`sdk-rust`, `:667`) | `hostcalls (rust)` | blocking, but every failing tuple may be listed in `known-failures.json`, so a **new** failure blocks and a known one does not |
-| Java | tier 2 (`sdk-java`, `:686`) | `hostcalls (java)` | same |
-| TypeScript | tier 2 (`sdk-typescript`, `:748`) | `hostcalls (typescript)`, setup as `typescript-tier2.yml` | same |
-| C# | tier 2 (`sdk-csharp`, `:844`) | `hostcalls (csharp)`, setup as `csharp-tier2.yml` (`CLEAT_REQUIRE_TOOLCHAINS=csharp`, `:73`) | same |
+| Go | tier 1 (`tier1.languages`) | `hostcalls (go)` | blocking; a skip is a failure; a known failure only as a recorded departure (section 7.5) |
+| Python | tier 1 (`tier1.languages`) | `hostcalls (python)`, `CLEAT_REQUIRE_TOOLCHAINS=python` (as `chaos.yml:331`) | same |
+| Rust | tier 2 (`sdk-rust`) | `hostcalls (rust)` | blocking, but every failing tuple may be listed in `known-failures.json`, so a **new** failure blocks and a known one does not |
+| Java | tier 2 (`sdk-java`) | `hostcalls (java)` | same |
+| TypeScript | tier 1 (`tier1.languages`, since cleat#4185; it was the `sdk-typescript` tier-2 component when this table was written) | `hostcalls (typescript)`, setup as `typescript-tier2.yml` | as Go: a known failure only as a recorded departure (section 7.5); `tests/hostcalls/known-failures.json` holds none for it |
+| C# | tier 2 (`sdk-csharp`) | `hostcalls (csharp)`, setup as `csharp-tier2.yml` (`CLEAT_REQUIRE_TOOLCHAINS=csharp`, `:73`) | same |
 
 Each leg is `go test -count=1 -json ./tests/hostcalls/...` (the runner and the guard library; the
 aggregate command has no tests, and nothing a leg runs reads O, section 6.5) with `CLEAT_HOSTCALLS_SDK` and the toolchain **declared** in
@@ -1840,7 +1840,7 @@ stated, checkable state.
   harness (section 5.2); its faults are not. D0 cuts a history, it does not kill a worker.
 - **The worker's HTTP API.** `tests/contractsuite/` drives a running worker through its published HTTP API (`tests/contractsuite/README.md:1-6`).
   It covers the API a client sees, not host calls a guest makes, so the two do not overlap.
-- **Database dialect parity.** The runner uses in-memory fakes as `tests/csharp` does; dialect behaviour is tier 1's job (`tiers.yaml:406`).
+- **Database dialect parity.** The runner uses in-memory fakes as `tests/csharp` does; dialect behaviour is tier 1's job (`tiers.yaml` `tier1.dialects`).
 - **Cross-language interoperability** (`tests/cross-language`).
 - **Equal error wording across SDKs.** Cases compare the host's text and the SDK's error class, never an SDK's phrasing.
 - **Typed convenience layers** (C#'s `PluginCallTyped`, a TypeScript schema layer), except refusals they make before the host (class V,

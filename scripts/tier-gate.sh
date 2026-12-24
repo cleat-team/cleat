@@ -32,11 +32,21 @@
 #                                            the count the rest pins were derived for
 #                                            (cleat#4850); any other count exits 2 and says
 #                                            what to re-derive.
+#   scripts/tier-gate.sh --typescript DIALECT
+#                                            run ONLY the TypeScript package
+#                                            (./tests/typescript/...) against DIALECT, with the
+#                                            TypeScript toolchain precondition enforced
+#                                            (cleat#4185). One dialect per run, because the suite
+#                                            reads CLEAT_TS_DIALECT once. Provisions and checks
+#                                            only DIALECT's database; exclusive with --shard,
+#                                            --list-shard, --verify-shard-coverage,
+#                                            --engine-buckets and --self-test (exit 2)
 #   scripts/tier-gate.sh --verify-shard-coverage N
 #                                            no DB needed: confirm the engine buckets union
 #                                            to exactly the full ./engine/... test list, and
 #                                            (cleat#3301) the rest buckets union to exactly
-#                                            the full test list of every OTHER tier1 package
+#                                            the full test list of every tier1 package that is
+#                                            neither ./engine/... nor ./tests/typescript/...
 #                                            -- no gaps or dupes on either side
 #   scripts/tier-gate.sh --list-shard I/N   print what shard I/N would run, then exit
 #   scripts/tier-gate.sh --self-test        offline check of the sharding logic, and of
@@ -44,7 +54,8 @@
 #                                            non-zero with no failing test (cleat#4419)
 #
 # Sharding (cleat#2081). Shards 1..N-1 partition ./engine/...'s top-level tests by
-# a stable hash of the test name; shard N runs every other tier-1 package plus the
+# a stable hash of the test name; shard N runs every other tier-1 package (except
+# ./tests/typescript/..., which --typescript runs, one dialect per job) plus the
 # cleat module, unsharded. N must be >= 2. The hash is sha1, not Python's built-in
 # hash() -- hash() is randomised per PROCESS via PYTHONHASHSEED, and this script
 # shells out to a fresh python3 on every call, so a hash()-based partition would
@@ -75,6 +86,7 @@ VERIFY_N=""
 LIST_SHARD_SPEC=""
 SELF_TEST=0
 ENGINE_BUCKETS_OVERRIDE=""
+TS_DIALECT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --measure) MEASURE=1; shift ;;
@@ -82,6 +94,7 @@ while [ $# -gt 0 ]; do
     --verify-shard-coverage) VERIFY_N="${2:?--verify-shard-coverage wants N}"; shift 2 ;;
     --list-shard) LIST_SHARD_SPEC="${2:?--list-shard wants I/N}"; shift 2 ;;
     --engine-buckets) ENGINE_BUCKETS_OVERRIDE="${2:?--engine-buckets wants E}"; shift 2 ;;
+    --typescript) TS_DIALECT="${2:?--typescript wants a dialect (postgres, mysql or mssql)}"; shift 2 ;;
     --self-test) SELF_TEST=1; shift ;;
     *) echo "tier-gate: unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -133,7 +146,9 @@ engine_all_tests() {
   (cd "$REPO_ROOT" && go test ./engine/... -list '.*' 2>/dev/null) | grep -E '^(Test|Fuzz)' | LC_ALL=C sort -u
 }
 
-# REST_PACKAGES (cleat#3301): tiers.yaml's tier1.packages minus ./engine/..., today.
+# REST_PACKAGES (cleat#3301): tiers.yaml's tier1.packages minus ./engine/... and minus
+# ./tests/typescript/... (cleat#4185: that package runs in its own per-dialect jobs, see
+# TS_DIALECTS), today.
 # A LITERAL list, not read from tiers.yaml here, for the same reason engine_all_tests
 # hardcodes ./engine/... rather than reading it: --self-test and --verify-shard-coverage
 # both run in the tier1-coverage job, which has "No DB, no Python, no wasm-tools" by
@@ -156,6 +171,63 @@ REST_PACKAGES=(
   ./tests/upgrade/...
   ./tests/crash/...
 )
+
+# TS_DIALECTS (cleat#4185): the dialects the TypeScript package runs on, one Tier 1 Gate job
+# each (`--typescript <dialect>`). A LITERAL for the reason REST_PACKAGES is one: --self-test
+# runs in tier1-coverage, which has no PyYAML. Every real TypeScript run asserts it equals
+# tiers.yaml's tier1.dialects ("TS_DIALECTS disagrees"), and --self-test (a) asserts that
+# tier1-gate.yml runs exactly these.
+TS_DIALECTS=(postgres mysql mssql)
+TS_PATTERN='./tests/typescript/...'
+
+# rest_active_pkgs: the packages a REST shard runs, from the tier-1 package list on stdin:
+# everything but ./engine/... (the engine shards) and ./tests/typescript/... (the
+# --typescript jobs). One function, so --self-test calls the code the real run calls.
+rest_active_pkgs() {
+  grep -Fxv -e './engine/...' -e "$TS_PATTERN"
+}
+
+# rest_active_pkgs_keep_engine: the unsharded run's package list, which is the tier-1 list
+# minus only the TypeScript package (the engine is part of the run there).
+rest_active_pkgs_keep_engine() {
+  grep -Fxv -e "$TS_PATTERN"
+}
+
+# crash_db_required MODE: does a run in MODE execute ./tests/crash/..., and so need
+# CLEAT_CRASH_DB? It used to be "anything but an engine shard", which a new mode that runs
+# neither would have inherited without anyone deciding it.
+crash_db_required() {
+  case "$1" in
+    rest-shard|full) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# ts_flag_check DIALECT SHARD LIST_SHARD VERIFY_N ENGINE_BUCKETS SELF_TEST: --typescript is exclusive
+# with every flag that selects another shape of run, and takes only a dialect TS_DIALECTS names.
+# Arguments, not the globals the argument loop set, so --self-test can drive it without a
+# subshell that assigns them. Exit status 2 is "usage", as everywhere in this script.
+ts_flag_check() {
+  local dialect="$1" shard="$2" list="$3" verify="$4" buckets="$5" selftest="$6"
+  [ -n "$dialect" ] || return 0
+  local flag
+  for flag in "--shard:$shard" "--list-shard:$list" "--verify-shard-coverage:$verify" "--engine-buckets:$buckets"; do
+    if [ -n "${flag#*:}" ]; then
+      echo "tier-gate: --typescript cannot be combined with ${flag%%:*}: --typescript runs one dialect of the TypeScript package, not a shard" >&2
+      return 2
+    fi
+  done
+  if [ "$selftest" = "1" ]; then
+    echo "tier-gate: --typescript cannot be combined with --self-test" >&2
+    return 2
+  fi
+  case " ${TS_DIALECTS[*]} " in
+    *" $dialect "*) return 0 ;;
+  esac
+  echo "tier-gate: --typescript wants one of: ${TS_DIALECTS[*]}; got '$dialect'" >&2
+  return 2
+}
+ts_flag_check "$TS_DIALECT" "$SHARD_SPEC" "$LIST_SHARD_SPEC" "$VERIFY_N" "$ENGINE_BUCKETS_OVERRIDE" "$SELF_TEST" || exit 2
 
 # rest_all_tests: the same top-level-Test-funcs-only, deduped-by-name list
 # engine_all_tests returns, over the union of REST_PACKAGES instead of
@@ -890,6 +962,59 @@ sys.exit(1 if bad else 0)
 ' "$1" "$REST_PIN_BUCKETS"
 }
 
+# workflow_ts_dialect_check FILE: which dialects does FILE pass to `tier-gate.sh --typescript`,
+# and is that exactly TS_DIALECTS (cleat#4185)? Text, not YAML, because --self-test runs in
+# tier1-coverage, which has no PyYAML. Same reader shape as workflow_rest_bucket_check: comment
+# lines are dropped, backslash continuations are joined, and a trailing ` # ...` is cut BEFORE
+# any question is asked about the line, so a commented-out job cannot count and a flag on a
+# continuation line cannot be missed.
+#   0  every dialect of TS_DIALECTS is run and nothing else is
+#   1  a dialect is missing (named)
+#   2  UNMEASURED: the file is unreadable, or a --typescript value is an expression, absent or
+#      not a dialect this script knows, so what it runs cannot be read
+workflow_ts_dialect_check() {
+  # shellcheck disable=SC2016  # a python program, not shell: nothing in it is meant to expand
+  python3 -I -c '
+import re, sys
+path, want = sys.argv[1], sys.argv[2].split()
+def unmeasured(msg):
+    print("UNMEASURED: " + msg)
+    print("  (a failure of the check, not a finding about the workflow)")
+    sys.exit(2)
+try:
+    raw = open(path).read().split("\n")
+except OSError as e:
+    unmeasured("cannot read %s: %s" % (path, e))
+logical, i = [], 0
+while i < len(raw):
+    start, line = i + 1, raw[i]
+    if line.lstrip().startswith("#"):
+        i += 1
+        continue
+    while line.rstrip().endswith("\\") and i + 1 < len(raw):
+        i += 1
+        line = line.rstrip()[:-1] + " " + raw[i].strip()
+    i += 1
+    logical.append((start, re.sub(r"\s#.*$", "", line)))
+seen = []
+for ln, l in logical:
+    if "tier-gate.sh" not in l or "--typescript" not in l:
+        continue
+    for m in re.finditer(r"--typescript(?![A-Za-z0-9_-])(?:\s+(\S+))?", l):
+        v = m.group(1)
+        if v is None:
+            unmeasured("line %d: --typescript has no value" % ln)
+        if v not in want:
+            unmeasured("line %d: --typescript value %r is not one of %s (an expression cannot be read here)" % (ln, v, " ".join(want)))
+        seen.append(v)
+missing = [d for d in want if d not in seen]
+print("runs --typescript for: %s" % (" ".join(sorted(set(seen))) or "nothing"))
+for d in missing:
+    print("missing: no job runs `tier-gate.sh --typescript %s`" % d)
+sys.exit(1 if missing else 0)
+' "$1" "${TS_DIALECTS[*]}"
+}
+
 if [ "$SELF_TEST" = "1" ]; then
   st_fail() { echo "tier-gate --self-test: FAIL: $*" >&2; ST_FAILED=1; }
   ST_FAILED=0
@@ -1103,6 +1228,78 @@ $RS_OUT"
   fi
   rm -f /tmp/vbc-out2.$$
 
+  # --- cleat#4185: the TypeScript legs ---------------------------------------------
+  # (a) tier1-gate.yml runs exactly TS_DIALECTS through `--typescript`. The real file first,
+  # then fixtures, because a reader that cannot see its own input answers "nothing missing".
+  TS_WF="$REPO_ROOT/.github/workflows/tier1-gate.yml"
+  TS_OUT=$(workflow_ts_dialect_check "$TS_WF"); TS_RC=$?
+  case "$TS_RC" in
+    0) note "  workflow --typescript dialects: $(printf '%s\n' "$TS_OUT" | head -1)" ;;
+    1) st_fail "tier1-gate.yml does not run every dialect through --typescript: $TS_OUT" ;;
+    *) ST_UNMEASURED=1; echo "tier-gate --self-test: $TS_OUT" >&2 ;;
+  esac
+  TS_FX=$(mktemp "${TMPDIR:-/tmp}/tiergate-ts.XXXXXX") || { echo "tier-gate --self-test: mktemp failed" >&2; exit 2; }
+  ts_case() { printf '%s\n' "$2" > "$TS_FX"; TS_OUT=$(workflow_ts_dialect_check "$TS_FX"); TS_RC=$?
+    [ "$TS_RC" = "$3" ] || st_fail "typescript workflow fixture $1 exited $TS_RC, want $3: $TS_OUT"; }
+  ts_has() { case "$TS_OUT" in *"$2"*) ;; *) st_fail "typescript workflow fixture $1 output lacks [$2]: $TS_OUT" ;; esac; }
+  # T1: the negative control -- three jobs, one per dialect.
+  ts_case T1 "        run: scripts/tier-gate.sh --typescript postgres
+        run: scripts/tier-gate.sh --typescript mysql
+        run: scripts/tier-gate.sh --typescript mssql" 0
+  # T2: known-positive -- mssql has no job.
+  ts_case T2 "        run: scripts/tier-gate.sh --typescript postgres
+        run: scripts/tier-gate.sh --typescript mysql" 1
+  ts_has T2 "--typescript mssql"
+  # T3: a commented-out run line is not a job (both comment forms).
+  ts_case T3 "        run: scripts/tier-gate.sh --typescript postgres
+        run: scripts/tier-gate.sh --typescript mysql
+# run: scripts/tier-gate.sh --typescript mssql
+        run: scripts/tier-gate.sh --typescript mssql   # --typescript mssql was here" 0
+  ts_case T3b "        run: scripts/tier-gate.sh --typescript postgres
+        run: scripts/tier-gate.sh --typescript mysql
+        # run: scripts/tier-gate.sh --typescript mssql" 1
+  ts_has T3b "--typescript mssql"
+  # T4: the value on a continuation line still counts.
+  ts_case T4 "        run: scripts/tier-gate.sh --typescript postgres
+        run: scripts/tier-gate.sh --typescript mysql
+        run: |
+          scripts/tier-gate.sh --typescript \\
+            mssql" 0
+  # T5: an expression, a bare flag and an unknown dialect are UNMEASURED, never a pass.
+  ts_case T5 "        run: scripts/tier-gate.sh --typescript \${{ matrix.dialect }}" 2
+  ts_has T5 "UNMEASURED"
+  ts_case T5b "        run: scripts/tier-gate.sh --typescript" 2
+  ts_case T5c "        run: scripts/tier-gate.sh --typescript oracle" 2
+  rm -f "$TS_FX"
+
+  # (b) The rest pool drops BOTH the engine and the TypeScript package, by the function the
+  # real run calls; and the literal REST_PACKAGES, which the real run compares with it, holds
+  # no TypeScript package.
+  RA_OUT=$(printf '%s\n' ./engine/... ./wasm/... ./tests/typescript/... ./tests/crash/... | rest_active_pkgs)
+  [ "$RA_OUT" = "$(printf '%s\n' ./wasm/... ./tests/crash/...)" ] || st_fail "rest_active_pkgs did not return exactly the non-engine, non-TypeScript packages: [$RA_OUT]"
+  case " ${REST_PACKAGES[*]} " in *" $TS_PATTERN "*|*" ./engine/... "*) st_fail "REST_PACKAGES contains $TS_PATTERN or ./engine/..." ;; esac
+  RA_OUT=$(printf '%s\n' ./engine/... ./tests/typescript/... | rest_active_pkgs_keep_engine)
+  [ "$RA_OUT" = "./engine/..." ] || st_fail "the unsharded package list kept [$RA_OUT], want exactly ./engine/..."
+
+  # (c) The crash database is demanded by the modes that run ./tests/crash/..., and by no other.
+  for CM in rest-shard full; do crash_db_required "$CM" || st_fail "crash_db_required says $CM needs no CLEAT_CRASH_DB, but it runs ./tests/crash/..."; done
+  for CM in engine-shard typescript-leg; do crash_db_required "$CM" && st_fail "crash_db_required says $CM needs CLEAT_CRASH_DB, but it never runs ./tests/crash/..."; done
+
+  # (d) --typescript is exclusive, by status AND by text, with a clean call as the control.
+  ts_flags() { ts_flag_check "$@" 2>&1; }
+  TF_OUT=$(ts_flags postgres "" "" "" "" 0); TF_RC=$?
+  [ "$TF_RC" = "0" ] && [ -z "$TF_OUT" ] || st_fail "ts_flag_check refused a lone --typescript postgres (rc=$TF_RC): $TF_OUT"
+  TF_OUT=$(ts_flags "" "1/8" "" "" "" 0); TF_RC=$?
+  [ "$TF_RC" = "0" ] || st_fail "ts_flag_check refused --shard without --typescript (rc=$TF_RC): $TF_OUT"
+  for TF in "1/8::::0:--shard" ":1/8:::0:--list-shard" "::8::0:--verify-shard-coverage" ":::4:0:--engine-buckets" "::::1:--self-test"; do
+    IFS=: read -r TF_A TF_B TF_C TF_D TF_E TF_W <<< "$TF"
+    TF_OUT=$(ts_flags mysql "$TF_A" "$TF_B" "$TF_C" "$TF_D" "$TF_E"); TF_RC=$?
+    [ "$TF_RC" = "2" ] || st_fail "ts_flag_check --typescript mysql with $TF_W exited $TF_RC, want 2: $TF_OUT"
+    case "$TF_OUT" in *"cannot be combined with $TF_W"*) ;; *) st_fail "ts_flag_check --typescript mysql with $TF_W refused without naming it: $TF_OUT" ;; esac
+  done
+  TF_OUT=$(ts_flags oracle "" "" "" "" 0); TF_RC=$?
+  [ "$TF_RC" = "2" ] || st_fail "ts_flag_check accepted the dialect 'oracle' (rc=$TF_RC): $TF_OUT"
+
   # --- classify_no_test_failure (cleat#4419) ---------------------------------------
   CLS_F=$(mktemp "${TMPDIR:-/tmp}/tiergate-cls.XXXXXX") || { echo "tier-gate --self-test: mktemp failed" >&2; exit 2; }
   CLS_B="build/module error, not a test failure"
@@ -1221,7 +1418,7 @@ if [ -n "$VERIFY_N" ]; then
     exit 2
   }
   r=0
-  printf '%s\n' "$REST_ALL" | verify_bucket_coverage "rest (${#REST_PACKAGES[@]} non-engine tier1 packages)" "$RBUCKETS" rest_shard_names || r=$?
+  printf '%s\n' "$REST_ALL" | verify_bucket_coverage "rest (${#REST_PACKAGES[@]} tier1 packages other than ./engine/... and $TS_PATTERN)" "$RBUCKETS" rest_shard_names || r=$?
   # A pin that names nothing is not a coverage hole -- it is a split that is no
   # longer the balanced one -- so it gets its own check and its own message.
   if [ "$RBUCKETS" -gt 1 ]; then
@@ -1232,6 +1429,7 @@ if [ -n "$VERIFY_N" ]; then
 fi
 
 RUN_MODE="full"
+[ -n "$TS_DIALECT" ] && RUN_MODE="typescript-leg"
 SHARD_I_NUM=""
 SHARD_N_NUM=""
 EBUCKETS=""
@@ -1268,7 +1466,7 @@ if [ -n "$LIST_SHARD_SPEC" ]; then
     # engine, over the union of REST_PACKAGES instead of ./engine/....
     REST_BUCKET=$((SHARD_I_NUM - EBUCKETS - 1))
     rest_pin_count_check "$RBUCKETS" || exit 2
-    echo "REST shard $SHARD_I_NUM/$SHARD_N_NUM (bucket $REST_BUCKET/$RBUCKETS): every tier1 package except ./engine/..., plus the cleat module"
+    echo "REST shard $SHARD_I_NUM/$SHARD_N_NUM (bucket $REST_BUCKET/$RBUCKETS): every tier1 package except ./engine/... and $TS_PATTERN, plus the cleat module"
     # cleat#3940: rest_shard_names, not engine_shard_names -- the heavy head is
     # pinned by name and only the tail is hashed. The pins are checked here too:
     # a listing is what a reader uses to answer "does this shard run X", and a
@@ -1282,7 +1480,7 @@ if [ -n "$LIST_SHARD_SPEC" ]; then
   else
     # Today's default shape (RBUCKETS=1): the single, unsharded rest shard --
     # unchanged, byte for byte, from before cleat#3301.
-    echo "REST shard $SHARD_I_NUM/$SHARD_N_NUM: every tier1 package except ./engine/..., plus the cleat module"
+    echo "REST shard $SHARD_I_NUM/$SHARD_N_NUM: every tier1 package except ./engine/... and $TS_PATTERN, plus the cleat module"
   fi
   exit 0
 fi
@@ -1372,6 +1570,29 @@ fi
 DIALECTS=$(tier1_list_ws dialects)
 [ -n "$DIALECTS" ] || { echo "tier-gate: could not read tier1.dialects from $TIERS" >&2; exit 2; }
 note "tier 1 dialects: $DIALECTS"
+
+# cleat#4185: the TypeScript package runs once per dialect, so a run that executes it must
+# know the dialect set it was written for. TS_DIALECTS is a literal (see its comment), so
+# compare it with the parse here, on every real run that runs the package -- a dialect added
+# to tiers.yaml must not leave the package untested on it, and that is only visible here.
+if [ "$RUN_MODE" = "typescript-leg" ] || [ "$RUN_MODE" = "full" ]; then
+  TS_FROM_LITERAL=$(printf '%s\n' "${TS_DIALECTS[@]}" | LC_ALL=C sort)
+  TS_FROM_TIERS=$(tier1_list dialects | LC_ALL=C sort)
+  if [ "$TS_FROM_LITERAL" != "$TS_FROM_TIERS" ]; then
+    echo "tier-gate: TS_DIALECTS (hardcoded in this script) disagrees with tiers.yaml's tier1.dialects." >&2
+    echo "  The TypeScript package runs once per dialect, and tier1-gate.yml needs one --typescript job per" >&2
+    echo "  dialect, so update TS_DIALECTS and the jobs together:" >&2
+    diff <(echo "$TS_FROM_LITERAL") <(echo "$TS_FROM_TIERS") >&2 || true
+    exit 2
+  fi
+fi
+if [ "$RUN_MODE" = "typescript-leg" ]; then
+  # Only this dialect's database is provisioned and checked below. The other two DSN variables
+  # are expected to be UNSET: that is what makes a dropped CLEAT_TS_DIALECT fall back to
+  # postgres, find no DSN and skip -- which section 4 then turns into a failure.
+  DIALECTS="$TS_DIALECT"
+  note "typescript leg: only $TS_DIALECT is checked"
+fi
 
 # No associative arrays: macOS ships bash 3.2 and `declare -A` is a syntax error there.
 # This script has to run on a developer's Mac as well as on a Linux runner, because a
@@ -1472,9 +1693,10 @@ done
 # tiers.yaml removes this requirement with it rather than leaving a check for a
 # suite that no longer runs.
 # An engine shard never runs ./tests/crash/... (it isn't part of the engine module and
-# never can be), so this precondition does not apply there -- checked here rather than
-# left to be discovered as an unused service, so a future engine-shard-only CI job does
-# not carry a requirement it cannot trigger.
+# never can be), and neither does a --typescript leg (cleat#4185), so this precondition
+# does not apply there -- decided by crash_db_required, one function --self-test calls, and
+# listing the modes that DO run it rather than the one that does not, so a new mode that
+# runs neither does not inherit a requirement it cannot trigger.
 #
 # This guard never fired until cleat#2085. It tested membership by running the SAME
 # truncated packages extraction the rest of the script used, and ./tests/crash/... is
@@ -1482,7 +1704,7 @@ done
 # suite in tier 1" was itself answered by the bug it was written to be robust against,
 # and the whole of 2a2 above was dead. Checked on the real list now:
 # `tier1_list packages | grep -qxF ./tests/crash/...` -> matches.
-if [ "$RUN_MODE" != "engine-shard" ] && tier1_list packages | grep -qxF './tests/crash/...'; then
+if crash_db_required "$RUN_MODE" && tier1_list packages | grep -qxF './tests/crash/...'; then
   if [ -z "${CLEAT_CRASH_DB:-}" ]; then
     fail "CLEAT_CRASH_DB is unset -- ./tests/crash/... is a tier-1 package and does not use
        the CLEAT_TEST_* DSNs. It defaults to port 5433 (WORKSTREAM.md gives this
@@ -1504,6 +1726,21 @@ fi
 LANGS=$(tier1_list_ws languages)
 [ -n "$LANGS" ] || { echo "tier-gate: could not read tier1.languages from $TIERS" >&2; exit 2; }
 note "tier 1 languages: $LANGS"
+
+# cleat#4185: --typescript runs the TypeScript package, which is a tier-1 package only because
+# typescript is a tier-1 language. A tree where the two disagree is not one this gate can
+# describe, so it is a usage-class failure (2), not a finding (1).
+if [ "$RUN_MODE" = "typescript-leg" ]; then
+  case " $LANGS " in
+    *" typescript "*) ;;
+    *) echo "tier-gate: --typescript was given but tiers.yaml's tier1.languages ($LANGS) does not name typescript" >&2; exit 2 ;;
+  esac
+fi
+# Where the TypeScript toolchain is REQUIRED: the runs that execute the package. The engine
+# and rest shards do not (the package is excluded from the rest pool), so they must not
+# demand Rust, Node or javy -- which would make every shard install them for nothing.
+TS_TOOLCHAIN_HERE=0
+if [ "$RUN_MODE" = "typescript-leg" ] || [ "$RUN_MODE" = "full" ]; then TS_TOOLCHAIN_HERE=1; fi
 
 for l in $LANGS; do
   case "$l" in
@@ -1535,6 +1772,69 @@ for l in $LANGS; do
        a context name is a property of one machine at one time. cleat#1694."
         fi
       done
+      ;;
+    typescript)
+      # cleat#4185. The same set tests/typescript's needToolchain checks, which SKIPS on a
+      # missing one unless CLEAT_REQUIRE_TOOLCHAINS names typescript; tier 1 allows no
+      # skip, so this asks first and FAILS. wasm-tools is not here: build.sh, bootstrap.sh
+      # and needToolchain never invoke it (it is installed in the TypeScript legs only for
+      # the python arm above).
+      if [ "$TS_TOOLCHAIN_HERE" = "0" ]; then
+        note "  typescript: not run by this shard (the --typescript jobs run it)"
+      else
+        ts_hint="install it with: packages/cleat-ts/bootstrap.sh (javy and esbuild), rustup target add wasm32-wasip1, and Node 24"
+        if ! command -v node >/dev/null 2>&1; then
+          fail "typescript is tier 1 but node is not on PATH -- its tests would skip and this gate would still print ok. $ts_hint"
+        else
+          ts_node_major=$(node --version 2>/dev/null | sed -E 's/^v([0-9]+)\..*/\1/')
+          case "$ts_node_major" in
+            ''|*[!0-9]*) fail "typescript is tier 1 but \`node --version\` printed nothing this gate can read ('$ts_node_major')" ;;
+            *)
+              if [ "$ts_node_major" -ge 24 ]; then
+                note "  typescript: node $(node --version) found"
+              else
+                fail "typescript is tier 1 but node is $(node --version) -- the URL conformance tests use Node as the oracle and need 24 or later (needNodeAtLeast). $ts_hint"
+              fi ;;
+          esac
+        fi
+        if command -v cargo >/dev/null 2>&1; then
+          note "  typescript: cargo found"
+        else
+          fail "typescript is tier 1 but cargo is not on PATH -- the guest's plugin and linker are built with it. $ts_hint"
+        fi
+        if command -v rustup >/dev/null 2>&1 && rustup target list --installed 2>/dev/null | grep -qx 'wasm32-wasip1'; then
+          note "  typescript: rust target wasm32-wasip1 installed"
+        else
+          fail "typescript is tier 1 but the Rust target wasm32-wasip1 is not installed (or rustup is not on PATH). $ts_hint"
+        fi
+        ts_javy="$REPO_ROOT/packages/cleat-ts/.tools/javy"
+        ts_javy_want=$(awk '$1=="javy.version"{print $2}' "$REPO_ROOT/packages/cleat-ts/toolchain.lock" 2>/dev/null)
+        if [ -z "$ts_javy_want" ]; then
+          fail "could not read javy.version from packages/cleat-ts/toolchain.lock -- the pinned javy cannot be checked, which is a failure of this gate and not of the tree"
+        elif [ ! -x "$ts_javy" ]; then
+          fail "typescript is tier 1 but packages/cleat-ts/.tools/javy is missing or not executable. $ts_hint"
+        elif ! "$ts_javy" --version 2>&1 | grep -qF "$ts_javy_want"; then
+          fail "typescript is tier 1 but packages/cleat-ts/.tools/javy does not report the pinned version $ts_javy_want (toolchain.lock): got '$("$ts_javy" --version 2>&1 | head -1)'. $ts_hint"
+        else
+          note "  typescript: javy $ts_javy_want found"
+        fi
+        if [ -x "$REPO_ROOT/packages/cleat-ts/node_modules/.bin/esbuild" ]; then
+          note "  typescript: esbuild found"
+        else
+          fail "typescript is tier 1 but packages/cleat-ts/node_modules/.bin/esbuild is missing. $ts_hint"
+        fi
+        # The tests themselves fail rather than skip only when the job DECLARES the
+        # toolchain; a gate run that does not is one where a dropped setup step skips.
+        for ts_decl in typescript python ${TS_DIALECT:+$TS_DIALECT}; do
+          case ",${CLEAT_REQUIRE_TOOLCHAINS:-}," in
+            *",$ts_decl,"*) ;;
+            *)
+              if [ "$RUN_MODE" = "typescript-leg" ]; then
+                fail "CLEAT_REQUIRE_TOOLCHAINS ('${CLEAT_REQUIRE_TOOLCHAINS:-}') does not name $ts_decl -- under it an absent $ts_decl toolchain or DSN is a skip in tests/typescript, not a failure. The leg must declare typescript,python,$TS_DIALECT"
+              fi ;;
+          esac
+        done
+      fi
       ;;
     *) fail "no toolchain precondition known for tier-1 language '$l' -- add one here rather than letting it skip" ;;
   esac
@@ -1605,8 +1905,25 @@ case "$RUN_MODE" in
     RUN_MOD_DIRS=0
     note "  engine shard $SHARD_I_NUM/$SHARD_N_NUM: -run '$SHARD_PATTERN'"
     ;;
+  typescript-leg)
+    # cleat#4185. One package, one dialect. It must be a tier-1 package: the language and the
+    # package move together (scripts/check-typescript-tier.py checks the same pairing), and a
+    # tree with one and not the other is not one this leg can describe.
+    if ! grep -Fxq "$TS_PATTERN" <<< "$PKGS"; then
+      echo "tier-gate: --typescript was given but $TS_PATTERN is not in tier1.packages" >&2
+      exit 2
+    fi
+    ACTIVE_PKGS="$TS_PATTERN"
+    RUN_MOD_DIRS=0
+    # The suite reads the dialect ONCE, here. Exported rather than inherited from the job's
+    # env so that the dialect this leg checked above and the one the tests run on cannot
+    # differ; if this line is lost the tests fall back to postgres, find no DSN (the other
+    # DSNs are unset by design) and skip, and section 4 fails the skip.
+    export CLEAT_TS_DIALECT="$TS_DIALECT"
+    note "  typescript leg: $TS_PATTERN on $TS_DIALECT (CLEAT_TS_DIALECT=$CLEAT_TS_DIALECT)"
+    ;;
   rest-shard)
-    ACTIVE_PKGS=$(printf '%s\n' "$PKGS" | grep -Fxv './engine/...')
+    ACTIVE_PKGS=$(printf '%s\n' "$PKGS" | rest_active_pkgs)
     # REST_PACKAGES is a literal list, kept in sync with tiers.yaml by hand
     # (see its own comment for why --verify-shard-coverage can't just read
     # tiers.yaml). Cross-check it against the REAL, just-parsed package list
@@ -1617,7 +1934,7 @@ case "$RUN_MODE" in
     REST_FROM_TIERS=$(printf '%s\n' "$ACTIVE_PKGS" | LC_ALL=C sort)
     if [ "$REST_FROM_LITERAL" != "$REST_FROM_TIERS" ]; then
       echo "tier-gate: REST_PACKAGES (hardcoded in this script) disagrees with tiers.yaml's" >&2
-      echo "tier1.packages minus ./engine/.... Update REST_PACKAGES to match:" >&2
+      echo "tier1.packages minus ./engine/... and $TS_PATTERN. Update REST_PACKAGES to match:" >&2
       diff <(echo "$REST_FROM_LITERAL") <(echo "$REST_FROM_TIERS") >&2 || true
       exit 2
     fi
@@ -1644,7 +1961,9 @@ case "$RUN_MODE" in
     fi
     ;;
   *)
-    ACTIVE_PKGS="$PKGS"
+    # Unsharded: everything, as always -- except that the TypeScript package is run below,
+    # once per dialect, rather than once here, because the suite reads one dialect per run.
+    ACTIVE_PKGS=$(printf '%s\n' "$PKGS" | rest_active_pkgs_keep_engine)
     ;;
 esac
 
@@ -1667,6 +1986,25 @@ esac
 EXCL=$(tier1_list exclude_tests)
 
 SKIP_RE=""
+# cleat#4185: a --typescript leg runs one package and applies no -skip. The two checks below
+# ask whether each exclusion pattern still names a test somewhere in tier 1, which is a
+# property of the whole package set that every other mode checks on the same tree, and which
+# would list ~40 patterns over every tier-1 package (building each one's test binary) in a job
+# that runs none of them. What the leg owes instead is the reverse: that no exclusion pattern
+# selects a TypeScript test, because the other modes would hide it with `-skip` and this leg
+# would run it -- two answers to one question.
+if [ "$RUN_MODE" = "typescript-leg" ] && [ -n "$EXCL" ]; then
+  TS_SKIP_RE=$(printf '%s\n' "$EXCL" | grep . | paste -sd '|' -)
+  # shellcheck disable=SC2086
+  TS_HIT=$(cd "$REPO_ROOT" && go test -list "$TS_SKIP_RE" $ACTIVE_PKGS 2>/dev/null | grep -E '^Test' | sort)
+  if [ -n "$TS_HIT" ]; then
+    fail "a tier1.exclude_tests pattern selects a TypeScript test, which the other modes would hide with -skip and this leg runs:
+$TS_HIT"
+  else
+    note "typescript leg: no tier1.exclude_tests pattern selects a test in $ACTIVE_PKGS (the exclusion list is checked against the whole tier-1 set by the engine and rest shards)"
+  fi
+  EXCL=""
+fi
 if [ -n "$EXCL" ]; then
   # One pattern per line, read with `while read` rather than `for pat in $EXCL`.
   # The old word-splitting form was fine only because no pattern contains a space;
@@ -1835,6 +2173,21 @@ if [ "$RUN_MOD_DIRS" = "1" ]; then
   done
 fi
 
+# cleat#4185: the unsharded run's TypeScript package, once per tier-1 dialect. The suite reads
+# CLEAT_TS_DIALECT once per run (tests/typescript/typescript_dialect_test.go), so one `go test`
+# cannot cover three dialects. Every invocation appends to the same $LOG and $REPORT, so the
+# skip, failure and package-failure accounting below sees all of them without being repeated.
+# A run that skips the package for want of a database does not pass here: section 4 counts it.
+if [ "$RUN_MODE" = "full" ] && grep -Fxq "$TS_PATTERN" <<< "$PKGS"; then
+  for ts_d in $DIALECTS; do
+    note "running $TS_PATTERN on $ts_d (CLEAT_TS_DIALECT=$ts_d)"
+    # shellcheck disable=SC2086
+    CLEAT_TS_DIALECT="$ts_d" run_json "$REPO_ROOT" -count=1 -p 1 -timeout "$GO_TEST_TIMEOUT" $SKIP_ARGS "$TS_PATTERN"
+    rc=$?
+    [ "$rc" = "0" ] || TEST_RC=$rc
+  done
+fi
+
 RAN=$(grep -c '^=== RUN'    "$LOG")
 PASS=$(grep -c -- '--- PASS' "$LOG")
 FAILN=$(grep -c -- '--- FAIL' "$LOG")
@@ -1892,4 +2245,8 @@ if [ "$MEASURE" = "1" ]; then
 fi
 
 [ "$FAILED" = "0" ] || exit 1
-note "tier 1 green: $PASS passed, 0 failed, 0 skipped, on all of: $DIALECTS${SHARD_SPEC:+ (shard $SHARD_SPEC)}"
+if [ "$RUN_MODE" = "typescript-leg" ]; then
+  note "tier 1 green: $PASS passed, 0 failed, 0 skipped, on $TS_DIALECT (typescript leg)"
+else
+  note "tier 1 green: $PASS passed, 0 failed, 0 skipped, on all of: $DIALECTS${SHARD_SPEC:+ (shard $SHARD_SPEC)}"
+fi

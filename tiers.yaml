@@ -119,9 +119,10 @@ tier1:
   # it could never pass. Each looked like a flake. Under a provisioned tier-1 gate each
   # would have been a release blocker.
   #
-  # And it is incoherent with the tier system: tier 1 declares languages [go, python], so
-  # requiring tier-2 toolchains to *run the tier-1 gate* makes tier 1 no more available
-  # than tier 2, which is the opposite of what tiering is for.
+  # And it is incoherent with the tier system: tier 1 then declared languages [go, python]
+  # (TypeScript joined on 2026-12-23: see D6 below), so requiring tier-2 toolchains to *run
+  # the tier-1 gate* makes tier 1 no more available than tier 2, which is the opposite of
+  # what tiering is for.
   #
   # Filtering has one real cost and it is the dangerous one: `go test -skip` removes a
   # test with no `--- SKIP` line, so an excluded test is invisible rather than merely
@@ -207,9 +208,9 @@ tier1:
     # needs cargo + wasm32-unknown-unknown (not wasip1: `cleat build --target rust`
     # targets wasm32-unknown-unknown, see build_rust.go). The tier-1 gate caught this
     # on #2109's first push: `cmd/cleat` is a tier-1 package (tiers.yaml's own
-    # tier1.packages list), but Rust is not a tier-1 LANGUAGE (tier1.languages is
-    # [go, python]), and this gate's own setup deliberately does not provision it --
-    # same reasoning as the rust/java/assemblyscript entries above, one package over.
+    # tier1.packages list), but Rust is not a tier-1 LANGUAGE (tier1.languages was
+    # [go, python] when this was written, and still excludes rust), and this gate's own
+    # setup deliberately does not provision it for the rest legs -- same reasoning as the rust/java/assemblyscript entries above, one package over.
     - "^TestRustExampleEntryPointResolutionLive$"
     # tier 2 -- rust. cmd/cleat/rust_entry_points_survive_a_renamed_import_test.go
     # (cleat#2113); needs cargo + wasm32-unknown-unknown, same as the sibling entry
@@ -333,7 +334,8 @@ tier1:
     # became a top-level test of their own and the tier-1 one kept go and python.
     # tier1-gate.yml's rest shards used to provision a JDK 17 and Rust for it
     # (cleat#3499, cleat#2978); both steps went with this change. Node, which the
-    # runner image ships, is not provisioned by either gate.
+    # runner image ships, is not provisioned by the engine or rest legs of this gate (the
+    # TypeScript legs do provision it: D-TS above `languages`).
     #
     # Selected, once excluded, by ci.yml's test-go "crash" leg, which provisions Rust,
     # Node, Java and Gradle and runs ./tests/crash/... with no -run and no -skip; the
@@ -408,7 +410,65 @@ tier1:
   # spends this precondition -- TestPythonDeferSegmentRunsOnlyTheDefers and its control
   # build a real component in the gate, which is only possible because the two lines
   # above provision componentize-py and wasm-tools.
-  languages: [go, python]
+  #
+  # D-TS, DECIDED 2026-12-19 and 2026-12-23 (owner, cleat#4185): typescript joins go and
+  # python at tier 1, in 0.8.0. This is where the former `sdk-typescript` component record
+  # went (it was removed from tier2.components in the same change, and tier 1 has no
+  # components list to hold it: go and python are recorded here, as comments above
+  # `languages`). Read it as the record, and re-derive every number from the tree.
+  #
+  #   * The condition. The 10 TypeScript known-failure issues were fixed and closed first
+  #     (#5196/#5215/#5216, #5241/#5218, #5211-#5214, #5240/#5223/#5233), so
+  #     tests/hostcalls/known-failures.json holds no TypeScript entry (re-derive:
+  #     python3 -c "import json;print(sum(1 for e in json.load(open('tests/hostcalls/known-failures.json'))['entries'] if e['sdk']=='typescript'))"
+  #     -> 0). The whole suite ran on all three dialects, as three required tier-2 contexts
+  #     (cleat#4181), before the move; the differential sweep (cleat#4184), CheckJoiners
+  #     (cleat#4020) and the fault-injection harness (cleat#4169) are closed.
+  #   * What the claim rests on. TypeScript guests run on Javy (QuickJS), static mode.
+  #     packages/cleat-ts/DIVERGENCES.md records every known divergence from Node, and the
+  #     URL/IDNA claim is the code-point sweep by accept/refuse AND by host value (measured
+  #     2026-11-17 against Node 24 and 26.4.0, zero silent differences). The host-call
+  #     bindings are complete: every call is bound or carries a `permanent:` reason in
+  #     packages/cleat-ts/host-calls.json (as of 2026-12-03; re-derive by reading that file
+  #     and packages/cleat-ts/host-calls.d/ for `unbound` reasons starting `pending:`).
+  #   * Where the tests live. Every toolchain-dependent TypeScript test is named
+  #     TestTypeScript* and lives in ./tests/typescript/..., now a tier-1 package and the
+  #     ONLY tier-1 package that needs the TypeScript toolchain. The rest pool of
+  #     scripts/tier-gate.sh excludes it for the same reason it excludes ./engine/...: the
+  #     suite runs one dialect per run (CLEAT_TS_DIALECT), so it gets one Tier 1 Gate job
+  #     per dialect (`--typescript <dialect>`), not a rest shard.
+  #     scripts/check-typescript-tier.py checks that placement, and refuses a TestTypeScript*
+  #     function anywhere else.
+  #   * The toolchain precondition (scripts/tier-gate.sh section 2b): node >= 24, cargo,
+  #     the wasm32-wasip1 rust target, the pinned javy binary and esbuild from
+  #     packages/cleat-ts/bootstrap.sh. Absent, the gate FAILS; tier 1 has no skip
+  #     allowance.
+  #   * D6, a reversal for TypeScript only. D5 above refused to provision Rust, Node and
+  #     npm for the tier-1 gate, because each makes its registry a release blocker. The
+  #     TypeScript legs now do: npm, the sha256-pinned javy release (bootstrap.sh) and
+  #     crates.io/rustup (for wasm32-wasip1). Java stays excluded, and so do the rest legs.
+  #     The price is real: an outage of any of those blocks merges.
+  #   * D8. "The suite on all three dialects" means `go test ./tests/typescript/...`. The
+  #     node harness (typescript-tier2.yml) still runs only in the three jobs whose
+  #     context names say "TypeScript Tier 2" -- required contexts since 2026-12-19, which
+  #     are now `covers: tier1` and keep their names: renaming a live required context is
+  #     a branch-protection change and is out of scope here.
+  #
+  # Still open, carried forward from the former sdk-typescript record (each cites its issue):
+  #   * the module is about 2 MB (the example is 1,976,305 bytes, the Javy plugin 1,699,806,
+  #     measured 2026-11-29 on macOS arm64; re-derive: cleat build --target ts -o <dir>
+  #     examples/ts-workflow/workflow.ts:greet, then packages/cleat-ts/.work/cleat-plugin.wasm).
+  #     The 100 KB line applies to dynamic mode only, which is out of scope.
+  #   * a killed workflow's defers do not run for a guest whose work never returns to the
+  #     bytecode loop (packages/cleat-ts/DIVERGENCES.md D1).
+  #   * the differential sweep (cleat#4184) is part of the suite, but "not closed" in the
+  #     sense DIVERGENCES.md section 'The differential sweep (cleat#4184)' states: read what
+  #     it does not cover there.
+  #   * cleatctl deploy plugin stays PostgreSQL-only (cleat#4005); deploy workflow works on
+  #     all three dialects since cleat#4004.
+  #   * No TypeScript template under skills/, and no TypeScript client in tests/crash's
+  #     agent-loop acceptance. Neither is a tier-1 requirement.
+  languages: [go, python, typescript]
   backend: wasmtime          # CGO required; see CLAUDE.md on why CGO_ENABLED=0 invalidates a run
   dialects: [postgres, mysql, mssql]
 
@@ -626,6 +686,12 @@ tier1:
     - ./tests/integrity/...
     - ./tests/upgrade/...
     - ./tests/crash/...
+    # Moved here from tier2.packages on 2026-12-23 (cleat#4185, D-TS above `languages`).
+    # Run ONLY by the TypeScript legs of Tier 1 Gate (`scripts/tier-gate.sh --typescript
+    # <dialect>`, one job per dialect): the suite runs one dialect per run, so the rest pool
+    # excludes it by name, as it excludes ./engine/.... It must hold at least one test, and
+    # scripts/check-typescript-tier.py checks that this is the only tier-1 pattern reaching it.
+    - ./tests/typescript/...
 
   # Separate Go modules. `cleat/` has its own go.mod (with a replace directive), so
   # `go test ./cleat/...` from the repo root fails with "main module does not contain
@@ -755,114 +821,6 @@ tier2:
         - "examples/saga-java-port/ISSUES.md lists 13 findings, 4 of them MINOR
            SDK gaps still open: no saga abstraction, JsonHelper.parse only supports
            String.class, no getQueryState, durableDefer takes a description not a closure"
-
-    - id: sdk-typescript
-      decision: DECIDED 2026-11-17    # owner: tier 2 in the PR after the cleat#3898 fix, once no SILENT divergence remains
-      why: |
-        TypeScript guests on Javy (QuickJS), static mode, tier 2. It carried
-        "IN DEVELOPMENT -- NOT SUPPORTED" from its first commit (cleat#3825) so that having a
-        tier would not be read as having support; that was removed in the PR fixing
-        cleat#3898, on the owner's condition that no silent divergence from Node remains.
-
-        What the claim rests on, measured 2026-11-17 against Node 26.4.0 and Node 24 (the
-        version CI pins) and held by tests (packages/cleat-ts/DIVERGENCES.md row 2 carries
-        the commands and the numbers): the URL shim answers IPv6 hosts, file: URLs and
-        internationalised hosts; every code point U+0000-U+10FFFF was swept in a raw and an
-        already-Punycode-encoded host label, by accept/refuse AND by resulting host VALUE,
-        with ZERO code points the guest accepts and Node refuses and ZERO value differences
-        where both accept; 48 contextual probes cover UTS46's CheckJoiners and CheckBidi
-        (zero silent); and the IDNA answers where Node's own versions disagree are pinned as
-        literals rather than compared. The loud direction -- the guest refusing what Node
-        accepts -- is named in that row: single code points whose case mapping needs the
-        UTS46 table, the joiner labels whose CheckJoiners rule is not implemented, and the
-        bidi-AN digit labels. TestTypeScriptURLHostCodePointSweep,
-        TestTypeScriptURLContextualRules, TestTypeScriptURLIDNAContextRules,
-        TestTypeScriptURLIDNASpecRefusesMalformedLabels and
-        TestTypeScriptURLFileSpecShortening hold them.
-        scripts/check-typescript-tier.py fails if LANGUAGE_SUPPORT.md's language table or
-        README.md says more than this file. The table is parsed; the README check is a LINE
-        HEURISTIC (TypeScript or JavaScript beside a support word or a check mark, one line
-        at a time), so a claim split over two lines, or hidden behind a negation of another
-        language on the same line, is missed. That is the whole of what it checks: the rest of
-        docs/ is NOT scanned, because a scan there measured two hits, both comparisons with
-        other products, so a rule over it would be noise. A support claim in another doc is
-        therefore caught by review, not by CI.
-
-        What exists on develop (as of 2026-12-18; re-derive from the tree, do not trust this
-        sentence): a build chain (packages/cleat-ts/build.sh and `cleat build --target ts`),
-        an SDK, a subset of the host-call bindings, a test harness, THREE Linux tier-2 CI jobs
-        on ubuntu-latest (.github/workflows/typescript-tier2.yml -- the whole suite and the
-        harness on PostgreSQL, MySQL and SQL Server), and a recorded list of divergences from
-        Node (packages/cleat-ts/DIVERGENCES.md). One required context per dialect is declared in
-        required_contexts below and live in develop's branch protection since 2026-12-19, so the
-        jobs report on every PR and gate merges. What does not: see open_items. The status changes
-        in the PR that adds the LANGUAGE_SUPPORT.md row, which is the last of the series.
-
-        Where its tests live, and why it matters (the exclusion is structural, not a list):
-        every toolchain-dependent TypeScript test is named TestTypeScript* and lives in
-        tests/typescript/, a package in tier2.packages and in NO tier-1 pattern, so it
-        cannot run in the Tier 1 gate, where a skip is a failure. This is the shape that
-        has leaked three times -- a tier-2 test in a tier-1 package. The guard refuses a
-        TestTypeScript* function anywhere else, and refuses to pass if tests/typescript/
-        holds none.
-      open_items:
-        - "CheckJoiners (cleat#4020): a ZWNJ or ZWJ in a label is refused whatever its context, so a Devanagari, Malayalam
-           or Arabic host that Node accepts is refused here -- 12 of the 48 contextual probes, all loud"
-        - "silent divergences from Node (the dangerous kind: a plausible wrong answer, no
-           error). Date setters given a non-finite argument: FIXED, held by
-           TestTypeScriptDateSettersAgreeWithNode (631 cases against Node, recorded
-           2026-11-17 in DIVERGENCES.md row 1). URL: FIXED and measured, row 2 (cleat#3898).
-           The shim answers IPv6 hosts, file: URLs and internationalised hosts, and the IDNA
-           claim is the code-point sweep by accept/refuse AND by host value (zero silent on
-           both) plus the pairs probes and the pinned version-split answers. The whole
-           differential sweep (cleat#4184) is now part of the suite and runs in CI: its
-           areas, the four npm packages, the prelude's fixes and loud refusals and what it
-           does not cover are in packages/cleat-ts/DIVERGENCES.md, section 'The differential
-           sweep (cleat#4184)'. It is not closed"
-        - "dialects, as of 2026-12-18 (re-derive from .github/workflows/typescript-tier2.yml):
-           the WHOLE package (`go test ./tests/typescript/...`) and the node harness run on
-           PostgreSQL, MySQL and SQL Server, one job each (cleat#3997, #4006; the whole suite on
-           every dialect since cleat#5040). Each job declares CLEAT_REQUIRE_TOOLCHAINS so an
-           absent toolchain, componentize-py or DSN is a FAILURE and not a skip, and each holds
-           its skip budget at 0 (scripts/skip-ledger.d/typescript-tier2*.tsv). The three display
-           names are required contexts in required_contexts and in .github/required-checks.txt,
-           live in develop's branch protection since 2026-12-19. The guard
-           (tests/typescript/typescript_dialect_jobs_test.go) proves a test is SELECTED on every
-           dialect and its job enabled -- not that it passes (CI does) nor that the classifier's
-           table is right (scripts/ci-path-groups.py --check and its --self-test do). The language
-           is STILL TIER 2: being gated is not the tier move, which is the owner's call (#4185).
-           The wrong-password control (a set DSN that does not connect FAILS, never skips) was run
-           locally in cleat#3992, and it still holds; CI's own control is each job's
-           CLEAT_REQUIRE_TOOLCHAINS declaration, under which an unset DSN fails.
-           On MySQL and SQL Server those jobs deploy through deploy-workflow; cleatctl deploy
-           workflow works there too since cleat#4004, and only cleatctl deploy plugin stays
-           PostgreSQL-only (cleat#4005)"
-        - "host-call bindings: every host call is bound or deliberately unbound, and none is
-           pending (the last, cleat_wait_for_event_resumable, was bound by the TypeScript half of
-           cleat#4539), as of 2026-12-03. Four are deliberately unbound, each with a `permanent:`
-           reason in packages/cleat-ts/host-calls.json (cleat_poll_work, cleat_complete,
-           cleat_register_query_handler, cleat_interrupt_requested); the groups in
-           packages/cleat-ts/host-calls.d/ have empty `unbound` lists. Re-derive it by
-           reading BOTH files and listing the `unbound` reasons that start with `pending:` (expect none)
-           (TestEveryHostCallIsBoundOrListed reads both and fails when a call is in neither
-           list, so they cannot drift from the engine). This said 'the remaining host-call
-           bindings, which include workflow updates' on 2026-11-17, and the groups of
-           cleat#3827 (updates, signals, children, detached, locks, schedules, calls, plugins,
-           continue-as-new, fetch and json_parse) were bound the same week. A killed
-           workflow's defers now run (cleat#3922, cleat#4053), except for a guest whose work
-           never returns to the bytecode loop, which is stated in packages/cleat-ts/
-           DIVERGENCES.md D1. Delivered since the previous revision: harness stores for
-           promises, signals and children (cleat#3828), updates, locks, plugins and fetch, and
-           defer segments, so javascript is in engine.deferSegmentLanguages (cleat#3826). The
-           getting-started page and the LANGUAGE_SUPPORT.md row landed with the flip
-           (cleat#3831)"
-        - "module size, measured 2026-11-29 on macOS arm64: the example module is 1,976,305
-           bytes and the Javy plugin it embeds is 1,699,806 (it was 1,446,426 and 1,296,266
-           on 2026-11-17; re-derive: cleat build --target
-           ts -o <dir> examples/ts-workflow/workflow.ts:greet, then packages/cleat-ts/.work/
-           cleat-plugin.wasm). An earlier revision said about 1.1 MB and 1.07 MB, a
-           prototype-era figure the plugin has since outgrown. The 100 KB line applies to
-           dynamic mode only, which is out of scope"
 
     - id: sdk-csharp
       decision: DECIDED 2026-11-19    # owner: C# is a tier-2 language; recorded at https://github.com/cleat-team/cleat/issues/4080#issuecomment-7034279024; promotion in C# PR 7 of cleat#4080, after the determinism vet (PR 6)
@@ -1069,12 +1027,12 @@ tier2:
         other workflows: cleat_schedule_cron / cleat_delete_cron / cleat_list_crons, on
         both WASM backends, journaled and replayed.
 
-        The reason this was tier 2 — tier 1 declares languages [go, python], and Python
+        The reason this was tier 2 — tier 1 then declared languages [go, python], and Python
         could not make these calls — was resolved on 2026-08-09 by adding a durable-cron
         interface to python-sdk/wit/cleat.wit and its mapping to
         wasm/component_rewrite.go. test_dead_stubs.py now reports only
         cleat_extend_timeout without a WIT binding, down from four. Rust and Java still
-        declare no cron surface, which tier 1's [go, python] does not require.
+        declare no cron surface, which tier 1's [go, python] (as of 2026-08-09) did not require.
 
         The gate coverage now exists too: engine.TestPythonCronEndToEnd compiles a real
         component from python-sdk/examples/cron_workflow.py — which CALLS all three, so a
@@ -1084,7 +1042,7 @@ tier2:
         in ./engine/, so scripts/tier-gate.sh runs it and a skip there fails the gate.
 
         STILL TIER 2 for the OTHER reason in this entry: rust and java declare no cron
-        surface. Tier 1 declares languages [go, python], so that does not block promotion
+        surface. Tier 1 then declared languages [go, python], so that did not block promotion
         on its own terms — but this entry covers the whole guest-facing door, and moving
         it while two of five SDKs cannot open it would overstate what is supported. The
         Python half is now enforced rather than asserted, which was the gap worth closing.
@@ -1525,12 +1483,10 @@ tier2:
     # pins a tagged tarball, builds the worker with CGO, and runs it in its test
     # block). Release tooling is real, and it is not a product support claim.
     - ./packaging/...
-    # Added with the TypeScript tier-2 scaffolding (cleat#3825). The TypeScript tests live
-    # here and nowhere else, so this is the one place that decides they are tier 2: the
-    # package is in no tier-1 pattern, and scripts/check-typescript-tier.py checks both
-    # halves. It must hold at least one test, or "must run" is satisfied by nothing.
-    - ./tests/typescript/...
-    # Added with the C# tier-2 scaffolding (cleat#4080), the same shape as ./tests/typescript/... above: the Go-side C# tests live
+    # (./tests/typescript/... was here from the TypeScript tier-2 scaffolding, cleat#3825,
+    # until 2026-12-23, when it moved to tier1.packages: cleat#4185.)
+    # Added with the C# tier-2 scaffolding (cleat#4080), the shape ./tests/typescript/... had until
+    # 2026-12-23: the Go-side C# tests live
     # here and nowhere else, the package is in no tier-1 pattern, and scripts/check-csharp-tier.py checks both halves. It must hold
     # at least one test, or "must run" is satisfied by nothing.
     - ./tests/csharp/...
@@ -1777,17 +1733,16 @@ tier2:
 # and scripts/check-required-contexts.py compares the two. Measured 2026-09-04:
 #
 #   * Required contexts that gate tier-2 code as must-pass. The five below were measured on
-#     2026-09-04; the three TypeScript Tier 2 contexts were added 2026-12-18 and are live in
-#     develop's branch protection since 2026-12-19:
+#     2026-09-04. (The three TypeScript Tier 2 contexts, added 2026-12-18 and live in
+#     develop's branch protection since 2026-12-19, gated tier-2 code until 2026-12-23:)
 #       Test Go (plugins)    -> ./plugins/...            (tier2.packages)
 #       Test Go (manifests)  -> ./tests/manifests/...    (tier2.packages)
 #       Test Go (scale)      -> ./tests/scale/...        (tier2.packages)
 #       Test Go (support)    -> ./migration/...          (tier2.packages), mixed with
 #                               ./plugin/... ./pluginapi/... ./auth/..., all tier 1
 #       Cluster Integration Tests -> ./tests/cluster/... (tier2.packages)
-#       TypeScript Tier 2 (Linux x86_64)             -> ./tests/typescript/... (tier2.packages)
-#       TypeScript Tier 2 (Linux x86_64, MySQL)      -> ./tests/typescript/... (tier2.packages)
-#       TypeScript Tier 2 (Linux x86_64, SQL Server) -> ./tests/typescript/... (tier2.packages)
+#       (the three TypeScript Tier 2 contexts were listed here as tier 2 until 2026-12-23; they
+#        are `covers: tier1` now, see the entries below, and keep their names.)
 #
 #   * TWO packages inside a required context were in no tier at all:
 #       ./monitoring/...  ./packaging/...   (both in the `support` matrix entry)
@@ -2002,55 +1957,67 @@ required_contexts:
     - context: TypeScript Tier 2 (Linux x86_64)
       workflow: typescript-tier2.yml
       job: typescript-tier2
-      covers: tier2
+      covers: tier1
       packages: ["./tests/typescript/..."]
-      why_required: |
-        PostgreSQL. The WHOLE package (`go test ./tests/typescript/...`) and the node harness run
-        here; CLEAT_REQUIRE_TOOLCHAINS=typescript,postgres,python, so an absent toolchain, an
-        absent componentize-py or an unset DSN is a FAILURE and not a skip;
-        scripts/check-skip-budget.sh holds the budget at 0
-        (scripts/skip-ledger.d/typescript-tier2.tsv);
-        TestTypeScriptEveryJobRunsTheWholeSuiteOnItsDialect polices package selection, the
-        toolchain declaration and the classifier gate, and scripts/ci-path-groups.py --check holds
-        the `Path classifier` step byte for byte.
-
-        Stability: 106 of 120 success, 13 cancelled (superseded by a newer run on the same ref,
-        above), ONE failure -- TestTypeScriptStartupAndReplayNumbers on 2026-12-14 (run
-        49358032739, `--- FAIL: TestTypeScriptStartupAndReplayNumbers (10.37s)`). No failure in
-        any of the 66 runs since 8e11f8cc (2026-12-15T21:39Z). That one failure is the useful part
-        of the record: this context has gone red on a real test failure, so it is not a check that
-        cannot fail.
+      # Declared `covers: tier2` until 2026-12-23 (cleat#4185). The name keeps "Tier 2": it is live
+      # in branch protection, and renaming a live context is out of scope. Kept as a comment because
+      # `why_required` is only for tier2/undeclared (scripts/check-required-contexts.py).
+      #
+      # why_required, as it read while this context covered tier 2:
+      #   PostgreSQL. The WHOLE package (`go test ./tests/typescript/...`) and the node harness run
+      #   here; CLEAT_REQUIRE_TOOLCHAINS=typescript,postgres,python, so an absent toolchain, an
+      #   absent componentize-py or an unset DSN is a FAILURE and not a skip;
+      #   scripts/check-skip-budget.sh holds the budget at 0
+      #   (scripts/skip-ledger.d/typescript-tier2.tsv);
+      #   TestTypeScriptEveryJobRunsTheWholeSuiteOnItsDialect polices package selection, the
+      #   toolchain declaration and the classifier gate, and scripts/ci-path-groups.py --check holds
+      #   the `Path classifier` step byte for byte.
+      #
+      #   Stability: 106 of 120 success, 13 cancelled (superseded by a newer run on the same ref,
+      #   above), ONE failure -- TestTypeScriptStartupAndReplayNumbers on 2026-12-14 (run
+      #   49358032739, `--- FAIL: TestTypeScriptStartupAndReplayNumbers (10.37s)`). No failure in
+      #   any of the 66 runs since 8e11f8cc (2026-12-15T21:39Z). That one failure is the useful part
+      #   of the record: this context has gone red on a real test failure, so it is not a check that
+      #   cannot fail.
     - context: TypeScript Tier 2 (Linux x86_64, MySQL)
       workflow: typescript-tier2.yml
       job: typescript-tier2-mysql
-      covers: tier2
+      covers: tier1
       packages: ["./tests/typescript/..."]
-      why_required: |
-        MySQL. The same suite and harness as the PostgreSQL job, with
-        CLEAT_REQUIRE_TOOLCHAINS=typescript,python,mysql and CLEAT_TS_DIALECT: mysql, so the worker
-        tests run against MySQL and both an unset DSN and an absent toolchain fail rather than
-        skip. Budget 0 (scripts/skip-ledger.d/typescript-tier2-mysql.tsv).
-
-        Stability: 105 of 120 success, 15 cancelled (superseded, above), ZERO failures in the whole
-        window; 57 success, 9 cancelled and no failure in the 66 runs since 8e11f8cc
-        (2026-12-15T21:39Z).
+      # Declared `covers: tier2` until 2026-12-23 (cleat#4185). The name keeps "Tier 2": it is live
+      # in branch protection, and renaming a live context is out of scope. Kept as a comment because
+      # `why_required` is only for tier2/undeclared (scripts/check-required-contexts.py).
+      #
+      # why_required, as it read while this context covered tier 2:
+      #   MySQL. The same suite and harness as the PostgreSQL job, with
+      #   CLEAT_REQUIRE_TOOLCHAINS=typescript,python,mysql and CLEAT_TS_DIALECT: mysql, so the worker
+      #   tests run against MySQL and both an unset DSN and an absent toolchain fail rather than
+      #   skip. Budget 0 (scripts/skip-ledger.d/typescript-tier2-mysql.tsv).
+      #
+      #   Stability: 105 of 120 success, 15 cancelled (superseded, above), ZERO failures in the whole
+      #   window; 57 success, 9 cancelled and no failure in the 66 runs since 8e11f8cc
+      #   (2026-12-15T21:39Z).
     - context: TypeScript Tier 2 (Linux x86_64, SQL Server)
       workflow: typescript-tier2.yml
       job: typescript-tier2-mssql
-      covers: tier2
+      covers: tier1
       packages: ["./tests/typescript/..."]
-      why_required: |
-        SQL Server. The same suite and harness, with CLEAT_REQUIRE_TOOLCHAINS=typescript,python,mssql
-        and CLEAT_TS_DIALECT: mssql. Budget 0 (scripts/skip-ledger.d/typescript-tier2-mssql.tsv).
-
-        Stability: 105 of 120 success, 13 cancelled (superseded, above), TWO failures, both
-        TestTypeScriptURLHostCodePointSweep on 2026-12-15 (runs 49636549520 and 49638744468,
-        `--- FAIL: TestTypeScriptURLHostCodePointSweep (34.50s)`): the sweep ran all three of its
-        probes in one guest invocation and overran the guest execution budget. 8e11f8cc (#5069,
-        2026-12-15T21:39Z) split it into three invocations, keeping the corpus, the Node comparison
-        and the refusal ceiling. Since then: 59 success, 7 cancelled, 0 failures. The remedy for a
-        repeat is more, smaller guest invocations, not a wider timeout -- a timeout raised until it
-        passes makes a required check a function of how loaded the runner was.
+      # Declared `covers: tier2` until 2026-12-23 (cleat#4185). The name keeps "Tier 2": it is live
+      # in branch protection, and renaming a live context is out of scope. Kept as a comment because
+      # `why_required` is only for tier2/undeclared (scripts/check-required-contexts.py).
+      #
+      # why_required, as it read while this context covered tier 2:
+      #   SQL Server. The same suite and harness, with CLEAT_REQUIRE_TOOLCHAINS=typescript,python,mssql
+      #   and CLEAT_TS_DIALECT: mssql. Budget 0 (scripts/skip-ledger.d/typescript-tier2-mssql.tsv).
+      #
+      #   Stability: 105 of 120 success, 13 cancelled (superseded, above), TWO failures, both
+      #   TestTypeScriptURLHostCodePointSweep on 2026-12-15 (runs 49636549520 and 49638744468,
+      #   `--- FAIL: TestTypeScriptURLHostCodePointSweep (34.50s)`): the sweep ran all three of its
+      #   probes in one guest invocation and overran the guest execution budget. 8e11f8cc (#5069,
+      #   2026-12-15T21:39Z) split it into three invocations, keeping the corpus, the Node comparison
+      #   and the refusal ceiling. Since then: 59 success, 7 cancelled, 0 failures. The remedy for a
+      #   repeat is more, smaller guest invocations, not a wider timeout -- a timeout raised until it
+      #   passes makes a required check a function of how loaded the runner was.
 
     # --- other suites in ci.yml ------------------------------------------------------
     - context: Cluster Integration Tests

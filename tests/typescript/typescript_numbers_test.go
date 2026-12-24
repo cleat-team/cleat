@@ -19,8 +19,8 @@ import (
 // backend the worker uses, with the compiled module cached. The Go and Python twins of the same workflow are measured in the
 // same run, in the same process, interleaved round by round, so machine drift lands on all three and the ratios between them
 // are the figures to read. The go/no-go criteria are stated against both: replay within 5x of Go, cold start within 2x of
-// Python. THIS TEST RECORDS NUMBERS AND ASSERTS NONE OF THEM: tier 2 must run and may fail, and a pass here says only that the
-// measurement happened, which the checks below are written to make true.
+// Python. THIS TEST RECORDS NUMBERS AND ASSERTS NONE OF THEM: it is tier 1 and must pass, so it asserts nothing a shared runner could
+// move, and a pass here says only that the measurement happened, which the checks below are written to make true.
 //
 // What is measured, and what is not:
 //   - module size as deployed;

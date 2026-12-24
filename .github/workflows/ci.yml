@@ -1737,15 +1737,16 @@ jobs:
           python3 scripts/check-develop-push-was-queued.py --check-cut-list
           LINT_GUARD_EOF
 
-      # cleat#3825. Two rules, neither checked by anything else: LANGUAGE_SUPPORT.md may not
-      # claim more for a language than tiers.yaml grants, and the TypeScript tests live only
-      # in tests/typescript/, a tier-2 package in no tier-1 pattern. --self-test first, so
+      # cleat#3825, rewritten for tier 1 by cleat#4185. Two rules, neither checked by anything else:
+      # LANGUAGE_SUPPORT.md may neither claim more nor less for a language than tiers.yaml grants,
+      # and the TypeScript tests live only in tests/typescript/, a tier-1 package that no OTHER tier-1
+      # pattern reaches. --self-test first, so
       # the known-positives are shown to be refused in CI every time; pyyaml comes from the
       # "Workflow files parse" step above, so this step stays after it.
-      - name: TypeScript tier-2 scaffolding guard
+      - name: TypeScript tier placement guard
         if: always() && (needs.edit-gate.outputs.skip != 'true')
         run: |
-          bash -e <<'LINT_GUARD_EOF' || echo "TypeScript tier-2 scaffolding guard" >> "$LINT_FAILURES_FILE"
+          bash -e <<'LINT_GUARD_EOF' || echo "TypeScript tier placement guard" >> "$LINT_FAILURES_FILE"
           scripts/check-typescript-tier.py --self-test
           scripts/check-typescript-tier.py
           LINT_GUARD_EOF

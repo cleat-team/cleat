@@ -356,7 +356,7 @@ This is a transport and storage access change over the existing tiers.
 Worker configuration needs no new entries. `tiers.yaml` needs one when S5
 lands: the CLI component's `cli_dialects` gains `mysql` and `mssql`, and the
 comment recording the 2026-08-09 decision to narrow the claim rather than build
-a multi-dialect CLI is rewritten to match (`tiers.yaml:411-427`). The manifest
+a multi-dialect CLI is rewritten to match (`tiers.yaml`, the comment after `tier1.dialects`). The manifest
 is the declared source of truth and nothing compares it with this document
 (CLAUDE.md: do not claim support in a doc that `tiers.yaml` does not grant), so
 S5 makes both edits together. #4877 documents

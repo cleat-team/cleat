@@ -1,6 +1,6 @@
 # Where the TypeScript guest differs from Node
 
-TypeScript is a **tier-2** guest language: in development, **not supported** (cleat#3825, `tiers.yaml`). This is the list of
+TypeScript is a **tier-1** guest language (`tiers.yaml`, cleat#4185; it was tier 2 from 2026-11-17 and in development, not supported, before that: cleat#3825). This is the list of
 known places where code that runs under Node gives a different answer in the guest, which runs on QuickJS inside a WASM
 module with no clock, no event loop and no randomness of its own. It records what was measured and what was not, and each row
 names the test that holds it.
@@ -198,7 +198,7 @@ the specification. Those pairs are excluded from the comparison in `urls.ts`.
 
 `tests/typescript/typescript_sweep_test.go` runs one case list in both places — the guest, built by
 `packages/cleat-ts/build.sh`, and Node — and compares what each side prints, line by line. It runs untagged in the three
-TypeScript tier-2 jobs (PostgreSQL, MySQL and SQL Server) and their `full-matrix.yml` mirror, on Node 24. A difference is
+TypeScript jobs (the three Tier 1 Gate `--typescript` jobs and the three `TypeScript Tier 2` ones: PostgreSQL, MySQL and SQL Server) and their `full-matrix.yml` mirror, on Node 24. A difference is
 disposed of in one of three ways and nothing else is accepted: a pin in `sweepAccepted` for a difference that is **loud** (a
 row above, Kind loud, with the exact outcome on both sides); a `sweepFixes`/`sweepWrappers` entry for a difference a prelude
 block fixes or makes throw; or a `sweepVendorReported` entry for a conversion the guest cannot intercept. A case that starts to
@@ -337,7 +337,7 @@ reading an argument it used to forward; a *removed* block is caught by M2, whose
 
 ### Node versions
 
-Measured 2026-12-18 on **Node 26.4.0** and **Node 24.24.0** (`npx -y node@24`); the tier-2 jobs pin Node 24. The two agree
+Measured 2026-12-18 on **Node 26.4.0** and **Node 24.24.0** (`npx -y node@24`); the TypeScript jobs pin Node 24. The two agree
 on every pin and every case, so there is no `NodeByMajor` entry and no version-split row. The `[needs ...]` cases are
 compared locally on Node 26 and pinned guest-side in CI (`sweepNeedsGuestPins`), because Node 24 lacks some of the globals
 they use.
@@ -397,7 +397,7 @@ places and compares what each prints: the guest through the module `build.sh` bu
 esbuild. The oracle is Node itself, not a belief about Node. Every fix is also run **with its shim left out of the build**
 (`CLEAT_SHIMS_OFF=<name> REBUILD_PLUGIN=1`), and the test must fail: row 1 does (235 of 631 cases differ without it), and row 2 does (re-measured 2026-12-09 with `CLEAT_SHIMS_OFF=url REBUILD_PLUGIN=1`: `TestTypeScriptURLAgreesWithNode`, `TestTypeScriptURLSettersAgreeWithNode`, `TestTypeScriptURLOpaquePathSpaceAgreesWithNode` and `TestTypeScriptURLContextualRules` all fail with `URL is not defined`).
 
-The oracle is **Node 24 or newer** for the URL rows, and the tests fail, not skip, on an older one. Node 20 (which the tier-2 job used until
+The oracle is **Node 24 or newer** for the URL rows, and the tests fail, not skip, on an older one. Node 20 (which the TypeScript job used until
 this row) leaves `^` unencoded in a path and drops the root slash of a non-special URL whose path `..` climbs above the root (`foo:`
 where the current specification gives `foo:/`): against it the corpus reports 9 differences that are the oracle's age and not the
 shim's. Measured 2026-11-14 on Node 20.20.2, 24.21.0 and 26.4.0; the last two agree with the shim on every case except the one
@@ -429,7 +429,7 @@ A control build leaves the shim-less plugin in `packages/cleat-ts/.work/`, and t
 ## Where the guest differs from the other cleat SDKs
 
 The rows above are guest-versus-Node. These are guest-versus-Go-and-Rust, and they matter for a different reason: a cleat
-workflow's behaviour should not depend on which language it was written in. A tier-2 guest is allowed to differ where the
+workflow's behaviour should not depend on which language it was written in. A guest is allowed to differ where the
 difference is **recorded here**; what it may not do is differ silently.
 
 | # | Difference | What it means for you | Held by |

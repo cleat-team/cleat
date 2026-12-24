@@ -23,8 +23,8 @@ are not repeated here.
    rollback via UPDATE" has no equivalent in any competitor. Multiple independent
    analyses reached this conclusion.
 
-3. **Go and Python are the two tier-1, record-proven SDKs** (`tiers.yaml`, D2
-   decision, 2026-08-06). Rust and Java are tier 2 — clean
+3. **Go and Python were the two tier-1, record-proven SDKs** (`tiers.yaml`, D2
+   decision, 2026-08-06; TypeScript joined tier 1 on 2026-12-23, cleat#4185). Rust and Java are tier 2 — clean
    and working, with named open items short of the tier-1 bar. Java/TeaVM
    works with painful build workarounds. The Python SDK is the most comprehensive (13,948 lines,
    52 WIT function imports, LangChain/LangGraph integration — re-derived

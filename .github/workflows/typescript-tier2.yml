@@ -21,8 +21,13 @@ name: TypeScript Tier 2
 # The gate is policed by tests/typescript/typescript_dialect_jobs_test.go: it fails if a job filters the package,
 # omits a package or a node test file, is disabled by a condition, carries any `if:` the classifier gate does not
 # permit, or does not declare its toolchain and dialect. scripts/ci-path-groups.py --check holds the classifier step
-# to the canonical byte-for-byte, and full-matrix.yml is generated from these same jobs. The language is still TIER
-# 2: being gated is not the tier move (cleat#4185).
+# to the canonical byte-for-byte, and full-matrix.yml is generated from these same jobs.
+#
+# THE LANGUAGE IS TIER 1 since cleat#4185 (tiers.yaml `tier1.languages`), and this file's name and the three contexts' names are
+# historical: they stay, because the contexts are live in branch protection and renaming one is a branch-protection change.
+# tiers.yaml classifies all three `covers: tier1`. The Tier 1 Gate ALSO runs ./tests/typescript/... once per dialect
+# (tier1-gate.yml's tier1-typescript-* jobs, via `scripts/tier-gate.sh --typescript <dialect>`), so each PR runs the Go suite twice;
+# what only these jobs run is the node harness below. Retiring the duplicate is a separate decision.
 #
 # Every download is verified against packages/cleat-ts/toolchain.lock BEFORE it is run (bootstrap.sh), and a mismatch
 # fails the job closed. The tests declare the toolchain with CLEAT_REQUIRE_TOOLCHAINS=typescript, so a setup step that
