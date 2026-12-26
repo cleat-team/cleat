@@ -382,6 +382,8 @@ func generateField(buf *bytes.Buffer, hf HostFunction, adef adapterDef) {
 			closureParams = append(closureParams, p.Name+" int64")
 		case "int":
 			closureParams = append(closureParams, p.Name+" int")
+		case "bool":
+			closureParams = append(closureParams, p.Name+" bool")
 		case "time.Duration":
 			closureParams = append(closureParams, p.Name+" time.Duration")
 		case "func(string)":
@@ -459,6 +461,14 @@ func generateField(buf *bytes.Buffer, hf HostFunction, adef adapterDef) {
 			args = append(args, fmt.Sprintf("%sPtr, %sLen", dp.Name, dp.Name))
 		case kindOutString:
 			args = append(args, fmt.Sprintf("unsafe.Pointer(unsafe.SliceData(%sBuf)), uint32(len(%sBuf))", dp.Name, dp.Name))
+		case kindInt32:
+			// The import is declared uint32 (importParamDecl). An adapter parameter of another type is narrowed here; a word the adapter computed
+			// itself in PreStmts (DeferPhase's onWord) is not an adapter parameter and is already a uint32.
+			if t, ok := adapterParamType[dp.Name]; ok && t != "uint32" {
+				args = append(args, fmt.Sprintf("uint32(%s)", dp.Name))
+			} else {
+				args = append(args, dp.Name)
+			}
 		case kindInt64:
 			if adapterParamType[dp.Name] == "int" {
 				args = append(args, fmt.Sprintf("int64(%s)", dp.Name))

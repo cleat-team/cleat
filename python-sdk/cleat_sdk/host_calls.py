@@ -1509,7 +1509,8 @@ class HostCalls:
         """Set the virtual object scope via the host ABI.
 
         Calls the host ``durable-scope.set-scope`` import to set the
-        virtual object scope and returns the previous scope as a JSON string.
+        virtual object scope and returns the previous scope in the host's own
+        spelling (``vo:{type}:{key}:``), not JSON.
 
         Also updates the local scope prefix so that ``_scoped_key`` works
         for service-call-based state operations.
@@ -1524,14 +1525,33 @@ class HostCalls:
         Returns
         -------
         str
-            The previous scope as a JSON string (empty string if none was
+            The previous scope as the host spells it (empty string if none was
             set).
+
+        Raises
+        ------
+        SuspendSentinel
+            The engine stopped the workflow. In a defer segment this is the
+            host refusing a set-scope the workflow BODY makes past the recorded
+            history; the guest must unwind. No scope key was taken, and the
+            local scope prefix is left as it was.
+        CleatCallError
+            The host refused the call: an invalid ``object_type`` or
+            ``instance_key`` (a ``CleatCallPermanentError``), a concurrency-key
+            store failure, or a replay divergence. The message says which. The
+            local scope prefix is left as it was.
         """
-        # A defer segment's body is refused here too (cleat#4079 audit), and like
-        # create_promise the refusal arrives as an empty string because the WIT
-        # function returns a plain string: no scope key is taken, and the guest
-        # reads an empty previous scope. A WIT change would carry it.
-        prev_scope = _import_set_scope(object_type, instance_key)
+        # `set-scope` returns result<string, call-failure> since 0.8.0
+        # (cleat#5145). Typed `-> string` a defer-segment refusal arrived as an
+        # empty string, which is also what the first set-scope of a run returns,
+        # so the guest ran on with a scope it never held; a store failure and a
+        # replay divergence arrived as "" and as the divergence text used AS the
+        # previous scope. _call_or_raise raises SuspendSentinel for the stop and
+        # the mapped error class for a failure, and it raises before the prefix
+        # below is touched.
+        prev_scope = _call_or_raise(
+            "scope", "set_scope", _import_set_scope, object_type, instance_key
+        )
 
         # Keep local scope in sync for _scoped_key compatibility.
         self._scope_prefix = (
@@ -2655,15 +2675,23 @@ class HostCalls:
 
         Raises
         ------
-        RuntimeError
-            If the host reports an error.
+        SuspendSentinel
+            The engine stopped the workflow. In a defer segment this is the
+            host refusing a create the workflow BODY makes past the recorded
+            history; the guest must unwind. The promise was not created.
+        CleatCallError
+            The host refused the create or a replay diverged. The message says
+            which; the SDK raises a subclass chosen by the failure's code.
         """
-        # The host refuses this in a defer segment's workflow body, past recorded
-        # history (cleat#4079 audit), but `durable-create-promise` returns a plain
-        # string, so the refusal reaches a component guest as an empty id and cannot
-        # be told apart from a reply. The call has no effect; the first call that
-        # needs the id is refused in its own right. Closing that is a WIT change.
-        return _import_cleat_create_promise(name, ttl_ms or 0)
+        # `durable-create-promise` returns result<string, call-failure> since 0.8.0
+        # (cleat#5170). Typed `-> string` a defer-segment refusal arrived as an
+        # empty id and a replay divergence as the divergence text used AS the id,
+        # so the guest ran on past a call the host had refused. _call_or_raise
+        # raises SuspendSentinel for the stop and the mapped error class for a
+        # failure, the same way await_promise_ms handles its result.
+        return _call_or_raise(
+            "promise", "create_promise", _import_cleat_create_promise, name, ttl_ms or 0
+        )
 
     # --------------------------------------------------------------------
     # 24. await_promise — await a cleat promise
@@ -3089,8 +3117,21 @@ class HostCalls:
         handler lookup, validation, and the guarantee that every delivered
         update is answered.  Delivery is durable, so an update returned here is
         recorded as delivered whether or not you complete it.
+
+        Raises
+        ------
+        SuspendSentinel
+            The engine stopped the workflow. In a defer segment this is the
+            host refusing a poll the workflow BODY makes past the recorded
+            history; nothing was delivered, and the guest must unwind rather
+            than run on as if the queue were empty (cleat#5145).
+        CleatCallError
+            The host refused the poll. The host does not produce this today.
         """
-        return _import_cleat_poll_update()
+        # `durable-poll-update` returns result<string, call-failure> since 0.8.0
+        # (cleat#5145). Typed `-> string` a poll refused in a defer segment
+        # arrived as "", which means "nothing pending", so the guest ran on.
+        return _call_or_raise("handlers", "poll_update", _import_cleat_poll_update)
 
     def complete_update(self, request_id: str, result: str, err: str) -> None:
         """Record an update handler's outcome and settle the caller's promise.
@@ -3514,6 +3555,47 @@ class HostCalls:
         if not isinstance(value, str):
             value = self._marshal(value)
         # result<string, call-failure> since IMPROVEMENT-PLAN 3.300.
+        return _call_or_raise("lifecycle", "side_effect", _import_side_effect, value)
+
+    def host_side_effect(self, value: Any) -> str:
+        """Dispatch the ``side-effect`` write import, and only the write (cleat#5169).
+
+        Unlike :meth:`side_effect`, which asks the host for a recorded value
+        first and on a replay answers from it without ever dispatching the
+        write, this method calls the direct WASM import and nothing else: no
+        lookup and no function. It is the same relation :meth:`host_fetch` has
+        to :meth:`fetch`.
+
+        **The caller owns the lookup/replay pairing.** On a replay the host
+        returns the *recorded* value whatever is passed, so use the return
+        value, never ``value``. The argument is still evaluated on every
+        replay: a computation that must not run again belongs in
+        ``side_effect(fn)``.
+
+        A refusal is labelled ``lifecycle.side_effect`` (the ABI call, not this
+        method), the label the string form of :meth:`side_effect` uses, so the
+        two read alike.
+
+        Parameters
+        ----------
+        value : str
+            The value to record. A non-string is marshalled to JSON text, as
+            :meth:`side_effect` does.
+
+        Returns
+        -------
+        str
+            The recorded value: *value* on first execution, the history's on
+            replay.
+
+        Raises
+        ------
+        CleatCallError
+            If the host reports an error, including a replay divergence at
+            this step.
+        """
+        if not isinstance(value, str):
+            value = self._marshal(value)
         return _call_or_raise("lifecycle", "side_effect", _import_side_effect, value)
 
     # --------------------------------------------------------------------
@@ -4043,20 +4125,19 @@ class HostCalls:
 
         Raises
         ------
-        RuntimeError
-            If the host reports an error deleting the schedule.
+        CleatCallError
+            If the host reports an error deleting the schedule: the schedule
+            store failed, or ``schedule_id`` is not a valid name (a
+            :class:`CleatCallPermanentError`).
+        SuspendSentinel
+            In a defer segment's workflow body, where the host refuses the
+            delete and the schedule is untouched. The guest unwinds;
+            ``@cleat_entry`` reports the stop.
         """
-        # Cannot be checked from here: `durable-delete-cron` is declared
-        # with no return value at all in python-sdk/wit/cleat.wit -- the only
-        # function in that file that is. A failed deletion is therefore
-        # unreportable to a component guest, and closing that needs a WIT
-        # change rather than an SDK one. See IMPROVEMENT-PLAN 3.201.
-        #
-        # The same goes for a REFUSED delete (cleat#4083): the host refuses it in
-        # a defer segment's workflow body, past recorded history, and the schedule
-        # is untouched, but the refusal cannot reach this call either, so the
-        # guest continues and its next new-work call is refused in its own right.
-        _import_cleat_delete_cron(schedule_id)
+        # `durable-delete-cron` returns result<_, call-failure>. It had no
+        # return value at all until 0.8.0, so a failed or refused delete reached
+        # no guest (cleat#5176, cleat#4083); the unit ok comes back as None.
+        _call_or_raise_unit("cron", "delete_cron", _import_cleat_delete_cron, schedule_id)
 
     # --------------------------------------------------------------------
     # 36b. acquire_lock — acquire a concurrency lock
@@ -4178,13 +4259,87 @@ class HostCalls:
 
         Raises
         ------
-        RuntimeError
-            If the host reports an error listing schedules.
+        CleatCallError
+            If the host reports an error listing schedules, such as no
+            workflow store being configured. This arrived as a successful
+            string holding the message until 0.8.0 (cleat#5177).
         """
-        list_json = _import_cleat_list_crons()
+        list_json = _call_or_raise("cron", "list_crons", _import_cleat_list_crons)
         if not list_json:
             return []
         return json.loads(list_json)
+
+    # --------------------------------------------------------------------
+    # 36e. defer_phase — tell the host a defer drain begins or ends
+    # --------------------------------------------------------------------
+
+    def defer_phase(self, on: bool) -> None:
+        """Tell the host that the code running next is, or is no longer, a defer drain.
+
+        This is the low-level bracket :func:`~cleat_sdk.defer.run_deferred`
+        already makes around every deferred function, exposed so a program can
+        make it itself. Workflow code should not need it, and calling it is the
+        unusual case, not the normal one. It is a supported call, not a test
+        hook, but a low-level one.
+
+        What it does, read from the engine and not from a run: it sets the
+        host's per-session defer-phase flag and the host answers nothing, so it
+        returns ``None`` whatever the value. It records no event and takes no
+        step. Called outside a drain it has these consequences:
+
+        * Events the host records while the flag is on carry ``in_defer_phase``,
+          which dead-letter classification reads and which the stoppable-event
+          scans skip.
+        * On the component path (the one this binding uses; a Go core module
+          never reads the flag there), a pending child await no longer stops a
+          guest the host takes to be draining (``stopAtPendingChildAwait``).
+        * After a suspension, calls made while a phase that began earlier is
+          still on are exempt from the cleat#4285 refusal. The harm: a guest
+          that keeps calling after a swallowed suspension can record calls that
+          run again on resume. Pair every ``defer_phase(True)`` with a
+          ``defer_phase(False)`` and call nothing that can suspend between them.
+        * On the component path (the one this binding uses), while the flag is
+          on, an invalid name or an oversize payload on ``durable-poll-signal``,
+          ``durable-await-child``, ``durable-poll-child``, ``durable-defer``,
+          ``durable-await-any-child``, ``durable-await-all-children`` or
+          ``uuid`` answers an empty string instead of trapping
+          (``engine/component_cgo.go``'s ``refuseWithoutAResult``): a hard
+          failure becomes a plausible empty answer (``await_all_children`` reads
+          it as ``[]``). A Go core module does not reach that path.
+
+        The SDK's own guard flag (:func:`~cleat_sdk.defer.in_defer_phase`, which
+        makes ``continue_as_new`` and ``defer_func`` refuse inside a drain) is
+        not touched: this method only tells the host. Off WASM it is a no-op,
+        like the stub it calls, and :class:`~cleat_sdk.local_host.LocalHostCalls`
+        accepts it and does nothing.
+
+        Parameters
+        ----------
+        on : bool
+            ``True`` when a drain begins, ``False`` when it ends.
+        """
+        # Not checked, and not an oversight: durable-defer-phase is
+        # ``func(on: bool)`` in the WIT and returns nothing, and the host
+        # always answers 0 (engine/durablecalls.go), so there is no result to
+        # bind. cleat#5192.
+        _import_cleat_defer_phase(bool(on))
+
+
+def _call_or_raise_unit(service: str, operation: str, fn: Callable[..., Any], *args: Any) -> None:
+    """:func:`_call_or_raise` for a ``result<_, call-failure>``: the ok carries no value.
+
+    componentize-py lifts a unit ``ok`` to ``None``. Anything else is not a
+    component-path answer -- a core-module build handing back a packed integer
+    -- and is refused rather than read as success, which is the fail-closed
+    direction :func:`_unwrap_call_result` takes for a string.
+    """
+    try:
+        result = fn(*args)
+    except _WitErr as err:
+        _raise_call_failure(service, operation, err.value)
+        raise  # unreachable; _raise_call_failure always raises
+    if result is not None:
+        raise TypeError(f"{service}.{operation} returned {type(result).__name__}, not a unit ok")
 
 
 # -- 36c-e. cron: schedule_cron / delete_cron / list_crons ---------------------

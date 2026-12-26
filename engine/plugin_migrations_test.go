@@ -72,7 +72,7 @@ var pluginTestBackends = []pluginTestBackend{
 			//
 			// Starting from an unmigrated database is what makes the
 			// assertion mean what it says.
-			db := engine.BootstrapScratchDB(t, "cleat_plugin_migrations_test")
+			db := engine.BootstrapScratchDB(t)
 			return db, func() {}
 		},
 		enabled: func() bool { return true },

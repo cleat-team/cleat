@@ -1,9 +1,9 @@
 {
     "name": "pipeline",
     "tasks": [
-        {"name": "extract", "fn": "extractText"},
-        {"name": "classify", "fn": "classifyDocument", "parents": ["extract"]},
-        {"name": "translate", "fn": "translateDocument", "parents": ["extract"]},
-        {"name": "summarize", "fn": "summarizeDocument", "parents": ["classify", "translate"]}
+        {"name": "extract", "fn": "extract"},
+        {"name": "classify", "fn": "classify", "parents": ["extract"]},
+        {"name": "translate", "fn": "translate", "parents": ["extract"]},
+        {"name": "summarize", "fn": "summarize", "parents": ["classify", "translate"]}
     ]
 }

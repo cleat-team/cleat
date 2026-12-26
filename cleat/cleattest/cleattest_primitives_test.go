@@ -1508,3 +1508,33 @@ func TestSideEffectPastTheEndIsADivergenceEvenForAnEqualValue(t *testing.T) {
 	}
 	env.AssertReplayDivergence(t, 1)
 }
+
+// cleat#5169: a direct write never asks the lookup first, so on a replay it must be answered from the record, as the engine's step does whatever
+// the guest passed. It used to be counted as a divergence and answered with its own argument.
+func TestReplayedSideEffectWriteAnswersTheRecordedValue(t *testing.T) {
+	env := NewTestEnv()
+	env.EnableReplay()
+	if got, err := env.H().SideEffectWrite("v"); err != nil || got != "v" {
+		t.Fatalf("recording run: %q, %v; want v", got, err)
+	}
+	env.StartReplay()
+	got, err := env.H().SideEffectWrite("w")
+	if err != nil || got != "v" {
+		t.Errorf("replay returned %q, %v; want the recorded v whatever was passed", got, err)
+	}
+	env.AssertReplayDivergence(t, 0)
+}
+
+// The direct write consumes the same cursor the composite does, and past the recorded effects it is still a divergence.
+func TestReplayedSideEffectWritePastTheEndIsADivergence(t *testing.T) {
+	env := NewTestEnv()
+	env.EnableReplay()
+	_, _ = env.H().SideEffectWrite("v")
+	env.StartReplay()
+	_, _ = env.H().SideEffectWrite("v")
+	env.AssertReplayDivergence(t, 0)
+	if got, _ := env.H().SideEffectWrite("x"); got != "x" {
+		t.Errorf("a write past the record returned %q, want its own argument", got)
+	}
+	env.AssertReplayDivergence(t, 1)
+}

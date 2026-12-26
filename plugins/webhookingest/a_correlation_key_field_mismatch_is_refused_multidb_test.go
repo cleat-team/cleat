@@ -101,7 +101,7 @@ func TestACorrelationKeyFieldMismatchIsRefused(t *testing.T) {
 			}
 
 			awaitCtx := plugin.WithCallContext(tenantCtx, &plugin.CallContext{
-				TenantID: tenantID.String(), WorkflowID: "wf-2697-guard", DB: be.DB,
+				TenantID: tenantID.String(), WorkflowID: "wf-2697-guard",
 			})
 
 			t.Run("Keys passed against a source with no correlation_key_field", func(t *testing.T) {

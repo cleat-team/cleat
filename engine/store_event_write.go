@@ -130,6 +130,9 @@ func eventCountAfter(recs []EventRecord) int {
 // missing. Seeding from anything else would agree with the table but not with
 // the verifier.
 func (s *PostgresStore) previousStoredChecksum(ctx context.Context, tx *sql.Tx, workflowID string, step int) (string, error) {
+	if runCreatedInThisTx(ctx, workflowID) { // cleat#5050: the successor this transaction just inserted has no event before step 0
+		return "", nil
+	}
 	var checksum sql.NullString
 	err := tx.QueryRowContext(ctx, `
 		SELECT checksum FROM event_history

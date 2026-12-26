@@ -27,13 +27,20 @@
 # THE NEGATIVE CONTROL IS THE DELIVERABLE, so it is worth being precise about
 # what it can and cannot catch.
 #
-# The emitted schema sets additionalProperties:true, deliberately: it mirrors
-# the binding, which ignores keys it does not know (cleat#1690). So a typo in
-# an EXTRA key COMPILES -- openapi-typescript emits an index signature -- and
-# the misspelled-field case has to mean a misspelled REQUIRED field, where the
-# required key is consequently absent. That is the case built here, and the
-# extra-key case is asserted to compile so the boundary is documented rather
-# than discovered.
+# On the typed-start family the emitted schema sets additionalProperties:true,
+# deliberately: it mirrors the binding, which ignores keys it does not know
+# (cleat#1690). So a typo in an EXTRA key COMPILES there -- openapi-typescript
+# emits an index signature -- and the misspelled-field case has to mean a
+# misspelled REQUIRED field, where the required key is consequently absent.
+# extra-key.ts asserts the compile so that boundary is documented rather than
+# discovered.
+#
+# That paragraph is scoped to the start family because it is not true of the
+# whole document: the signal body is CLOSED (it carries no additionalProperties
+# key) and an extra key there is REFUSED (measured 2026-12-12: TS2353). So no
+# fixture asserts "an extra key compiles" against the signal route, and the
+# case both families have in common -- a misspelled REQUIRED field must be
+# refused -- is the one checked on each.
 #
 # ---------------------------------------------------------------------------
 # EXIT STATUS. Three outcomes, because a check that measured nothing agrees
@@ -125,6 +132,35 @@ fi
 # --- 4. Compile the fixtures. ----------------------------------------------
 cp scripts/openapi-client-check/*.ts scripts/openapi-client-check/tsconfig.*.json "$WORK/"
 
+# Every fixture must be named by some tsconfig, and every tsconfig must be
+# named by a compile call below -- in that direction too, because a config
+# added without an invocation is copied to $WORK and never used, which looks
+# exactly as wired as one that is. Set comparison, not a count: the question is
+# "is anything missing", and a count of a growing set cannot answer it. A
+# failure here is the CHECK's, not the document's -- that is what exit 2 is for.
+#
+# A helper module IMPORTED by a listed fixture is compiled through the import
+# and need not be listed; if you ever add one, name that exception here.
+for f in scripts/openapi-client-check/*.ts; do
+  b="$(basename "$f")"
+  grep -qF "\"$b\"" scripts/openapi-client-check/tsconfig.*.json ||
+    unmeasured "fixture $b is not named by any tsconfig under scripts/openapi-client-check/"
+done
+for c in scripts/openapi-client-check/tsconfig.*.json; do
+  b="$(basename "$c")"
+  # Anchored to the invocation lines, so a config named in a comment does not
+  # count as wired. The loose form would pass on this script's own `cp` glob.
+  # awk rather than `grep ... | grep -q`: under `set -o pipefail` a `grep -q`
+  # that matches early closes the pipe, the writer dies of SIGPIPE, and the
+  # pipeline reports 141 -- measured on a 200k-line input, and silent only
+  # because this file is short today.
+  awk -v b="$b" '
+    $1 == "check_positive" || $1 == "check_negative" { if (index($0, b)) found = 1 }
+    END { exit(found ? 0 : 1) }
+  ' scripts/run-openapi-client-check.sh ||
+    unmeasured "tsconfig $b is named by no compile call in this script"
+done
+
 # tsc's exit code alone cannot separate "the types rejected this" from "tsc
 # could not run", so the output is read for a type error rather than the status
 # being trusted on its own. Measured: tsc exits 2 on TS2322, which is also the
@@ -149,30 +185,83 @@ compile() { # <name> <tsconfig> -> "ok" | "typeerror" | "toolerror"
   fi
 }
 
-echo "==> tsc: a correct call must COMPILE"
-positive="$(compile positive tsconfig.positive.json)"
-case "$positive" in
-  ok) echo "    ok" ;;
-  typeerror)
-    echo "FAIL: the generated types reject a call the endpoint accepts:" >&2
-    cat "$WORK/positive.out" >&2
-    failures=$((failures + 1))
-    ;;
-  *) cat "$WORK/positive.out" >&2; unmeasured "tsc could not run for the positive fixtures" ;;
-esac
+# check_positive <label> <tsconfig> <route> -- the generated types accept a call
+# the endpoint accepts. A client that refuses everything satisfies the negative
+# control and is useless, which is what this case separates.
+check_positive() { # <label> <tsconfig> <route>
+  local label="$1" cfg="$2" route="$3" out
+  out="$(compile "$label" "$cfg")"
+  case "$out" in
+    ok) echo "    ok" ;;
+    typeerror)
+      echo "FAIL: the generated types reject a call the endpoint accepts, for $route:" >&2
+      cat "$WORK/$label.out" >&2
+      failures=$((failures + 1))
+      ;;
+    *) cat "$WORK/$label.out" >&2; unmeasured "tsc could not run for the $label fixture" ;;
+  esac
+}
 
-echo "==> tsc: a misspelled required field must FAIL"
-negative="$(compile negative tsconfig.negative.json)"
-case "$negative" in
-  typeerror) echo "    ok (rejected, as required)" ;;
-  ok)
-    echo "FAIL: a client generated from this document ACCEPTS a misspelled required field." >&2
-    echo "  The document's types do not constrain the call, so a client generated" >&2
-    echo "  from it cannot catch the error the acceptance is about." >&2
-    failures=$((failures + 1))
-    ;;
-  *) cat "$WORK/negative.out" >&2; unmeasured "tsc could not run for the negative fixture" ;;
-esac
+# check_negative <label> <tsconfig> <route> [required-field] -- the types REFUSE
+# a misspelled required field, and, when a field is named, refuse it FOR THAT
+# REASON.
+#
+# The status alone cannot say why a refusal happened. Measured: deleting the
+# signal operation from the document makes signal-misspelled.ts fail with
+# TS2339 ("Property 'post_api_workflows_by_id_signal' does not exist"), a
+# semantic diagnostic the status classifier reads as a satisfied negative
+# control over a document that does not contain the route. So the message must
+# name the field the fixture misspells.
+#
+# The start family passes NO field and stays status-only, because this change's
+# contract forecloses changing what the script asserts for the start route. Its
+# refusal already names userID (measured TS2322 "Property 'userID' is
+# missing"), so the assertion would be outcome-preserving today -- but "today"
+# is the reason it is left to a change that is allowed to make it.
+check_negative() { # <label> <tsconfig> <route> [required-field]
+  local label="$1" cfg="$2" route="$3" field="${4:-}" out
+  out="$(compile "$label" "$cfg")"
+  case "$out" in
+    typeerror)
+      # grep -qF: the field is a FIXED string, not a pattern.
+      if [[ -z "$field" ]]; then
+        echo "    ok (rejected, as required)"
+      elif grep -qF "$field" "$WORK/$label.out"; then
+        echo "    ok (rejected on $field, as required)"
+      else
+        echo "FAIL: the $label fixture was refused, but not on $field, so it did not test" >&2
+        echo "  what it names (route: $route). The refusal was:" >&2
+        cat "$WORK/$label.out" >&2
+        failures=$((failures + 1))
+      fi
+      ;;
+    ok)
+      echo "FAIL: a client generated from this document ACCEPTS a misspelled required field" >&2
+      echo "  (${field:-required field}) on $route. The document's types do not constrain the call," >&2
+      echo "  so a client generated from it cannot catch the error the acceptance is about." >&2
+      failures=$((failures + 1))
+      ;;
+    *) cat "$WORK/$label.out" >&2; unmeasured "tsc could not run for the $label fixture" ;;
+  esac
+}
+
+# ONE CONFIG PER FAMILY, and that is mandatory rather than tidy. Measured: with
+# the start negative and a CORRECT signal fixture in one config, tsc exits 2 on
+# the start file, the classifier says "typeerror", and the script reports "ok
+# (rejected, as required)" while the signal fixture compiled cleanly -- the new
+# case is never tested and the check is green. A shared config is a check that
+# measures the case it was extended to cover only when it already fails.
+echo "==> tsc: POST /api/workflows/{name}/start -- a correct call must COMPILE"
+check_positive positive tsconfig.positive.json "POST /api/workflows/{name}/start"
+
+echo "==> tsc: POST /api/workflows/{name}/start -- a misspelled required field must FAIL"
+check_negative negative tsconfig.negative.json "POST /api/workflows/{name}/start"
+
+echo "==> tsc: POST /api/workflows/{id}/signal -- a correct call must COMPILE"
+check_positive signal-positive tsconfig.signal-positive.json "POST /api/workflows/{id}/signal"
+
+echo "==> tsc: POST /api/workflows/{id}/signal -- a misspelled required field must FAIL"
+check_negative signal-negative tsconfig.signal-negative.json "POST /api/workflows/{id}/signal" signal_name
 
 echo
 if (( failures > 0 )); then

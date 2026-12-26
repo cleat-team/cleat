@@ -295,6 +295,15 @@ type EventRecord struct {
 	// always did, resolved. That is a known limit and not a guess.
 	FirstRead bool `json:"first_read,omitempty"`
 
+	// WaitDeadlinesOwed is set on ONE kind of record: the continue_as_new the event cap writes (continueAsNewStep.Fresh with
+	// autoContinueAsNewTriggered). It is the JSON list of WaitForEvent deadlines the next run is owed (cleat#5050); the store's ContinueAsNew
+	// copies it into the successor's seed row (continueAsNewSeed). In the payload only, emitted only when set.
+	WaitDeadlinesOwed string `json:"wait_deadlines_owed,omitempty"`
+	// WaitDeadlineMs is set on the plugin_call claims of a WaitForEvent that took a carried deadline from its run's seed (cleat#5050): the
+	// carried deadline, epoch ms, durable clock. A replay reads it from the claim it consumes, so the decision survives the seed being lost.
+	// 0 = the call took nothing. In the payload only, emitted only when set; compaction carries it.
+	WaitDeadlineMs int64 `json:"wait_deadline_ms,omitempty"`
+
 	// Child workflow fields.
 	ChildName         string `json:"child_name,omitempty"`
 	ChildInput        string `json:"child_input,omitempty"`
@@ -719,7 +728,12 @@ const (
 type EngineOption func(*Engine)
 
 // PluginCallObserver is called after every plugin function invocation with the
-// call details and duration. Set via WithPluginCallObserver to record metrics.
+// call details and duration. On a unary call the duration and error are the
+// function's own; on a streaming call it fires once the stream has finished
+// draining, so its duration includes the drain (and on a cancelled stream can
+// outlast the function by however long the producer takes to close; it does not
+// fire at all on a stream that never closes). Set via WithPluginCallObserver to
+// record metrics.
 type PluginCallObserver func(pluginName, functionName string, d time.Duration, err error)
 
 const (
@@ -735,6 +749,19 @@ type unflushedEvent struct {
 
 // execSession implements HostHandler for a single execution or replay.
 type execSession struct {
+	hostCallTrace *hostCallTrace
+	// cleat#5050 (wait_deadline_carry.go). waitsInFlight: WaitForEvent calls not returned, plus those yielded to an update handler and not resumed.
+	// rolloverWaits: what this run's seed handed it, not yet taken. pathProjections: test seam, records projected by pathDigestAt. seedRows: 1 when
+	// history[0] is this run's seed, an engine row and not a guest event. visCursor/visCount: the forward-only cursor of visibleAtFrontier.
+	waitsInFlight   []*inFlightWait
+	rolloverWaits   []carriedWait
+	pathProjections int
+	seedRows        int
+	visCursor       int
+	visCount        int
+	// claimStampMs is the carried deadline the WaitForEvent claim in progress took; freshPluginCall writes it onto that claim's record (cleat#5050).
+	claimStampMs int64
+
 	// cancelObserved is set once this execution has answered a cancel poll TRUE: fresh, when it recorded the cancellation_observed, or in replay, when it
 	// consumed one. Later polls answer from it and record nothing (cleat#4691). cancelPollAt is the stepCount at which cancelPollOrdinal was last reset, and
 	// cancelPollOrdinal is how many polls have been made at that step; the reset is lazy, in PollCancellation, because only that call needs the count.

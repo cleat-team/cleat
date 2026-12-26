@@ -23,6 +23,7 @@ func runPlugin(args []string) {
 
 	switch args[0] {
 	case "validate":
+		refuseExplicitWorkerFlagForLocalPlugin("validate")
 		runPluginValidate(args[1:])
 	case "install":
 		runPluginInstall(args[1:])
@@ -90,6 +91,7 @@ func runPluginValidate(args []string) {
 // ---------------------------------------------------------------------------
 
 func runPluginInstall(args []string) {
+	refusePluginOnWorker("install")
 	fs := flag.NewFlagSet("plugin install", flag.ExitOnError)
 	indexURL := fs.String("index-url", "https://plugins.cleat.dev/index.yaml", "plugin index URL or file path")
 	yes := fs.Bool("yes", false, "skip confirmation prompt")
@@ -256,10 +258,12 @@ func runPluginList(args []string) {
 	fs.Parse(args)
 
 	if *available {
+		refuseExplicitWorkerFlagForLocalPlugin("list --available")
 		listAvailablePlugins(*indexURL)
 		return
 	}
 
+	refusePluginOnWorker("list")
 	listInstalledPlugins()
 }
 
@@ -349,6 +353,7 @@ func listInstalledPlugins() {
 // ---------------------------------------------------------------------------
 
 func runPluginUpdate(args []string) {
+	refusePluginOnWorker("update")
 	fs := flag.NewFlagSet("plugin update", flag.ExitOnError)
 	all := fs.Bool("all", false, "check all installed plugins for updates")
 	indexURL := fs.String("index-url", "https://plugins.cleat.dev/index.yaml", "plugin index URL or file path")
@@ -462,6 +467,7 @@ func ensureV(v string) string {
 // ---------------------------------------------------------------------------
 
 func runPluginUninstall(args []string) {
+	refusePluginOnWorker("uninstall")
 	if len(args) < 2 {
 		fmt.Fprintf(os.Stderr, "Usage: cleat plugin uninstall <name> <version>\n")
 		fmt.Fprintf(os.Stderr, "Examples:\n")

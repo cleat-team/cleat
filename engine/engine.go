@@ -25,6 +25,10 @@ var DebugTiming = os.Getenv("CLEAT_DEBUG_TIMING") == "1"
 // Engine provides cleat execution semantics (Execute/Replay) on top of a
 // Runtime using a checkpoint/replay model.
 type Engine struct {
+	hostCallTrace HostCallTraceOptions
+	// quotaExemptRows: rows the engine wrote into this run's history that are not guest events: the seed (cleat#5050). Set at executor start, read on the flush path.
+	quotaExemptRows atomic.Int64
+
 	rt                  *Runtime
 	caller              ServiceCaller
 	fetcher             Fetcher
@@ -45,7 +49,7 @@ type Engine struct {
 	pluginCallGuard        *PluginCallGuard
 	pluginCallObserver     PluginCallObserver
 	tenantID               string
-	db                     *sql.DB // tenant-scoped DB for plugin host functions
+	db                     *sql.DB // the engine's database for engine statements, per-step flushes, and lifecycle work
 	maxRetries             int     // retry ceiling; 0 = MaxRetryAttempts
 	schema                 string  // PostgreSQL schema name
 
@@ -337,6 +341,28 @@ func WithPluginCallGuard(g *PluginCallGuard) EngineOption {
 // engine_option_reachability_test.go's exemption table, which is where this
 // decision lived until cleat#1878 -- a reachability guard's exemption list is
 // not where anyone reads an API's intent.
+//
+// Since cleat#5167 the observer is CALLED, which until then it was not: it is
+// invoked after every real plugin function invocation, on both plugin call
+// paths in engine/plugins.go -- the unary path with the function's own duration
+// and error, and the streaming path once the stream has finished draining (the
+// duration runs to the drain, and the error is what the stream function
+// returned, never a later engine failure such as a marshal error). It does NOT
+// fire where no function ran: a replay serving a recorded answer invokes
+// nothing, and neither does a call refused before the function is reached (no
+// registry, unregistered, the call guard, a secret-only violation, the
+// dispatcher's stop/suspend/defer refusal). A replay that re-invokes does fire,
+// because the function really ran.
+//
+// The observer is now the only callback that sees a PANICKING plugin: a panic
+// inside a registered function is turned into a *plugin.PanicError, and this
+// hook receives it together with the failed call's duration. The worker's
+// metrics take names and a duration and nothing else, and its span ends before
+// the error is recorded, so neither can carry it.
+//
+// It may be called from several workflow executions concurrently, and it is not
+// recovered: an observer must not panic, the same contract every other engine
+// callback has.
 func WithPluginCallObserver(o PluginCallObserver) EngineOption {
 	return func(e *Engine) { e.pluginCallObserver = o }
 }
@@ -1142,6 +1168,11 @@ func WithWorkflowStartTime(ms int64) EngineOption {
 func (e *Engine) seedNowMs(replayHistory []EventRecord) int64 {
 	if e.workflowStartMs > 0 {
 		return e.workflowStartMs
+	}
+	// cleat#5050: a carry seed is written by the store when the run is created, with the PREDECESSOR's clock. It is not this run's first event, so the
+	// clock is anchored as it would be without it. Only a recognized seed is skipped: an operator's audit row at step 0 anchors the clock exactly as before.
+	if len(replayHistory) > 0 && isCarrySeed(replayHistory[0].EventType, replayHistory[0].Request) {
+		replayHistory = replayHistory[1:]
 	}
 	if len(replayHistory) > 0 && replayHistory[0].TimestampMs > 0 {
 		return replayHistory[0].TimestampMs

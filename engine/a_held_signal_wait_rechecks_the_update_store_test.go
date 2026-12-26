@@ -258,7 +258,7 @@ func TestAnUpdateReadErrorEndsTheHeldWaitAsASignalRecheckErrorDoes(t *testing.T)
 	s := heldUpdateSession(t, clock, set, us)
 
 	done := make(chan int64, 1)
-	go func() { done <- s.durableAwaitSignals(context.Background(), nil, `["go"]`, 5000, 0, 0, 0, 0, true) }()
+	go func() { done <- s.durableAwaitSignals(context.Background(), nil, `["go"]`, 5000, 0, 0, 0, 0, true, 0) }()
 	var got int64
 	select {
 	case got = <-done:

@@ -149,7 +149,7 @@ func (s *execSession) WaitForEventResumable(ctx context.Context, m api.Module,
 	pluginName, functionName, inputJSON, signalNames string, timeoutMs, deadlineMs, startAttempt int64,
 	outPtr, outMaxLen uint32) int64 {
 	s.waitInterrupt = nil // a decision cannot outlive the poll it was made for
-	return s.waitForEventLoop(ctx, m, pluginName, functionName, inputJSON, signalNames, timeoutMs, deadlineMs, int(startAttempt), true, outPtr, outMaxLen)
+	return s.waitForEventCarried(ctx, m, pluginName, functionName, inputJSON, signalNames, timeoutMs, deadlineMs, int(startAttempt), true, outPtr, outMaxLen)
 }
 
 // waitForEventInterrupt runs check I for the loop's attempt, with the loop's deadline.

@@ -54,6 +54,7 @@ public.tenant_library_installs	exempt	cleat#3540; which bundle of a library a te
 public.workflow_instances	not-an-entity	the run
 public.workflow_leases	not-an-entity	cleat#3245 Phase 3 step 1; the run's claim/heartbeat/reclaim state, physically split off workflow_instances -- same entity, not a new one
 public.workflow_payloads	not-an-entity	cleat#3245 Phase 3 step 1; the run's input/result/query_state/compaction payload, physically split off workflow_instances -- same entity, not a new one
+public.workflow_state_sort	not-an-entity	cleat#4647 S1a; derived sortable query-state values deleted with their workflow run
 public.event_history	not-an-entity	run events
 public.workflow_promises	not-an-entity	run-scoped
 public.workflow_signals	not-an-entity	run-scoped
@@ -66,7 +67,9 @@ public.workflow_memory_samples	not-an-entity	stats
 public.workflow_memory_stats	not-an-entity	stats
 admin.workers	not-an-entity	infrastructure; a worker registers itself
 admin.registered_plugins	not-an-entity	infrastructure; workers record their plugin names at registration (cleat#3600)
+admin.registered_capabilities	not-an-entity	infrastructure; workers record the call ids they serve at registration (cleat#4946)
 admin.plugin_dep_overrides	not-an-entity	append-only audit record of one use of the plugin-dependency override (cleat#3600)
+admin.capability_admission_overrides	not-an-entity	append-only audit record of one use of the capability-admission override (cleat#4946)
 admin.rls_predicate_form	not-an-entity	SQL Server only; single-row config, CHECK (only_row = 1), read from engine/mssql_schedules.go
 public.payload_encryption_ever_enabled	not-an-entity	PostgreSQL only; single-row marker, CHECK (singleton), cleat#2324, read from engine/store_payload_encryption_state.go
 public.change_feed_meta	not-an-entity	cleat#4553; PostgreSQL and SQL Server in this build (SQL Server: migration 026 creates it with only enable/disable -- no retention setter or epoch reset there yet); MySQL's switch is change_feed_switch, a different table by design, so MySQL has no change_feed_meta; single-row settings marker (enabled, epoch, retention), CHECK (id), written only by the admin.change_feed_* functions (enable, disable, set_retention, reset_epoch)
@@ -77,3 +80,5 @@ admin.tenant_service_grants	exempt	cleat#4515 S4; written once by `cleatctl serv
 public.change_feed_counter	not-an-entity	cleat#4553; MySQL only (migration 018): the change feed's one-row position counter, bumped inside each emitting transaction and held to commit, which is what gives MySQL a total order of feed positions; no tenant data, so it carries no tenant_id, and the other dialects need no counter because their position is a transaction identity or a rowversion
 public.change_feed_switch	not-an-entity	cleat#4553; MySQL only (migration 018): the change feed's one-row switch (enabled, epoch, retention_days), deliberately a different table from change_feed_counter -- an emitting writer takes a shared lock on this row and then an exclusive lock on the counter's, and one row cannot carry both without an S->X upgrade that deadlocks; the design calls the same idea change_feed_meta on the other dialects
 public.workflow_retention_sweeps	not-an-entity	Per-tenant operator sweep cutoff, not an operator-created entity.
+admin.schedule_coverage_marks	not-an-entity	infrastructure; permanent platform topology evidence (cleat#5116)
+admin.schedule_coverage_state	not-an-entity	infrastructure; current platform coverage permit (cleat#5116)

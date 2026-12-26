@@ -79,26 +79,20 @@ var ErrQueryStateFilterTooManyPairs = fmt.Errorf(
 // conditions are, and by a number a caller choosing among a handful of statuses never reaches.
 const MaxQueryStateFilterValues = 20
 
-// ListOrderCreatedAt is the one order a listing can be asked for beside its default: by the run's own creation
-// time, newest first or oldest first, with the run id as the tiebreak in the same direction (cleat#4541). Ordering
-// by a published state key is deliberately not here: it scans on every database and is wrong for long values on two
-// of them (cleat#4647 has the measurements).
+// ListOrderCreatedAt orders runs by creation time, using ID to break ties.
 const ListOrderCreatedAt = "created_at"
 
-// ErrListOrderUnsupported is returned for a WorkflowFilter.OrderBy other than "" or ListOrderCreatedAt.
-var ErrListOrderUnsupported = errors.New(
-	"order_by supports only created_at: ordering by a published state key is not supported")
+// ErrListOrderUnsupported reports an unsupported order or incompatible position.
+var ErrListOrderUnsupported = errors.New("order_by must be created_at or a supported published state key (state.<key>)")
 
 // ErrListCursorWithOffset is returned for a filter that sets both After and Offset. A keyset position and a row
 // count to skip answer the same question two ways, and honouring both would skip rows after a position that
 // already skipped them.
 var ErrListCursorWithOffset = errors.New("a cursor and an offset cannot be combined: use one to page")
 
-// ErrQueryStateWindowOrder is returned by a sealed deployment's window search for an oldest-first order or a
-// cursor. The window is the N most recent runs, searched in Go and paged by offset over what matched, so "after
-// this position" and "oldest first" have no meaning that would not be about the window and not the tenant's runs.
+// ErrQueryStateWindowOrder is returned for a cursor or an ascending created-at order on the window.
 var ErrQueryStateWindowOrder = errors.New(
-	"a published-state search over sealed payloads answers newest first and pages by offset: direction=asc and cursor are not available with it")
+	"a published-state search over sealed payloads pages by offset and orders by created_at newest first; direction=asc requires order_by=state.<key>")
 
 // ErrQueryStateFilterEmptySet is returned for a state_in or state_not_in set with no value. HTTP cannot produce
 // one (a repeated parameter has at least one), but a Go caller building a set from a list can, and "in the empty
@@ -118,7 +112,7 @@ var ErrQueryStateFilterTooManyValues = fmt.Errorf(
 type ListedStateTooLargeError struct {
 	// Limit is the byte budget, summed over keys and values.
 	Limit int
-	// Runs is how many runs of the page had been read when the budget was passed, including the one that passed it.
+	// Runs is the number of runs in page order through the one that crosses the budget.
 	Runs int
 }
 

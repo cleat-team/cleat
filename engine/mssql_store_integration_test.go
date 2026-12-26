@@ -653,7 +653,7 @@ func TestMSSQLIntegration_EventHistory_OversizedRequest(t *testing.T) {
 	}
 	if err := store.AppendEventHistory(ctx, wfID, rec); err != nil {
 		t.Fatalf("AppendEventHistory with %d-byte request: %v -- if this is "+
-			"\"String or binary data would be truncated\", migration 034 either "+
+			"\"String or binary data would be truncated\", the SQL Server event-history request widening either "+
 			"did not run or was reverted", len(oversized), err)
 	}
 

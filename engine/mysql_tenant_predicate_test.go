@@ -111,7 +111,10 @@ var mysqlTenantPredicateAllowlist = map[string]stmtExemption{
 	},
 	// Digest moved when cleat#4167 appended write_failure_suspends to the projection of the two fetches -- same statements, same reason, text only.
 	// Digest moved again when cleat#4857 appended plugin_check_releases to the same projection -- same statements, same reason, text only.
-	"mysql_lifecycle.go:ClaimWorkflows#807e07aef3ea": {
+	// Digest moved a third time when cleat#4946 appended capability_check_releases to the same projection -- same statements, same reason,
+	// text only. Both counters are appended LAST and in the same order in the projections and the scans; a positional mismatch would swap
+	// them silently, which is what engine/the_two_claim_counters_are_independent_test.go exists to catch.
+	"mysql_lifecycle.go:ClaimWorkflows#8ac224479fa0": {
 		SQL:    "select id, def_name, def_version, status, input, coalesce(assigned_to, ''), ne",
 		Reason: mysqlScopedByCandidateQuery,
 	},
@@ -119,7 +122,7 @@ var mysqlTenantPredicateAllowlist = map[string]stmtExemption{
 		SQL:    "update workflow_instances set status = 'running', signal_seq_at_claim = signal",
 		Reason: mysqlScopedByCandidateQuery,
 	},
-	"mysql_lifecycle.go:ClaimStickyWorkflows#aead6427c7af": {
+	"mysql_lifecycle.go:ClaimStickyWorkflows#e09adefafe05": {
 		SQL:    "select id, def_name, def_version, status, input, coalesce(assigned_to, ''), ne",
 		Reason: mysqlScopedByCandidateQuery,
 	},

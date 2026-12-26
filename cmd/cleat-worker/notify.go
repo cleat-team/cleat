@@ -17,7 +17,7 @@ import (
 //
 // onNotify, when non-nil, is called for EVERY notification, before the dispatch wake-up is queued and whether or not one is already pending. The dispatch channel coalesces (a pending
 // wake-up swallows the next), which is right for a dispatcher and wrong for a hold: a held run is `running`, so a NOTIFY finds nothing to dispatch, and the worker uses this to nudge its
-// held signal waits to recheck the store at once (cleat#4162, ResidentSet.Nudge). It must not block: it runs on the listener's goroutine.
+// held store-driven waits (a signal or a promise) to recheck the store at once (cleat#4162, ResidentSet.Nudge). It must not block: it runs on the listener's goroutine.
 func startNotifyListener(dsn, channel string, notifyCh chan<- struct{}, onNotify func(), logger *slog.Logger) func() {
 	if dsn == "" || channel == "" {
 		return func() {}

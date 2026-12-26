@@ -1,0 +1,615 @@
+{
+  "call": "fetch",
+  "class": "K1",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "R.diverge",
+    "D0.refused",
+    "L.payload.at",
+    "L.payload.over",
+    "N.no-store",
+    "V.method"
+  ],
+  "na": {
+    "L.response.over": "n/a: no case can make the fetcher answer a response over the ceiling: guard.Host has no fetch answer block (the fetcher fake answers one fixed document, FetchAnswer, to every request), so a response larger than any limit has no way into a case",
+    "V.url": "n/a: the engine forwards the url to the Fetcher unvalidated beyond the payload bound; whether a url is acceptable is the Fetcher's egress policy, which a case cannot select",
+    "V.headers": "n/a: headers are an opaque JSON string the engine forwards and does not parse; the payload bound that applies to them is the one fetch/payload-over reaches through the body",
+    "V.body": "n/a: a body is opaque text forwarded unparsed; its only refusal is the payload bound, which fetch/payload-at and fetch/payload-over measure"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: the component packs a plain-word failure as code 0 (simpleLayout.failureCode), which fetch/no-store reaches there, but the core packs the same refusal as errCode 1 with no classification, so no case produces code 0 on both ABIs"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: fetch never packs callFailureCode, and the fetcher fake's failure mode is reachable only from Go (guard.Host has no fetch answer block)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: the component refuses an invalid method or an oversize payload as code 4, but the core refuses both with errBadParam, a plain error word that carries no code, so the code exists on one ABI only and a per-call code row cannot credit it (the two splits assert each ABI's own refusal)"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: fetch has no retry policy, so the host-retry budget check cannot be reached"
+    },
+    "7": {
+      "na": "n/a: truncation needs a response larger than the guest's output buffer, and no case can make the fetcher answer one (guard.Host has no fetch answer block)"
+    },
+    "8": {
+      "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a response that fits does not reach it, and no case can supply one that does not"
+    }
+  },
+  "cases": [
+    {
+      "id": "fetch/success",
+      "why": "a fetch is recorded once and its response is the step's value; a replay answers the recorded response without asking the fetcher again (engine/lifecycle.go fetchStep)",
+      "host": {
+        "stores": [
+          "fetcher"
+        ]
+      },
+      "steps": [
+        {
+          "op": "fetch",
+          "args": {
+            "method": "GET",
+            "url": "http://fetch.example/x",
+            "headers": "{}",
+            "body": ""
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "status": 200,
+              "headers": {
+                "Content-Type": "text/plain"
+              },
+              "body": "fetched"
+            }
+          }
+        ],
+        "effects": {
+          "fetch": [
+            "get http://fetch.example/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 fetch",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "fetch": []
+        }
+      }
+    },
+    {
+      "id": "fetch/diverge",
+      "why": "the replay asks for another URL, which is part of a fetch's replay identity (the method and URL are compared, then the body; the headers are not), so the engine reports a divergence rather than answering the recorded response",
+      "host": {
+        "stores": [
+          "fetcher"
+        ]
+      },
+      "steps": [
+        {
+          "op": "fetch",
+          "args": {
+            "method": "GET",
+            "url": "http://fetch.example/x",
+            "headers": "{}",
+            "body": ""
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.diverge",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "fetch": [
+            "get http://fetch.example/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 fetch",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "diverge",
+        "effects": {
+          "fetch": []
+        },
+        "steps": [
+          {
+            "op": "fetch",
+            "args": {
+              "method": "GET",
+              "url": "http://fetch.example/y",
+              "headers": "{}",
+              "body": ""
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fetch/refused-in-a-defer-segment",
+      "why": "a fetch is an effect step with no Refuse of its own, so the dispatcher's default refuses it in a defer segment (engine/step_dispatcher.go:645)",
+      "scaffold": "defer",
+      "host": {
+        "stores": [
+          "fetcher"
+        ]
+      },
+      "steps": [
+        {
+          "op": "fetch",
+          "args": {
+            "method": "GET",
+            "url": "http://fetch.example/x",
+            "headers": "{}",
+            "body": ""
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    },
+    {
+      "id": "fetch/no-store",
+      "why": "a fetch on an engine built without a Fetcher is answered in the host's words and recorded, rather than going anywhere (engine/lifecycle.go fetchStep); the case selects no fetcher store",
+      "steps": [
+        {
+          "op": "fetch",
+          "args": {
+            "method": "GET",
+            "url": "http://fetch.example/x",
+            "headers": "{}",
+            "body": ""
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "N.no-store",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "cleat_fetch is disabled: this engine has no Fetcher"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 fetch",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "fetch/payload-at",
+      "why": "a request body of exactly the payload limit is accepted and reaches the fetcher whole: the recorded event's body is the same string, compared byte for byte",
+      "host": {
+        "stores": [
+          "fetcher"
+        ]
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "fetch",
+          "args": {
+            "method": "GET",
+            "url": "http://fetch.example/x",
+            "headers": "{}",
+            "body": {
+              "$fill": "at"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.at",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "status": 200,
+              "headers": {
+                "Content-Type": "text/plain"
+              },
+              "body": "fetched"
+            }
+          }
+        ],
+        "effects": {
+          "fetch": [
+            "get http://fetch.example/x"
+          ]
+        },
+        "suspended": false,
+        "history": [
+          {
+            "n": 0,
+            "fetch_body": {
+              "$fill": "at"
+            }
+          }
+        ],
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 fetch",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "fetch": []
+        }
+      }
+    },
+    {
+      "id": "fetch/payload-over-core",
+      "why": "a request body one byte over the payload limit is refused BEFORE the fetcher is asked, so no fetch is made and none is recorded; the core module's reader refuses a request body over the payload limit with errBadParam, a plain error word that carries no message, so the guest sees a raise and no text",
+      "host": {
+        "stores": [
+          "fetcher"
+        ]
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "fetch",
+          "args": {
+            "method": "GET",
+            "url": "http://fetch.example/x",
+            "headers": "{}",
+            "body": {
+              "$fill": "over"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 fetch",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "fetch": []
+        }
+      },
+      "only_abi": {
+        "abis": [
+          "core"
+        ],
+        "why": "the two ABIs refuse the same oversize body in different words (core: errBadParam, component: code 4 with text)",
+        "split": "fetch/payload-over-component"
+      }
+    },
+    {
+      "id": "fetch/payload-over-component",
+      "why": "a request body one byte over the payload limit is refused BEFORE the fetcher is asked, so no fetch is made and none is recorded; the component dispatcher refuses a request body over the payload limit with err(failed) code 4 and a sentence naming the limit (engine/component_cgo.go readPayloadArg)",
+      "host": {
+        "stores": [
+          "fetcher"
+        ]
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "fetch",
+          "args": {
+            "method": "GET",
+            "url": "http://fetch.example/x",
+            "headers": "{}",
+            "body": {
+              "$fill": "over"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "over the configured limit"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 fetch",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "fetch": []
+        }
+      },
+      "only_abi": {
+        "abis": [
+          "component"
+        ],
+        "why": "the two ABIs refuse the same oversize body in different words (core: errBadParam, component: code 4 with text)",
+        "split": "fetch/payload-over-core"
+      }
+    },
+    {
+      "id": "fetch/invalid-method-core",
+      "why": "a method that is not a name ([a-zA-Z0-9._-]+) is refused before the fetcher is asked: core answers errBadParam, a plain error word with no message",
+      "host": {
+        "stores": [
+          "fetcher"
+        ]
+      },
+      "steps": [
+        {
+          "op": "fetch",
+          "args": {
+            "method": "bad method",
+            "url": "http://fetch.example/x",
+            "headers": "{}",
+            "body": ""
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "V.method",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 fetch",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "fetch": []
+        }
+      },
+      "only_abi": {
+        "abis": [
+          "core"
+        ],
+        "why": "the two ABIs refuse an invalid method in different words (core: errBadParam, component: code 4 with text)",
+        "split": "fetch/invalid-method-component"
+      }
+    },
+    {
+      "id": "fetch/invalid-method-component",
+      "why": "a method that is not a name ([a-zA-Z0-9._-]+) is refused before the fetcher is asked: core answers err(failed) code 4 with a sentence naming the parameter (engine/component_cgo.go refuseNameWithCallFailure)",
+      "host": {
+        "stores": [
+          "fetcher"
+        ]
+      },
+      "steps": [
+        {
+          "op": "fetch",
+          "args": {
+            "method": "bad method",
+            "url": "http://fetch.example/x",
+            "headers": "{}",
+            "body": ""
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "V.method",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "is not a valid name"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 fetch",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "fetch": []
+        }
+      },
+      "only_abi": {
+        "abis": [
+          "component"
+        ],
+        "why": "the two ABIs refuse an invalid method in different words (core: errBadParam, component: code 4 with text)",
+        "split": "fetch/invalid-method-core"
+      }
+    }
+  ]
+}

@@ -346,7 +346,7 @@ func (s *PostgresStore) claimWorkflowsOnce(ctx context.Context, workerID string,
 		    generation = w.generation + 1
 		FROM unnest($2::text[]) AS c(id)`+claimPayloadJoinSQL+`
 		WHERE w.id = c.id
-		RETURNING w.id, p.def_name, p.def_version, w.status, p.input, w.assigned_to, w.next_wake_at, w.tenant_id, w.created_at, p.error_code, p.error_op, w.generation, COALESCE(w.priority, 0) AS priority, COALESCE(p.trace_id, '') AS trace_id, COALESCE(w.pending_terminal_status, '') AS pending_terminal_status, w.write_failure_suspends, w.plugin_check_releases
+		RETURNING w.id, p.def_name, p.def_version, w.status, p.input, w.assigned_to, w.next_wake_at, w.tenant_id, w.created_at, p.error_code, p.error_op, w.generation, COALESCE(w.priority, 0) AS priority, COALESCE(p.trace_id, '') AS trace_id, COALESCE(w.pending_terminal_status, '') AS pending_terminal_status, w.write_failure_suspends, w.plugin_check_releases, w.capability_check_releases
 	`, workerID, pq.Array(ids))
 	if err != nil {
 		return nil, fmt.Errorf("claim workflows: update: %w", err)
@@ -675,7 +675,7 @@ func (s *PostgresStore) claimStickyWorkflowsOnce(ctx context.Context, workerID s
 		    generation = w.generation + 1
 		FROM candidates c`+claimPayloadJoinSQL+`
 		WHERE w.id = c.id
-		RETURNING w.id, p.def_name, p.def_version, w.status, p.input, w.assigned_to, w.next_wake_at, w.tenant_id, w.created_at, p.error_code, p.error_op, w.generation, COALESCE(w.priority, 0) AS priority, COALESCE(p.trace_id, '') AS trace_id, w.write_failure_suspends, w.plugin_check_releases
+		RETURNING w.id, p.def_name, p.def_version, w.status, p.input, w.assigned_to, w.next_wake_at, w.tenant_id, w.created_at, p.error_code, p.error_op, w.generation, COALESCE(w.priority, 0) AS priority, COALESCE(p.trace_id, '') AS trace_id, w.write_failure_suspends, w.plugin_check_releases, w.capability_check_releases
 	`, workerID, pq.Array(s.taskQueues), limit)
 	if err != nil {
 		return nil, fmt.Errorf("claim sticky workflows: %w", err)
@@ -689,11 +689,11 @@ func (s *PostgresStore) claimStickyWorkflowsOnce(ctx context.Context, workerID s
 		var tenantID sql.NullString
 		var createdAt sql.NullTime
 		var errorCode, errorOp sql.NullString
-		var writeFailureSuspends, pluginCheckReleases int64
+		var writeFailureSuspends, pluginCheckReleases, capabilityCheckReleases int64
 
 		if err := rows.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
 			&wf.AssignedTo, &nextWakeAt, &tenantID, &createdAt, &errorCode, &errorOp, &wf.Generation, &wf.Priority, &wf.TraceID,
-			&writeFailureSuspends, &pluginCheckReleases); err != nil {
+			&writeFailureSuspends, &pluginCheckReleases, &capabilityCheckReleases); err != nil {
 			// Scan assigns in column order, so id is set even when a later
 			// column fails -- a run with no workflow_payloads row fails on
 			// def_name, and naming it is what makes that diagnosable.
@@ -713,6 +713,7 @@ func (s *PostgresStore) claimStickyWorkflowsOnce(ctx context.Context, workerID s
 		wf.ErrorOp = errorOp.String
 		wf.WriteFailureSuspends = &writeFailureSuspends
 		wf.PluginCheckReleases = &pluginCheckReleases
+		wf.CapabilityCheckReleases = &capabilityCheckReleases
 		wfs = append(wfs, &wf)
 	}
 	if err := rows.Err(); err != nil {
@@ -738,6 +739,17 @@ func (s *PostgresStore) claimStickyWorkflowsOnce(ctx context.Context, workerID s
 // LoadEventHistory returns all event records for a workflow, ordered by step.
 
 func (s *PostgresStore) ContinueAsNew(ctx context.Context, currentRunID, workerID string, generation int64, defName string, defVersion int, newInput json.RawMessage, newEvents []EventRecord, result string, queryState map[string]string, priority int) (string, error) {
+	var runID string
+	err := withPostgresRollbackGuaranteedRetry(ctx, "continue as new", postgresTxRetries, postgresTxRetryDelay, func() error {
+		var err error
+		runID, err = s.continueAsNewOnce(ctx, currentRunID, workerID, generation, defName, defVersion, newInput, newEvents, result, queryState, priority)
+		return err
+	})
+	return runID, err
+}
+
+func (s *PostgresStore) continueAsNewOnce(ctx context.Context, currentRunID, workerID string, generation int64, defName string, defVersion int, newInput json.RawMessage, newEvents []EventRecord, result string, queryState map[string]string, priority int) (string, error) {
+	seed := continueAsNewSeed(ctx, s.log(), currentRunID, newEvents) // cleat#5050: reads nothing, cannot fail
 	// Coerce, as FinalizeWorkflowSegment does. The result column is jsonb on
 	// PostgreSQL and JSON on MySQL, and the raw string is not guaranteed to be
 	// either -- a workflow that continues as new never returned a value, so the
@@ -750,7 +762,7 @@ func (s *PostgresStore) ContinueAsNew(ctx context.Context, currentRunID, workerI
 	// existed for exactly this and was called from one path out of three.
 	resultJSON := coerceResultJSON(ctx, s.log(), currentRunID, result)
 
-	tx, err := s.beginTxWithRLS(ctx)
+	tx, err := s.beginReadCommittedTxWithRLS(ctx)
 	if err != nil {
 		return "", fmt.Errorf("continue as new: begin: %w", err)
 	}
@@ -883,6 +895,14 @@ func (s *PostgresStore) ContinueAsNew(ctx context.Context, currentRunID, workerI
 		return "", fmt.Errorf("continue as new: carry the cancellation request: %w", err)
 	}
 
+	// cleat#5050: the successor's seed row, written in the transaction that creates it. newRunID was inserted by THIS transaction, so no event
+	// precedes step 0 and the chain starts at "" with no read (withRunCreatedInThisTx). It reads nothing, so it adds no new terminal failure.
+	if len(seed) > 0 {
+		if err := s.appendEventsInTx(withRunCreatedInThisTx(ctx, newRunID), tx, newRunID, seed); err != nil {
+			return "", fmt.Errorf("continue as new: write the successor's carried wait deadlines: %w", err)
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
@@ -913,15 +933,11 @@ func (s *PostgresStore) finalizeWorkflowSegmentInner(ctx context.Context, runID,
 		return fmt.Errorf("finalize workflow: unknown final status: %s", finalStatus)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginReadCommittedTxWithRLS(ctx)
 	if err != nil {
 		return fmt.Errorf("finalize workflow: begin tx: %w", err)
 	}
 	defer tx.Rollback()
-
-	if err := s.setRLSOnTx(tx); err != nil {
-		return fmt.Errorf("finalize workflow: set rls: %w", err)
-	}
 
 	// Append new events within the same transaction.
 	if err := s.appendEventsInTx(ctx, tx, runID, newEvents); err != nil {
@@ -999,6 +1015,12 @@ func validFinalStatus(status string) bool {
 // AppendEventHistory appends a single event to the history.
 
 func (s *PostgresStore) CompleteWorkflow(ctx context.Context, workflowID, workerID string, generation int64, result string, queryState map[string]string) error {
+	return withPostgresRollbackGuaranteedRetry(ctx, "complete workflow", postgresTxRetries, postgresTxRetryDelay, func() error {
+		return s.completeWorkflowOnce(ctx, workflowID, workerID, generation, result, queryState)
+	})
+}
+
+func (s *PostgresStore) completeWorkflowOnce(ctx context.Context, workflowID, workerID string, generation int64, result string, queryState map[string]string) error {
 	// Coerce, as FinalizeWorkflowSegment does. The result column is jsonb on
 	// PostgreSQL and JSON on MySQL, and the raw string is not guaranteed to be
 	// either -- a workflow that continues as new never returned a value, so the
@@ -1011,7 +1033,7 @@ func (s *PostgresStore) CompleteWorkflow(ctx context.Context, workflowID, worker
 	// existed for exactly this and was called from one path out of three.
 	resultJSON := coerceResultJSON(ctx, s.log(), workflowID, result)
 
-	tx, err := s.beginTxWithRLS(ctx)
+	tx, err := s.beginReadCommittedTxWithRLS(ctx)
 	if err != nil {
 		return fmt.Errorf("complete workflow: begin: %w", err)
 	}
@@ -1088,7 +1110,13 @@ func (s *PostgresStore) CompleteWorkflow(ctx context.Context, workflowID, worker
 // FailWorkflow marks a workflow as failed.
 
 func (s *PostgresStore) FailWorkflow(ctx context.Context, workflowID, workerID string, generation int64, errorMsg, errorCode, errorOp string, queryState map[string]string) error {
-	tx, err := s.beginTxWithRLS(ctx)
+	return withPostgresRollbackGuaranteedRetry(ctx, "fail workflow", postgresTxRetries, postgresTxRetryDelay, func() error {
+		return s.failWorkflowOnce(ctx, workflowID, workerID, generation, errorMsg, errorCode, errorOp, queryState)
+	})
+}
+
+func (s *PostgresStore) failWorkflowOnce(ctx context.Context, workflowID, workerID string, generation int64, errorMsg, errorCode, errorOp string, queryState map[string]string) error {
+	tx, err := s.beginReadCommittedTxWithRLS(ctx)
 	if err != nil {
 		return fmt.Errorf("fail workflow: begin: %w", err)
 	}
@@ -1147,6 +1175,9 @@ func (s *PostgresStore) FailWorkflow(ctx context.Context, workflowID, workerID s
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE idempotency_keys SET error_msg = $2 WHERE workflow_id = $1 AND tenant_id = $3`,
 		workflowID, sealedErrorMsg, s.tenantID); err != nil {
+		if isPostgresRollbackGuaranteed(err) {
+			return err
+		}
 		s.log().WarnContext(ctx, "idempotency update failed", "error", err)
 	}
 
@@ -1466,7 +1497,13 @@ func (s *PostgresStore) runParentClosePolicyStep(ctx context.Context, query, pay
 // after exhausting all retry attempts.
 
 func (s *PostgresStore) MoveToDeadLetterQueue(ctx context.Context, workflowID, workerID string, generation int64, errMsg, errorCode, errorOp string, queryState map[string]string) error {
-	tx, err := s.beginTxWithRLS(ctx)
+	return withPostgresRollbackGuaranteedRetry(ctx, "move to dead letter queue", postgresTxRetries, postgresTxRetryDelay, func() error {
+		return s.moveToDeadLetterQueueOnce(ctx, workflowID, workerID, generation, errMsg, errorCode, errorOp, queryState)
+	})
+}
+
+func (s *PostgresStore) moveToDeadLetterQueueOnce(ctx context.Context, workflowID, workerID string, generation int64, errMsg, errorCode, errorOp string, queryState map[string]string) error {
+	tx, err := s.beginReadCommittedTxWithRLS(ctx)
 	if err != nil {
 		return fmt.Errorf("move to dead letter queue: begin: %w", err)
 	}
@@ -1521,6 +1558,9 @@ func (s *PostgresStore) MoveToDeadLetterQueue(ctx context.Context, workflowID, w
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE idempotency_keys SET error_msg = $2 WHERE workflow_id = $1 AND tenant_id = $3`,
 		workflowID, sealedErrMsg, s.tenantID); err != nil {
+		if isPostgresRollbackGuaranteed(err) {
+			return err
+		}
 		s.log().WarnContext(ctx, "idempotency update failed", "error", err)
 	}
 
@@ -2432,11 +2472,11 @@ func scanClaimedWorkflows(rows *sql.Rows) ([]*WorkflowInstance, error) {
 		var wf WorkflowInstance
 		var nextWakeAt, createdAt sql.NullTime
 		var tenantID, errorCode, errorOp sql.NullString
-		var writeFailureSuspends, pluginCheckReleases int64
+		var writeFailureSuspends, pluginCheckReleases, capabilityCheckReleases int64
 
 		if err := rows.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
 			&wf.AssignedTo, &nextWakeAt, &tenantID, &createdAt, &errorCode, &errorOp,
-			&wf.Generation, &wf.Priority, &wf.TraceID, &wf.PendingTerminalStatus, &writeFailureSuspends, &pluginCheckReleases); err != nil {
+			&wf.Generation, &wf.Priority, &wf.TraceID, &wf.PendingTerminalStatus, &writeFailureSuspends, &pluginCheckReleases, &capabilityCheckReleases); err != nil {
 			// As in ClaimStickyWorkflows: id is column 0 and already set.
 			return nil, fmt.Errorf("claim workflows scan (workflow %q): %w", wf.ID, err)
 		}
@@ -2454,6 +2494,7 @@ func scanClaimedWorkflows(rows *sql.Rows) ([]*WorkflowInstance, error) {
 		wf.ErrorOp = errorOp.String
 		wf.WriteFailureSuspends = &writeFailureSuspends
 		wf.PluginCheckReleases = &pluginCheckReleases
+		wf.CapabilityCheckReleases = &capabilityCheckReleases
 		wfs = append(wfs, &wf)
 	}
 	return wfs, rows.Err()
@@ -2513,11 +2554,11 @@ func looksLikeJSONObject(result string) bool {
 // wrapRejectedResult returns anything it does not recognise unchanged, so the
 // blanket wrap costs nothing and cannot mislabel an unrelated failure.
 func (s *PostgresStore) FinalizeWorkflowSegment(ctx context.Context, runID, workerID string, generation int64, newEvents []EventRecord, finalStatus string, result string, errorCode string, errorOp string, queryState map[string]string, nextWakeAt time.Time) error {
-	err := wrapRejectedResult(
-		s.finalizeWorkflowSegmentInner(ctx, runID, workerID, generation, newEvents,
-			finalStatus, result, errorCode, errorOp, queryState, nextWakeAt),
-		runID, result)
-	return wrapPostgresFinalizeDBError(err, runID)
+	err := withPostgresRollbackGuaranteedRetry(ctx, "finalize workflow", postgresTxRetries, postgresTxRetryDelay, func() error {
+		return s.finalizeWorkflowSegmentInner(ctx, runID, workerID, generation, newEvents,
+			finalStatus, result, errorCode, errorOp, queryState, nextWakeAt)
+	})
+	return wrapPostgresFinalizeDBError(wrapRejectedResult(err, runID, result), runID)
 }
 
 // wrapPostgresFinalizeDBError classifies a database-originated finalize

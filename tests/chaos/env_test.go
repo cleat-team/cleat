@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -141,12 +142,14 @@ func ownerDB(t *testing.T) *sql.DB {
 	return db
 }
 
-// build compiles the worker and the script guest ONCE per test binary, from tree(t).
+// Build the stock worker and the script guest lazily, once each per test binary.
 var (
-	buildOnce sync.Once
-	workerBin string
-	guestWasm []byte
-	buildErr  error
+	workerOnce     sync.Once
+	workerBuildErr error
+	buildOnce      sync.Once
+	workerBin      string
+	guestWasm      []byte
+	buildErr       error
 	// buildDir is where the worker and the guest were built, removed by TestMain when the run ends normally. A run that is killed or times out
 	// removes nothing; the next run's OwnedTempDir sweeps what such a run left (cleat#4226).
 	buildDir string
@@ -161,13 +164,13 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func build(t *testing.T) (string, []byte) {
+func buildWorker(t *testing.T) string {
 	t.Helper()
-	buildOnce.Do(func() {
+	workerOnce.Do(func() {
 		root := tree(t)
 		dir, err := testutil.OwnedTempDir("chaos-build-")
 		if err != nil {
-			buildErr = err
+			workerBuildErr = err
 			return
 		}
 		buildDir = dir
@@ -176,12 +179,38 @@ func build(t *testing.T) (string, []byte) {
 		cmd := exec.Command("go", "build", "-o", workerBin, "./cmd/cleat-worker")
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
-			buildErr = fmt.Errorf("building cleat-worker in %s: %v\n%s", root, err, out)
+			workerBuildErr = fmt.Errorf("building cleat-worker in %s: %v\n%s", root, err, out)
+			return
+		}
+	})
+	if workerBuildErr != nil {
+		t.Fatal(workerBuildErr)
+	}
+	return workerBin
+}
+
+func build(t *testing.T) (string, []byte) {
+	t.Helper()
+	checkGuestOverride(t)
+	bin := buildWorker(t)
+	buildOnce.Do(func() {
+		root, dir := tree(t), buildDir
+		// A PREBUILT guest, when one was passed in: see guestWasmOverride. It is read before anything is built, because the reason to pass one is
+		// usually that this host cannot build it.
+		if p := os.Getenv("CLEAT_CHAOS_GUEST_WASM"); p != "" {
+			guestWasm, buildErr = os.ReadFile(p)
+			if buildErr != nil {
+				buildErr = fmt.Errorf("CLEAT_CHAOS_GUEST_WASM=%s could not be read: %w", p, buildErr)
+				return
+			}
+			if len(guestWasm) == 0 {
+				buildErr = fmt.Errorf("CLEAT_CHAOS_GUEST_WASM=%s is empty: it is not a built guest, and an empty module would be deployed and fail at the first step rather than here", p)
+			}
 			return
 		}
 		guestDir := filepath.Join(dir, "guest")
 		_ = os.MkdirAll(guestDir, 0o755)
-		cmd = exec.Command("go", "run", "./cmd/cleat", "build", "--target", "go", "-o", guestDir, "./testdata/chaosscript")
+		cmd := exec.Command("go", "run", "./cmd/cleat", "build", "--target", "go", "-o", guestDir, "./testdata/chaosscript")
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
 			buildErr = fmt.Errorf("building the chaosscript guest in %s: %v\n%s", root, err, out)
@@ -191,16 +220,49 @@ func build(t *testing.T) (string, []byte) {
 			guestWasm, buildErr = buildPythonGuest(root, dir)
 			return
 		}
+		if guestLanguage() == "csharp" {
+			guestWasm, buildErr = buildCSharpGuest(root, dir)
+			return
+		}
 		guestWasm, buildErr = os.ReadFile(filepath.Join(guestDir, "workflow.wasm"))
 	})
 	if buildErr != nil {
 		t.Fatal(buildErr)
 	}
-	return workerBin, guestWasm
+	return bin, guestWasm
 }
 
-// guestLanguage is the language of the script guest under test: "go" (the default, a core module) or "python" (a component), chosen with
-// CLEAT_CHAOS_GUEST. The scenarios and the oracles are the same for both: that is the point of a guest that interprets a list.
+// guestWasmOverride is CLEAT_CHAOS_GUEST_WASM: the path to an already built guest (a core module or a component) that build() uses instead of
+// building one. It exists because componentize-py is not on PATH by default here (system python3 is 3.9, and the pinned version is
+// componentize-py==0.25.1): the component can be built in a python3.12 venv with that version (measured working on macOS 2026-12-18) or in the
+// cleat-py-toolchain container (testdata/idle-scale/build.sh, WORKSTREAM.md) and passed in. A path that cannot be read, or an empty file, is a
+// Fatal: it is a failure of the invocation and never a reason to skip.
+//
+// It is a PAIR with CLEAT_CHAOS_GUEST, and checkGuestOverride says so: the override builds nothing, so it cannot say what it built, and everything
+// that records a language — the raw row's `guest` field, the deploy's entry point, the script guest's own dispatch — reads CLEAT_CHAOS_GUEST. A
+// run that sets only the path would write a raw row saying `guest: go` over a Python component, which is a false provenance label on exactly the
+// artefact this override exists to produce.
+func checkGuestOverride(t *testing.T) {
+	t.Helper()
+	// An unknown name used to fall through every branch below and build the GO guest while every raw row it produced said
+	// `guest: <whatever was typed>` — a false provenance label on exactly the artefact this harness publishes. The set is the
+	// languages this file can build, not a list of every language cleat runs.
+	switch g := os.Getenv("CLEAT_CHAOS_GUEST"); g {
+	case "", "go", "python", "csharp":
+	default:
+		t.Fatalf("CLEAT_CHAOS_GUEST=%q is not a guest this harness builds (go, python, csharp): a name it does not know would run the Go guest "+
+			"under a row that says %q, which is a false provenance label rather than a smaller matrix.", g, g)
+	}
+	if os.Getenv("CLEAT_CHAOS_GUEST_WASM") != "" && os.Getenv("CLEAT_CHAOS_GUEST") == "" {
+		t.Fatalf("CLEAT_CHAOS_GUEST_WASM is set but CLEAT_CHAOS_GUEST is not: the prebuilt guest says nothing about which language it was built from, " +
+			"and a raw row recording the default `guest: go` over a Python component is a false label. Set both (for example " +
+			"CLEAT_CHAOS_GUEST=python CLEAT_CHAOS_GUEST_WASM=/path/chaos_script.wasm).")
+	}
+}
+
+// guestLanguage is the language of the script guest under test: "go" (the default, a core module), "python" (a component) or "csharp"
+// (a component), chosen with CLEAT_CHAOS_GUEST. The scenarios and the oracles are the same for all: that is the point of a guest that
+// interprets a list.
 func guestLanguage() string {
 	if g := os.Getenv("CLEAT_CHAOS_GUEST"); g != "" {
 		return g
@@ -224,25 +286,94 @@ func buildPythonGuest(root, dir string) ([]byte, error) {
 }
 
 func entryPoints() string {
-	if guestLanguage() == "python" {
+	if guestLanguage() == "python" || guestLanguage() == "csharp" {
 		return "chaos_script"
 	}
 	return "script"
 }
 
+// guestBuildPlatform is the platform the C# guest is built for: CLEAT_CS_PLATFORM when the caller named one, else the host's. The pinned
+// SDK image is a multi-arch manifest and packages/cleat-csharp/build.sh makes the same choice itself, so asking for it explicitly changes
+// nothing about the build — it is named here so the raw row records the platform that produced its bytes rather than one inferred after
+// the fact. A caller who asked for linux/amd64 on an arm64 host gets that recorded, because it is what build.sh built.
+func guestBuildPlatform() string {
+	if p := strings.TrimSpace(os.Getenv("CLEAT_CS_PLATFORM")); p != "" {
+		return p
+	}
+	if runtime.GOARCH == "arm64" {
+		return "linux/arm64"
+	}
+	return "linux/amd64"
+}
+
+// buildCSharpGuest compiles testdata/chaosscript_cs to a component with the pinned .NET SDK in its container (`cleat build --target
+// csharp`). docker, the image and the toolchain are environmental preconditions, and the caller ASKED for this guest by name: a
+// failure is a Fatal, never a skip (this package has no skip path at all).
+func buildCSharpGuest(root, dir string) ([]byte, error) {
+	out := filepath.Join(dir, "guest-cs")
+	_ = os.MkdirAll(out, 0o755)
+	cmd := exec.Command("go", "run", "./cmd/cleat", "build", "--target", "csharp", "-o", out, "./testdata/chaosscript_cs")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "CLEAT_CS_PLATFORM="+guestBuildPlatform())
+	if b, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("building the C# script guest (CLEAT_CHAOS_GUEST=csharp needs docker and the pinned .NET SDK image, platform %s): %v\n%s",
+			guestBuildPlatform(), err, b)
+	}
+	return os.ReadFile(filepath.Join(out, "chaos_script.wasm"))
+}
+
+// csharpSDKImage is the image and digest the C# toolchain is pinned to, read from packages/cleat-csharp/toolchain.env — the same
+// lock the build runs under. An empty answer is UNMEASURED, and the header guard refuses the row: a C# row nobody can attribute to a
+// toolchain is a number without a provenance. Parsed here rather than written down so a re-pin cannot leave a raw row naming the
+// previous image.
+func csharpSDKImage(root string) string {
+	b, err := os.ReadFile(filepath.Join(root, "packages", "cleat-csharp", "toolchain.env"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "CLEAT_CS_SDK_IMAGE="); ok {
+			return strings.Trim(v, `"'`)
+		}
+	}
+	return ""
+}
+
+// guestToolchainProvenance is what a raw row records about the guest's TOOLCHAIN: the keys the header guard requires for guest=csharp
+// only, because Go and Python rows are built by the checkout's own toolchain and have nothing of their own to name.
+//
+// A guest passed in with CLEAT_CHAOS_GUEST_WASM is NOT built by this run, so neither key can be filled from anything this process knows:
+// claiming the host's platform for bytes somebody else compiled is the false label the pair-check in checkGuestOverride exists to
+// prevent, one key further out. Both keys say so instead, and stay non-empty so the header guard still sees them carried.
+func guestToolchainProvenance(root string) (platform, image string) {
+	if guestLanguage() != "csharp" {
+		return "n/a", "n/a"
+	}
+	if os.Getenv("CLEAT_CHAOS_GUEST_WASM") != "" {
+		const prebuilt = "n/a (prebuilt guest: CLEAT_CHAOS_GUEST_WASM, not built by this run)"
+		return prebuilt, prebuilt
+	}
+	return guestBuildPlatform(), csharpSDKImage(root)
+}
+
 func deploy(t *testing.T, db *sql.DB, wasm []byte, taskQueue string) {
+	t.Helper()
+	deployGuest(t, db, wasm, taskQueue, "chaosscript", entryPoints())
+}
+
+func deployGuest(t *testing.T, db *sql.DB, wasm []byte, taskQueue, name, entry string) {
 	t.Helper()
 	if _, err := db.Exec(`
 		INSERT INTO workflow_defs
 			(name, version, wasm_bytes, entry_points, min_version,
 			 max_history_length, dag_spec, task_queue, abi_version, plugin_deps, tenant_id)
-		VALUES ('chaosscript', 1, $1, ARRAY[$4], 1, 10000, NULL, $2, 1, '{}', $3)
+		VALUES ($5, 1, $1, ARRAY[$4], 1, 10000, NULL, $2, 1, '{}', $3)
 		ON CONFLICT (tenant_id, name, version) DO UPDATE SET
 			wasm_bytes = EXCLUDED.wasm_bytes, entry_points = EXCLUDED.entry_points, min_version = EXCLUDED.min_version,
 			max_history_length = EXCLUDED.max_history_length, dag_spec = EXCLUDED.dag_spec, task_queue = EXCLUDED.task_queue,
 			abi_version = EXCLUDED.abi_version, plugin_deps = EXCLUDED.plugin_deps`,
-		wasm, taskQueue, defaultTenant, entryPoints()); err != nil {
-		t.Fatalf("deploying the chaosscript definition: %v", err)
+		wasm, taskQueue, defaultTenant, entry, name); err != nil {
+		t.Fatalf("deploying definition %s: %v", name, err)
 	}
 }
 
@@ -299,6 +430,11 @@ func startWorker(t *testing.T, bin, taskQueue, svcURL string, extra ...string) *
 // launchWorker is startWorker without the cleanup: the caller owns the process and must kill it (the warm reaper, which outlives every test but is killed by TestMain).
 func launchWorker(t *testing.T, bin, taskQueue, svcURL string, extra ...string) *worker {
 	t.Helper()
+	return launchWorkerWithEnv(t, bin, taskQueue, svcURL, nil, extra...)
+}
+
+func launchWorkerWithEnv(t *testing.T, bin, taskQueue, svcURL string, env []string, extra ...string) *worker {
+	t.Helper()
 	ownerDB := ownerDSN()
 	w := &worker{log: &strings.Builder{}}
 	args := []string{
@@ -319,6 +455,7 @@ func launchWorker(t *testing.T, bin, taskQueue, svcURL string, extra ...string) 
 	}
 	cmd := exec.Command(bin, append(append(args, residencyFlags(extra)...), extra...)...)
 	cmd.Dir = tree(t)
+	cmd.Env = append(cmd.Environ(), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout = &syncWriter{w: w.log, mu: &w.mu}
 	cmd.Stderr = &syncWriter{w: w.log, mu: &w.mu}

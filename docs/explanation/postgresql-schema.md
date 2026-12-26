@@ -1,7 +1,10 @@
 # PostgreSQL Schema
 
-Cleat uses PostgreSQL as its sole infrastructure dependency, serving four
-roles: blob store, state store, work queue, and timer service.
+Cleat's default deployment uses PostgreSQL as its only infrastructure dependency.
+PostgreSQL serves as the blob store, state store, work queue, and timer service.
+
+> **Database tier (the default implementation).** This page describes the PostgreSQL schema.
+> [MySQL and SQL Server](../reference/database-backends.md) serve the same contract using their own schemas.
 
 ## Schema File
 
@@ -77,6 +80,7 @@ Stores compiled WASM blobs, versioned by workflow name. Each deploy creates a
 new version.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_defs (
     name TEXT NOT NULL,
     version INTEGER NOT NULL,
@@ -97,6 +101,8 @@ CREATE TABLE workflow_defs (
     exposure TEXT NOT NULL DEFAULT 'auth' CHECK (exposure IN ('public', 'auth', 'internal')),
     input_validation_disabled BOOLEAN NOT NULL DEFAULT false,
     library TEXT,
+    sortable_state_keys TEXT[] COLLATE "C",
+    max_memory_mb INTEGER NOT NULL DEFAULT 0 CONSTRAINT workflow_defs_max_memory_mb_nonnegative CHECK (max_memory_mb >= 0),
     PRIMARY KEY (tenant_id, name, version),
     CHECK ((library IS NULL) <> (wasm_bytes IS NULL)),
     FOREIGN KEY (library, name, version) REFERENCES library.members (library, name, version) ON DELETE RESTRICT
@@ -145,6 +151,7 @@ its migrations stop before this one.
 | `tenant_library_installs` | application schema | Which bundle of a library a tenant has installed; an explicit upgrade updates `bundle_version` and rewrites `installed_at` in place, so `installed_at` is when the current bundle was installed |
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE tenant_library_installs (
     tenant_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
     library TEXT NOT NULL,
@@ -201,6 +208,7 @@ the older, wide table and is refused rather than converted; see
 `docs/operations/upgrading.md`.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_instances (
     id TEXT NOT NULL,
     parent_close_policy TEXT DEFAULT 'ABANDON',
@@ -235,7 +243,7 @@ that prose yet — not that the column does not exist.
 | `sticky_worker_id` | TEXT | Preferred worker for cache locality |
 | `trace_id` | TEXT | OpenTelemetry trace ID for observability |
 | `parent_workflow_id` | TEXT | Exposed as `parent_workflow_id` on the API's workflow object since cleat#1103. The run that spawned this one; `NULL` for a run nobody spawned, and inherited through `ContinueAsNew` so a continuation of a child is still that parent's child. `GetChildCount` and `enforceParentClosePolicy` key off this column. **Not** `continued_from` below, which names the opposite relation — that row states the distinction from the other side. Written since children existed and readable by no client until #1103: the column was in no `GetWorkflowByID` SELECT on any dialect. |
-| `continued_from` | TEXT | Exposed as `continued_from` on the API's workflow object, and followed by `GET /api/workflows/:id/terminal`. The run that continued into this one. `NULL` unless `ContinueAsNew` created this row, and `NULL` on every row written before migration 045. **Not** `parent_workflow_id`: a continuation is not a child, and `GetChildCount` and `enforceParentClosePolicy` both key off that column — see cleat#826 and the migration header. |
+| `continued_from` | TEXT | Exposed as `continued_from` on the API's workflow object, and followed by `GET /api/workflows/:id/terminal`. The run that continued into this one. `NULL` unless `ContinueAsNew` created this row, and `NULL` on every row written before the column existed (the migration that added it is folded into `migrations/postgres/001_schema.sql`). **Not** `parent_workflow_id`: a continuation is not a child, and `GetChildCount` and `enforceParentClosePolicy` both key off that column — see cleat#826 and the migration header. |
 | `reclaim_count` | BIGINT | Exposed as `reclaim_count` on the API's workflow object. How many times `ReapStaleInstances` has taken this workflow back from a worker that stopped heartbeating. **Not a bound** — nothing compares it to a limit, deliberately: what reaches it is infrastructure (host OOM, node failure, deploy, SIGKILL) rather than workload, since a runaway guest is interrupted by the worker's own limits and fails terminally instead. **Not `generation`**, which counts *claims* — the ordinary suspend/resume path drives that column, and a workflow that completed successfully without ever being reclaimed has been measured at generation 12. `0` on every row written before migration 052; nothing is backfilled. See cleat#1008. |
 | `completed_by` | TEXT | The worker that performed the terminal write, recorded at the moment the lease is surrendered. `assigned_to` is a LEASE and every terminal write clears it while fencing on it, so it is blank on every finished run and cannot answer "which worker ran this" after the fact. NULL for a run that reached a terminal state without ever being claimed, and for every row written before migration 074 — nothing is backfilled. A run terminated through its DEFER PHASE names the worker that ran the defer phase, not the body: that transition clears the lease deliberately, to fence the old owner out. See cleat#1118. |
 
@@ -272,6 +280,7 @@ Ordered list of every cleat call, sleep, signal, defer, and child workflow
 event. This is the core of the replay mechanism.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE event_history (
     workflow_id TEXT NOT NULL,
     step INTEGER NOT NULL,
@@ -329,6 +338,7 @@ executing real calls for the first uncompleted step.
 External signals delivered to running workflows.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_signals (
     workflow_id TEXT NOT NULL,
     signal_name TEXT NOT NULL,
@@ -381,6 +391,7 @@ Cron-based recurring workflow execution. Created via `cleat schedule add` or
 the REST API.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_schedules (
     name TEXT NOT NULL,
     def_name TEXT NOT NULL,
@@ -442,6 +453,7 @@ the same thing everywhere. See `migrations/postgres/072`.
 Inter-workflow promise coordination (for cross-workflow data passing).
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_promises (
     workflow_id TEXT NOT NULL,
     promise_id TEXT NOT NULL,
@@ -478,6 +490,7 @@ still alive. See `claimedKeyTTL`'s doc comment (`engine/concurrency_key_holder.g
 reasoning, including why renewal-on-activity was rejected.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE concurrency_keys (
     key_hash BYTEA NOT NULL,
     key_text TEXT NOT NULL,
@@ -501,6 +514,7 @@ Registration is explicit, not implicit-on-first-use: a name exists before anythi
 against it, so capacity is never conjured by whichever run happened to start first.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE queues (
     tenant_id            UUID NOT NULL REFERENCES admin.tenants(tenant_id) ON DELETE CASCADE,
     name                 TEXT NOT NULL,
@@ -542,6 +556,7 @@ rather than until `expires_at` passes (cleat#1965) -- see `concurrency_keys` abo
 reasoning, which applies here identically.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE queue_holders (
     tenant_id    UUID NOT NULL,
     queue_name   TEXT NOT NULL,
@@ -573,6 +588,7 @@ admission timestamp: "how many admissions fall inside the trailing window right 
 `expires_at` answers both with one comparison against `now()`.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE queue_rate_tokens (
     tenant_id    UUID NOT NULL REFERENCES admin.tenants(tenant_id) ON DELETE CASCADE,
     queue_name   TEXT NOT NULL,
@@ -592,6 +608,7 @@ a burst through the limiter should have caught. `workflow_id` is carried for dia
 Update handler requests (in-flight workflow mutations).
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_update_requests (
     workflow_id TEXT NOT NULL,
     request_id TEXT NOT NULL,   -- the row's identity; update_name is NOT unique

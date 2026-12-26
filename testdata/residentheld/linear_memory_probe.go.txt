@@ -1,0 +1,4 @@
+package main
+
+// linearMemoryPages returns the guest's linear-memory size in 64 KiB pages; implemented in assembly (linear_memory_probe_wasm.s).
+func linearMemoryPages() int32

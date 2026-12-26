@@ -27,7 +27,7 @@ type benchConfig struct {
 	Poll         string
 }
 
-var benchKnownRows = map[string]bool{"start": true, "signal": true, "timer": true, "history": true, "queries": true}
+var benchKnownRows = map[string]bool{"start": true, "signal": true, "timer": true, "history": true, "queries": true, "breakdown": true}
 
 // parseBenchConfig reads the knobs through get (os.Getenv in a run). A knob that is SET and does not parse is an error and not a silent fall back to the default: a mistyped poll or row
 // name would otherwise run a different benchmark from the one asked for and print its numbers as if it were that one (an unparseable CLEAT_BENCH_POLL used to run at 500ms).
@@ -58,7 +58,7 @@ func parseBenchConfig(get func(string) string) (benchConfig, error) {
 	for _, r := range strings.Split(rows, ",") {
 		r = strings.TrimSpace(r)
 		if !benchKnownRows[r] {
-			return c, fmt.Errorf("CLEAT_BENCH_ROWS names %q, which is not a row (start, signal, timer, history, queries)", r)
+			return c, fmt.Errorf("CLEAT_BENCH_ROWS names %q, which is not a row (start, signal, timer, history, queries, breakdown)", r)
 		}
 		c.Rows[r] = true
 	}

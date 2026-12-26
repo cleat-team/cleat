@@ -6,6 +6,12 @@ import (
 )
 
 // DatabaseAccess represents the level of database access a plugin is granted.
+//
+// Internal by intent, not a contract: it belongs to the in-tree driver API,
+// not an extension point for plugins outside this repository. The contract is
+// the host-call surface a workflow sees; see
+// docs/contributor/plugins/plugin-developer-guide.md, "Plugins are part of the
+// OS".
 type DatabaseAccess string
 
 const (

@@ -81,7 +81,7 @@ func TestCheckRLSEnforced_PassesForUnprivilegedRole(t *testing.T) {
 // isolating nothing, which is precisely the state the deleted root schema.sql
 // produced.
 func TestCheckRLSEnforced_ReportsMissingPolicies(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_rls_check_nopolicy_test")
+	db := bootstrapScratchDB(t)
 
 	if _, err := db.Exec(`
 		DO $$

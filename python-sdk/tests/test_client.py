@@ -269,8 +269,8 @@ def test_list_page_asks_for_no_order_unless_given_one(worker):
 
 
 def test_a_worker_refusal_of_an_order_is_raised_with_its_message(worker):
-    worker.on("GET", "/api/workflows", (400, {"error": "order_by supports only created_at (got \"state.status\")"}))
-    with pytest.raises(CleatAPIError, match="only created_at"):
+    worker.on("GET", "/api/workflows", (400, {"error": "state order key is not declared: status requires --sortable-state-key"}))
+    with pytest.raises(CleatAPIError, match="--sortable-state-key"):
         CleatClient(worker.url).list_page(order_by="state.status")
 
 

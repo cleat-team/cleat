@@ -46,10 +46,11 @@ func (s *apiServer) handleListLibraryInstalls(w http.ResponseWriter, r *http.Req
 		s.writeLibraryReadError(w, r, err)
 		return
 	}
-	if installs == nil {
-		installs = []engine.InstalledLibrary{}
+	out := make([]InstalledLibraryWire, 0, len(installs))
+	for _, inst := range installs {
+		out = append(out, InstalledLibraryWire(inst))
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{"installs": installs})
+	s.writeJSON(w, http.StatusOK, LibraryInstallsReplyWire{Installs: out})
 }
 
 // handleListLibraries serves GET /api/libraries[?library=<name>]: {"bundles": [...]}.
@@ -75,7 +76,8 @@ func (s *apiServer) handleListLibraries(w http.ResponseWriter, r *http.Request) 
 	}
 	// One question to the hook per library, not per bundle. A refused library is left out whole.
 	entitled := map[string]bool{}
-	out := []engine.LibraryBundleSummary{}
+	// Non-nil so the empty case is {"bundles":[]} and never {"bundles":null}.
+	out := []LibraryBundleSummaryWire{}
 	for _, b := range bundles {
 		allowed, asked := entitled[b.Library]
 		if !asked {
@@ -87,9 +89,28 @@ func (s *apiServer) handleListLibraries(w http.ResponseWriter, r *http.Request) 
 		}
 		// Who published is an operator's identity and a tenant has no use for it.
 		b.PublishedBy = ""
-		out = append(out, b)
+		out = append(out, libraryBundleSummaryWire(b))
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{"bundles": out})
+	s.writeJSON(w, http.StatusOK, LibraryBundlesReplyWire{Bundles: out})
+}
+
+// libraryBundleSummaryWire converts one catalogue row to its wire type. It is
+// element-wise rather than a Go struct conversion because Members changes
+// element type, and the declaration ORDER is preserved deliberately: the
+// existing byte-pinned test compares the whole body, so a reordered field would
+// red it.
+func libraryBundleSummaryWire(b engine.LibraryBundleSummary) LibraryBundleSummaryWire {
+	members := make([]LibraryMemberSummaryWire, 0, len(b.Members))
+	for _, m := range b.Members {
+		members = append(members, LibraryMemberSummaryWire(m))
+	}
+	return LibraryBundleSummaryWire{
+		Library:       b.Library,
+		BundleVersion: b.BundleVersion,
+		PublishedAt:   b.PublishedAt,
+		PublishedBy:   b.PublishedBy,
+		Members:       members,
+	}
 }
 
 func (s *apiServer) writeLibraryReadError(w http.ResponseWriter, r *http.Request, err error) {

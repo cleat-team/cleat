@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	goscanner "go/scanner"
 	"go/token"
 	"os"
@@ -62,24 +63,6 @@ const (
 	// cleat#3786 redesigned that signature, because a constant nothing carries is
 	// a reason nobody can be held to.
 	reasonNotInTheComponentWorld exemptReason = "not-in-the-component-world"
-
-	// reasonWitReturnsNothing: the WIT function IS declared but returns no value
-	// at all, so a component guest has no word and no case in which to receive a
-	// refusal. The refused call simply has no effect, which is the guarantee the
-	// host needs; the guest continues past it and the next new-work call it makes
-	// is refused in its own right. Today that is durable-delete-cron, and it is a
-	// wire-format gap rather than an SDK one: closing it is a WIT change, as for
-	// python-sdk's delete_cron (3.201).
-	reasonWitReturnsNothing exemptReason = "wit-returns-nothing"
-
-	// reasonWitReturnsAPlainString: the WIT function returns a bare string, which
-	// is neither result<string, call-failure> nor a 64-bit scalar, so a component
-	// guest receives a refusal as an empty string. The refused call has no effect
-	// and every later call that needs its answer (an empty promise id, an empty
-	// previous scope) is refused in its own right, so the host's guarantee holds;
-	// what is lost is the guest's chance to unwind at the call itself. Closing it
-	// is a WIT change, the same one the durable-defer redesign makes for that call.
-	reasonWitReturnsAPlainString exemptReason = "wit-returns-a-plain-string"
 )
 
 // stopSurface declares, for one host stop site, which Go adapters and which WIT
@@ -144,34 +127,31 @@ var stopSurfaces = map[string]stopSurface{
 		wit:      []string{"durable-acquire-lock"},
 		py:       []string{"acquire_lock_ms"},
 	},
-	// The three fire-and-forget calls (§3.302). All scalar-returning, so each
-	// needs `py`; and none has a Go adapter, for a reason worth stating because
-	// it is not the same as Fetch's. Fetch has no adapter because Go reaches it
-	// through DurableCall. These have none because they are ABSENT FROM
-	// wasm/usage.go, so the scanner never records them as used, no adapterDefs
-	// entry is consulted, and no HostCallsOptions field is emitted -- leaving
-	// HostCallsImpl.signalWorkflow nil and the SDK method returning its
-	// "can only be called from within a workflow function" error. A Go WASM
-	// guest cannot reach these host functions at all.
+	// The three fire-and-forget calls (§3.302). All scalar-returning, so each needs `py`.
 	//
-	//	grep -oE '\{"[a-z_]+", "\w+"\}' wasm/usage.go | sort -u
+	// Until cleat#4193 these three declared `adapters: nil` with reasonNoGoAdapter, on the grounds that they were ABSENT FROM wasm/usage.go.
+	// That was already false: wasm/usage.go maps cleat_signal_workflow, cleat_send and cleat_schedule_invoke to the SignalWorkflow, DurableSend
+	// and ScheduleInvoke adapters, so the scanner records them as used and HostCallsOptions carries their fields. What was missing was the
+	// sentinel test in those three adapters, and this entry excused it -- the entry named the reason a Go adapter SHOULD be absent, and a
+	// declaration is not a measurement. The d0 probe (tests/hostcalls/runner, TestR1StopProbe) measured the consequence: a Go guest refused in
+	// a defer segment read the sentinel as errCode 0x80000000, ran on and executed the step the segment exists to prevent.
+	//
+	// DurableScheduleInvoke's entry is keyed by the ENGINE method, but the adapter is `ScheduleInvoke`: adapterDefs is keyed by the field name
+	// the generator emits, and `DurableScheduleInvoke` is not one (allAdapters would refuse it).
 	"SignalWorkflow": {
-		adapters:   nil,
-		adapterWhy: reasonNoGoAdapter,
-		wit:        []string{"durable-signal-workflow"},
-		py:         []string{"signal_workflow"},
+		adapters: []string{"SignalWorkflow"},
+		wit:      []string{"durable-signal-workflow"},
+		py:       []string{"signal_workflow"},
 	},
 	"DurableSend": {
-		adapters:   nil,
-		adapterWhy: reasonNoGoAdapter,
-		wit:        []string{"durable-send"},
-		py:         []string{"send"},
+		adapters: []string{"DurableSend"},
+		wit:      []string{"durable-send"},
+		py:       []string{"send"},
 	},
 	"DurableScheduleInvoke": {
-		adapters:   nil,
-		adapterWhy: reasonNoGoAdapter,
-		wit:        []string{"durable-schedule-invoke"},
-		py:         []string{"schedule_invoke"},
+		adapters: []string{"ScheduleInvoke"},
+		wit:      []string{"durable-schedule-invoke"},
+		py:       []string{"schedule_invoke"},
 	},
 	// The three string-returning calls (§3.300). Before that change their WIT
 	// spelled the return as a bare `string`, which has nowhere to put the
@@ -206,23 +186,24 @@ var stopSurfaces = map[string]stopSurface{
 		wit:      []string{"continue-as-new-versioned"},
 		py:       []string{"continue_as_new_versioned"},
 	},
-	// cleat#4083. Go's adapter is guarded; Java and Rust carry the check; a
-	// component guest cannot receive it because the WIT function has no return.
+	// cleat#4083. Go's adapter is guarded; Java and Rust carry the check. The WIT function returned nothing until
+	// cleat#5176 made it result<_, call-failure>, so a component guest receives the stop now.
 	"DeleteCron": {
 		adapters: []string{"DeleteCron"},
-		witWhy:   reasonWitReturnsNothing,
+		wit:      []string{"durable-delete-cron"},
 	},
 	// The cleat#4079 audit. Go's adapters are guarded; Java and Rust carry the
-	// check; a component guest cannot receive it because both WIT functions
-	// return a plain string.
+	// check. CreatePromise's WIT function returns result<string, call-failure>
+	// (cleat#5170), and SetScope's does too (cleat#5145), so a component guest
+	// receives the stop at both.
 	"CreatePromise": {
 		adapters: []string{"CreatePromise"},
-		witWhy:   reasonWitReturnsAPlainString,
+		wit:      []string{"durable-create-promise"},
 	},
 	// Keyed by SetScope, the method that goes through step (the refusal is the dispatcher's, cleat#4211); it is also the Go adapter.
 	"SetScope": {
 		adapters: []string{"SetScope"},
-		witWhy:   reasonWitReturnsAPlainString,
+		wit:      []string{"set-scope"},
 	},
 	// Keyed by DurableCall, the method that goes through step: the refusal is the dispatcher's (cleat#4152, G3), and the method is also the Go adapter.
 	"DurableCall": {
@@ -302,15 +283,15 @@ var stopSurfaces = map[string]stopSurface{
 	// promise. A defer segment exists to run a terminated workflow's cleanup,
 	// not to service new requests.
 	//
-	// No WIT yet: updates are implemented for the core-ABI SDKs first, so a
-	// component guest cannot call either function and there is no signature to
-	// carry the refusal. That is reasonNotInTheComponentWorld rather than an
-	// oversight -- when the Python component path gains them, both need a WIT
-	// declaration and, if it returns a scalar, a `py` entry.
+	// DurablePollUpdate's WIT function returns result<string, call-failure>
+	// (cleat#5145), so a component guest receives the stop. DurableCompleteUpdate
+	// below still carries reasonNotInTheComponentWorld, which is stale: the WIT
+	// declares durable-complete-update (-> u64), so it has a signature and wants
+	// a `py` entry rather than that reason. Left as found; this change closes
+	// only the two string callbacks.
 	"DurablePollUpdate": {
 		adapters: []string{"PollUpdate"},
-		wit:      nil,
-		witWhy:   reasonNotInTheComponentWorld,
+		wit:      []string{"durable-poll-update"},
 	},
 	"DurableCompleteUpdate": {
 		adapters: []string{"CompleteUpdate"},
@@ -931,15 +912,125 @@ func TestTheThreeStopSurfacesAgree(t *testing.T) {
 				"see javaCallsThatMustNotCheck for the layout where bit 31 is reachable.", a)
 		}
 	}
-	for _, w := range sortedStopKeys(outcomeWit) {
-		if !declaredWit[w] {
-			t.Errorf("WIT function %q returns result<string, call-failure> but no host stop "+
-				"site declares it.\n\nThe type promises a refusal the host cannot produce.", w)
-		}
+	for _, msg := range outcomeWitExemptionErrors(outcomeWit, declaredWit, neverStopSpecs(t), outcomeWitNotAStopSite) {
+		t.Error(msg)
 	}
 
 	t.Logf("stop surfaces in agreement: %d host sites, %d guarded Go adapters, %d WIT "+
 		"call-outcome functions", len(sites), len(wrappedAdapters), len(outcomeWit))
+}
+
+// exemptReason for an outcome WIT function that is not a stop site: the type carries failures only.
+const reasonCallFailureCarriesFailuresOnly exemptReason = "call-failure-carries-failures-only"
+
+// notAStopSite is one exemption from the "a call-failure function must be a declared stop site" rule: the WIT function, the step spec that
+// backs it, and why the host never makes it the `suspended` case.
+type notAStopSite struct {
+	spec string // the stepSpec variable in engine/, which neverStopSpecs must still list
+	why  exemptReason
+}
+
+// outcomeWitNotAStopSite is the closed list of WIT functions typed result<..., call-failure> that the host can never answer with the
+// `suspended` case. The type is there for FAILURES: the call's packed word carries an errCode that a bare string discarded (cleat#5177).
+//
+//   - durable-list-crons: listCronsStep is `Refuse: neverRefuse` and cannot answer the stop sentinel after a suspension either
+//     (engine/schedules.go), so it is not a host stop site and no stopSurfaces entry can honestly name it. It is typed result<string,
+//     call-failure> so a store failure is an err(failed) and not a successful string holding the message.
+//
+// A row is held to what it says by outcomeWitExemptionErrors: it goes stale the moment its spec can refuse or answer the stop.
+var outcomeWitNotAStopSite = map[string]notAStopSite{
+	"durable-list-crons": {spec: "listCronsStep", why: reasonCallFailureCarriesFailuresOnly},
+}
+
+// outcomeWitExemptionErrors is direction 6 of TestTheThreeStopSurfacesAgree over values already read, so each rule can be handed a
+// known positive. It reports:
+//
+//	(a) an outcome function that is neither declared by a stop site nor exempt;
+//	(b) an exemption whose spec is not in neverStop: the spec became refusable or able to answer the stop, so the call IS a stop site and
+//	    must be declared in stopSurfaces instead;
+//	(c) an exemption whose WIT function is no longer an outcome function;
+//	(d) an exemption whose WIT function is also declared by a stop site, which makes the exemption a second, contradictory answer.
+func outcomeWitExemptionErrors(outcome, declared map[string]bool, neverStop map[string]bool, rows map[string]notAStopSite) []string {
+	var errs []string
+	for _, w := range sortedStopKeys(outcome) {
+		if _, exempt := rows[w]; !declared[w] && !exempt {
+			errs = append(errs, fmt.Sprintf("WIT function %q returns result<..., call-failure> but no host stop "+
+				"site declares it.\n\nThe type promises a refusal the host cannot produce. If the host never refuses "+
+				"this call (its spec is `Refuse: neverRefuse` and cannot answer the stop), add a row to outcomeWitNotAStopSite "+
+				"instead.", w))
+		}
+	}
+	names := make([]string, 0, len(rows))
+	for w := range rows {
+		names = append(names, w)
+	}
+	sort.Strings(names)
+	for _, w := range names {
+		row := rows[w]
+		if !neverStop[row.spec] {
+			errs = append(errs, fmt.Sprintf("outcomeWitNotAStopSite[%q] says %s is never a stop site, but it is not in neverStopSpecs: "+
+				"the spec can now refuse or answer a guest with the stop, so %q IS a stop site.\n\nDeclare it in stopSurfaces "+
+				"and delete this row; the row is stale.", w, row.spec, w))
+		}
+		if !outcome[w] {
+			errs = append(errs, fmt.Sprintf("outcomeWitNotAStopSite[%q] exempts a function that is no longer typed result<..., call-failure>; "+
+				"delete the row.", w))
+		}
+		if declared[w] {
+			errs = append(errs, fmt.Sprintf("outcomeWitNotAStopSite[%q] exempts a function that stopSurfaces also declares as a stop site; "+
+				"it cannot be both.", w))
+		}
+	}
+	return errs
+}
+
+// TestOutcomeWitExemptionsRefuseAStaleRow is the known positive for outcomeWitExemptionErrors: each rule is given a fixture that
+// breaks it, and the real tree's row is given none.
+func TestOutcomeWitExemptionsRefuseAStaleRow(t *testing.T) {
+	outcome := map[string]bool{"a-call": true, "b-call": true}
+	rows := map[string]notAStopSite{"b-call": {spec: "bStep", why: reasonCallFailureCarriesFailuresOnly}}
+	never := map[string]bool{"bStep": true}
+	clean := func() []string {
+		return outcomeWitExemptionErrors(outcome, map[string]bool{"a-call": true}, never, rows)
+	}
+	if got := clean(); len(got) != 0 {
+		t.Fatalf("the baseline fixture must be clean, got %v", got)
+	}
+	for _, c := range []struct {
+		name     string
+		outcome  map[string]bool
+		declared map[string]bool
+		never    map[string]bool
+		rows     map[string]notAStopSite
+		want     string
+	}{
+		{"(a) undeclared and unexempt", outcome, map[string]bool{}, never, rows, `"a-call" returns result<..., call-failure> but no host stop site declares it`},
+		{"(b) spec no longer never-stop", outcome, map[string]bool{"a-call": true}, map[string]bool{}, rows, "it is not in neverStopSpecs"},
+		{"(c) not an outcome function", map[string]bool{"a-call": true}, map[string]bool{"a-call": true}, never, rows, "no longer typed result"},
+		{"(d) also declared", outcome, map[string]bool{"a-call": true, "b-call": true}, never, rows, "also declares as a stop site"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := strings.Join(outcomeWitExemptionErrors(c.outcome, c.declared, c.never, c.rows), "\n")
+			if !strings.Contains(got, c.want) {
+				t.Errorf("errors %q do not contain %q", got, c.want)
+			}
+		})
+	}
+	// The real tree: every row the map holds is backed, so the rule reports nothing against it.
+	outcomeWit, _, _ := witCallOutcomeFuncs(t)
+	declared := map[string]bool{}
+	for _, s := range stopSurfaces {
+		for _, w := range s.wit {
+			declared[w] = true
+		}
+	}
+	if got := outcomeWitExemptionErrors(outcomeWit, declared, neverStopSpecs(t), outcomeWitNotAStopSite); len(got) != 0 {
+		t.Errorf("the real tree's exemptions report %v", got)
+	}
+	if len(outcomeWitNotAStopSite) != 1 || !outcomeWit["durable-list-crons"] {
+		t.Errorf("the real tree has %d exemption rows, and durable-list-crons outcome=%v; want one row for durable-list-crons",
+			len(outcomeWitNotAStopSite), outcomeWit["durable-list-crons"])
+	}
 }
 
 // TestEveryResultReturningWitFunctionCanActuallyCarryTheStop closes a gap the

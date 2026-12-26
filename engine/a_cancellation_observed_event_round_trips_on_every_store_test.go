@@ -19,6 +19,18 @@ import (
 	"time"
 )
 
+// forceBatchArm puts af on the batch arm in a way the rate sampler cannot undo (cleat#4921). Setting batchMode alone is a timing bet: Flush calls
+// updateRate first, which samples at most every 100 ms and clears batchMode when rateEWMA < exitThreshold. With no fresh steps the EWMA decays to 0, so
+// a runner stalled past one sample interval (-race) exits batch mode and Flush refuses the arm. exitThreshold = 0 makes that condition impossible,
+// because rateEWMA is never negative (rate is clamped to >= 0 and rateAlpha is a positive weight), whatever the scheduling. NewAdaptiveFlusher
+// cannot be asked for 0 (it replaces <= 0 with the default), so it is set under the lock afterwards. READ: engine/adaptive_flush.go updateRate.
+func forceBatchArm(af *AdaptiveFlusher) {
+	af.mu.Lock()
+	defer af.mu.Unlock()
+	af.batchMode = true
+	af.exitThreshold = 0
+}
+
 func TestACancellationObservedEventRoundTripsOnEveryStore(t *testing.T) {
 	cases := []EventRecord{
 		{Step: 0, EventType: EventTypeCancellationObserved, Response: "stop", TimestampMs: 1_700_000_000_000},
@@ -76,9 +88,19 @@ func TestACancellationObservedEventRoundTripsOnEveryStore(t *testing.T) {
 				t.Fatalf("StartNewRun (batch): %v", err)
 			}
 			af := NewAdaptiveFlusher(pg.db, DefaultTenantUUID, 8*time.Millisecond, 1, 0, 0, 0)
+			forceBatchArm(af)
+			// The measurement that would have caught cleat#4921: fake the slow sample a stalled runner (-race) produces, so updateRate takes its
+			// sample, and require that the arm survives it. Deterministic: no sleep, the elapsed time is set rather than waited for.
 			af.mu.Lock()
-			af.batchMode = true
+			af.lastSample = time.Now().Add(-200 * time.Millisecond)
 			af.mu.Unlock()
+			af.updateRate()
+			af.mu.Lock()
+			stillBatch := af.batchMode
+			af.mu.Unlock()
+			if !stillBatch {
+				t.Fatalf("PRECONDITION FAILED: a rate sample cleared the forced batch arm")
+			}
 			prev := ""
 			for _, ev := range cases {
 				prev = computeEventChecksum(ev, prev)

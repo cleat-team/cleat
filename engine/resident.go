@@ -9,6 +9,9 @@ import (
 	"github.com/cleat-team/cleat/monitoring/prometheus"
 )
 
+// Until cleat#4426 every Go run was charged the table's 24 MiB, fixed at claim time. Since then a core module is charged the linear memory read at its wait plus
+// residentStoreAllowance, and a component still gets the table.
+//
 // Residency: a wait that cannot be answered yet may PARK, holding the run on its worker until the wait is due, instead of suspending it and replaying
 // it on a later claim (cleat#4162; the design and the measurements behind every default here are docs/design/resident-suspended-runs.md). The choice
 // is parkOrSuspend's (park.go); this file is the wake source it asks.
@@ -21,11 +24,17 @@ import (
 //   - the memory of a held instance is measured for MINIMAL guests, not for real workflows: Go in design section 9a, Python and C# in WS-cleat1's component-held-
 //     instances measurement (2026-11-20, cleat-internal/measurements/component-held-instances-2026-11-20/README.md, arm64 only). Go, Python and C# are admitted. Each
 //     figure below is the measured one ROUNDED UP to a whole MiB, and the more expensive of the measured guests where there were two. What a guest ALLOCATES before it
-//     blocks is not in any figure and adds on top roughly one for one (measured: a guest that touched 64 MiB cost 64 MiB more, in both Python and C#), so a table
+//     blocks is not in any TABLE figure (which charges components; a core module's charge is read at its wait and includes it, cleat#4426) and adds on top roughly one for one (measured: a guest that touched 64 MiB cost 64 MiB more, in both Python and C#), so a table
 //     entry is a floor for a guest that does real work, never a ceiling.
 //   - the replay cost model (a fixed start-up of 0.44 to 0.67 s per claim) is measured; the cost PER EVENT is not, so it defaults to zero and the
 //     multiplier has no effect until it is. With the defaults the window is the floor.
 //   - the 10x multiplier, the 10 s floor and the 5 min cap are a starting point, not measurements. Tuning them on real workflows is cleat#4187.
+
+// residentStoreAllowance is what a held core module is charged on top of its measured linear memory: the wasmtime store, the engine session and the blocked host
+// call's native thread (cleat#4426). It is the 1 MiB the table's Python and C# lines carry. Measured 2026-12-14 on linux/arm64 for held Go runs (docs/benchmarks/resident-measured-charge/README.md): the summed
+// charge was 3.6 MiB (idle) to 4.0 MiB (16 MiB held) per run ABOVE the increase in Pss, because memory.size counts pages the guest never touched, so the allowance was not what covered the
+// store and session there. That is one platform and an engine test process, not a worker daemon, and x86-64 is unmeasured.
+const residentStoreAllowance = 1 << 20
 
 // defaultResidentInstanceBytes is what admitting one held instance of a language is charged against the resident-memory budget. A language absent
 // from this table is REFUSED: there is no figure for it, and "unknown, so probably small" is the wrong way to fail. Java, Rust and JavaScript have no figure.
@@ -41,14 +50,14 @@ var defaultResidentInstanceBytes = map[string]uint64{
 	// session, 10.5, rounded up to 11. THE CAVEAT: a component built BEFORE cleat#4387 costs about 8 MiB more, and the engine cannot tell the two apart from the bytes;
 	// --memory-soft-limit, which reads the cgroup's real use, is what catches it.
 	"python": 11 << 20,
-	// C#: 57.4 MiB after that churn at the 8 MiB GC segments of cleat#4386 (16.8 with none, 48.7 before cleat#4386). Plus 1 MiB, 58.4, rounded up to 59. So the 8 MiB segments save
-	// about 32 MiB for a workflow that allocates nothing large and only about 8 for one that churns large objects: the GC's large-object heap grows with them. The same churn on a
-	// build with the DEFAULT segments reads 65.3 MiB (the old table's 65.7, reproduced) at a 256 MiB per-store limit and 49.2 at 64 (the old 49.5), so the old basis is understood
-	// now. THE SAME CAVEAT: a component built before cleat#4386 costs about 8 MiB more after churn and about 32 more with none.
-	// What is NOT in any of these figures is LIVE data: wasm memory never shrinks and 1 MiB held costs about 1 MiB (measured), so a guest that once held 100 MiB keeps it, which is a
+	// C#: about 33 MiB after stage-0 churn and 17 MiB idle, from the arm64 Pss fit over N=4,8,16,32 using 8 MiB segments and
+	// GCConserveMemory=9 (cleat#4440, docs/benchmarks/csharp-gc-options.md). Add 1 MiB for the store and session and round up to 34.
+	// Older 8 MiB builds and builds that opt out still cost about 57 MiB after churn. Builds predating cleat#4386 can cost about 65 MiB.
+	// The table charges these builds as C# too. Rebuild components and use the worker's memory soft limit to guard actual usage.
+	// What is NOT in any of these TABLE figures (which charge components; a core module's charge is read at its wait and includes it, cleat#4426) is LIVE data: wasm memory never shrinks and 1 MiB held costs about 1 MiB (measured), so a guest that once held 100 MiB keeps it, which is a
 	// property of the workflow and which no per-language figure can know. Smaller garbage does not grow an instance: 256 MiB dropped as 16 KiB or 1 MiB blocks, at once, left C# at 16.8 and
 	// Python at 1.3 to 2.4. So every figure is for a guest that churns LARGE objects and never a ceiling for one that holds a lot.
-	"csharp": 59 << 20,
+	"csharp": 34 << 20,
 }
 
 // WHAT IS DELIBERATELY NOT CHARGED: the compiled component. WS-cleat1 measured a per-process fixed cost for Python (+493 to +510 MiB) and C# (+81 MiB), and an earlier
@@ -61,7 +70,7 @@ var defaultResidentInstanceBytes = map[string]uint64{
 
 // Why a wait was not parked, and why a parked run was sent back. They are metric label values and are read by tests, so they are constants.
 const (
-	residentRefusedKind     = "kind"           // a kind with no wake source here (only timers and signals have one), or a signal wait that carries no Recheck
+	residentRefusedKind     = "kind"           // a kind with no wake source here (only timers and store-driven waits have one), or a store-driven wait that carries no Recheck
 	residentRefusedLanguage = "language"       // no measured cost for this language
 	residentRefusedWindow   = "window"         // due later than the window allows: parking it would hold the run for nothing
 	residentRefusedCount    = "count"          // the resident-run limit is reached
@@ -73,9 +82,9 @@ const (
 	residentEndedDeadline   = "deadline"       // the timer fired: the caller's clock decides whether the wait is over
 	residentEndedCancelled  = "cancelled"      // the run's context ended while parked
 	residentEndedEvicted    = "evicted"        // the set sent the run back (see the eviction reasons)
-	residentEndedWoke       = "woke"           // a signal wait's recheck found a delivery: the call reads and consumes it
+	residentEndedWoke       = "woke"           // a store-driven wait's recheck found a delivery (or a settlement): the call reads and consumes it
 	residentEndedUpdate     = "update"         // a held resumable WaitForEvent slice's recheck found a pending update: its loop claims and takes it (cleat#4750)
-	residentEndedRecheckErr = "recheck_failed" // a signal wait's recheck could not tell, so the hold ended as a refusal and the run suspends
+	residentEndedRecheckErr = "recheck_failed" // a store-driven wait's recheck could not tell, so the hold ended as a refusal and the run suspends
 )
 
 // The results of one recheck, the label of cleat_resident_rechecks_total.
@@ -104,7 +113,7 @@ type ResidencyConfig struct {
 	// thread (design 4.6: about one per instance) and the thread cost at larger counts was not measured.
 	MaxRuns int
 	// MemoryBudgetBytes bounds the sum of the per-instance charges of the runs held. Zero means MaxRuns times the dearest admitted language, which is the bound MaxRuns
-	// already implies. That is the bound the TABLE's figures imply and nothing more: the table is the cost of the RUNTIME, not of what a guest allocates before it blocks
+	// already implies. That is the bound the TABLE's figures imply and nothing more (a Go core module is charged what it measured, up to the per-store limit plus 1 MiB, which can exceed the dearest table figure, so one run's charge is not bounded by it): the table is the cost of the RUNTIME, not of what a guest allocates before it blocks
 	// (measured: that adds on top roughly one for one), so the default can still be exceeded by the real memory of real guests, which is what --memory-soft-limit is for;
 	// it is NOT a promise that nothing is refused on memory, and it must not be read as one.
 	MemoryBudgetBytes uint64
@@ -122,12 +131,13 @@ type ResidencyConfig struct {
 	// 0.3 ms, p90 about 1 ms and at most 9 ms (6.8 ms under -race) on a loaded machine, so 100 ms is about ten times the worst sample. It is not measured for a guest
 	// with real defers or a large history.
 	DeadlineMargin time.Duration
-	// RecheckInterval is how often a held SIGNAL wait asks the store whether its delivery has arrived. The worker sets it to --poll, so on a dialect with no NOTIFY a held run waits at most one
-	// interval for its signal. On Postgres the NOTIFY listener calls Nudge, which makes the recheck run at once, and this interval is the backstop that finds what a lost nudge would. Zero means signal waits are not held, which is
-	// the safe reading of an unset field. Each recheck is one store read per awaited name per held run, bounded by MaxRuns; a held RESUMABLE WaitForEvent slice's recheck adds one
-	// read of the pending updates (cleat#4750). It is not a claim check (that runs once, when the wait ends).
+	// RecheckInterval is how often a held store-driven wait (a signal or a promise) asks the store whether what it waits for has arrived. The worker sets it to --poll, so on a dialect
+	// with no NOTIFY a held run waits at most one interval for its signal. On Postgres the NOTIFY listener calls Nudge, which makes the recheck run at once, and this interval is the
+	// backstop that finds what a lost nudge would. Zero means store-driven waits are not held, which is the safe reading of an unset field. Each recheck is one store read per held
+	// run for a promise, or one per awaited name for a signal, bounded by MaxRuns; a held RESUMABLE WaitForEvent slice's recheck adds one read of the pending updates (cleat#4750).
+	// It is not a claim check (that runs once, when the wait ends).
 	RecheckInterval time.Duration
-	// NudgeMinInterval is the least time between two rechecks of one held signal wait when a Nudge is what triggers them (the interval tick is not limited by it). Nudge is driven by
+	// NudgeMinInterval is the least time between two rechecks of one held store-driven wait when a Nudge is what triggers them (the interval tick is not limited by it). Nudge is driven by
 	// the worker's NOTIFY listener, whose channel carries EVERY dispatch wake-up (a start, a completion, a signal: eleven write paths), so without a floor a write-heavy database would
 	// turn each held wait into one store read per write. A nudge that arrives inside the gap is not dropped: it is answered once, when the gap ends, so the wait is never more than this
 	// late and never more than one read per gap. Zero means no floor.
@@ -224,12 +234,16 @@ type ResidentSet struct {
 	// that parks a run, which is what closes the race EvictCode alone leaves open: the cache reports an eviction AFTER it releases its own lock, so either admission sees the
 	// code gone and refuses, or the run is already parked when EvictCode takes mu and finds it. There is no lock inversion: nothing holds the cache's lock while taking mu.
 	codeCached func(codeID string) bool
-	// nudge is closed and replaced by Nudge, so every held signal wait that fetched it before its last recheck wakes at once (a broadcast; guarded by mu).
+	// nudge is closed and replaced by Nudge, so every held store-driven wait that fetched it before its last recheck wakes at once (a broadcast; guarded by mu).
 	nudge chan struct{}
 }
 
 type residentSlot struct {
-	bytes uint64
+	// workflowID is the recipient key: the workflow whose signal delivery a same-worker NudgeRun wakes.
+	workflowID string
+	// signalNudge is a private generation for a held signal wait, guarded by ResidentSet.mu.
+	signalNudge chan struct{}
+	bytes       uint64
 	// codeKey is the identity of the code the run executes (ResidentRunInfo.CodeKey); empty means unknown, which EvictCode never matches.
 	codeKey string
 	// evict is closed exactly once, by evictAll, to send the run back; reason says why.
@@ -267,25 +281,26 @@ func NewResidentSet(cfg ResidencyConfig) (*ResidentSet, error) {
 }
 
 // residentStartUpSeries is every series the residency counters can emit, by the label values resident.go records. It is what a set with residency on starts at zero. The pairs are the
-// ones a wait can actually produce, not a cross product: only a timer and a signal wait can be held, so only they have outcomes; only a signal wait is rechecked, so only it can end
-// "woke" or "recheck_failed"; and a kind with no wake source is refused for its kind and for nothing else. A pair left out would reappear as the gap this exists to close, so
-// TestEveryResidencyLabelValueTheEngineRecordsHasAStartUpZero reads the constants above and fails on a value that is in none of these lists.
+// ones a wait can actually produce, not a cross product: only a timer and a store-driven wait (signal or promise) can be held, so only they have outcomes; only a store-driven wait is
+// rechecked, so only it can end "woke" or "recheck_failed"; and a kind with no wake source is refused for its kind and for nothing else. A pair left out would reappear as the gap this
+// exists to close, so TestEveryResidencyLabelValueTheEngineRecordsHasAStartUpZero reads the constants above and fails on a value that is in none of these lists.
 func residentStartUpSeries() prometheus.ResidentSeries {
 	var s prometheus.ResidentSeries
-	timer, signal := wakeTimer.String(), wakeSignal.String()
+	timer, signal, promise := wakeTimer.String(), wakeSignal.String(), wakePromise.String()
 	for _, outcome := range []string{residentEndedDeadline, residentEndedCancelled, residentEndedEvicted} {
-		s.Parks = append(s.Parks, [2]string{timer, outcome}, [2]string{signal, outcome})
+		s.Parks = append(s.Parks, [2]string{timer, outcome}, [2]string{signal, outcome}, [2]string{promise, outcome})
 	}
 	s.Parks = append(s.Parks, [2]string{signal, residentEndedWoke}, [2]string{signal, residentEndedUpdate}, [2]string{signal, residentEndedRecheckErr})
+	s.Parks = append(s.Parks, [2]string{promise, residentEndedWoke}, [2]string{promise, residentEndedRecheckErr})
 	for _, reason := range []string{residentRefusedLanguage, residentRefusedWindow, residentRefusedCount, residentRefusedMemory, residentRefusedPressure, residentRefusedDraining, residentRefusedCode, residentRefusedDeadline} {
-		s.Refusals = append(s.Refusals, [2]string{timer, reason}, [2]string{signal, reason})
+		s.Refusals = append(s.Refusals, [2]string{timer, reason}, [2]string{signal, reason}, [2]string{promise, reason})
 	}
-	s.Refusals = append(s.Refusals, [2]string{signal, residentRefusedKind})
-	for _, kind := range []wakeKind{wakePromise, wakeChild, wakeUpdate} {
+	s.Refusals = append(s.Refusals, [2]string{signal, residentRefusedKind}, [2]string{promise, residentRefusedKind})
+	for _, kind := range []wakeKind{wakeChild, wakeUpdate} {
 		s.Refusals = append(s.Refusals, [2]string{kind.String(), residentRefusedKind})
 	}
 	for _, result := range []string{residentRecheckFound, residentRecheckNone, residentRecheckError} {
-		s.Rechecks = append(s.Rechecks, [2]string{signal, result})
+		s.Rechecks = append(s.Rechecks, [2]string{signal, result}, [2]string{promise, result})
 		// The update read a held resumable WaitForEvent slice runs (cleat#4750): its own kind, the same three results.
 		s.Rechecks = append(s.Rechecks, [2]string{recheckKindUpdate, result})
 	}
@@ -428,8 +443,8 @@ func (s *ResidentSet) ForRun(info ResidentRunInfo) *ResidentRun {
 	return &ResidentRun{set: s, info: info}
 }
 
-// Wait parks the run until the wait is over, the run's context ends, or the set sends it back. A timer ends when it is due. A signal wait ends when its Recheck finds a delivery,
-// or at its deadline. The other kinds have no wake source here, and a kind that can be requested but cannot be woken is refused, never parked.
+// Wait parks the run until the wait is over, the run's context ends, or the set sends it back. A timer ends when it is due. A store-driven wait (a signal or a promise) ends when
+// its Recheck finds what it waits for, or at its deadline. The other kinds have no wake source here, and a kind that can be requested but cannot be woken is refused, never parked.
 func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 	s := r.set
 	refuse := func(reason string) parkOutcome {
@@ -438,17 +453,27 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 		}
 		return parkRefused
 	}
-	if req.Kind != wakeTimer && req.Kind != wakeSignal {
+	// A store-driven wait is woken by a store write, so it is held only if the call supplied the read that finds the write and the set knows how often to run it. Held without one, it would
+	// sit until its deadline, which is the latency regression these kinds exist to avoid.
+	//
+	// Every wakePromise request that reaches admission carries a Recheck: the one literal that does not — the invented-deadline await in AwaitPromise's replay-frontier branch — is
+	// consumed only by s.suspendFor and never asks the source (the sweep pins that). So the nil-Recheck half of this gate doubles as the backstop that keeps an invented-deadline
+	// request unholdable if it is ever routed here.
+	isStoreDriven := req.Kind == wakeSignal || req.Kind == wakePromise
+	if !isStoreDriven && req.Kind != wakeTimer {
 		return refuse(residentRefusedKind)
 	}
-	// A signal wait is woken by a store write, so it is held only if the call supplied the read that finds the write and the set knows how often to run it. Held without one, it would
-	// sit until its deadline, which is the latency regression this kind exists to avoid.
-	if req.Kind == wakeSignal && (req.Recheck == nil || s.cfg.RecheckInterval <= 0) {
+	if isStoreDriven && (req.Recheck == nil || s.cfg.RecheckInterval <= 0) {
 		return refuse(residentRefusedKind)
 	}
 	cost, ok := s.cfg.InstanceBytes[r.info.Language]
 	if !ok {
 		return refuse(residentRefusedLanguage)
+	}
+	// A core module is charged what it measured at this wait (parkRequest.MemoryBytes) and not its language's table figure; only a core-module wait sets the size, so a
+	// component, whatever language it declares, keeps the table (cleat#4426).
+	if req.MemoryBytes > 0 {
+		cost = req.MemoryBytes + residentStoreAllowance
 	}
 	// The clock decides, and a wait already due has nothing to park for.
 	remaining := time.UnixMilli(req.DeadlineMs).Sub(s.cfg.clock.Now())
@@ -500,6 +525,10 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 		resume(false)
 		return refuse(residentRefusedCode)
 	}
+	if req.Kind == wakeSignal && r.info.WorkflowID != "" {
+		slot.workflowID = r.info.WorkflowID
+		slot.signalNudge = make(chan struct{})
+	}
 	s.parked[slot] = struct{}{}
 	s.bytes += cost
 	s.mu.Unlock()
@@ -510,7 +539,7 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 	gated := r.info.HoldAdmitted != nil && r.info.HoldEnded != nil
 	admitted, endedHold := false, false
 	if gated {
-		// A safety net, not the path: a panic between here and the HoldEnded call below (a signal wait's Recheck is store code) must not leave the worker's held count raised for
+		// A safety net, not the path: a panic between here and the HoldEnded call below (a store-driven wait's Recheck is store code) must not leave the worker's held count raised for
 		// the rest of the process, which would make it over-claim by one for ever. Installed BEFORE HoldAdmitted and armed only once it has returned, so a panic inside
 		// HoldAdmitted cannot lower a count it never raised.
 		defer func() {
@@ -524,8 +553,8 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 	}
 
 	outcome, ended := parkRefused, residentEndedCancelled
-	if req.Kind == wakeSignal {
-		outcome, ended = r.holdForSignal(ctx, req, slot, remaining)
+	if isStoreDriven {
+		outcome, ended = r.holdForRecheck(ctx, req, slot, remaining)
 	} else {
 		fired, release := s.cfg.clock.After(remaining)
 		defer release()
@@ -568,12 +597,13 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 	return outcome
 }
 
-// Nudge makes every held signal wait recheck the store NOW instead of at its next interval tick. It is a hint and never the correctness path: the interval recheck still finds whatever a
+// Nudge makes every held store-driven wait (signal or promise) recheck the store NOW instead of at its next interval tick. It is a hint and never the correctness path: the interval recheck still finds whatever a
 // missed nudge would have, so a nudge that is lost, early or spurious costs at most one extra store read. It carries no payload and names no run, because the NOTIFY that drives it
-// carries none (pg_notify with an empty payload): it wakes every held signal wait on this worker, and each one asks its own store question and goes back to holding if the answer is no.
+// carries none (pg_notify with an empty payload): it wakes every held store-driven wait on this worker, and each one asks its own store question and goes back to holding if the
+// answer is no. It is shared for free with promise waits: ResolvePromise sends a pgNotify (store_promises.go), and the worker's listener nudges the set (cmd/cleat-worker/main.go).
 // A nudge changes nothing else about a hold: a recheck that finds nothing does not return, so it does not restart the run's limits.
 //
-// Safe on a nil set and on a closed one. It is the Postgres half of cleat#4302; the same-worker delivery nudge (handleSignal) is still that issue's.
+// Safe on a nil set and on a closed one. See NudgeRun for a same-worker delivery with a known recipient.
 func (s *ResidentSet) Nudge() {
 	if s == nil {
 		return
@@ -587,15 +617,34 @@ func (s *ResidentSet) Nudge() {
 	s.nudge = make(chan struct{})
 }
 
-// nudgeChan is the channel the NEXT Nudge closes. A hold fetches it BEFORE it runs a recheck, never after: a nudge that lands while the recheck is running closes the channel the hold is
-// already holding and is seen at once, and a nudge that lands before the fetch is covered by the recheck that follows it (the write it announced is committed before the NOTIFY).
-func (s *ResidentSet) nudgeChan() <-chan struct{} {
+// NudgeRun hints that a signal was delivered to workflowID. It wakes only the
+// currently held signal waits for that recipient. It is safe on a nil or drained set.
+func (s *ResidentSet) NudgeRun(workflowID string) {
+	if s == nil || workflowID == "" {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.nudge
+	if s.closed {
+		return
+	}
+	for slot := range s.parked {
+		if slot.workflowID == workflowID && slot.reason == "" && slot.signalNudge != nil {
+			close(slot.signalNudge)
+			slot.signalNudge = make(chan struct{})
+		}
+	}
 }
 
-// holdForSignal is the hold of a signal wait. The run is already admitted: it is in the set, its limits are paused, and its charge is taken. It asks the call's Recheck once STRAIGHT
+// nudgeChans snapshots both generations before a read, so a delivery during
+// that read closes a channel the hold already has.
+func (s *ResidentSet) nudgeChans(slot *residentSlot) (broadcast, targeted <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nudge, slot.signalNudge
+}
+
+// holdForRecheck is the hold of a store-driven wait — a signal or a promise. The run is already admitted: it is in the set, its limits are paused, and its charge is taken. It asks the call's Recheck once STRAIGHT
 // AWAY and then every RecheckInterval, all inside this one hold, and it ends when the recheck finds a delivery (parkWoke), the deadline passes (parkDeadline), the run's context ends,
 // the set sends the run back, or the recheck cannot tell (a refusal, so the run suspends and a later claim reads the store itself).
 //
@@ -609,7 +658,7 @@ func (s *ResidentSet) nudgeChan() <-chan struct{} {
 //
 // WHAT THIS DOES NOT DO: it does not return a wake that found nothing. A return that is not a refusal restarts the run's limits (Wait's tail), so a periodic woke would restart the
 // wall-clock ceiling on every tick. The ticks are rechecks, not returns.
-func (r *ResidentRun) holdForSignal(ctx context.Context, req parkRequest, slot *residentSlot, remaining time.Duration) (parkOutcome, string) {
+func (r *ResidentRun) holdForRecheck(ctx context.Context, req parkRequest, slot *residentSlot, remaining time.Duration) (parkOutcome, string) {
 	s := r.set
 	recordRecheck := func(kind string, found bool, err error) {
 		if m := s.cfg.Metrics; m != nil {
@@ -649,21 +698,21 @@ func (r *ResidentRun) holdForSignal(ctx context.Context, req parkRequest, slot *
 	if ctx.Err() != nil {
 		return parkRefused, residentEndedCancelled
 	}
-	// Fetched BEFORE the first recheck (see nudgeChan), and again before every later one.
-	nudge := s.nudgeChan()
+	// Fetch before the first recheck and before each later one.
+	nudge, targeted := s.nudgeChans(slot)
 	lastCheck := s.cfg.clock.Now()
 	if out, why, done := recheck(); done {
 		return out, why
 	}
 	deadline, releaseDeadline := s.cfg.clock.After(remaining)
 	defer releaseDeadline()
-	// again rechecks now: it refetches the nudge channel first, and reports whether the hold is over.
+	// again rechecks now: it refetches the nudge channels first, and reports whether the hold is over.
 	again := func() (parkOutcome, string, bool) {
-		nudge = s.nudgeChan()
+		nudge, targeted = s.nudgeChans(slot)
 		lastCheck = s.cfg.clock.Now()
 		return recheck()
 	}
-	// gap is armed when a nudge arrived inside NudgeMinInterval of the last recheck. While it is, the nudge channel is not watched (nudge is nil): the recheck that ends the gap reads
+	// gap is armed when a nudge arrived inside NudgeMinInterval of the last recheck. While it is, neither nudge channel is watched: the recheck that ends the gap reads
 	// everything committed before it, so the nudges in between are answered by that one read.
 	var gap <-chan time.Time
 	releaseGap := func() {}
@@ -687,23 +736,26 @@ func (r *ResidentRun) holdForSignal(ctx context.Context, req parkRequest, slot *
 			if out, why, done := again(); done {
 				return out, why
 			}
-		case <-nudge:
-			releaseTick()
-			if wait := s.cfg.NudgeMinInterval - s.cfg.clock.Now().Sub(lastCheck); wait > 0 {
-				nudge = nil
-				releaseGap()
-				gap, releaseGap = s.cfg.clock.After(wait)
-				continue
-			}
-			if out, why, done := again(); done {
-				return out, why
-			}
+			continue
 		case <-gap:
 			releaseTick()
 			gap, releaseGap = nil, func() {}
 			if out, why, done := again(); done {
 				return out, why
 			}
+			continue
+		case <-nudge:
+		case <-targeted:
+		}
+		releaseTick()
+		if wait := s.cfg.NudgeMinInterval - s.cfg.clock.Now().Sub(lastCheck); wait > 0 {
+			nudge, targeted = nil, nil
+			releaseGap()
+			gap, releaseGap = s.cfg.clock.After(wait)
+			continue
+		}
+		if out, why, done := again(); done {
+			return out, why
 		}
 	}
 }

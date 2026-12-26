@@ -2,10 +2,10 @@
 
 // This file (plus component_callbacks.go and cgo_test_helpers.go) calls the
 // wasmtime Component Model C API directly via cgo, using types like
-// wasmtime_component_val_t that github.com/bytecodealliance/wasmtime-go/v48
-// does not expose through its Go bindings -- the module ships exactly one
-// component-related Go file, config_feat_component_model.go, and it is a
-// config flag.
+// wasmtime_component_val_t that github.com/bytecodealliance/wasmtime-go/v51
+// does not expose through its Go bindings (the module's Component Model Go
+// bindings cover types and the linker, not runtime component_val_t values;
+// engine/wasmtimeinc/README.md records why the headers are still vendored).
 //
 // So these files need a `-I` to wasmtime's C headers, and cgo has no way to
 // point one at another module: `${SRCDIR}` in a #cgo directive expands to
@@ -255,6 +255,15 @@ package engine
 //     v->kind = WASMTIME_COMPONENT_RESULT;
 //     v->of.result.is_ok = true;
 //     v->of.result.val = wasmtime_component_val_new(&inner);
+// }
+//
+// // ok(_): the success of a WIT `result<_, call-failure>`, which carries no
+// // payload (cleat#5176). The NULL `val` is the shape component_val_set_await_outcome
+// // gives `timed-out`, a variant case with no payload. Nothing is allocated.
+// static void component_val_set_call_ok_unit(wasmtime_component_val_t *v) {
+//     v->kind = WASMTIME_COMPONENT_RESULT;
+//     v->of.result.is_ok = true;
+//     v->of.result.val = NULL;
 // }
 //
 // // 1 if the function's declared result is a WIT `result<...>`, 0 if it is
@@ -531,7 +540,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // -- engine ptr access -------------------------------------------------------
@@ -556,6 +565,46 @@ func componentCompile(engine *wasmtime.Engine, wasmBytes []byte) (*C.wasmtime_co
 		return nil, fmt.Errorf("component compile: %s", s)
 	}
 	return ptr, nil
+}
+
+// componentImportNames returns the top-level import names of a compiled component, read with wasmtime's own type API and not a byte scan: an
+// import is whatever the runtime will try to link, which is the thing the WASI policy has to judge. Every extern the API hands out is deleted.
+// wasmtime 51 changed the out-parameter of the *_nth calls from a wasmtime_component_item_t it filled in to a wasmtime_component_extern_t * it
+// allocates, owned by the caller (wasmtime-go v51's own itemNth does the same); only the name is read here, so the extern is deleted unread.
+func componentImportNames(engine *wasmtime.Engine, component *C.wasmtime_component_t) ([]string, error) {
+	ty := C.wasmtime_component_type(component)
+	if ty == nil {
+		return nil, fmt.Errorf("component type is unavailable")
+	}
+	defer C.wasmtime_component_type_delete(ty)
+	eng := getEnginePtr(engine)
+	n := int(C.wasmtime_component_type_import_count(ty, eng))
+	names := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		var namePtr *C.char
+		var nameLen C.size_t
+		var ext *C.wasmtime_component_extern_t
+		if !C.wasmtime_component_type_import_nth(ty, eng, C.size_t(i), &namePtr, &nameLen, &ext) {
+			return nil, fmt.Errorf("component import %d of %d could not be read", i, n)
+		}
+		names = append(names, C.GoStringN(namePtr, C.int(nameLen)))
+		C.wasmtime_component_extern_delete(ext)
+	}
+	return names, nil
+}
+
+// checkWasiPreview2Policy is LAYER A of the WASI preview 2 policy (wasi_policy.go, cleat#1381): it refuses a component that imports a wasi:
+// interface the table does not list, at instantiation and before anything is linked, naming the interface. It fails CLOSED when the imports
+// cannot be read. It returns the import names so Layer B can register its traps at the versions this guest imports.
+func checkWasiPreview2Policy(engine *wasmtime.Engine, component *C.wasmtime_component_t) ([]string, error) {
+	names, err := componentImportNames(engine, component)
+	if err != nil {
+		return nil, NewPermanentError("wasi-policy", "", fmt.Errorf("cannot judge a component whose imports cannot be read: %w", err))
+	}
+	if err := wasiP2Refusal(names); err != nil {
+		return nil, err
+	}
+	return names, nil
 }
 
 // -- component linker --------------------------------------------------------
@@ -838,7 +887,7 @@ const (
 	cbTypeChildWorkflowWithOptions // (string,string,u64,u64,string) -> string
 
 	// durable-promises interface
-	cbTypeCreatePromise  // (string[,u64]) -> string (WIT has ttl-ms, handler doesn't)
+	cbTypeCreatePromise  // (string[,u64]) -> result<string, call-failure>
 	cbTypeAwaitPromise   // (string,u64) -> result<await-outcome, call-failure>
 	cbTypeResolvePromise // (string,string) -> u64
 	cbTypeRejectPromise  // (string,string) -> u64
@@ -853,7 +902,7 @@ const (
 	// durable-handlers interface
 	cbTypeRegisterUpdateHandler // (string) -> u64
 	cbTypeRegisterQueryHandler  // (string) -> u64
-	cbTypePollUpdate            // () -> string
+	cbTypePollUpdate            // () -> result<string, call-failure>
 	cbTypeCompleteUpdate        // (string,string,string) -> u64
 
 	// durable-messaging interface
@@ -873,7 +922,7 @@ const (
 	cbTypeReleaseLock // (string) -> s64
 
 	// durable-scope interface
-	cbTypeSetScope // (string,string) -> string
+	cbTypeSetScope // (string,string) -> result<string, call-failure>
 	cbTypeGetScope // () -> scope
 	cbTypeUUID     // (string) -> string
 
@@ -890,13 +939,20 @@ const (
 
 	// durable-cron interface
 	cbTypeScheduleCron // (string,string,string,string) -> string
-	cbTypeDeleteCron   // (string) -> void (WIT has no return; host errCode is discarded)
-	cbTypeListCrons    // () -> string
+	cbTypeDeleteCron   // (string) -> result<_, call-failure>; this was void until 0.8.0, which left the host's errCode no slot (cleat#5176)
+	cbTypeListCrons    // () -> result<string, call-failure>; the errCode was discarded until 0.8.0 (cleat#5177)
 )
 
 type cbEntry struct {
 	backend *wasmtimeBackend
 	typ     cbType
+	name    string
+	// refusal, when set, makes the callback trap with this text instead of dispatching: a WASI preview 2 function the policy refuses
+	// (wasiP2TrapFuncs, cleat#1381). It is checked before the cbType switch, so a refused function needs no case there.
+	refusal string
+	// emptyList, when set, answers the call with an empty list and dispatches nothing: wasi:filesystem/preopens get-directories, which a guest's libc
+	// calls on its first path operation and which cleat answers "no directories" whatever the WasiConfig says (wasiP2EmptyResults).
+	emptyList bool
 }
 
 // cbRegistry maps the id each linked host function carries (as its C env pointer) to the backend and callback type that serve it.
@@ -912,12 +968,16 @@ var cbRegistry = struct {
 }{entries: make(map[uintptr]cbEntry)}
 
 // registerCB adds one entry and returns its id. An execution registers through a cbScope, which remembers the ids so it can remove them.
-func registerCB(b *wasmtimeBackend, typ cbType) uintptr {
+func registerCB(b *wasmtimeBackend, typ cbType, names ...string) uintptr {
 	cbRegistry.Lock()
 	defer cbRegistry.Unlock()
 	cbRegistry.next++
 	id := cbRegistry.next
-	cbRegistry.entries[id] = cbEntry{backend: b, typ: typ}
+	var name string
+	if len(names) != 0 && b.traceSession() != nil {
+		name = names[0]
+	}
+	cbRegistry.entries[id] = cbEntry{backend: b, typ: typ, name: name}
 	return id
 }
 
@@ -930,8 +990,30 @@ type cbScope struct {
 	ids []uintptr
 }
 
-func (sc *cbScope) register(b *wasmtimeBackend, typ cbType) uintptr {
-	id := registerCB(b, typ)
+func (sc *cbScope) register(b *wasmtimeBackend, typ cbType, names ...string) uintptr {
+	id := registerCB(b, typ, names...)
+	sc.ids = append(sc.ids, id)
+	return id
+}
+
+// registerEmptyList registers a callback that answers with an empty list, whatever the backend is attached to.
+func (sc *cbScope) registerEmptyList(b *wasmtimeBackend) uintptr {
+	cbRegistry.Lock()
+	cbRegistry.next++
+	id := cbRegistry.next
+	cbRegistry.entries[id] = cbEntry{backend: b, typ: cbTypeDefault, emptyList: true}
+	cbRegistry.Unlock()
+	sc.ids = append(sc.ids, id)
+	return id
+}
+
+// registerRefusal registers a callback that traps with msg when called, whatever the backend is attached to.
+func (sc *cbScope) registerRefusal(b *wasmtimeBackend, msg string) uintptr {
+	cbRegistry.Lock()
+	cbRegistry.next++
+	id := cbRegistry.next
+	cbRegistry.entries[id] = cbEntry{backend: b, typ: cbTypeDefault, refusal: msg}
+	cbRegistry.Unlock()
 	sc.ids = append(sc.ids, id)
 	return id
 }
@@ -1012,12 +1094,13 @@ func readU32Arg(args *C.wasmtime_component_val_t, i int, nargs C.size_t) uint32 
 }
 
 // setResultU64 sets the first result value to a u64.
-func setResultU64(results *C.wasmtime_component_val_t, nresults C.size_t, val uint64) {
+func setResultU64(results *C.wasmtime_component_val_t, nresults C.size_t, val uint64, trace *hostCallDispatch) {
 	if int(nresults) < 1 {
 		return
 	}
 	r := (*C.wasmtime_component_val_t)(unsafe.Pointer(results))
 	C.component_val_set_u64(r, C.uint64_t(val))
+	trace.recordWord(val)
 }
 
 // setResultU64Pair sets the first result value to a WIT `tuple<u64, u64>`, which is what wasi:random/insecure-seed returns. Registering that
@@ -1035,24 +1118,28 @@ func setResultU64Pair(results *C.wasmtime_component_val_t, nresults C.size_t, a,
 // exactly durable-acquire-lock and durable-release-lock -- every other import
 // returns u64 -- which is why the defect went unseen: nothing had ever called
 // either on a component.
-func setResultS64(results *C.wasmtime_component_val_t, nresults C.size_t, val int64) {
+func setResultS64(results *C.wasmtime_component_val_t, nresults C.size_t, val int64, trace *hostCallDispatch) {
 	if int(nresults) < 1 {
 		return
 	}
 	r := (*C.wasmtime_component_val_t)(unsafe.Pointer(results))
 	C.component_val_set_s64(r, C.int64_t(val))
+	trace.recordWord(uint64(val))
 }
 
 // setResultString sets the first result value to a WIT string.
 // The C string memory is intentionally leaked -- wasmtime reads it after the
 // callback returns and the host cannot free it.
-func setResultString(results *C.wasmtime_component_val_t, nresults C.size_t, s string) {
+func setResultString(results *C.wasmtime_component_val_t, nresults C.size_t, s string, trace *hostCallDispatch) {
 	if int(nresults) < 1 {
 		return
 	}
 	cStr := C.CString(s)
 	r := (*C.wasmtime_component_val_t)(unsafe.Pointer(results))
 	*r = C.make_component_val_string(cStr, C.size_t(len(s)))
+	if trace != nil {
+		trace.setAnswer(s)
+	}
 }
 
 // setResultDatetime sets the first result to a WIT
@@ -1110,6 +1197,10 @@ type callOutcome struct {
 	failed    bool
 	code      uint32 // the packed word's callErrorCode; 0 when unclassified
 	payload   string // the response on success, the error message on failure
+	// unit marks a success with no payload, the `ok` of a `result<_, call-failure>` (durable-delete-cron, cleat#5176). It is set by the
+	// dispatcher that knows its WIT type, never by decodeCallOutcome: the packed word cannot say whether the guest's ok carries a value.
+	// A field rather than a test on len(payload), so an `ok("")` of a result<string, ...> (a poll with nothing pending) is not read as one.
+	unit bool
 }
 
 // decodeCallOutcome turns a packed host-call result into a callOutcome.
@@ -1178,7 +1269,9 @@ func (l hostWordLayout) failureCode(u uint64) uint32 {
 }
 
 // setResultCallOutcome writes a callOutcome into the first result slot as a
-// WIT `result<string, call-failure>`.
+// WIT `result<string, call-failure>`, or as a `result<_, call-failure>` when
+// out.unit is set (durable-delete-cron, cleat#5176): the ok then carries no
+// value and records no answer on the trace.
 //
 // This replaces a setResultString that threw both error cases away. A failure
 // arrived at the guest as an ordinary successful response carrying the error
@@ -1186,7 +1279,7 @@ func (l hostWordLayout) failureCode(u uint64) uint32 {
 // extractStringFromPacked read responseLen=0 out of the sentinel. Neither had
 // any marker in it -- the "__CLEAT_ERROR__:" prefix the WIT documented and the
 // Python SDK checked for has never had a producer anywhere in the host.
-func setResultCallOutcome(results *C.wasmtime_component_val_t, nresults C.size_t, out callOutcome) {
+func setResultCallOutcome(results *C.wasmtime_component_val_t, nresults C.size_t, out callOutcome, trace *hostCallDispatch) {
 	if int(nresults) < 1 {
 		return
 	}
@@ -1194,11 +1287,27 @@ func setResultCallOutcome(results *C.wasmtime_component_val_t, nresults C.size_t
 	switch {
 	case out.suspended:
 		C.component_val_set_call_suspended(r)
+		if trace != nil {
+			trace.setStop("call-outcome")
+		}
 	case out.failed:
 		C.component_val_set_call_failed(r, C.uint32_t(out.code),
 			C.CString(out.payload), C.size_t(len(out.payload)))
+		if trace != nil {
+			trace.FlagSources.ABICode = true
+			trace.setCode(out.code)
+			trace.setAnswer(out.payload)
+			if trace.Identity == "wit:durable-wait-for-event-resumable" && out.code == uint32(callErrorUpdatePending) && !trace.answerTruncated {
+				trace.setPairOut(out.payload)
+			}
+		}
+	case out.unit:
+		C.component_val_set_call_ok_unit(r)
 	default:
 		C.component_val_set_call_ok(r, C.CString(out.payload), C.size_t(len(out.payload)))
+		if trace != nil {
+			trace.setAnswer(out.payload)
+		}
 	}
 }
 
@@ -1249,14 +1358,14 @@ func oversizeMessage(call, param string, n int) string {
 
 // refuseOversizeWithCallFailure is refuseNameWithCallFailure for a payload over the limit: err(failed) classified invalid-request, no handler
 // method runs, so no event is recorded and replay sees nothing.
-func refuseOversizeWithCallFailure(
+func (b *wasmtimeBackend) refuseOversizeWithCallFailure(
 	results *C.wasmtime_component_val_t, nresults C.size_t, call, param string, n int,
 ) *C.wasmtime_error_t {
 	setResultCallOutcome(results, nresults, callOutcome{
 		failed:  true,
 		code:    uint32(callErrorInvalidRequest),
 		payload: oversizeMessage(call, param, n),
-	})
+	}, b.traceDispatch())
 	return nil
 }
 
@@ -1272,21 +1381,21 @@ func (b *wasmtimeBackend) refuseOversizeWithoutAResult(
 // badParamDurableCall gives the same refusal on the core path -- and returns nil,
 // so the guest raises a CallError it can branch on. No handler method runs, so
 // no event is recorded and replay sees nothing.
-func refuseNameWithCallFailure(
+func (b *wasmtimeBackend) refuseNameWithCallFailure(
 	results *C.wasmtime_component_val_t, nresults C.size_t, call, param string,
 ) *C.wasmtime_error_t {
 	setResultCallOutcome(results, nresults, callOutcome{
 		failed:  true,
 		code:    uint32(callErrorInvalidRequest),
 		payload: invalidNameMessage(call, param),
-	})
+	}, b.traceDispatch())
 	return nil
 }
 
 // refuseNameWithBadParam answers a u64/s64-returning import with errBadParam,
 // the word every core-path host function returns for the same refusal.
-func refuseNameWithBadParam(results *C.wasmtime_component_val_t, nresults C.size_t) *C.wasmtime_error_t {
-	setResultU64(results, nresults, errBadParam)
+func (b *wasmtimeBackend) refuseNameWithBadParam(results *C.wasmtime_component_val_t, nresults C.size_t) *C.wasmtime_error_t {
+	setResultU64(results, nresults, errBadParam, b.traceDispatch())
 	return nil
 }
 
@@ -1314,7 +1423,7 @@ func (b *wasmtimeBackend) refuseWithoutAResult(
 		defer C.free(unsafe.Pointer(msg))
 		return C.wasmtime_error_new(msg)
 	}
-	setResultString(results, nresults, "")
+	setResultString(results, nresults, "", b.traceDispatch())
 	return nil
 }
 
@@ -1369,9 +1478,17 @@ const (
 // setResultAwaitOutcome writes `ok(await-outcome.<kind>(payload))` into the
 // first result slot. The error cases of `result<await-outcome, call-failure>`
 // go through setResultCallOutcome, which builds the same err half.
-func setResultAwaitOutcome(results *C.wasmtime_component_val_t, nresults C.size_t, kind awaitOutcomeKind, payload string) {
+//
+// trace is the dispatch's trace record, or nil. The payload is what the host hands the guest for a resolved or rejected promise and is recorded as
+// the dispatch's answer, as setResultString records a string answer: the core ABI records the same text (the string the host writes to the
+// guest's output buffer), and without this a component dispatch of this import has no answer for the conformance runner to compare (cleat#4193).
+// A timed-out promise hands the guest no payload, so it records none.
+func setResultAwaitOutcome(results *C.wasmtime_component_val_t, nresults C.size_t, kind awaitOutcomeKind, payload string, trace *hostCallDispatch) {
 	if int(nresults) < 1 {
 		return
+	}
+	if trace != nil && kind != awaitTimedOut {
+		trace.setAnswer(payload)
 	}
 	r := (*C.wasmtime_component_val_t)(unsafe.Pointer(results))
 	if kind == awaitTimedOut {
@@ -1445,6 +1562,74 @@ func refuseStaleDurableDefer(ty *C.wasmtime_component_func_type_t) *C.wasmtime_e
 		return nil
 	}
 	msg := C.CString(staleDurableDeferMessage)
+	defer C.free(unsafe.Pointer(msg))
+	return C.wasmtime_error_new(msg)
+}
+
+// pre080CreatePromiseMessage is what a component built before 0.8.0 gets when it
+// calls durable-create-promise. That import was `-> string` and is now
+// `-> result<string, call-failure>` (cleat#5170), so such a component cannot be
+// served: a defer-segment refusal and a replay divergence both arrived as the
+// string, an empty id or the divergence text used as one, and the guest ran on.
+// It is refused on the call, with the import named, rather than left to
+// wasmtime's type mismatch, which names neither the import's meaning nor the
+// remedy.
+const pre080CreatePromiseMessage = "cleat: this component was built against the pre-0.8.0 signature of the " +
+	"durable-create-promise import (func(name: string, ttl-ms: u64) -> string), which this host no longer " +
+	"serves (it is now result<string, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
+
+// pre080PollUpdateMessage is what a component built before 0.8.0 gets when it
+// calls durable-poll-update. That import was `func() -> string` and is now
+// `-> result<string, call-failure>` (cleat#5145), so such a component cannot be
+// served: a poll refused in a defer segment arrived as the empty string, which
+// the SDK reads as "nothing pending", and the guest ran on.
+const pre080PollUpdateMessage = "cleat: this component was built against the pre-0.8.0 signature of the " +
+	"durable-poll-update import (func() -> string), which this host no longer " +
+	"serves (it is now result<string, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
+
+// pre080SetScopeMessage is pre080PollUpdateMessage for set-scope: the import was
+// `func(obj-type: string, inst-key: string) -> string` (cleat#5145).
+const pre080SetScopeMessage = "cleat: this component was built against the pre-0.8.0 signature of the " +
+	"set-scope import (func(obj-type: string, inst-key: string) -> string), which this host no longer " +
+	"serves (it is now result<string, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
+
+// pre080DeleteCronMessage is pre080PollUpdateMessage for durable-delete-cron: the import was `func(schedule-id: string)` with NO return value, so
+// its refusal says "no return value" where the others say `-> string` (cleat#5176).
+const pre080DeleteCronMessage = "cleat: this component was built against the pre-0.8.0 signature of the " +
+	"durable-delete-cron import (func(schedule-id: string), with no return value), which this host no longer " +
+	"serves (it is now result<_, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
+
+// pre080ListCronsMessage is pre080PollUpdateMessage for durable-list-crons: the import was `func() -> string` (cleat#5177).
+const pre080ListCronsMessage = "cleat: this component was built against the pre-0.8.0 signature of the " +
+	"durable-list-crons import (func() -> string), which this host no longer " +
+	"serves (it is now result<string, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
+
+// pre080ResultImports lists the imports that returned `-> string` or nothing before 0.8.0 and now return a `result<..., call-failure>`, each
+// with the refusal a component built against the old type gets. One table, so another import of that shape is one row (cleat#5170, cleat#5145,
+// cleat#5176). component_func_result_is_result answers -1 for a void import and the check refuses on anything but 1, so both shapes need no more.
+var pre080ResultImports = map[cbType]string{
+	cbTypeCreatePromise: pre080CreatePromiseMessage,
+	cbTypePollUpdate:    pre080PollUpdateMessage,
+	cbTypeSetScope:      pre080SetScopeMessage,
+	cbTypeDeleteCron:    pre080DeleteCronMessage,
+	cbTypeListCrons:     pre080ListCronsMessage,
+}
+
+// refusePre080ResultImport returns a trap for a component whose import of this
+// callback type does not return a `result`, nil otherwise -- the same direction
+// refusePre050AwaitPromise reads, and for the same reason: the declared type is
+// the guest's, and wasmtime checks a dynamically-typed host function against its
+// caller only when it RETURNS, after the host has recorded the create, the
+// delivery or the scope. Refusing first leaves the history untouched.
+//
+// A nil ty is answered nil: the unit-test trampoline (cgotestGoComponentCallback)
+// calls without a type, and wasmtime never does.
+func refusePre080ResultImport(typ cbType, ty *C.wasmtime_component_func_type_t) *C.wasmtime_error_t {
+	text, ok := pre080ResultImports[typ]
+	if !ok || ty == nil || C.component_func_result_is_result(ty) == 1 {
+		return nil
+	}
+	msg := C.CString(text)
 	defer C.free(unsafe.Pointer(msg))
 	return C.wasmtime_error_new(msg)
 }
@@ -1528,6 +1713,17 @@ func goComponentCallback(
 	if entry.backend == nil {
 		return missingCallbackEntryTrap(uintptr(env))
 	}
+	// A REFUSED WASI FUNCTION TRAPS BEFORE THE NIL-HANDLER CARVE-OUT BELOW, which is for tools and tests that run a component with no session
+	// attached. A policy refusal is not a host-call outcome and must not depend on whether a session is attached (cleat#1381).
+	if entry.refusal != "" {
+		msg := C.CString(entry.refusal)
+		defer C.free(unsafe.Pointer(msg))
+		return C.wasmtime_error_new(msg)
+	}
+	if entry.emptyList {
+		setResultListU8(results, nresults, nil)
+		return nil
+	}
 	if entry.backend.handler == nil {
 		return nil
 	}
@@ -1538,6 +1734,21 @@ func goComponentCallback(
 	// (cleat#4174). One bracket here covers every callback, as hostFunc does for core. A nil budget (the fence disabled) is a no-op.
 	entry.backend.budget.enterHost()
 	defer entry.backend.budget.leaveHost()
+	if entry.name != "" {
+		if s := entry.backend.traceSession(); s != nil {
+			d := s.beginHostCall("wit:" + entry.name)
+			defer s.finishHostCall(d)
+			if list, ok := hostCallHandle(strings.TrimPrefix(entry.name, "durable-")); ok && nargs > 0 {
+				d.recordHandle(readStrArg(args, 0, nargs), list)
+			}
+			if entry.typ == cbTypeWaitForEventResumable && nargs >= 7 {
+				d.PairIn = &HostCallTracePair{
+					Deadline: int64(readU64Arg(args, 5, nargs)),
+					Attempt:  int64(readU64Arg(args, 6, nargs)),
+				}
+			}
+		}
+	}
 	// Before the switch, not in its arm: the stop-correspondence guard reads the
 	// arms as `case cbTypeX: return ...dispatchX(`, and this check needs `ty`.
 	if entry.typ == cbTypeAwaitPromise {
@@ -1549,6 +1760,9 @@ func goComponentCallback(
 		if err := refuseStaleSignalScope(entry.typ, ty); err != nil {
 			return err
 		}
+	}
+	if err := refusePre080ResultImport(entry.typ, ty); err != nil {
+		return err
 	}
 	if entry.typ == cbTypeDurableDefer {
 		if err := refuseStaleDurableDefer(ty); err != nil {
@@ -1792,6 +2006,13 @@ func (b *wasmtimeBackend) ExecuteComponentCGo(
 	wasiConfig.SetEnv([]string{"PYTHONHOME", "PYTHONPATH"}, []string{"/", "/"})
 	store.SetWasi(wasiConfig)
 
+	// THE DEFAULT-FATAL HALF OF THE WASI PREVIEW 2 POLICY (wasi_policy.go, cleat#1381): refuse before anything is linked, so an interface the table
+	// does not list never reaches wasmtime's own link error.
+	importNames, err := checkWasiPreview2Policy(b.engine, component)
+	if err != nil {
+		return nil, err
+	}
+
 	C.wasmtime_component_linker_allow_shadowing(linker, true)
 
 	if wasiErr := C.wasmtime_component_linker_add_wasip2(linker); wasiErr != nil {
@@ -1808,6 +2029,10 @@ func (b *wasmtimeBackend) ExecuteComponentCGo(
 	// the real ones. cleat#1410.
 	if err := b.registerWasiDeterminismImports(linker, wasiDeterminismVersionsOf(wasmBytes), scope); err != nil {
 		return nil, fmt.Errorf("register wasi determinism imports: %w", err)
+	}
+	// LAYER B: trap the WASI capability roots the table marks fatal, still inside the shadowing bracket and after add_wasip2.
+	if err := b.registerWasiPolicyTraps(linker, wasiPolicyVersionsOf(importNames), scope); err != nil {
+		return nil, fmt.Errorf("register wasi policy traps: %w", err)
 	}
 	if err := b.registerCleatComponentImports(linker, scope); err != nil {
 		return nil, fmt.Errorf("cleat component imports: %w", err)

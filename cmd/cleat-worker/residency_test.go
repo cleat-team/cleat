@@ -91,7 +91,7 @@ type residencyView struct {
 	fixed, perEvent time.Duration
 }
 
-// --poll IS the recheck interval of a held signal wait (cleat#4162, 2b-i), which is what makes "a held run is never later than the same run with residency off" true. The stock value
+// --poll IS the recheck interval of a held store-driven wait (a signal or a promise; cleat#4162, 2b-i), which is what makes "a held run is never later than the same run with residency off" true. The stock value
 // equals the engine's default, so the stock row alone is also true of a function that ignores the flag: the control is a value that is not the default.
 func TestThePollFlagIsTheRecheckIntervalOfAHeldSignalWait(t *testing.T) {
 	useFakeHostMemory(t, 2<<30)

@@ -84,22 +84,17 @@ type provisionTenantResponse struct {
 	Key     *provisionKeyJSON   `json:"key,omitempty"`
 }
 
-// provisionActor identifies who is provisioning, or writes the refusal. The creator recorded on a
+// requireProvisionOperator identifies who is provisioning, or writes the refusal. The creator recorded on a
 // tenant, and the only principal that may replay or confirm its creation, is the operator key's
 // principal, or the key itself for a key with none.
 //
 // An OPERATOR credential is required, and that check is not redundant with the scope gate: a
 // TENANT key reaches /api/admin/* too when --enable-admin-api is on (adminAPIOnly's doc comment),
 // and it must not be able to create tenants.
-func (s *apiServer) provisionActor(w http.ResponseWriter, r *http.Request) (creator string, ok bool) {
+func (s *apiServer) requireProvisionOperator(w http.ResponseWriter, r *http.Request) (creator string, ok bool) {
 	op, isOperator := auth.OperatorFromContext(r.Context())
 	if !isOperator {
 		s.writeError(w, http.StatusForbidden, "this route requires an operator credential")
-		return "", false
-	}
-	if s.provisioner == nil {
-		s.writeError(w, http.StatusNotImplemented,
-			"tenant provisioning is not available on this worker: it needs PostgreSQL or SQL Server and a worker that is not sharded")
 		return "", false
 	}
 	if op.Principal != "" {
@@ -108,13 +103,49 @@ func (s *apiServer) provisionActor(w http.ResponseWriter, r *http.Request) (crea
 	return op.String(), true
 }
 
+const tenantProvisionerUnavailable = "tenant provisioning is not available on this worker: it needs PostgreSQL or SQL Server and a worker that is not sharded"
+
+func (s *apiServer) requireTenantProvisioner(w http.ResponseWriter) bool {
+	if s.provisioner == nil {
+		s.writeError(w, http.StatusNotImplemented, tenantProvisionerUnavailable)
+		return false
+	}
+	return true
+}
+
+// provisionActor checks the operator credential and provisioner availability for lifecycle routes.
+func (s *apiServer) provisionActor(w http.ResponseWriter, r *http.Request) (string, bool) {
+	creator, ok := s.requireProvisionOperator(w, r)
+	if !ok || !s.requireTenantProvisioner(w) {
+		return "", false
+	}
+	return creator, true
+}
+
+func (s *apiServer) refusesRoleTenantCreate() bool {
+	return s.tenantIsolation == isolationRole && (s.provisioner == nil || s.roleCreate == nil)
+}
+
 func (s *apiServer) handleProvisionTenant(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		s.writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	creator, ok := s.provisionActor(w, r)
+	creator, ok := s.requireProvisionOperator(w, r)
 	if !ok {
+		return
+	}
+	if s.refusesRoleTenantCreate() {
+		message := "tenant creation cannot provision the required database role under --tenant-isolation=role"
+		if s.provisioner == nil {
+			message += ". " + tenantProvisionerUnavailable
+		}
+		s.writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error": message, "reason": "role_provisioning_unsupported",
+		})
+		return
+	}
+	if !s.requireTenantProvisioner(w) {
 		return
 	}
 
@@ -181,7 +212,17 @@ func (s *apiServer) handleProvisionTenant(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	res, err := s.provisioner.ProvisionTenant(r.Context(), req)
+	create := s.provisioner.ProvisionTenant
+	if s.tenantIsolation == isolationRole {
+		create = s.roleCreate
+	}
+	res, err := create(r.Context(), req)
+	if errors.Is(err, errTenantRoleProvision) {
+		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": "tenant database role provisioning failed", "reason": "role_provisioning_failed",
+		})
+		return
+	}
 	if err != nil {
 		s.writeProvisionError(w, err)
 		return
@@ -239,9 +280,7 @@ func (s *apiServer) handleConfirmProvisionedTenant(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	var body struct {
-		KeyID string `json:"key_id"`
-	}
+	var body ConfirmTenantRequest
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
@@ -277,8 +316,8 @@ func (s *apiServer) handleConfirmProvisionedTenant(w http.ResponseWriter, r *htt
 	auth.NoteAuditTarget(r.Context(), tid)
 	slog.Warn("admin: confirm tenant", "tenant_id", tid, "key_id", kid, "confirmed", res.Confirmed,
 		"already_confirmed", res.AlreadyConfirmed, "creator", creator, "operator", operatorFromContext(r))
-	s.writeJSON(w, http.StatusOK, map[string]any{
-		"tenant_id": tid.String(), "key_id": kid.String(), "confirmed": res.Confirmed, "already_confirmed": res.AlreadyConfirmed,
+	s.writeJSON(w, http.StatusOK, ConfirmTenantReplyWire{
+		TenantID: tid.String(), KeyID: kid.String(), Confirmed: res.Confirmed, AlreadyConfirmed: res.AlreadyConfirmed,
 	})
 }
 

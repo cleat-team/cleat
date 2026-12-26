@@ -14,10 +14,14 @@ right and this page is a bug.
 
 ---
 
-## The contract
+## The lifecycle contract
 
-Every **member** entity carries exactly three columns for its lifecycle, and none of the legacy
-spellings:
+Every **member** entity has a creation instant and a last-change instant. It is either live
+or retired. A retired entity has a retirement instant and can be made live again. Deletion
+is a separate operation.
+
+**Database tier (the default implementation).** Storage records those instants in exactly three columns,
+with no legacy spellings.
 
 | column | type | meaning |
 |---|---|---|

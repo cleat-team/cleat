@@ -294,11 +294,18 @@ interface durable-promises {
     }
 
     /// Create a durable promise with the given name.
-    /// Returns the generated promise ID string.
+    ///
+    /// ``ok`` carries the generated promise ID. ``err(call-failure.suspended)``
+    /// is the engine stopping the workflow: the promise was not created, and the
+    /// guest must unwind. ``err(call-failure.failed)`` is a host refusal (for
+    /// example no promise store) or a replay divergence, not a promise ID.
+    /// Typed ``-> string`` this import could not say any of it (cleat#5170): a
+    /// defer-segment refusal arrived as an empty id and a divergence as the
+    /// divergence message used as the id, and the guest ran on.
     durable-create-promise: func(
         name: string,
         ttl-ms: u64,
-    ) -> string;
+    ) -> result<string, call-failure>;
 
     /// Wait for a durable promise to settle, with a timeout.
     ///
@@ -341,6 +348,8 @@ interface durable-state {
 
 /// Update and query handler registration.
 interface durable-handlers {
+    use outcomes.{call-failure};
+
     /// Register an update handler for external update calls.
     durable-register-update-handler: func(name: string) -> u64;
 
@@ -355,7 +364,16 @@ interface durable-handlers {
     /// recorded in the event history, which is what makes an update replayable:
     /// the handler sees the same input at the same point in the program on
     /// every run.
-    durable-poll-update: func() -> string;
+    ///
+    /// ``ok`` carries the envelope, or an empty string when nothing is pending.
+    /// ``err(call-failure.suspended)`` is the engine stopping the workflow (a
+    /// poll refused in a defer segment, or after the run suspended): nothing was
+    /// delivered, and the guest must unwind rather than run on as if the queue
+    /// were empty. ``err(call-failure.failed)`` is a host refusal, which the
+    /// host does not produce for this call today. Typed ``-> string`` this
+    /// import could not say a stop at all (cleat#5145): the refusal arrived as
+    /// the empty string, which the SDK reads as "nothing pending".
+    durable-poll-update: func() -> result<string, call-failure>;
 
     /// Record an update handler's outcome and settle the caller's promise.
     ///
@@ -415,12 +433,24 @@ interface plugin {
 
 /// Scoped state / virtual object operations (ABI 2.26-2.28)
 interface durable-scope {
+    use outcomes.{call-failure};
+
     /// Set the virtual object scope.
-    /// Returns the previous scope as a JSON string.
+    ///
+    /// ``ok`` carries the previous scope in the host's own spelling
+    /// (``vo:{type}:{key}:``, or an empty string when there was none). It is not
+    /// JSON, though this comment said so until cleat#5145.
+    /// ``err(call-failure.suspended)`` is the engine stopping the workflow (a
+    /// set-scope refused in a defer segment, or after the run suspended): the
+    /// scope was not set, and the guest must unwind. ``err(call-failure.failed)``
+    /// is a refusal: a bad ``obj-type`` or ``inst-key`` (code 4), a
+    /// concurrency-key store failure, or a replay divergence. Typed ``-> string``
+    /// this import could not say any of it (cleat#5145): the refusal sentinel
+    /// arrived as the empty string.
     set-scope: func(
         obj-type: string,
         inst-key: string,
-    ) -> string;
+    ) -> result<string, call-failure>;
 
     /// The virtual object scope a workflow is running under.
     ///
@@ -537,10 +567,25 @@ interface durable-cron {
     ) -> result<string, call-failure>;
 
     /// Remove a recurring trigger by schedule ID.
-    durable-delete-cron: func(schedule-id: string);
+    ///
+    /// ``ok`` carries no value. ``err(call-failure.suspended)`` is the engine
+    /// stopping the workflow in a defer segment's body: the guest must unwind.
+    /// ``err(failed(...))`` is a host error: the store failed (``code`` 0, no
+    /// message) or ``schedule-id`` is not a valid name (``code`` 4). This was
+    /// ``func(schedule-id: string)`` with no return value until 0.8.0, which left
+    /// the host no way to report either (cleat#5176).
+    durable-delete-cron: func(schedule-id: string) -> result<_, call-failure>;
 
     /// List this tenant's recurring triggers as a JSON array.
-    durable-list-crons: func() -> string;
+    ///
+    /// ``ok`` carries the array, or the empty string when there are none.
+    /// ``err(failed(...))`` is a host error, such as no workflow store being
+    /// configured. ``err(call-failure.suspended)`` is NOT produced today: the call
+    /// is never refused, so a stop cannot reach it. The type carries failures; it
+    /// does not promise a stop the host cannot make. This was ``-> string`` until
+    /// 0.8.0, and a failure arrived as a successful string holding the message
+    /// (cleat#5177).
+    durable-list-crons: func() -> result<string, call-failure>;
 }
 
 /// Wait for an external event that a plugin claims (ABI.md 2.60 and 2.61).

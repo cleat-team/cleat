@@ -64,12 +64,13 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 # has no rows is a tripwire too, because a claim nothing checks is the thing this exists to prevent.
 #
 # WHAT THIS CAN AND CANNOT SAY. It checks that the named files exist and carry the named lines uncommented. It does NOT check that the other
-# job ran, passed, was not skipped, or is required (typescript-tier2.yml says it is not). Every checked skip therefore says "the build was not"
+# job ran, passed, was not skipped, or is required (tiers.yaml DECLARES the TypeScript jobs required, with the owner's
+# branch-protection change outstanding; nothing here reads whether GitHub enforces it). Every checked skip therefore says "the build was not"
 # run, and the summary counts them as "wiring checked", never as built. An entry with no BUILT ELSEWHERE claim and no rows (a known-broken
 # example, say) is printed as NOTHING CHECKED and counted that way.
 #
 # Delete an entry, and its wire rows, if this job ever gains the toolchain: STALE WIRING fails a row set with no entry.
-KNOWN_BROKEN="examples/ts-workflow\tBUILT ELSEWHERE, NOT RUN HERE: typescript-tier2.yml runs examples/ts-workflow/workflow.test.ts, which runs this command, on pull requests that touch the example. That job is NOT a required check (its own header), so its failure blocks no merge. THIS JOB has no Node, Javy or wasm32-wasip1 toolchain and is deliberately not given one (it runs on many PRs). The wiring is checked below; the build is not.\nexamples/rust-workflow\tBUILT ELSEWHERE, NOT RUN HERE: TestRustExampleEntryPointResolutionLive (cmd/cleat/rust_entry_point_resolution_live_test.go) builds this example in the test-go cleat leg of ci.yml, which installs the wasm32-unknown-unknown target. THIS JOB installs only Go, Python and Java, so cleat build --target rust fails here with the missing-target error. Delete this entry if this job ever gains that target (cleat#4527). The wiring is checked below; the build is not."
+KNOWN_BROKEN="examples/ts-workflow\tBUILT ELSEWHERE, NOT RUN HERE: typescript-tier2.yml runs examples/ts-workflow/workflow.test.ts, which runs this command, on every pull request whose diff the path classifier calls relevant to the typescript group (every code change; scripts/ci-path-groups.py, step 0 of each of the three jobs). Those three jobs are DECLARED required contexts in tiers.yaml's required_contexts, with the owner's branch-protection change still outstanding, so whether a failure there blocks a merge depends on that setting rather than on this line. THIS JOB has no Node, Javy or wasm32-wasip1 toolchain and is deliberately not given one (it runs on many PRs). The wiring is checked below; the build is not.\nexamples/rust-workflow\tBUILT ELSEWHERE, NOT RUN HERE: TestRustExampleEntryPointResolutionLive (cmd/cleat/rust_entry_point_resolution_live_test.go) builds this example in the test-go cleat leg of ci.yml, which installs the wasm32-unknown-unknown target. THIS JOB installs only Go, Python and Java, so cleat build --target rust fails here with the missing-target error. Delete this entry if this job ever gains that target (cleat#4527). The wiring is checked below; the build is not."
 
 known_broken_reason() {
   printf '%b\n' "$KNOWN_BROKEN" | while IFS="$(printf '\t')" read -r d reason; do
@@ -96,7 +97,10 @@ WIRING=""
 wire() { WIRING+="$(printf '%s\t%s\t%s\t%s' "$1" "$2" "$3" "$4")"$'\n'; }
 
 wire examples/ts-workflow   file               .github/workflows/typescript-tier2.yml ''
-wire examples/ts-workflow   under=pull_request .github/workflows/typescript-tier2.yml 'examples/ts-workflow/**'
+# The relevance of this example to the TypeScript suite lives in the CLASSIFIER's table now, not in a workflow-level
+# pull_request path (cleat#4181): typescript-tier2.yml reports on every pull request, and scripts/ci-path-groups.py maps
+# examples/ts-workflow/** to its `typescript` group. A `line` row, so a rule deleted from the table is a TRIPWIRE.
+wire examples/ts-workflow   line               scripts/ci-path-groups.py 'examples/ts-workflow/**'
 wire examples/ts-workflow   cmdline            .github/workflows/typescript-tier2.yml 'examples/ts-workflow/workflow.test.ts'
 wire examples/ts-workflow   absent             .github/workflows/typescript-tier2.yml 'if: false'
 # shellcheck disable=SC2016  # a fixed string: the `${{` is GitHub's expression syntax, not a shell expansion

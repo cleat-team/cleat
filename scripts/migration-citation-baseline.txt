@@ -4,7 +4,6 @@ auth/operator_store_test.go	008_operator_api_keys.sql
 auth/tenant_store.go	migration 061
 auth/tenant_store.go	migration 105
 auth/tenant_store.go	migrations/mysql/104
-auth/tenant_store.go	migrations/postgres/031
 auth/tenant_store.go	migrations/postgres/105
 cmd/cleat-worker/a_migration_is_a_deploy_step_test.go	migration 103
 cmd/cleat-worker/a_plugin_start_workflow_is_tenant_scoped_test.go	migration 103
@@ -20,7 +19,6 @@ cmd/cleat-worker/setup.go	migration 083
 cmd/cleat-worker/setup.go	migrations/postgres/077
 cmd/cleat-worker/stream_sse.go	migration 076
 cmd/cleat-worker/tenant_isolation_mssql_test.go	migrations/mssql/055
-cmd/cleatctl/checkdb.go	migrations/postgres/033
 cmd/cleatctl/cost.go	migration 101
 cmd/cleatctl/cost.go	migrations/postgres/101
 cmd/cleatctl/droptenant.go	migrations/mssql/074
@@ -49,7 +47,6 @@ docs/contributor/plugins/plugin-security.md	074_a_dropped_tenants_rows_go_with_i
 docs/contributor/plugins/plugin-security.md	077_every_entity_records_when_it_last_changed.sql
 docs/explanation/postgresql-schema.md	001_initial_schema.sql
 docs/explanation/postgresql-schema.md	077_a_plugin_policy_can_use_its_index.sql
-docs/explanation/postgresql-schema.md	migration 045
 docs/explanation/postgresql-schema.md	migration 052
 docs/explanation/postgresql-schema.md	migration 074
 docs/explanation/postgresql-schema.md	migration 075
@@ -124,7 +121,6 @@ engine/mssql_plugin_deps_check_test.go	migration 103
 engine/mssql_rls_enforcement_test.go	migration 103
 engine/mssql_schedule_tenant_id_test.go	migration 103
 engine/mssql_store_integration_test.go	034_event_history_request_widen.sql
-engine/mssql_store_integration_test.go	migration 034
 engine/mssql_tenant_predicate_test.go	migration 083
 engine/mssql_tenant_settings_test.go	042_tenant_settings.sql
 engine/mssql_tenant_settings_test.go	migration 103
@@ -135,12 +131,10 @@ engine/mysql_ops.go	migrations/mysql/005
 engine/mysql_tenant_settings.go	038_single_tenant_guard.sql
 engine/mysql_tenant_settings_test.go	038_single_tenant_guard.sql
 engine/plugin_secrets_test.go	migration 038
-engine/plugindb_tenant.go	migration 034
 engine/plugindb_tenant.go	migration 063
 engine/plugindb_tenant.go	migration 077
 engine/plugindb_tenant.go	migrations/postgres/077
 engine/postgres_rls_reachability_test.go	migration 103
-engine/procedure_migration_list_test.go	migrations/postgres/032
 engine/rls_check.go	005_app_role.sql
 engine/rls_check_test.go	005_app_role.sql
 engine/rls_gap_concurrency_and_update_requests_test.go	031_rls_gap_concurrency_and_update_requests.sql
@@ -150,19 +144,16 @@ engine/schedules_retire_through_disabled_at_test.go	migration 089
 engine/schema_doc_matches_the_database_test.go	migration 040
 engine/store_backends_test.go	migration 075
 engine/store_backends_test.go	migration 103
-engine/store_backends_test.go	migrations/postgres/032
 engine/store_children.go	migration 053
 engine/store_deployment.go	migrations/mssql/036
 engine/store_promises.go	037_json_column_checks.sql
 engine/store_types.go	migration 055
-engine/store_types.go	migrations/postgres/033
 engine/store_types.go	migrations/postgres/072
 engine/store_versioning.go	migration 037
 engine/tag_tenant_key_test.go	migration 035
 engine/tenant_list.go	migration 023
 engine/tenant_secrets.go	migration 075
 engine/tenant_secrets.go	migration 081
-engine/testutil/migrations.go	migration 030
 engine/testutil/mssql_admin.go	075_the_admin_bypass_is_opt_in.sql
 engine/testutil/mssql_admin.go	migration 075
 engine/testutil/mssql_admin.go	migration 102
@@ -170,17 +161,14 @@ engine/testutil/mssql_admin.go	migration 103
 engine/testutil/mssql_admin.go	migrations/mssql/013
 engine/testutil/mssql_admin_replay_list_test.go	migrations/mssql/013
 engine/testutil/mssql_row_disappearance.go	migration 075
-engine/testutil/mysql_schema.go	migration 030
 engine/testutil/plugin_backend.go	migration 103
 engine/testutil/schema.go	migration 073
-engine/testutil/schema_source_guard_test.go	migration 030
 engine/the_baseline_creates_the_cluster_scoped_objects_test.go	migration 077
 engine/the_documented_tenant_coverage_is_measured_test.go	008_operator_api_keys.sql
 engine/the_in_flight_query_runs_as_the_bypass_role_test.go	migration 073
 engine/the_plugin_grant_is_scoped_to_the_install_test.go	migration 066
 engine/the_plugin_grants_use_the_schema_the_registry_records_test.go	migration 066
 engine/the_rls_predicate_form_is_agreed_across_files_test.go	migration 075
-engine/the_tenant_assertion_is_stable_not_volatile_test.go	migration 034
 engine/the_tenant_assertion_is_stable_not_volatile_test.go	migration 071
 engine/the_tenant_assertion_is_stable_not_volatile_test.go	migrations/postgres/071
 engine/types.go	migration 053
@@ -196,8 +184,6 @@ migration/minimum_server_version.go	077_a_plugin_policy_can_use_its_index.sql
 migration/minimum_server_version.go	migration 077
 migration/mssql_admin_role_test.go	migration 103
 migration/mssql_json_scalar_test.go	migration 103
-migration/mysql_event_columns_test.go	migration 030
-migration/mysql_event_columns_test.go	migrations/mysql/030
 migration/mysql_single_tenant_test.go	migration 038
 migration/mysql_single_tenant_test.go	migrations/mysql/038
 migration/runner.go	020_event_intent.sql
@@ -230,7 +216,6 @@ plugins/jobqueue/jobqueue_abandonment_sweep_multidb_test.go	038_single_tenant_gu
 plugins/jobqueue/jobqueue_abandonment_sweep_multidb_test.go	migration 073
 plugins/jobqueue/jobqueue_abandonment_sweep_multidb_test.go	migration 102
 plugins/jobqueue/migrations.go	migrations/mysql/070
-plugins/kvstore/a_sweep_can_name_itself_cross_tenant_test.go	migration 034
 plugins/kvstore/migrations.go	migrations/mysql/070
 plugins/notifications/a_dropped_tenants_notifications_rows_go_with_it_test.go	migration 103
 plugins/notifications/a_dropped_tenants_notifications_rows_go_with_it_test.go	migrations/mssql/074

@@ -27,116 +27,70 @@ import (
 // asking for a missing endpoint got HTML and a parse error naming nothing,
 // rather than a 404 naming the path.
 func registerRoutes(mux *http.ServeMux, api *apiServer) *http.ServeMux {
-	// /healthz is /livez under its old name (cleat#2007); the other two are the split it was standing in for.
-	mux.HandleFunc("/livez", api.handleLivez)
-	mux.HandleFunc("/readyz", api.handleReadyz)
-	mux.HandleFunc("/healthz", api.handleHealthz)
-	mux.HandleFunc("/api/admin/health", api.adminAPIOnly(api.handleAdminHealth))
-	mux.HandleFunc("/metrics", handleMetrics)
-	// Every /api/admin/ route is registered through adminAPIOnly: they are gated on --enable-admin-api,
-	// which is off by default, and answer 404 while it is off (cleat#2267). See docs/operations/admin-api.md
-	// for which of them are worker-level and which tenant-scoped, and
-	// TestEveryAdminRouteIsAbsentUntilTheAdminAPIIsEnabled, which reads this file for the registrations and
-	// fails on one that is not gated.
-	mux.HandleFunc("/api/admin/drain", api.adminAPIOnly(api.handleDrain))
-	// Tenant provisioning (cleat#3552): create is the collection, confirm is under the tenant
-	// subtree registered further down. Both need an OPERATOR credential, not merely a key.
-	mux.HandleFunc("/api/admin/tenants", api.adminAPIOnly(api.handleProvisionTenant))
-	mux.HandleFunc("/api/admin/retention/sweep", api.adminAPIOnly(api.handleRetentionSweep))
-	// A tenant managing its OWN keys (cleat#3552, B2c). Tenant plane: an operator credential cannot reach
-	// these, and they refuse when authentication is off.
-	mux.HandleFunc("/api/keys", api.handleKeys)
-	mux.HandleFunc("/api/keys/", api.handleKeyByID)
-	mux.HandleFunc("/api/tenant/policy", api.handleTenantPolicy)
-	// Schedule routes before workflow routes so /api/schedules is not caught
-	// by /api/workflows/.
-	mux.HandleFunc("/api/schedules/", api.handleSchedules)
-	mux.HandleFunc("/api/schedules", api.handleSchedulesList)
-	// cleat#1986 slice 2b: where an `internal` workflow definition stops being
-	// reachable, and where it deliberately does not.
+	// EVERY registration in this package is this loop. It is the only
+	// mux.Handle* call site outside the two named exemptions in route_inventory_test.go
+	// (the internal listener's own mux, and the plugin body-limit router, whose
+	// patterns are runtime variables), and the drift guard fails if a second one
+	// appears or if this one stops sitting inside the loop.
 	//
-	// IN, enforced below this line: every /api/workflows/... route, the runs
-	// list, GET /api/definitions, /api/openapi.json, and /api/instances/... . An
-	// internal definition answers the SAME 404 a route gives for a workflow that
-	// does not exist, so its existence is not disclosed; the collection routes
-	// OMIT it instead, because a list is not addressing one member.
+	// The gate is applied to the handler VALUE before the single registration,
+	// which is how one call site covers both gated and ungated routes. Every
+	// /api/admin/ entry carries gateAdminAPIOnly, so it is wrapped exactly as the
+	// hand-written registrations wrapped it: gated on --enable-admin-api, off by
+	// default, answering the 404 an unregistered path gets while it is off
+	// (cleat#2267). See docs/operations/admin-api.md for which are worker-level
+	// and which tenant-scoped.
 	//
-	// OUT, on purpose, and these are decisions rather than omissions:
-	//   * /api/admin/* and /api/dead-letters* -- operator surfaces. An operator
-	//     must still read an internal run's history, reach its DLQ entry and
-	//     cancel it. Exposure governs ingress, not administration, and a guard
-	//     here would strand exactly the runs it exists to rescue.
-	//   * /api/schedules* -- a schedule references a definition BY NAME, so a
-	//     schedule for an internal definition discloses that name. Deliberately
-	//     not filtered: a cron-triggered internal workflow is legitimate and
-	//     arguably should have a schedule, so the fix may be to hide the name
-	//     rather than the schedule. Filed as cleat#3001, which is the general
-	//     form -- an internal definition's NAME is still disclosed on routes
-	//     that do not address a workflow, /metrics among them.
-	mux.HandleFunc("/api/workflows/", api.handleWorkflows)
-	mux.HandleFunc("/api/workflows", api.handleWorkflowsList)
-	mux.HandleFunc("/api/dead-letters/", api.handleDeadLetters)
-	mux.HandleFunc("/api/dead-letters", api.handleDeadLettersList)
-
-	// Workflow definitions.
-	mux.HandleFunc("GET /api/definitions", api.handleDefinitions)
-	mux.HandleFunc("POST /api/definitions", api.handleCreateDefinition)
-
-	// Install a published workflow library bundle for the caller's own tenant
-	// (cleat#3540). Callable with the tenant's own key; publishing is not a route.
-	mux.HandleFunc("POST /api/libraries/{library}/install", api.handleInstallLibrary)
-
-	// What the caller's tenant holds, and what is published (cleat#3627). Read-only, callable
-	// with the tenant's own key. Two paths so no library name can collide with a reserved word.
-	mux.HandleFunc("GET /api/library-installs", api.handleListLibraryInstalls)
-	mux.HandleFunc("GET /api/libraries", api.handleListLibraries)
-
-	// The per-tenant OpenAPI document (cleat#2913). A metadata read like
-	// GET /api/definitions above -- assembled from workflow_defs, not a read
-	// through a durable run, so it is not Tier C.
-	//
-	// Registered with an exact path and no method prefix, matching the
-	// /api/workflows family it reads from: the handler answers a non-GET
-	// itself, the same way handleWorkflowsList does. A method-prefixed
-	// pattern would make that check unreachable -- a branch that can never
-	// decide anything -- so the two styles are not interchangeable here.
-	mux.HandleFunc("/api/openapi.json", api.handleOpenAPIDocument)
-
-	// Version management.
-	//
-	// api.scopedStore, not api.store: store is the process-wide connection
-	// opened at boot against the default tenant, and passing it here served
-	// every caller's version read and -- worst -- POST
-	// /api/versions/<name>/<v>/purge from the default tenant's data regardless
-	// of who authenticated.
-	engine.RegisterVersionHandler(mux, api.scopedStore)
-
-	// Instance inspection endpoints (always on behind auth).
-	mux.HandleFunc("/api/instances/", api.handleInstancesRoutes)
-
-	// Admin API endpoints: tenant-scoped (callerOwnsTarget, in api_admin.go), and gated like the rest.
-	mux.HandleFunc("/api/admin/instances/", api.adminAPIOnly(api.handleAdminRoutes))
-
-	// cleat#2169: the same operations addressed at a NAMED tenant, which is the
-	// form an operator credential uses to act on a tenant that is not its own.
-	// The id-only route above keeps its meaning and still refuses an operator, so
-	// the cross-tenant capability exists only where the URL says which tenant.
-	//
-	// Registered through adminAPIOnly like every other /api/admin/ route:
-	// TestEveryAdminRouteIsAbsentUntilTheAdminAPIIsEnabled reads this file for the
-	// registrations and fails on one that is not gated.
-	mux.HandleFunc("/api/admin/tenants/", api.adminAPIOnly(api.handleAdminRoutesForTenant))
-
-	// Plugin discovery, when the binary loaded plugins.
-	if api.plugins != nil {
-		mux.Handle("/api/plugins", api.plugins)
-	}
-
-	// The SPA catch-all, when the binary embeds one.
-	if api.spa != nil {
-		mux.Handle("/", apiAware404(api.spa))
+	// The route inventory in routes.go preserves the registration order that
+	// matters: ServeMux prefers the longest matching pattern, so
+	// /api/schedules beats /api/workflows/, /api/workflows/ beats /api/workflows,
+	// and so on.
+	for _, rt := range apiRouteInventory {
+		if rt.when != nil && !rt.when(api) {
+			continue
+		}
+		if rt.external {
+			// Version management. api.scopedStore, not api.store: store is the
+			// process-wide connection opened at boot against the default tenant,
+			// and passing it here served every caller's version read and -- worst
+			// -- POST /api/versions/<name>/<v>/purge from the default tenant's
+			// data regardless of who authenticated.
+			engine.RegisterVersionHandler(mux, api.scopedStore)
+			continue
+		}
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rt.serve(api, rt, w, r)
+		})
+		if rt.gate == gateAdminAPIOnly {
+			h = api.adminAPIOnly(h)
+		}
+		mux.HandleFunc(rt.pattern, h)
 	}
 	return mux
+}
+
+// routeRoleProvisionRefusal serves the admitted role-mode create refusal before plugin
+// middleware can record an access event. composeAuthChain hands admitted operators here
+// directly after setting the operator and subject. Scope denials are handled in auth,
+// and requests without an operator continue through the ordinary plugin chain.
+// Configured role-mode creates go through plugin middleware. The handler
+// reports a tenant audit target once the provisioning transaction commits.
+func routeRoleProvisionRefusal(api *apiServer, mux *http.ServeMux, next http.Handler) http.Handler {
+	if api == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if api.refusesRoleTenantCreate() && *enableAdminAPI &&
+			r.Method == http.MethodPost && r.URL.Path == adminTenantsRoute.pattern {
+			if _, ok := auth.OperatorFromContext(r.Context()); ok {
+				if _, pattern := mux.Handler(r); pattern == adminTenantsRoute.pattern {
+					mux.ServeHTTP(w, r)
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // adminAPIOnly gates a route that is not part of the ordinary tenant API on --enable-admin-api, which is
@@ -302,28 +256,15 @@ func (s *apiServer) handleDeadLettersList(w http.ResponseWriter, r *http.Request
 	s.writeWorkflows(w, r, workflows)
 }
 
+// handleDeadLetters routes /api/dead-letters/* requests. An empty remainder
+// delegates to the list handler, as it always has.
 func (s *apiServer) handleDeadLetters(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/api/dead-letters/")
+	path := strings.TrimPrefix(r.URL.Path, deadLettersSubtreeRoute.pattern)
 	if path == "" || path == "/" {
 		s.handleDeadLettersList(w, r)
 		return
 	}
-	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
-	if len(parts) < 1 {
-		s.writeError(w, 400, "bad request")
-		return
-	}
-
-	id := parts[0]
-
-	switch {
-	case len(parts) == 2 && parts[1] == "reprocess" && r.Method == http.MethodPost:
-		s.handleDeadLetterReprocess(w, r, id)
-	case len(parts) == 2 && parts[1] == "terminate" && r.Method == http.MethodPost:
-		s.handleDeadLetterTerminate(w, r, id)
-	default:
-		s.writeError(w, 404, "not found")
-	}
+	s.walkFamily(deadLettersSubtreeRoute, w, r, path, nil)
 }
 
 func (s *apiServer) handleDeadLetterReprocess(w http.ResponseWriter, r *http.Request, id string) {
@@ -403,9 +344,7 @@ func (s *apiServer) handleDeadLetterTerminate(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	var req struct {
-		Reason string `json:"reason"`
-	}
+	var req TerminateDeadLetterRequestWire
 	{
 		// The error was DISCARDED here until cleat#1337, and this is the only
 		// request-body decode in the worker that did not branch on it. The
@@ -492,7 +431,7 @@ func (s *apiServer) handleWorkflowRetry(w http.ResponseWriter, r *http.Request, 
 		s.handleAdminOpError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"id": id, "status": "retried"})
+	s.writeJSON(w, 200, RetryReplyWire{ID: id, Status: "retried"})
 }
 
 // adminAPIExposure is the startup warning for --enable-admin-api, or "" when there is nothing to say. The

@@ -1,0 +1,11 @@
+# Qualified capability ids: ids a shipped file form claims in SOME deployment shapes
+# and not others. Each is a declared variance, not a failure (cleat#4946 slice 1).
+#
+# This is a RATCHET. Adding an id here is a deliberate act, and removing one is
+# expected when a grant widens. scripts/check-capabilities.py fails a newly qualified
+# id (not listed here) AND a line that is no longer qualified (stale), so the file
+# cannot silently drift in either direction.
+#
+# Reason for the one below: tiers.yaml grants the change feed on PostgreSQL and not on
+# MySQL, SQL Server or a sharded worker. Judged in cleat#4939 (owner decision O6).
+guarantee.change-feed.cursor-expiry

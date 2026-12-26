@@ -6,10 +6,10 @@ package typescript
 // second, which is the only shape that can tell a retry from a single call. A caller that always succeeds makes a binding that
 // never retries pass, and a caller that always fails makes one that retries once look identical to one that retries properly.
 //
-// The retry policy has TWO paths, and both are exercised: the host runs the whole policy inside one segment when its worst-case
-// backoff fits the tenant's host-retry budget, and otherwise refuses before making any call so the SDK's loop does it, sleeping
-// (and therefore suspending) between attempts. `engine.WithHostRetryBudget` is the switch between them -- measured here rather
-// than assumed, because "which path ran" is what decides whether the test is about the host or about the SDK.
+// The retry policy has TWO outcomes, and both are exercised: the host runs the whole policy inside one segment when its worst-case
+// backoff fits the tenant's host-retry budget, and otherwise REFUSES it (code 6) and dispatches nothing -- the call rejects, and
+// no loop of the SDK's own runs the policy instead (cleat#5215). `engine.WithHostRetryBudget` is the switch between them,
+// measured here rather than assumed, because "which one ran" is what decides whether the test is about the host or the SDK.
 
 import (
 	"context"
@@ -65,7 +65,7 @@ func buildCalls(t *testing.T) []byte {
 	t.Helper()
 	root := needToolchain(t)
 	src := "tests/typescript/testdata/workflows/calls_group.ts"
-	res := build(t, root, src, "calls_retry,calls_retry_exhausted,calls_heartbeat,calls_send,calls_schedule")
+	res := build(t, root, src, "calls_retry,calls_retry_exhausted,calls_call_fails,calls_heartbeat_zero,calls_retry_zero_attempts,calls_retry_refused,calls_heartbeat,calls_send,calls_schedule")
 	if res.exit != 0 {
 		t.Fatalf("building %s failed (exit %d):\n%s", src, res.exit, res.output)
 	}
@@ -143,44 +143,96 @@ func TestTypeScriptCallRetryRetriesOnTheHost(t *testing.T) {
 	}
 }
 
-// TestTypeScriptCallRetryRefusedPolicyRunsInTheSDK is the fallback path, and it is the reason cleat#4032 exists.
+// failedCall is what the `failed` helper of calls_group.ts returns: the rejection's message and the code and retryable flag it
+// carried. A pointer is nil when the error has no such property, so "no code" and "code 0" stay different answers.
+type failedCall struct {
+	Message    string `json:"message"`
+	Code       *int   `json:"code"`
+	Retryable  *bool  `json:"retryable"`
+	IsCleatErr bool   `json:"isCleatError"`
+}
+
+func decodeFailed(t *testing.T, raw string) failedCall {
+	t.Helper()
+	var got failedCall
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("the result is not the object this test expects: %v\n%.400s", err, raw)
+	}
+	return got
+}
+
+// requireCode fails unless the rejection is a CleatError carrying exactly this code and retryable flag.
+func requireCode(t *testing.T, what string, got failedCall, code int, retryable bool) {
+	t.Helper()
+	if !got.IsCleatErr {
+		t.Errorf("%s: the rejection is not a CleatError: %+v", what, got)
+	}
+	if got.Code == nil || *got.Code != code {
+		t.Errorf("%s: the rejection carried code %v, want %d (message %q)", what, got.Code, code, got.Message)
+	}
+	if got.Retryable == nil || *got.Retryable != retryable {
+		t.Errorf("%s: the rejection carried retryable %v, want %t", what, got.Retryable, retryable)
+	}
+}
+
+// TestTypeScriptAFailedCallCarriesTheHostsCodeAndRetryable is cleat#5196: a call the service fails rejects with the host's
+// classification, not message text alone. The scripted caller returns a bare error, which the engine reports as callFailureCode
+// (2, unavailable: `engine/callerrors.go`), and 2 is one of the two retryable codes -- so this pins the code AND the derivation.
+func TestTypeScriptAFailedCallCarriesTheHostsCodeAndRetryable(t *testing.T) {
+	wasm := buildCalls(t)
+	caller := newScriptedCaller()
+	raw, _ := runCalls(t, wasm, "calls_call_fails", caller)
+	got := decodeFailed(t, raw)
+	requireCode(t, "ctx.call", got, 2, true)
+	if !strings.Contains(got.Message, "the service refused") {
+		t.Errorf("the rejection read %q, want the service's own error text", got.Message)
+	}
+}
+
+// TestTypeScriptCallHeartbeatLetsTheHostRefuseAnInterval is cleat#5216 for the heartbeat: an interval of 0 is the HOST's to
+// refuse, with code 4, and the service is never asked.
+func TestTypeScriptCallHeartbeatLetsTheHostRefuseAnInterval(t *testing.T) {
+	wasm := buildCalls(t)
+	caller := newScriptedCaller()
+	raw, _ := runCalls(t, wasm, "calls_heartbeat_zero", caller)
+	requireCode(t, "callHeartbeat(0)", decodeFailed(t, raw), 4, false)
+	if n := caller.count("payments/slow"); n != 0 {
+		t.Errorf("the service was called %d time(s), want 0: the host refuses the interval before dispatching", n)
+	}
+}
+
+// TestTypeScriptCallRetryLetsTheHostRefuseMaxAttempts is cleat#5216 for the retry: `maxAttempts: 0` reaches the host, which
+// refuses it with code 4 and dispatches nothing. Neither the SDK nor the plugin refuses it first.
+func TestTypeScriptCallRetryLetsTheHostRefuseMaxAttempts(t *testing.T) {
+	wasm := buildCalls(t)
+	caller := newScriptedCaller()
+	raw, _ := runCalls(t, wasm, "calls_retry_zero_attempts", caller)
+	requireCode(t, "callRetry(maxAttempts 0)", decodeFailed(t, raw), 4, false)
+	if n := caller.count("payments/charge"); n != 0 {
+		t.Errorf("the service was called %d time(s), want 0", n)
+	}
+}
+
+// TestTypeScriptCallRetryRefusedPolicyIsRaisedNotRun is cleat#5215, and it replaces the test that pinned the fallback.
 //
-// The tenant budget is far below the policy's worst-case backoff, so the host REFUSES it before making any call and the SDK
-// runs it: one attempt, a sleep (which suspends), and the next attempt in a later segment. Until #4032 recorded the refusal,
-// the replay answered from history with the first attempt's error and this path could not work in any language.
-//
-// The sleep may or may not suspend depending on how long the machine takes to get from recording the failed call to
-// evaluating the deadline (`tenant_retry_budget_test.go` pins a clock to decide that on purpose); this test reaches the
-// terminal answer on either side of that race rather than asserting which side it lands on.
-func TestTypeScriptCallRetryRefusedPolicyRunsInTheSDK(t *testing.T) {
+// The tenant budget is far below the policy's worst-case backoff, so the host REFUSES it (code 6) before making any call. The
+// call rejects with that code and the service is never asked: nothing runs the policy in the host's place, as Go's
+// DurableCallWithRetry does not. `runCalls` also requires that the segment did not suspend, which the old fallback did.
+func TestTypeScriptCallRetryRefusedPolicyIsRaisedNotRun(t *testing.T) {
 	wasm := buildCalls(t)
 	caller := newScriptedCaller()
 	// The fixture's policy backs off 1ms then 2ms; any budget below that refuses it.
-	e, closeRT := newCallsEngine(t, caller, engine.WithHostRetryBudget(time.Microsecond))
-	defer closeRT()
-
-	raw, history, susp, _, _, err := e.Execute(context.Background(), wasm, "calls_retry", json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatalf("the first segment failed rather than retrying in the SDK: %v", err)
+	raw, history := runCalls(t, wasm, "calls_retry_refused", caller, engine.WithHostRetryBudget(time.Microsecond))
+	got := decodeFailed(t, raw)
+	requireCode(t, "callRetry(refused policy)", got, 6, false)
+	if !strings.Contains(got.Message, "retry policy rejected") {
+		t.Errorf("the rejection read %q, want the host's own \"retry policy rejected\" message", got.Message)
 	}
-	result := raw
-	if susp != nil {
-		result = replayUntilDone(t, e, wasm, "calls_retry", history)
+	if n := caller.count("payments/charge"); n != 0 {
+		t.Errorf("the service was called %d time(s), want 0: a refused policy dispatches nothing", n)
 	}
-
-	var got struct {
-		Out struct {
-			ID string `json:"id"`
-		} `json:"out"`
-	}
-	if err := json.Unmarshal([]byte(result), &got); err != nil {
-		t.Fatalf("the result is not the object this test expects: %v\n%.400s", err, result)
-	}
-	if got.Out.ID != "ch_1" {
-		t.Errorf("the SDK-level retry resolved with %q, want the second attempt's ch_1", got.Out.ID)
-	}
-	if n := caller.count("payments/charge"); n != 2 {
-		t.Errorf("the service was called %d time(s) in total, want 2: the first attempt fails and the SDK loop retries it", n)
+	if n := countCallEvents(history); n != 0 {
+		t.Errorf("the history holds %d call events, want 0: no attempt of the policy may have been recorded", n)
 	}
 }
 
@@ -190,12 +242,9 @@ func TestTypeScriptCallRetryReportsExhaustion(t *testing.T) {
 	caller := newScriptedCaller()
 	raw, _ := runCalls(t, wasm, "calls_retry_exhausted", caller)
 
-	var got struct {
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal([]byte(raw), &got); err != nil {
-		t.Fatalf("the result is not the object this test expects: %v\n%.400s", err, raw)
-	}
+	got := decodeFailed(t, raw)
+	// The exhausted rejection carries the last attempt's classification too (case `retry/policy-exhausted` states 2).
+	requireCode(t, "an exhausted policy", got, 2, true)
 	if !strings.Contains(got.Message, "retries exhausted: the service refused") {
 		t.Errorf("the rejection read %q, want the host loop's \"retries exhausted: \" prefix and the service's last error", got.Message)
 	}
@@ -293,8 +342,7 @@ func eventsOfType(history []engine.EventRecord, want engine.EventType) []engine.
 	return out
 }
 
-// countCallEvents counts the recorded service calls, which is one per attempt on the SDK path and one for the whole policy on
-// the host path.
+// countCallEvents counts the recorded service calls: one for a whole policy the host ran, none for one it refused.
 func countCallEvents(history []engine.EventRecord) int {
 	n := 0
 	for _, ev := range history {
@@ -303,25 +351,6 @@ func countCallEvents(history []engine.EventRecord) int {
 		}
 	}
 	return n
-}
-
-// replayUntilDone replays until the workflow stops suspending, sleeping briefly between passes so a durable sleep's wake time
-// is actually reached. Bounded, so a workflow that never finishes fails the test rather than hanging it.
-func replayUntilDone(t *testing.T, e *engine.Engine, wasm []byte, entry string, history []engine.EventRecord) string {
-	t.Helper()
-	for i := 0; i < 50; i++ {
-		time.Sleep(20 * time.Millisecond)
-		result, next, susp, _, _, err := e.Replay(context.Background(), wasm, entry, json.RawMessage(`{}`), history)
-		if err != nil {
-			t.Fatalf("Replay %d: %v", i+1, err)
-		}
-		if susp == nil {
-			return result
-		}
-		history = next
-	}
-	t.Fatalf("the workflow was still suspending after 50 replays; the SDK-level retry loop is not making progress")
-	return ""
 }
 
 // TestTypeScriptACallVariantAfterASuspensionRecordsNothing is the group's late-call guard (groups/README.md convention 3),

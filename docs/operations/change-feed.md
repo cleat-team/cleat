@@ -20,7 +20,7 @@ Migration 026 (cleat#4553) creates the tables and the switch. Migration 031 inst
 
 **A dropped tenant.** `admin.drop_tenant` deletes the tenant's three feed tables after its `workflow_instances` rows, so the tombstones the drop's own delete will emit are removed too.
 
-**Reading on SQL Server.** The rules are in [the reference page](../reference/change-feed.md#sql-server-rules). What an operator needs from them:
+**Reading on SQL Server.** The rules are in [the database-tier explanation](../explanation/change-feed-database-tier.md#sql-server-rules). What an operator needs from them:
 
 * **Run with `READ_COMMITTED_SNAPSHOT` on**, as production does (`docs/schema-partitioning-design.md` Decision 5, READ). With it off, a read returned while an emitting transaction was open in every case measured (same definition, another definition, another tenant), but two emitting writers waited on each other (MEASURED once; the lock is UNMEASURED).
 * **The epoch probe** reads `recovery_fork_guid` from `sys.database_recovery_status`. A fresh database allowed it for both `sa` and a `cleat_app_role` member (MEASURED). If your login is refused, cannot see the row, or the value is NULL, the epoch is the feed's own UUID alone, the worker logs `change feed epoch probe: <branch>: the epoch is the feed's own UUID, and a restore is not detected` once per connection pool, **and the restore runbook must run `reset-epoch`** (below). If the probe is allowed, whether a restore is detected is INFERRED and UNMEASURED.

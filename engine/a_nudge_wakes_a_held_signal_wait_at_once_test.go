@@ -75,6 +75,16 @@ func TestANudgeThatFindsNothingDoesNotEndTheHoldOrRestartAnything(t *testing.T) 
 // recheck's read, and the NOTIFY arrived before the recheck returned) closes the channel the hold already holds, so the next loop sees it at once; a hold that fetched the channel AFTER
 // the recheck would miss exactly that nudge and wait a full interval for the delivery it was told about.
 func TestANudgeThatLandsWhileARecheckIsRunningIsNotLost(t *testing.T) {
+	t.Run("broadcast", func(t *testing.T) {
+		checkNudgeDuringRead(t, func(s *ResidentSet) { s.Nudge() })
+	})
+	t.Run("targeted", func(t *testing.T) {
+		checkNudgeDuringRead(t, func(s *ResidentSet) { s.NudgeRun("target") })
+	})
+}
+
+func checkNudgeDuringRead(t *testing.T, nudge func(*ResidentSet)) {
+	t.Helper()
 	set, clock := nudgeSet(t, 0)
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -97,11 +107,11 @@ func TestANudgeThatLandsWhileARecheckIsRunningIsNotLost(t *testing.T) {
 	}
 	req := signalReq(5000, nil)
 	req.Recheck = recheck
-	out := park(set.ForRun(ResidentRunInfo{Language: "go"}), context.Background(), req)
+	out := park(set.ForRun(ResidentRunInfo{Language: "go", WorkflowID: "target"}), context.Background(), req)
 	waitTimers(t, clock, 2)
 	clock.fireShorterThan(time.Second) // the first tick: recheck #2 starts and blocks
 	<-entered
-	set.Nudge() // lands DURING recheck #2
+	nudge(set) // lands DURING recheck #2
 	close(release)
 	mustOutcome(t, out, parkWoke, "a nudge that landed during a recheck")
 	mu.Lock()
@@ -198,4 +208,91 @@ func TestTheNudgeFloorHoldsAcrossTheWholeHoldAndNotJustItsFirstGap(t *testing.T)
 		t.Errorf("the recheck ran only %d times over 500 ms of nudges: the floor is swallowing nudges it should answer, or the row is not exercising it", n)
 	}
 	t.Logf("%d rechecks for 50 nudges over 500 ms (floor 50 ms)", n)
+}
+
+func TestNudgeRunWakesOnlyTheAddressedSignalWait(t *testing.T) {
+	set, clock := nudgeSet(t, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	target := set.ForRun(ResidentRunInfo{Language: "go", WorkflowID: "target"})
+	other := set.ForRun(ResidentRunInfo{Language: "go", WorkflowID: "other"})
+	rc := &scriptedRecheck{answers: []recheckAnswer{{}, {found: true}}}
+	out := park(target, ctx, signalReq(5000, rc))
+	otherOut := park(other, ctx, signalReq(5000, &scriptedRecheck{}))
+	promise := signalReq(5000, &scriptedRecheck{})
+	promise.Kind = wakePromise
+	promiseOut := park(target, ctx, promise)
+	timerOut := park(target, ctx, timerReq(residentT+5000))
+	waitTimers(t, clock, 7)
+
+	// Inspect the generation as well as the returned outcome so the negative
+	// assertions do not depend on when the other goroutines are scheduled.
+	var targetWake, otherWake <-chan struct{}
+	set.mu.Lock()
+	for slot := range set.parked {
+		switch slot.workflowID {
+		case "target":
+			targetWake = slot.signalNudge
+		case "other":
+			otherWake = slot.signalNudge
+		default:
+			if slot.signalNudge != nil {
+				t.Error("non-signal slot has a targeted generation")
+			}
+		}
+	}
+	set.mu.Unlock()
+	if targetWake == nil || otherWake == nil {
+		t.Fatal("both signal slots must have targeted generations")
+	}
+	var nilSet *ResidentSet
+	nilSet.NudgeRun("target")
+	set.NudgeRun("")
+	set.NudgeRun("absent")
+	select {
+	case <-targetWake:
+		t.Fatal("an empty or absent recipient woke the target")
+	default:
+	}
+	set.NudgeRun("target")
+	mustOutcome(t, out, parkWoke, "targeted signal hint")
+	select {
+	case <-otherWake:
+		t.Fatal("the targeted hint also woke an unrelated signal waiter")
+	default:
+	}
+	set.NudgeRun("target") // the signal slot has retired, and the promise and timer are still held
+	notYet(t, promiseOut, "promise after a targeted hint")
+	notYet(t, timerOut, "timer after a targeted hint")
+	set.EvictAll(ResidentEvictedShutdown)
+	set.NudgeRun("other")
+	mustOutcome(t, otherOut, parkRefused, "drain")
+	mustOutcome(t, promiseOut, parkRefused, "drain")
+	mustOutcome(t, timerOut, parkRefused, "drain")
+}
+
+func TestTargetedAndBroadcastNudgesShareTheSameGap(t *testing.T) {
+	set, clock := nudgeSet(t, 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rc := &scriptedRecheck{answers: []recheckAnswer{{}, {found: true}}}
+	run := set.ForRun(ResidentRunInfo{Language: "go", WorkflowID: "target"})
+	out := park(run, ctx, signalReq(5000, rc))
+	waitTimers(t, clock, 2)
+	set.Nudge()
+	waitTimers(t, clock, 4) // gap and replacement tick
+	// Compare the timer count because waitTimers can leave old arm events queued.
+	set.NudgeRun("target")
+	// A live targeted select would spin on the closed channel and continually
+	// replace the timers while fake time stays inside the gap.
+	time.Sleep(20 * time.Millisecond)
+	if clock.timerCount() != 4 {
+		t.Fatal("targeted nudge was still watched during the broadcast gap")
+	}
+	clock.nowMs.Add(50)
+	clock.fireShorterThan(100 * time.Millisecond)
+	mustOutcome(t, out, parkWoke, "one recheck after the shared gap")
+	if rc.count() != 2 {
+		t.Fatalf("got %d reads, want the admission read and one after the gap", rc.count())
+	}
 }

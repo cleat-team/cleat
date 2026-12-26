@@ -25,26 +25,31 @@ import (
 // reason and result constants.
 func residentSeriesWanted() []string {
 	var want []string
-	for _, kind := range []string{"sleep", "signals"} {
+	for _, kind := range []string{"sleep", "signals", "promise"} {
 		for _, outcome := range []string{"deadline", "cancelled", "evicted"} {
 			want = append(want, `cleat_resident_parks_total{kind="`+kind+`",outcome="`+outcome+`"`)
 		}
 	}
-	// Only a signal wait is rechecked, so only it can end these ways; "update" is a resumable WaitForEvent slice's second recheck ending its hold (cleat#4750).
+	// Only a store-driven wait is rechecked, so only it can end these ways; "update" is a resumable WaitForEvent slice's second recheck ending its hold (cleat#4750).
 	for _, outcome := range []string{"woke", "update", "recheck_failed"} {
 		want = append(want, `cleat_resident_parks_total{kind="signals",outcome="`+outcome+`"`)
+	}
+	for _, outcome := range []string{"woke", "recheck_failed"} {
+		want = append(want, `cleat_resident_parks_total{kind="promise",outcome="`+outcome+`"`)
 	}
 	timerReasons := []string{"language", "window", "count", "memory", "pressure", "draining", "code", "deadline"}
 	for _, reason := range timerReasons {
 		want = append(want, `cleat_resident_refusals_total{kind="sleep",reason="`+reason+`"`)
 	}
-	for _, reason := range append([]string{"kind"}, timerReasons...) { // a signal wait with no recheck is refused for its kind
-		want = append(want, `cleat_resident_refusals_total{kind="signals",reason="`+reason+`"`)
+	for _, kind := range []string{"signals", "promise"} { // a store-driven wait with no recheck is refused for its kind
+		for _, reason := range append([]string{"kind"}, timerReasons...) {
+			want = append(want, `cleat_resident_refusals_total{kind="`+kind+`",reason="`+reason+`"`)
+		}
 	}
-	for _, kind := range []string{"promise", "child", "update"} { // a kind with no wake source is refused for that and nothing else
+	for _, kind := range []string{"child", "update"} { // a kind with no wake source is refused for that and nothing else
 		want = append(want, `cleat_resident_refusals_total{kind="`+kind+`",reason="kind"`)
 	}
-	for _, kind := range []string{"signals", "update"} { // "update": a held resumable WaitForEvent slice's update read (cleat#4750)
+	for _, kind := range []string{"signals", "promise", "update"} { // "update": a held resumable WaitForEvent slice's update read (cleat#4750)
 		for _, result := range []string{"found", "none", "error"} {
 			want = append(want, `cleat_resident_rechecks_total{kind="`+kind+`",result="`+result+`"`)
 		}

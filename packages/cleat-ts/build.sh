@@ -13,7 +13,9 @@
 # failed): a failure of the setup, not a finding about the workflow.
 #
 # Build-time switches for determinism red controls, all empty in a shipped build: SUSPEND_MODE, RESULT_CANONICAL,
-# NAN_POLICY (read by index.ts) and CLEAT_SHIMS_OFF / CLEAT_FAULT (read by the plugin crate).
+# NAN_POLICY (read by index.ts), CLEAT_TS_BUILTINS_OFF (read by builtins.ts: a comma list of its fix-/loud- blocks to compile
+# out, cleat#4184) and CLEAT_SHIMS_OFF / CLEAT_FAULT (read by the plugin crate). CLEAT_SHIMS_OFF=nativepoll
+# compiles the native-work counting out of QuickJS (cleat#4182): the control build, which is plain QuickJS.
 set -euo pipefail
 unmeasured() { echo "UNMEASURED: $*" >&2; echo "  (this is a failure of the setup, not a finding about the workflow)" >&2; exit 2; }
 
@@ -45,7 +47,7 @@ mkdir -p "$W"
 # The plugin: rebuilt when its sources are newer than the initialised module, or on request.
 newer=""
 if [ -f "$W/cleat-plugin.wasm" ]; then
-  newer=$(find "$PLUGIN_DIR/src" "$PLUGIN_DIR/Cargo.toml" "$ROOT/crates/cleat-sdk/src" -newer "$W/cleat-plugin.wasm" -type f -print -quit)
+  newer=$(find "$PLUGIN_DIR/src" "$PLUGIN_DIR/Cargo.toml" "$PLUGIN_DIR/Cargo.lock" "$PLUGIN_DIR/vendor/rquickjs-sys" "$ROOT/crates/cleat-sdk/src" -newer "$W/cleat-plugin.wasm" -type f -print -quit)
 fi
 if [ -n "${REBUILD_PLUGIN:-}" ] || [ ! -f "$W/cleat-plugin.wasm" ] || [ -n "$newer" ]; then
   # --remap-path-prefix keeps the cargo home directory (a user's name) out of the module's panic-location strings.
@@ -63,15 +65,23 @@ define=()
 [ -z "${SUSPEND_MODE:-}" ] || define+=(--define:SUSPEND_MODE="\"$SUSPEND_MODE\"")
 [ -z "${RESULT_CANONICAL:-}" ] || define+=(--define:RESULT_CANONICAL="$RESULT_CANONICAL")
 [ -z "${NAN_POLICY:-}" ] || define+=(--define:NAN_POLICY="\"$NAN_POLICY\"")
+# builtins.ts's block switch. The value is a comma list of block names ([a-z0-9-]); anything else is refused rather than spliced
+# into a define.
+if [ -n "${CLEAT_TS_BUILTINS_OFF:-}" ]; then
+  [[ "$CLEAT_TS_BUILTINS_OFF" =~ ^[a-z0-9,-]+$ ]] || unmeasured "CLEAT_TS_BUILTINS_OFF must be a comma list of block names ([a-z0-9-]), got '$CLEAT_TS_BUILTINS_OFF'"
+  define+=(--define:CLEAT_TS_BUILTINS_OFF="\"$CLEAT_TS_BUILTINS_OFF\"")
+fi
 # Javy finds a module's exports SYNTACTICALLY: `export function f()` and `export { f }` where f is a function
 # DECLARATION with no parameters. `export const f = workflow(...)` is not seen. So the bundle's entry is a generated
 # file that wraps each workflow in a parameterless function declaration and exports that.
 entry="$W/$out.entry.ts"
-python3 - "$entries" "$entry" "$SRC_ABS" <<'PY' || unmeasured "generating the entry file failed"
+# builtins.ts is imported FIRST (cleat#4184): it captures the intrinsics it calls and patches the built-ins before the SDK or any
+# workflow code has run.
+python3 - "$entries" "$entry" "$SRC_ABS" "$HERE/builtins.ts" <<'PY' || unmeasured "generating the entry file failed"
 import sys
-entries, path, src_abs = sys.argv[1:4]
+entries, path, src_abs, builtins = sys.argv[1:5]
 camel = lambda e: (lambda p: p[0] + "".join(x.title() for x in p[1:]))(e.split("_"))
-lines = [f'import * as m from "{src_abs[:-3]}";']
+lines = [f'import "{builtins[:-3]}";', f'import * as m from "{src_abs[:-3]}";']
 for e in entries.split(","):
     c = camel(e)
     lines.append(f"function {c}() {{ return m.{c}(); }}")
@@ -157,15 +167,18 @@ echo "}" >> "$wit"
   -o "$W/$out.javy.wasm" || unmeasured "javy build failed"
 "$LINK_DIR/target/release/cleat-js-link" "$W/$out.javy.wasm" "$W/$out.linked.wasm" "${pairs[@]}" || unmeasured "cleat-js-link failed"
 # The engine pin: what this module carries, computed from the real artefacts (nothing typed). QuickJS comes from the
-# plugin's lockfile, the plugin and SDK by content hash. A rebuild with any of them changed is a different pin.
-python3 - "$J" "$PLUGIN" "$W/$out.pin.json" "${JAVY_DETERMINISTIC:-y}" "$PLUGIN_DIR/Cargo.lock" "$HERE/index.ts" <<'PY' || unmeasured "computing the engine pin failed"
+# plugin's lockfile, the plugin and SDK by content hash. A rebuild with any of them changed is a different pin. The SDK is
+# index.ts followed by builtins.ts (cleat#4184): the prelude is part of what every module carries, so a change to it is a
+# different pin. pin_version stays 1: the field is an opaque string to its readers.
+python3 - "$J" "$PLUGIN" "$W/$out.pin.json" "${JAVY_DETERMINISTIC:-y}" "$PLUGIN_DIR/Cargo.lock" "$HERE/index.ts" "$HERE/builtins.ts" <<'PY' || unmeasured "computing the engine pin failed"
 import hashlib, json, re, subprocess, sys
-javy, plugin, out, det, lockfile, sdk = sys.argv[1:7]
+javy, plugin, out, det, lockfile, sdk, builtins = sys.argv[1:8]
 sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+sha_sdk = lambda: hashlib.sha256(open(sdk, "rb").read() + open(builtins, "rb").read()).hexdigest()
 lock = open(lockfile).read()
 qjs = re.search(r'name = "rquickjs-core"\nversion = "([^"]+)"', lock).group(1)
 json.dump({"pin_version": 1, "javy": subprocess.check_output([javy, "--version"], text=True).strip(), "rquickjs_core": qjs,
-           "plugin_sha256": sha(plugin), "sdk_sha256": sha(sdk), "deterministic_build": det == "y"},
+           "plugin_sha256": sha(plugin), "sdk_sha256": sha_sdk(), "deterministic_build": det == "y"},
           open(out, "w"), sort_keys=True, indent=1)
 PY
 ( cd "$ROOT" && go run ./cmd/cleat-ts-meta -in "$HERE/$W/$out.linked.wasm" -out "$HERE/$W/$out.wasm" -name "$out" \

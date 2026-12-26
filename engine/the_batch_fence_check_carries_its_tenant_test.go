@@ -29,17 +29,19 @@ import (
 // the shape cleat_app has in production.
 //
 // WHY THE FIX IS A TRANSACTION RATHER THAN A CTE. The flusher's two other
-// writes establish the tenant with a
-// `WITH cfg AS (SELECT set_config(...))` CTE and they work, so matching the
-// neighbours was the first attempt. It does not carry an UPDATE. Measured
+// writes established the tenant with a
+// `WITH cfg AS (SELECT set_config(...))` CTE at the time and appeared to work,
+// so matching the neighbours was the first attempt. It does not carry an UPDATE. Measured
 // against the NOSUPERUSER app role, both ways:
 //
 //	cfg declared, never referenced   -> P0001, an unreferenced CTE is not evaluated
 //	cfg referenced via FROM ..., cfg -> P0001 ANYWAY
 //
-// The policy on the UPDATE's TARGET is evaluated before the CTE's set_config
-// has taken effect. So the idiom that carries an INSERT does not carry this,
-// and the fix is an explicit BeginTx -> set_config -> statement -> Commit.
+// The CTE did not establish the tenant for the UPDATE's TARGET. It carried the
+// batch INSERT only while that INSERT's plan did not rescan event_history, and
+// cleat#4919 measured it refused once the NOT EXISTS subquery did; both writes
+// now use setRLSOnFlushTx (#4923). So the fix is an explicit
+// BeginTx -> set_config -> statement -> Commit.
 //
 // The Commit is load bearing: this statement also renews heartbeat_at, so
 // without it the lease refresh rolls back with the transaction.

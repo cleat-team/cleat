@@ -41,9 +41,7 @@ func (s *apiServer) checkLibraryEntitlement(ctx context.Context, tenantID, libra
 // {"bundle_version": "..."}.
 func (s *apiServer) handleInstallLibrary(w http.ResponseWriter, r *http.Request) {
 	library := r.PathValue("library")
-	var req struct {
-		BundleVersion string `json:"bundle_version"`
-	}
+	var req LibraryInstallRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -127,5 +125,5 @@ func (s *apiServer) handleInstallLibrary(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	s.writeJSON(w, http.StatusOK, res)
+	s.writeJSON(w, http.StatusOK, installLibraryResultWireFrom(res))
 }

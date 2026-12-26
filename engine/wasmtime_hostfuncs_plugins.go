@@ -5,7 +5,7 @@ package engine
 import (
 	"context"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 func (b *wasmtimeBackend) registerCleatPluginCall(linker *wasmtime.Linker) error {
@@ -137,7 +137,8 @@ func (b *wasmtimeBackend) registerCleatAwaitPromise(linker *wasmtime.Linker) err
 		if !ok {
 			return errBadParamInt64
 		}
-		return h.AwaitPromise(ctxWithMem(context.Background(), buf), nil, promiseID, timeoutMs, uint32(resultPtr), uint32(resultMaxLen))
+		callCtx := ctxWithMem(contextWithGuestMemoryBytes(context.Background(), b.chargeableMemoryBytes(buf)), buf)
+		return h.AwaitPromise(callCtx, nil, promiseID, timeoutMs, uint32(resultPtr), uint32(resultMaxLen))
 	})
 }
 

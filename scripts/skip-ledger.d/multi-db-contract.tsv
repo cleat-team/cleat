@@ -1,0 +1,1 @@
+multi-db/contract	0	__UNATTRIBUTED__	the all-three job configures every DSN, so nothing may skip; count 0 is a valid declaration (the script's own self-test uses one)

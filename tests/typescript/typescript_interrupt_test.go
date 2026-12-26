@@ -8,9 +8,9 @@ package typescript
 //     the guest-execution budget the fence uses, not wall clock;
 //  3. a small budget still runs: its margin is capped proportionally, so a workflow with a short
 //     instruction limit or a short deadline is not stopped at its first poll;
-//  4. the residue: a guest whose work never returns to the QuickJS bytecode loop is still reached by
-//     the hard trap, and its defers still do not run. That is measured, not assumed, and it is the
-//     row DIVERGENCES.md records.
+//  4. (removed by cleat#4182) the residue: a guest whose work never returned to the QuickJS bytecode loop used to be
+//     reached by the hard trap. QuickJS now counts native work and polls on it; the shapes are in
+//     typescript_defer_kill_shapes_test.go and the one remaining limit in typescript_defer_kill_single_op_test.go.
 
 import (
 	"context"
@@ -219,53 +219,6 @@ func TestTypeScriptAFuelArmKillDrainsThroughADeepUnwind(t *testing.T) {
 	if got := caller.snapshot(); len(got) != 1 || got[0] != "inventory/cleanup" {
 		t.Fatalf("a kill that unwound a 500-frame stack recorded %v, want one inventory/cleanup: the fuel reserve "+
 			"did not cover the unwind, so the hard trap fired mid-unwind.", got)
-	}
-}
-
-// TestTypeScriptAKillTheGuestCannotObserveStillLosesItsDefers is the RESIDUE (see DIVERGENCES.md).
-//
-// A loop whose work is dominated by native string allocation never returns to the QuickJS bytecode
-// loop, so the handler is never called and the soft kill cannot happen; the hard trap does, the
-// instance is left borrowed, and the defer does not run. Measured, dated, and asserted so it cannot
-// silently change in either direction.
-func TestTypeScriptAKillTheGuestCannotObserveStillLosesItsDefers(t *testing.T) {
-	wasmBytes := buildEntry(t, "tests/typescript/testdata/workflows/defer_then_string_spin.ts", "defer_then_string_spin")
-
-	ctx := context.Background()
-	rt, err := engine.NewRuntime(ctx, 0, 0)
-	if err != nil {
-		t.Fatalf("engine.NewRuntime: %v", err)
-	}
-	t.Cleanup(func() { _ = rt.Close(ctx) })
-	var logs strings.Builder
-	logsAt := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	wt, err := engine.NewWasmtimeBackend(ctx,
-		engine.WithWasmtimeInstructionLimit(200_000_000),
-		engine.WithWasmtimeLogger(logsAt))
-	if err != nil {
-		t.Fatalf("engine.NewWasmtimeBackend: %v", err)
-	}
-	caller := &recordingCaller{}
-	e := engine.NewEngine(rt, caller,
-		engine.WithWorkflowID("wf-ts-residue"),
-		engine.WithDefName("defer_then_string_spin"),
-		engine.WithDefVersion(1),
-		engine.WithBackends(engine.WasmtimeLanguages, wt),
-		engine.WithLogger(logsAt),
-	)
-	_, _, _, _, _, err = e.Execute(ctx, wasmBytes, "defer_then_string_spin", []byte(`{}`))
-	if err == nil {
-		t.Fatal("the string loop returned without an error, so nothing was killed and this test measured nothing")
-	}
-	if !strings.Contains(err.Error(), "instruction limit") {
-		t.Fatalf("the workflow was not reported as an instruction-limit kill: %v", err)
-	}
-	if got := caller.snapshot(); len(got) != 0 {
-		t.Fatalf("the residue changed: a string-dominated guest recorded %v, so the soft kill DID reach it.\n\n"+
-			"That is an improvement, not a breakage -- update DIVERGENCES.md and this test.", got)
-	}
-	if !strings.Contains(logs.String(), "a killed workflow's defers could not be run") {
-		t.Fatalf("the drain neither ran the defers nor reported failing to. Logs:\n%s", logs.String())
 	}
 }
 

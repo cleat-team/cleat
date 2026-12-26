@@ -112,21 +112,16 @@ func Compute(result *analyzer.AnalysisResult, cg *callgraph.Graph) *Result {
 	// Tagging is deliberately left alone. Pure still means "reaches no host
 	// call", which is the right answer to the import question and what codegen
 	// consumes; only the validation set is widened.
-	for name := range durableReachable(result, cg, cr) {
-		fd, ok := result.Funcs[name]
-		if !ok {
-			// Not a function this analysis loaded -- stdlib or a dependency.
-			// Nothing to inspect, and its determinism is not ours to police
-			// here; the forbidden-call checks above cover the ones that matter.
-			continue
+	decls := indexFunctionDeclarations(result)
+	validated := reachableForValidation(result, cg, cr, decls, wasmCache)
+	for name := range validated {
+		if !validationEligible(result.Funcs[name], wasmCache) {
+			delete(validated, name)
 		}
-		// Files excluded for the WASM target (GOOS=wasip1 GOARCH=wasm) do not
-		// appear in the compiled module and may legitimately use
-		// non-deterministic platform APIs.
-		if !isWASEligible(fd, wasmCache) {
-			continue
-		}
-		validateConstructs(fd, cr)
+	}
+	values := indexFunctionValues(result, cr, decls, validated)
+	for name := range validated {
+		validateConstructs(result.Funcs[name], cr, values)
 	}
 
 	// Validate that init() functions do not call durable functions.
@@ -135,9 +130,9 @@ func Compute(result *analyzer.AnalysisResult, cg *callgraph.Graph) *Result {
 	return cr
 }
 
-// durableReachable returns every function the workflow can execute: the
+// reachableForValidation returns every function the workflow can execute: the
 // durable ones, plus everything reachable downward from them through the call
-// graph.
+// graph or typed references to functions used as values.
 //
 // This is the determinism scope, and it is strictly larger than the durable
 // closure. See the comment at its call site in Compute for why the two differ
@@ -148,7 +143,7 @@ func Compute(result *analyzer.AnalysisResult, cg *callgraph.Graph) *Result {
 // name that is not in result.Funcs is still traversed FROM, because the call
 // graph may know edges for a name whose declaration this analysis did not
 // load; the caller decides what to do about a name it cannot inspect.
-func durableReachable(result *analyzer.AnalysisResult, cg *callgraph.Graph, cr *Result) map[string]bool {
+func reachableForValidation(result *analyzer.AnalysisResult, cg *callgraph.Graph, cr *Result, decls functionDeclarations, wasmCache map[string]bool) map[string]bool {
 	seen := make(map[string]bool, len(result.Funcs))
 	var queue []string
 
@@ -191,6 +186,14 @@ func durableReachable(result *analyzer.AnalysisResult, cg *callgraph.Graph, cr *
 		queue = queue[:len(queue)-1]
 		for callee := range cg.Calls[cur] {
 			push(callee)
+		}
+		fd := result.Funcs[cur]
+		if validationEligible(fd, wasmCache) && fd.Pkg != nil && fd.Pkg.Info != nil {
+			scanFunctionReferences(fd.Ast.Body, fd.Pkg.Info, func(fn *types.Func, call *ast.CallExpr) {
+				if name, ok := decls[fn]; ok && call == nil && validationEligible(result.Funcs[name], wasmCache) {
+					push(name)
+				}
+			})
 		}
 	}
 	return seen
@@ -255,16 +258,7 @@ func (cr *Result) NumWarnings() int {
 }
 
 // validateConstructs checks a function for unsupported Go constructs.
-func validateConstructs(fd *analyzer.FuncDecl, cr *Result) {
-	if fd.Ast.Body == nil {
-		return
-	}
-
-	// PluginCaller methods are trusted boundaries — skip validation.
-	if fd.RecvType != nil && analyzer.ImplementsPluginCaller(fd.RecvType) {
-		return
-	}
-
+func validateConstructs(fd *analyzer.FuncDecl, cr *Result, values *functionValues) {
 	var fset *token.FileSet
 	if fd.Pkg != nil {
 		fset = fd.Pkg.Fset
@@ -275,25 +269,32 @@ func validateConstructs(fd *analyzer.FuncDecl, cr *Result) {
 	// The function literal passed to SideEffect runs ONCE, on first execution, and its VALUE is what is recorded and replayed. So the rules
 	// that exist because a value differs across replays (a wall-clock read, entropy, a map's iteration order) do not describe it (cleat#4123,
 	// under cleat#4113's freeze semantics). Nothing else is relaxed: a goroutine started in the literal can outlive the side effect and make
-	// host calls on the first run only, so replay diverges (E001); channels (E002), calls through an interface (E008) or a function value
+	// host calls on the first run only, so replay diverges (E001); channels (E002), calls through an interface (E008) or an unresolved function value
 	// (E009), close() (E012) and atomics (E013) stay refused, as do sleeping, timers, net/http, database/sql, printing and os. The first draft
 	// skipped the literal's whole subtree and silently dropped all of those too (cleat-review, #4126).
 	//
 	// A NAMED function passed to SideEffect is not exempt: it is a function in the closure like any other.
 	var stack []ast.Node
+	owners := []ast.Node{fd.Ast}
 	insideSideEffect := 0
 	ast.Inspect(fd.Ast.Body, func(n ast.Node) bool {
 		if n == nil { // leaving the node on top of the stack
 			top := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			if lit, ok := top.(*ast.FuncLit); ok && sideEffectBodies[lit] {
-				insideSideEffect--
+			if lit, ok := top.(*ast.FuncLit); ok {
+				owners = owners[:len(owners)-1]
+				if sideEffectBodies[lit] {
+					insideSideEffect--
+				}
 			}
 			return true
 		}
 		stack = append(stack, n)
-		if lit, ok := n.(*ast.FuncLit); ok && sideEffectBodies[lit] {
-			insideSideEffect++
+		if lit, ok := n.(*ast.FuncLit); ok {
+			owners = append(owners, lit)
+			if sideEffectBodies[lit] {
+				insideSideEffect++
+			}
 		}
 		before := len(cr.Errors[name])
 		defer func() {
@@ -351,7 +352,7 @@ func validateConstructs(fd *analyzer.FuncDecl, cr *Result) {
 		case *ast.CallExpr:
 			checkForbiddenCall(stmt, fd, name, cr, fset)
 			checkInterfaceDispatch(stmt, fd, name, cr, fset)
-			checkFuncValueCall(stmt, fd, name, cr, fset)
+			checkFuncValueCall(stmt, fd, name, cr, fset, values, owners[len(owners)-1])
 
 		case *ast.IfStmt:
 			checkFloatInExpr(stmt.Cond, fd, name, cr, fset)
@@ -701,31 +702,27 @@ func checkInterfaceDispatch(call *ast.CallExpr, fd *analyzer.FuncDecl, funcName 
 	})
 }
 
-// checkFuncValueCall detects calls where the function is a variable
-// holding a function value, which cannot be statically resolved.
-func checkFuncValueCall(call *ast.CallExpr, fd *analyzer.FuncDecl, funcName string, cr *Result, fset *token.FileSet) {
-	ident, ok := call.Fun.(*ast.Ident)
-	if !ok {
-		return
-	}
+// checkFuncValueCall requires a validated origin for indirect calls.
+func checkFuncValueCall(call *ast.CallExpr, fd *analyzer.FuncDecl, funcName string, cr *Result, fset *token.FileSet, values *functionValues, owner ast.Node) {
 	if fd.Pkg == nil || fd.Pkg.Info == nil {
 		return
 	}
-	obj, ok := fd.Pkg.Info.Uses[ident]
-	if !ok {
+	info := fd.Pkg.Info
+	tv := info.Types[call.Fun]
+	if !tv.IsValue() {
 		return
 	}
-	// If it's a *types.Func, it's a direct function call — that's fine.
-	if _, isFunc := obj.(*types.Func); isFunc {
+	operand := callableSyntax(info, call.Fun)
+	if _, literal := operand.(*ast.FuncLit); literal || declaredFunction(info, operand) != nil {
 		return
 	}
-	// If it's a *types.Var, it's a function value call — not statically resolvable.
-	if v, isVar := obj.(*types.Var); isVar {
-		// Check if the variable's type implements PluginCaller.
-		if analyzer.ImplementsPluginCaller(v.Type()) {
+	if id, ok := operand.(*ast.Ident); ok {
+		if v, ok := info.Uses[id].(*types.Var); ok && analyzer.ImplementsPluginCaller(v.Type()) {
 			return
 		}
-	} else {
+	}
+	reason := values.rejection(functionProducer{operand, info}, owner)
+	if reason == "" {
 		return
 	}
 	line := 0
@@ -735,7 +732,7 @@ func checkFuncValueCall(call *ast.CallExpr, fd *analyzer.FuncDecl, funcName stri
 	cr.Errors[funcName] = append(cr.Errors[funcName], ValidationError{
 		Code:       "E009",
 		FuncName:   funcName,
-		Message:    "function-value calls cannot be statically resolved; the analyzer cannot trace the call chain",
+		Message:    reason,
 		Suggestion: "Replace with a direct function call or inline the logic.",
 		Line:       line,
 	})

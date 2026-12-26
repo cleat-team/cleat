@@ -1,0 +1,2 @@
+multi-db/mysql	1	^TestPostgresSortableStateBackfillsExistingTenantRole$	Replaying the existing-tenant role grants in migration 031 requires PostgreSQL.
+multi-db/mssql	1	^TestPostgresSortableStateBackfillsExistingTenantRole$	Replaying the existing-tenant role grants in migration 031 requires PostgreSQL.

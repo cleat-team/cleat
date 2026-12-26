@@ -64,7 +64,7 @@ The host must check for this value before decoding the normal result. Suspension
 | `cleat_release_lock`, `cleat_register_update_handler` | the ordinary error code `1` |
 | every other call that records or runs something (service calls, plugin calls, child workflows, `cleat_side_effect`, locks, signals, updates, `cleat_continue_as_new`, and the rest) | the stop word `1 << 31`, which those calls' decoders already test first |
 
-Reads that start nothing (`cleat_now`, `cleat_random`, `cleat_uuid`, the polls, the JSON helpers, version and id reads, query state) are not refused. A **defer drain is exempt** when the host runs it, and when the guest runs its own and reports it with `cleat_defer_phase` **only if that drain began before the suspension** (a cleanup in progress whose body awaited a child) **or the suspension is a `cleat_continue_as_new`** (the end of the run, whose defers must run). A drain that begins **after** a wait suspension is not exempt: it is an SDK wrapper running the defers because the guest swallowed the suspension, and its calls are refused like any other. A suspended workflow has not exited, so its cleanup is still pending and runs when the workflow ends. Nothing in this changes what a well-behaved guest sees, because it has already returned.
+Reads that start nothing (`cleat_now`, `cleat_random`, `cleat_uuid`, the polls, the JSON helpers, version and id reads, query state) are not refused. A **defer drain is exempt** when the host runs it, and when the guest runs its own and reports it with `cleat_defer_phase` **only if that drain began before the suspension** (a cleanup in progress whose body awaited a child) **or the suspension is a `cleat_continue_as_new`** (the end of the run, whose defers must run). This exemption is an engine permission, not a licence for the SDK: it does not let an SDK continue a guest drain past a body whose suspension signal ended it ([§2.10c](#210c-a-defer-body-that-suspends), R1). The case it exists for is O1, a cleanup whose body awaited a child and was answered with a value. A drain that begins **after** a wait suspension is not exempt: it is an SDK wrapper running the defers because the guest swallowed the suspension, and its calls are refused like any other. A suspended workflow has not exited, so its cleanup is still pending and runs when the workflow ends. Nothing in this changes what a well-behaved guest sees, because it has already returned.
 
 ### Input/Output format
 
@@ -594,7 +594,7 @@ Report that the guest has started or finished draining its defer table.
 
 **This host call records no event.** It sets a flag that the host stamps onto
 events recorded while it is on (`in_defer_phase` in the event payload), which is
-what lets the engine tell a defer body's durable calls from the workflow body's.
+what lets the engine tell a defer body's durable calls from the workflow body's. Go's `HostCalls.DeferPhase` and Python's `HostCalls.defer_phase` expose the call (cleat#5192); outside a drain it changes classification and the cleat#4285 refusal exemption, and, on the component path only, the child-await stop and a refusal (an invalid name or an oversize payload) on `durable-poll-signal`, `durable-await-child`, `durable-poll-child`, `durable-defer`, `durable-await-any-child`, `durable-await-all-children` or `uuid` that answers an empty string rather than trapping.
 
 **SDK obligation.** An SDK that runs defer bodies must call this with `1`
 immediately before draining its defer table and `0` on every exit from the
@@ -662,11 +662,13 @@ already stored for a tenant are not rewritten. A direct SQL write, the engine op
 deadlines and the epoch tick are not checked.
 
 **It is best-effort, and the host does not promise it will be asked.** The margin is sized from the
-longest gap measured between two consecutive polls, but a single operation that burns more budget
-than the margin — a very large `JSON.parse`, or a loop dominated by native string allocation — can
-still reach the hard trap first. Some runtimes never reach a polling point at all in such a loop
-(measured for one in `packages/cleat-ts/DIVERGENCES.md`). An SDK that relies on deferred cleanup
-should poll often enough that its own loops stay well inside the margin.
+longest gap measured between two consecutive polls, but a single native operation that burns more
+budget than the margin by itself can still reach the hard trap first, in every SDK. The TypeScript
+guest used to have a second way to lose its defers, a loop whose work never returned to the
+bytecode loop; since cleat#4182 its QuickJS counts native work and polls on that count, so the
+limit there is the same single operation and nothing else, which includes releasing a graph of
+tens of thousands of objects at once (`packages/cleat-ts/DIVERGENCES.md` D1 has the measurements). An SDK that relies on deferred cleanup should poll often enough that its
+own loops stay well inside the margin.
 
 **It is answered `0` for the whole of a deferred drain**, so a drain can never be interrupted by
 its own stop bit.
@@ -691,6 +693,57 @@ durable history it belongs to has already been written.
 
 **SDK obligation.** Poll it from any loop that can run long. An SDK that does not import it is
 unaffected: the host answers nothing, and the hard trap is the only stop, exactly as before.
+
+#### 2.10c A defer body that suspends
+
+A defer body can make a call that the host answers with a suspension: a durable sleep, say. This section says what the SDK's **drain** does next. There is one rule for every SDK, and it depends on WHO runs the drain, because only one of the two drains is ever resumed.
+
+**The trigger.** A defer body **suspends**, for this section, when one of its calls is answered with a suspension **and the SDK's suspension signal ends the body**. The signal propagates out of the body (Go's `SuspendSentinel` panic, Java's `SuspendSignal`, Python's `SuspendSentinel`, C#'s suspension exception, a Rust body returning `Err(CallError::Suspended)`, TypeScript's `SuspendSignal` rejection in a host drain), or the body never resumes (TypeScript's never-settling promise in a guest drain). **The trigger is the signal reaching the drain loop, not the host recording a suspension.** Where the two differ, the case is outside the rule (O1, O2 below). Since 0.8.0 (cleat#5191), a contended `cleat_set_scope` / `set-scope` INSIDE a defer drain answers the stop word, so R1 and R2 apply to it as to a sleep: until then it armed the suspension behind an ordinary word, no signal reached the drain loop, and later bodies ran past a scope another workflow held. Outside a drain it is unchanged (the ordinary word, then the next call is refused).
+
+- **R1: a drain the GUEST runs stops at the first body that suspends.** An SDK MUST stop. This is the SDK's own entry wrapper, running after the workflow body returned **or threw**, in an ordinary segment. No later body runs in that segment, none of their calls reaches the host, and the segment returns the **suspension**, not the body's error. On the wake the replay re-registers the table and the suspending body continues past its wait. The later bodies then run after it, in LIFO order, once each. If the replayed workflow body throws again and the drain finishes, the segment reports the body's error then.
+- **R2: a drain the HOST runs continues past a body that suspends.** An SDK MUST continue. This is `__cleat_run_deferred` on a core module, or WIT `run-deferred` on a component: a defer segment, or the cleanup after a kill. Before each later body the SDK MUST clear any suspended state the earlier body left, so the later body's calls reach the host. The clear is **per body, never per call**, so what a body does after catching its own suspension (O2) is unchanged.
+
+**Why (read from the code at `6bb0c9b5`).**
+
+- **R1, stop.** Continuing records the later bodies' calls behind a wait the suspending body has not finished, and runs an older body's cleanup while a newer one is still mid-wait. That breaks LIFO: a defer releases what the one registered before it acquired. What the wake does with those calls depends on the wait. For an await on a child, which records a pending row, the cleat#4537 test (`engine/a_pending_child_row_with_a_guest_drain_behind_it_on_a_real_run_test.go`, a **Python** component) measured the calls running again on the wake. That is evidence for the **mechanism**, not a measurement of this fixture. **A sleep records no event** (`DurableSleep` is served by the clock on replay), so that test does not predict the sleep case. **The sleep case was MEASURED in Rust before [#5046](https://github.com/cleat-team/cleat/pull/5046).** During G1, `older` reached the host while NEWER was suspended on the sleep. On the wake (G2), the segment returned `{"result":"done"}` with no calls reaching the host. `newer_after` was lost and `older` did not reach the host again. [Unchanged-SDK run at `d082e736`, 2026-12-14](https://github.com/cleat-team/cleat/pull/5046#issuecomment-7745388629).
+- **R2, continue.** Stopping consumed cleanup that nothing would run, because the table had already been taken (IMPROVEMENT-PLAN 3.81). The drain runs under the bounded defer budget (`runGuestDefersAfterSuspend` and `AfterKill`, `DefaultWasmtimeDeferBudget`), so continuing spends more of a budget that is already bounded, not an unbounded one.
+- Python (`run_deferred(propagate_suspend=…)`) and C# (`DeferTable.Drain(propagateSuspend)`) already had this split.
+
+**Outside the rule.**
+
+- **O1: a wait the engine answers with a value inside a drain.** On a component guest, an await on a pending child inside a defer segment, or inside the guest's own drain, is answered with an empty value rather than a stop (`stopAtPendingChildAwait`, cleat#3429). No signal reaches the drain, so the later bodies run. It is a **known departure from the rule's purpose**, tracked by cleat#5185 and produced by the engine, not by an SDK's drain loop. No conformance cell marks it ✓, and no cross-SDK fixture pins it; C#'s wake is pinned by `TestCSharpAGuestDrainBehindAPendingChildAwaitReRunsItsRecordedDefersOnTheWake` (cleat#4183).
+- **O2: a body that handles its own suspension** (catches the signal, or discards Rust's `Err`). What it does next is its SDK's in-body behaviour, which this section leaves unchanged: an SDK that latches a suspended state refuses the body's later calls, and one that does not lets them through. The rule decides only what the drain does BETWEEN bodies.
+
+**The engine enforces neither R1 nor R2.** In a host drain `inDeferDrain` exempts every body's calls, and in a guest drain that began before the suspension `guestDrainIsExempt` does. Conformance is each SDK's own. One qualification, for the error path: when a guest drain after a THROWN body suspends and the wrapper still returns the body's error, the engine reports the recorded suspension, not the error (`engine/executor.go`, a run is failed only when `callErr != nil && session.suspendErr == nil`). That fixes the segment's outcome. It does not make the drain stop or continue.
+
+**The R2 residue.** For a body the signal unwinds, its post-wait work is not done, in any SDK. Nothing resumes a host drain: `finishDeferPhase` (`cmd/cleat-worker/setup.go`) finalizes the segment whatever it returns.
+
+**The holding tests.** Each SDK's conformance is held by a test whose name contains `DeferSuspensionRule`; `go test -list DeferSuspensionRule ./engine/ ./tests/typescript/ ./tests/csharp/` lists them. The fixture registers OLDER, then NEWER (`newer_before`, a durable sleep of 60000 ms, `newer_after`), calls `work/body`, and returns `{"result":"done"}`. Arm H is a host drain (a defer segment, empty history), arm G1 a guest drain in the first segment, arm G2 the wake. The want-lists are the `deferSuspensionWant*` variables in `engine/defer_suspension_rule_test.go`.
+
+<!-- defer-suspension-conformance:begin -->
+**MEASURED, for a suspension by a durable sleep, the only suspension the fixture exercises.** C# is also **MEASURED** with a signal wait in NEWER in place of the sleep (cleat#4183, local run 2026-12-22 on base `c69f914e2` plus this change: `CLEAT_REQUIRE_TOOLCHAINS=csharp go test ./tests/csharp -run TestCSharpDeferSuspensionRuleAwaitSignals -count=1`). G1 stopped after `[body newer_before]` with reason `await_signals(["approve"], 3600000ms)`. With the signal queued, G2 ran `[newer_after older]`, `newer_after` carried `timed_out:false` and the history held a `signal_received` row for `approve`; the same wake with an empty store suspended again (the control, so the delivery was a signal and not a timeout). H continued with `[newer_before newer_after older]`, `newer_after` carrying `timed_out:true`: the host drain answers the wait with the timeout word, so R2's trigger does not occur for a signal wait. A promise wait is **UNMEASURED** for C#; a child await is covered under O1 below.
+
+The guest column gives the first segment (G1), then the wake (G2). The host column gives the defer segment (H).
+
+| SDK and unchanged-SDK measurement | Guest drain after the workflow body returned (R1) | Host drain (R2) |
+|---|---|---|
+| Go, 2026-12-14 ([#5037](https://github.com/cleat-team/cleat/pull/5037)) | Stopped with `[body newer_before]` and finished on the wake with `[newer_after older]`. Already conformed. | Stopped after `[newer_before]` and lost `older`. [#5037](https://github.com/cleat-team/cleat/pull/5037) changed it to continue. |
+| Java, 2026-12-14 ([baseline for #5045](https://github.com/cleat-team/cleat/pull/5045#issuecomment-7745388169)) | Stopped with `[body newer_before]` and finished on the wake with `[newer_after older]`. Already conformed. | Stopped after `[newer_before]` and lost `older`. [#5045](https://github.com/cleat-team/cleat/pull/5045) changed it to continue. |
+| TypeScript, 2026-12-14 ([#5057](https://github.com/cleat-team/cleat/pull/5057)) | Stopped with `[body newer_before]` and finished on the wake with `[newer_after older]`. Already conformed. | Stalled at the wait after `[newer_before]`. [#5057](https://github.com/cleat-team/cleat/pull/5057) changed it to continue for suspensions routed through `settle()`. |
+| Rust, 2026-12-14 ([baseline for #5046](https://github.com/cleat-team/cleat/pull/5046#issuecomment-7745388629)) | Continued with `[body newer_before older]`. On the wake it finished with the done result and no calls reaching the host. [#5046](https://github.com/cleat-team/cleat/pull/5046) changed it to stop. | Continued with `[newer_before older]`. Already conformed. |
+| Python, 2026-12-14 ([#5048](https://github.com/cleat-team/cleat/pull/5048)) | Stopped with `[body newer_before]` and finished on the wake with `[newer_after older]`. Already conformed. | Continued with `[newer_before older]`. Already conformed. |
+| C#, 2026-12-14 ([#5047](https://github.com/cleat-team/cleat/pull/5047)) | Stopped with `[body newer_before]` and finished on the wake with `[newer_after older]`. Already conformed. | Continued with `[newer_before older]`. Already conformed. |
+
+**Guest drain after the workflow body THREW (R1 applies).**
+
+- Java, **MEASURED** on both the terminal-error and exception entries. Before and after [#5045](https://github.com/cleat-team/cleat/pull/5045), the engine reported G1 as suspended with nil error, reason `cleat_sleep(60000ms)` and ops `[body newer_before]`. On the wake, the remaining defers ran with ops `[newer_after older]` and the segment returned the error thrown by the replayed body. The generated wrapper changed from returning the body's error code to returning the suspension marker, as pinned by `CleatEntryProcessorTest`. [Unchanged-SDK baseline at `60b5d513`](https://github.com/cleat-team/cleat/pull/5045#issuecomment-7745388169), [after-change E2E run 49613314039](https://github.com/cleat-team/cleat/actions/runs/49613314039/job/152788299605).
+- Python, **MEASURED** in [#5048](https://github.com/cleat-team/cleat/pull/5048). G1 stopped after `[body newer_before]` with nil error and reason `cleat_sleep(60000ms)`. On the wake, G2 ran `[newer_after older]` and returned the replayed body's error. [Unchanged-SDK run 49565999737](https://github.com/cleat-team/cleat/actions/runs/49565999737/job/152619496326), [develop run 49613314039](https://github.com/cleat-team/cleat/actions/runs/49613314039/job/152788299626).
+- Go, **READ**. The guest wrapper re-panics the sentinel and the drain stops with a suspension. C#, **MEASURED** (cleat#4183, local run 2026-12-22 on base `c69f914e2` plus this change: `CLEAT_REQUIRE_TOOLCHAINS=csharp go test ./tests/csharp -run TestCSharpDeferSuspensionRuleErrorPath -count=1`; no SDK change was needed). G1 stopped after `[body newer_before]` with nil error and reason `cleat_sleep(60000ms)`. On the wake, G2 ran `[newer_after older]` and returned the replayed body's error. The error handler calls `Drain(propagateSuspend: true)` and returns `Outcome.Suspended()`.
+- Rust, **READ**. Both entry paths call the same guest drain. It continued before [#5046](https://github.com/cleat-team/cleat/pull/5046) and stopped at the suspending body after that change.
+- TypeScript, **READ**. In the shipped build, the failure path waits on the same guest drain as the success path. The suspending body awaits a never-settling promise and the plugin reports suspension. [#5057](https://github.com/cleat-team/cleat/pull/5057).
+
+**O1 (a departure outside the rule, unpinned by this fixture).** In a Python or C# component, the engine answers an await on a pending child inside a drain with an empty value. The drain continues and records calls behind the pending await. The calls ran again on the wake, **MEASURED** for Python (cleat#4537; the open departure is tracked by cleat#5185). C# is **MEASURED** the same way (cleat#4183, local run 2026-12-22 on base `c69f914e2` plus this change: `CLEAT_REQUIRE_TOOLCHAINS=csharp go test ./tests/csharp -run 'TestCSharpA(GuestDrainBehindAPendingChildAwaitReRunsItsRecordedDefersOnTheWake|DeferBodyThatCatchesItsSuspensionCallsAgainAndTheCallReachesTheHost)$' -count=1`). Segment 1, with the child running and the body throwing, recorded an empty `await_child` row with two defer-phase rows behind it (ops `[body B A]`, suspended on `await_child(run-pending)`). The wake, once the child finished, answered that row with the child's result (control: an await in the body answers its row and runs `[side_effect]`) and ran `[B A]` again, then returned the replayed body's error. That is the Python-measured outcome, so C#'s walk does not differ and O1 is the engine departure, not a C# defect. Scope: in-memory history and a fake child store; the database rows and chain verification that cleat#4537 measured are **UNMEASURED** for C#. **O2 in C# (the O2 bullet under *Outside the rule*):** **MEASURED** (`TestCSharpADeferBodyThatCatchesItsSuspensionCallsAgainAndTheCallReachesTheHost`, same run). The SDK keeps no latch: a body that catches `CleatSuspendException` and calls again reaches the host, and the drain then continues past it, in both drains (G1 `[body newer_before after_catch newer_after older]`, H `[newer_before after_catch newer_after older]`, reason `cleat_sleep(60000ms)`).
+<!-- defer-suspension-conformance:end -->
 
 #### 2.11 `cleat_poll_cancellation`
 
@@ -872,7 +925,7 @@ Start a new workflow run with fresh input and a new version (history compaction 
 |---|---|---|
 | `input_ptr` | `i32` | New input JSON pointer |
 | `input_len` | `i32` | New input JSON length |
-| `new_version` | `i32` | New workflow definition version |
+| `new_version` | `i32` | New workflow definition version. The Go SDK takes an `int64` and refuses a value outside 0..2147483647 before the call (cleat#5190) |
 
 **Return packing:**
 
@@ -1145,6 +1198,11 @@ optional `"caller"` key, always the last key, present only when the update has a
 recorded caller** (cleat#4514). One buffer rather than three out-params: three
 lengths plus a found flag do not fit an `i64` alongside each other.
 
+On the component path the WIT import `durable-poll-update` returns
+`result<string, call-failure>` since 0.8.0 (cleat#5145, 2.26c): a poll refused in a defer segment
+is `err(suspended)`, not the empty string that means "nothing pending". The packed word above is
+unchanged.
+
 `caller` is opaque JSON the host writes, and a guest that does not know it
 **must ignore it**. In this release its value is an object `{"sub":"<subject>"}`
 — the authenticated subject the edge resolved when the request arrived (`key:<id>`
@@ -1201,6 +1259,57 @@ a missing one.
 | Bits | Meaning |
 |---|---|
 | 0-31 | `errCode` — 0 = success |
+
+#### 2.26c A component guest cannot observe a status code on a string or variant callback; `durable-poll-update` and `set-scope` return `result<string, call-failure>` (cleat#5145)
+
+The refusal half is CLOSED in 0.8.0 and the status-code half is closed on the trace, with one stated
+gap. **Refusal.** `durable-poll-update` and `set-scope` were `string` on the component path, and the
+dispatchers decoded only the length (`engine/component_callbacks.go`, `dispatchPollUpdate` and
+`dispatchSetScope`). A poll or a set-scope refused in a defer segment therefore arrived as the empty
+string: for a poll that reads as "nothing pending", for a set-scope it is what a run's first set-scope
+returns, and the guest ran on instead of unwinding. A `set-scope` store failure (`errCode` 1, no
+message) arrived as `""` and a replay divergence as the divergence message used as the previous scope.
+Both imports now return `result<string, call-failure>` and both dispatchers finish through
+`setResultCallOutcome`, as `durable-create-promise` does (2.26d). The packed word is unchanged, and
+so is the core/Go ABI but for that stop word. A bad `obj-type` or `inst-key` is `err(failed)` with code 4 rather than a trap. A
+component built before 0.8.0 is refused at the call, by name, before the host runs. A `set-scope`
+contended key outside a defer drain is still `ok(previous)` with an end-of-segment suspend (cleat#3916 stays open for that case). Inside a defer drain it is `err(suspended)` on the component path, and the packed stop word (bit 31) on the core/Go ABI, since cleat#5191; the suspension and its reason are the same. A
+store failure still suspends the run: the armed suspension wins over whatever the guest does with the
+now-visible `err(failed)`. The host produces no `err(failed)` for `durable-poll-update` today; the
+case exists in the type, and is covered by a dispatcher unit test with a stub handler and by no
+end-to-end test.
+
+**Status code.** The conformance trace records the packed status word a component's string and
+variant callbacks return on success (`engine/hostcalltrace_wasmtime.go`, `recordWordCode`), so it
+reports the same `abi_code` the core ABI decodes for exactly three identities:
+`cleat_poll_cancellation`'s cancelled bit (`code=1`), `cleat_poll_update`'s update-found bit
+(`code=256`) and `cleat_side_effect_recorded`'s "nothing recorded" status (`code=2`). **Two further
+identities still report no `abi_code` on the component leg, and this is recorded rather than
+measured**: a timed-out `cleat_await_promise` packs its timed-out flag at bit 16 (the core leg's
+`layoutSimple` reports `code=65536`), and an acquired `cleat_acquire_lock` packs its acquired flag at
+bit 8 (reported as `code=256` — that callback returns `s64`, so it would be a different fix from the
+three above, through `setResultS64` rather than `recordWordCode`). Neither has a tuple on this tree,
+and the derivation is written out on `recordWordCode`. `cleat_poll_signal` is not a gap in this
+sense: it builds its found bit inline with no step spec, so the core leg has no code to be equal to.
+The trace half was measured on 2026-12-19 by running the Python leg on the branch carrying the change
+(componentize-py 0.25.1 installed from `python-sdk/componentize-py-requirements.txt`, wasm-tools on
+PATH, `CLEAT_HOSTCALLS_SDK=python CLEAT_REQUIRE_TOOLCHAINS=python go test -count=1 ./tests/hostcalls/...`):
+exit 0, the five affected tuples green; with the three `recordWordCode` calls reverted on the same
+tree, those five tuples are red and the leg exits 1. The design's own definition of a component's
+`abi_code` (`docs/design/cross-sdk-conformance.md`, the trace table of its section 5.4) was corrected
+by cleat#5145 to say "the `code` of a returned `call-failure`, or the success word's code for those
+three callbacks".
+
+The conformance ledger carries no departure under #5145: the one tuple it recorded,
+`durable-poll-update`'s `poll-update/refused-in-a-defer-segment` d0, passes on the Python leg.
+
+#### 2.26d `durable-create-promise` returns `result<string, call-failure>` (cleat#5170)
+
+CLOSED in 0.8.0. The WIT import `durable-create-promise` was `string`, so on the component path a defer-segment refusal arrived as an empty promise id and the guest ran on, and a replay divergence arrived as the divergence message used as the promise id; the dispatcher decoded only the length (`engine/component_callbacks.go`, `dispatchCreatePromise`). It now returns `result<string, call-failure>` and the dispatcher finishes through `setResultCallOutcome`, as `durable-await-promise` does since cleat#3425. Both conformance tuples the ledger recorded under #5170 are `covered` as of 0.8.0; a component built before it is refused at the call by name.
+
+#### 2.26e `durable-delete-cron` and `durable-list-crons` return `result<…, call-failure>` (cleat#5176, cleat#5177)
+
+CLOSED in 0.8.0. **`durable-delete-cron`** was `func(schedule-id: string)` with no return value, the only void host call in `cleat.wit`. A void import has no result slot, so `dispatchDeleteCron` could not deliver `DeleteCron`'s `errCode` (`packSimpleResult(1)` on a store failure) or the dispatcher's own refusal word to any guest, and refused a bad id by trapping the instance. A delete refused in a defer segment's body therefore returned normally and the guest ran on past it, and the conformance d0 template showed `close 1` where a stopped call has `drain host` (cleat#5176). It now returns `result<_, call-failure>`: `ok` carries no value, `err(suspended)` is the stop, and `err(failed)` is a store failure (code 0, no message) or an invalid id (code 4, replacing the trap). **`durable-list-crons`** was `-> string`, and `dispatchListCrons` read the packed word with `extractStringFromSimplePacked`, which drops the low-byte `errCode`: a store failure (or no store) reached the guest as a successful string holding the refusal message (cleat#5177). It now returns `result<string, call-failure>` and finishes through `setResultCallOutcome`, as `durable-schedule-cron` does. `err(suspended)` is **not produced** for it: `listCronsStep` is `Refuse: neverRefuse` and does not answer the stop sentinel after a suspension either, so the type carries failures only; the stop-correspondence guard records that as a closed exemption (`outcomeWitNotAStopSite`) that goes stale if the spec ever becomes refusable. The packed words and the core/Go ABI are unchanged. A component built before 0.8.0 is refused at either call by name, before the host runs. The Python SDK's `delete_cron` returns `None` and raises `SuspendSentinel` or `CleatCallError` (`CleatCallPermanentError` for a bad id), `list_crons` raises the same instead of parsing the message as JSON, and the C# `DeleteCron` and `ListCrons` throw `CleatSuspendException` and `CleatCallException`. `durable-delete-cron` is **not** a stop point for a segment over a killed run (it stays in `stopSiteNotStoppable`, as `set-scope` does); making it one needs the cleat#5170 recipe and its cleat#4285 operator query. Both conformance identity rows are `covered` as of 0.8.0 and `durable-list-crons` asserts `N.no-store` on both ABIs.
 
 #### 2.27 `set_query_state`
 
@@ -1346,6 +1455,10 @@ Set the virtual object scope for the current workflow execution.
 |---|---|
 | 0-31 | `errCode` — 0 = success |
 | 32-63 | `prevScopeLen` — bytes written to previous scope buffer |
+
+On the component path the WIT import `set-scope` returns `result<string, call-failure>` since
+0.8.0 (cleat#5145, 2.26c): a set-scope refused in a defer segment, or contended inside a defer drain (cleat#5191, bit 31 on core), is `err(suspended)`, and a store
+failure, replay divergence or invalid name is `err(failed)`. The packed word above is unchanged. MEASURED 2026-12-22 on the Go and Python hostcalls legs (`scope/busy-in-a-defer-drain`, identical on both): the guest drain reads `1.1 set_scope stop suspends, end suspended virtual object scope vo:order:o-1 held by another workflow` with `1.2` and `0.0` never opened, the host drain moves on to `0.0`, and the wake finds the key freed and finishes. Rust and Java were READ and not run (`stop_requested` in `crates/cleat-sdk/src/host_calls.rs`, `Memory.throwIfStopped` in `HostCalls.setScope`): both test bit 31 before any field. C# and TypeScript were neither run nor read for this change.
 
 #### 2.39 `cleat_get_scope`
 
@@ -1927,6 +2040,10 @@ Remove a previously registered cron schedule by ID.
 **Return packing:** `errCode` only (0 = success). Implemented in
 `engine/schedules.go` (`(*execSession).DeleteCron`).
 
+On the component path the WIT import `durable-delete-cron` returns `result<_, call-failure>` since 0.8.0
+(cleat#5176, 2.26e): a delete refused in a defer segment is `err(suspended)` and a store failure is
+`err(failed)`, where the import had no return value and both were invisible. The packed word above is unchanged.
+
 #### 2.57 `cleat_list_crons`
 
 List the calling tenant's registered cron schedules as a JSON array.
@@ -1949,6 +2066,10 @@ This said "in the same shape as `cleat_call`" until cleat#4297, which was wrong:
 other layout. The engine packs it with `packSimpleResult`, and the Rust and Java guests
 decode it with `decode_simple_result` and `decodeSimpleErrCode` / `decodeSimpleExtra`.
 Implemented in `engine/schedules.go` (`(*execSession).ListCrons`).
+
+On the component path the WIT import `durable-list-crons` returns `result<string, call-failure>` since 0.8.0
+(cleat#5177, 2.26e): a store failure is `err(failed)`, where it arrived as a successful string holding the message.
+The packed word above is unchanged.
 
 #### 2.58 `cleat_poll_work` (internal — Go `wasip1` dispatch protocol)
 

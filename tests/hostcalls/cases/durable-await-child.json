@@ -1,0 +1,307 @@
+{
+  "call": "durable-await-child",
+  "class": "K2",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "U.wait",
+    "R.wake",
+    "D3.answers",
+    "D1.stop",
+    "D1.wake",
+    "D2.continue"
+  ],
+  "na": {
+    "L.timeout.neg": "n/a: a child await takes no timeout (the WIT function has only run ids), so there is no deadline a negative value could reach",
+    "L.timeout.zero": "n/a: a child await takes no timeout (the WIT function has only run ids), so there is no deadline a zero value could reach",
+    "L.timeout.max": "n/a: a child await takes no timeout (the WIT function has only run ids), so there is no deadline a maximal value could reach",
+    "L.timeout.wrap": "n/a: a child await takes no timeout, so there is no u64 for a wrapped value to ride; the row's remaining wrapped-timeout gap is issue #5182",
+    "N.no-store": "n/a: the child store is always configured by the runner and the runner has no option that removes it, so no case can observe an await with no child store",
+    "V.run-id": "n/a: an unknown run id is not refused, it reads as a child that has not finished and the await suspends (engine/store_children.go:235-236, engine/children.go:335)"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: a child await answers the child's own result, which carries no call classification of the host's, so no case can make the engine pack code 0 through it"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: a child await asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: an unknown or malformed run id is not refused as invalid, it is read as a child that has not finished (engine/store_children.go:235-236), so nothing produces code 4 here"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a child await has no policy"
+    },
+    "7": {
+      "na": "n/a: truncation needs a child result larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling; no case file carries a result that large"
+    },
+    "8": {
+      "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); an await that supplies a buffer and a result that fits does not reach it"
+    }
+  },
+  "cases": [
+    {
+      "id": "await-child/completed",
+      "why": "an await on a child that has already finished answers the child's result and records it: the replay answers from that record and does not read the child store again (R.recorded)",
+      "host": {
+        "seed": {
+          "child:c1": {
+            "state": "completed",
+            "result": "\"r1\""
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_child",
+          "args": {
+            "run_id": {
+              "$handle": "c1"
+            }
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": "\"r1\""
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "child": [
+            "get await-child_completed-c1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_child",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "child": []
+        }
+      }
+    },
+    {
+      "id": "await-child/wake",
+      "why": "an await on a child that is still running suspends and nothing after it runs (U.wait); completing the child wakes it, and the replay answers with the child's result and runs the later step once (R.wake). The child is awaited, never polled, so the completion instant is not in question",
+      "host": {
+        "seed": {
+          "child:c1": {
+            "state": "running"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_child",
+          "args": {
+            "run_id": {
+              "$handle": "c1"
+            }
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "U.wait",
+          "step": "0"
+        },
+        {
+          "outcome": "R.wake",
+          "step": "0"
+        }
+      ],
+      "wake": {
+        "complete_child": {
+          "name": "c1",
+          "result": "\"r1\""
+        }
+      },
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": "\"r1\""
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [],
+          "child": [
+            "get await-child_wake-c1"
+          ]
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_child suspends",
+              "end suspended await_child(await-child_wake-c1)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "wake": {
+            "sequence": [
+              "open 0",
+              "0 await_child",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "wake",
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "child": [
+            "get await-child_wake-c1"
+          ]
+        }
+      }
+    },
+    {
+      "id": "await-child/defer-scaffold",
+      "why": "the defer rule (ABI.md section 2.10c) with a child await as the suspending body call: the guest drain stops (D1.stop), the wake finishes (D1.wake), and the host drain continues (D2.continue). On a component the engine answers this await with an empty value inside a drain, not a stop (ABI.md:714, cleat#5185)",
+      "scaffold": "defer",
+      "host": {
+        "seed": {
+          "child:c1": {
+            "state": "running"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_child",
+          "args": {
+            "run_id": {
+              "$handle": "c1"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D1.stop",
+          "step": "x"
+        },
+        {
+          "outcome": "D1.wake",
+          "step": "x"
+        },
+        {
+          "outcome": "D2.continue",
+          "step": "x"
+        }
+      ],
+      "wake": {
+        "complete_child": {
+          "name": "c1",
+          "result": "\"r1\""
+        }
+      }
+    },
+    {
+      "id": "await-child/answered-in-a-defer-segment",
+      "why": "a child await is never refused (its step's Refuse is neverRefuse, engine/children.go:316), so in a defer segment it is answered with the seeded child's result, which an unknown id (suspending) cannot produce",
+      "scaffold": "defer",
+      "host": {
+        "seed": {
+          "child:c1": {
+            "state": "completed",
+            "result": "\"r1\""
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_child",
+          "args": {
+            "run_id": {
+              "$handle": "c1"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D3.answers",
+          "step": "x"
+        }
+      ],
+      "want": {
+        "answer": {
+          "1": "r1"
+        }
+      }
+    }
+  ]
+}

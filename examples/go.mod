@@ -6,14 +6,14 @@ toolchain go1.27.5
 
 require (
 	github.com/cleat-team/cleat/cleat v0.0.0
-	github.com/cleat-team/cleat/cleat/backendkit v0.0.0-20260914142453-535d1c610746
+	github.com/cleat-team/cleat/cleat/backendkit v0.7.2-0.20261216221952-9c93126bb434
 	github.com/cleat-team/cleat/examples/fooddash/clients v0.0.0
 	github.com/google/uuid v1.6.0
 )
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
-	github.com/bytecodealliance/wasmtime-go/v48 v48.0.0 // indirect
+	github.com/bytecodealliance/wasmtime-go/v51 v51.0.0 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	// cleat/'s own packages (cleat/dagrun, cleat/cleattest, ...) transitively

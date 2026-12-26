@@ -40,7 +40,8 @@
 // task body can legitimately call any cleat.HostCalls method — DurableCall,
 // Sleep, signals, all of it — not just the two this package itself calls.
 // That means TaskContext cannot be narrowed to a small interface without
-// breaking real callers (see examples/dag, which calls ctx.H.DurableCall).
+// breaking callers (the package's tests exercise Task.Fn, and examples/dag
+// now passes nil task functions and relies only on the workflow-level Execute).
 // So this package needs the full cleat.HostCalls, which makes it
 // guest-side code, which belongs in the guest-side module. plugins/dag (the
 // root module) keeps only the host-side half: DAGSpec/TaskSpec parsing and

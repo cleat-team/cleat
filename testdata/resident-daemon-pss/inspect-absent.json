@@ -1,0 +1,96 @@
+{
+ "utc": "2026-12-15T11:43:13Z",
+ "docker_version": "29.8.2 / 29.8.2",
+ "name": "rdpss-absent-836-1797334993",
+ "sites": {
+  "owner": {
+   "argv": [
+    "docker",
+    "inspect",
+    "--type",
+    "container",
+    "-f",
+    "{{index .Config.Labels \"cleat.run\"}}",
+    "rdpss-absent-836-1797334993"
+   ],
+   "env_docker_keys": [],
+   "rc": 1,
+   "stdout": "\n",
+   "stderr": "Error response from daemon: No such container: rdpss-absent-836-1797334993\n"
+  },
+  "plain": {
+   "argv": [
+    "docker",
+    "inspect",
+    "--type",
+    "container",
+    "rdpss-absent-836-1797334993"
+   ],
+   "env_docker_keys": [],
+   "rc": 1,
+   "stdout": "[]\n",
+   "stderr": "Error response from daemon: No such container: rdpss-absent-836-1797334993\n"
+  },
+  "owner_nosock": {
+   "argv": [
+    "docker",
+    "-H",
+    "unix:///tmp/rdpss-capture/absent.sock",
+    "inspect",
+    "--type",
+    "container",
+    "-f",
+    "{{index .Config.Labels \"cleat.run\"}}",
+    "rdpss-absent-836-1797334993"
+   ],
+   "env_docker_keys": [
+    "DOCKER_CONFIG"
+   ],
+   "rc": 1,
+   "stdout": "\n",
+   "stderr": "failed to connect to the docker API at unix:///tmp/rdpss-capture/absent.sock; check if the path is correct and if the daemon is running: dial unix /tmp/rdpss-capture/absent.sock: connect: no such file or directory\n"
+  },
+  "create_nosock": {
+   "argv": [
+    "docker",
+    "-H",
+    "unix:///tmp/rdpss-capture/absent.sock",
+    "create",
+    "--pull",
+    "never",
+    "--label",
+    "cleat.task=resident-daemon-pss",
+    "--label",
+    "cleat.run=capture-836",
+    "--name",
+    "rdpss-absent-836-1797334993",
+    "rdpss-no-such-image:absent"
+   ],
+   "env_docker_keys": [
+    "DOCKER_CONFIG"
+   ],
+   "rc": 1,
+   "stdout": "",
+   "stderr": "failed to connect to the docker API at unix:///tmp/rdpss-capture/absent.sock; check if the path is correct and if the daemon is running: dial unix /tmp/rdpss-capture/absent.sock: connect: no such file or directory\n"
+  },
+  "owner_nolistener": {
+   "argv": [
+    "docker",
+    "-H",
+    "unix:///tmp/rdpss-capture/nolisten.sock",
+    "inspect",
+    "--type",
+    "container",
+    "-f",
+    "{{index .Config.Labels \"cleat.run\"}}",
+    "rdpss-absent-836-1797334993"
+   ],
+   "env_docker_keys": [
+    "DOCKER_CONFIG"
+   ],
+   "rc": 1,
+   "stdout": "\n",
+   "stderr": "Cannot connect to the Docker daemon at unix:///tmp/rdpss-capture/nolisten.sock. Is the docker daemon running?\n"
+  }
+ }
+}

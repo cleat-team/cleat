@@ -27,7 +27,19 @@ class Scope:
 def set_scope(obj_type: str, inst_key: str) -> str:
     """
     Set the virtual object scope.
-    Returns the previous scope as a JSON string.
+    
+    ``ok`` carries the previous scope in the host's own spelling
+    (``vo:{type}:{key}:``, or an empty string when there was none). It is not
+    JSON, though this comment said so until cleat#5145.
+    ``err(call-failure.suspended)`` is the engine stopping the workflow (a
+    set-scope refused in a defer segment, or after the run suspended): the
+    scope was not set, and the guest must unwind. ``err(call-failure.failed)``
+    is a refusal: a bad ``obj-type`` or ``inst-key`` (code 4), a
+    concurrency-key store failure, or a replay divergence. Typed ``-> string``
+    this import could not say any of it (cleat#5145): the refusal sentinel
+    arrived as the empty string.
+    
+    Raises: `componentize_py_types.Err(wit_world.imports.outcomes.CallFailure)`
     """
     raise NotImplementedError
 def get_scope() -> Scope:

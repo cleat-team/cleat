@@ -28,6 +28,7 @@ import (
 // without a database.
 type tenantKeyManager interface {
 	MintKey(ctx context.Context, tenantID uuid.UUID, description string, expiresAt *time.Time, grant *auth.OnBehalfGrant) (auth.TenantKey, string, error)
+	ListLiveKeys(ctx context.Context, tenantID uuid.UUID) ([]auth.TenantKey, error)
 	ListKeys(ctx context.Context, tenantID uuid.UUID) ([]auth.TenantKey, error)
 	RevokeKey(ctx context.Context, tenantID, keyID uuid.UUID, force bool) (auth.RevokeResult, error)
 }
@@ -110,16 +111,12 @@ func (s *apiServer) keyCaller(w http.ResponseWriter, r *http.Request) (uuid.UUID
 }
 
 // handleKeys serves the collection: GET lists, POST mints.
+//
+// A method walk. The method is checked BEFORE any authentication, and the miss
+// carries Allow: GET, POST -- both unchanged, and the Allow value is declared on
+// the route so well-formedness can check it against the operations.
 func (s *apiServer) handleKeys(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		s.handleListKeys(w, r)
-	case http.MethodPost:
-		s.handleMintKey(w, r)
-	default:
-		w.Header().Set("Allow", "GET, POST")
-		s.writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-	}
+	s.walkMethod(keysRoute, w, r)
 }
 
 func (s *apiServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +124,12 @@ func (s *apiServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	keys, err := s.keys.ListKeys(r.Context(), tid)
+	liveOnly := r.URL.Query().Get("live") == "true"
+	list := s.keys.ListKeys
+	if liveOnly {
+		list = s.keys.ListLiveKeys
+	}
+	keys, err := list(r.Context(), tid)
 	if err != nil {
 		slog.Error("api keys: list failed", "tenant_id", tid, "error", err)
 		s.writeError(w, http.StatusInternalServerError, "listing the API keys failed")
@@ -139,7 +141,7 @@ func (s *apiServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		out = append(out, keyJSON(k, "", now))
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	s.writeJSON(w, http.StatusOK, map[string]any{"keys": out})
+	s.writeJSON(w, http.StatusOK, KeyListWire{Keys: out, LiveOnly: liveOnly})
 }
 
 // handleMintKey mints a key. The body may carry an act_on_behalf grant, which lets a request made with the
@@ -239,7 +241,7 @@ func (s *apiServer) handleMintKey(w http.ResponseWriter, r *http.Request) {
 	slog.Info("api keys: minted", "tenant_id", tid, "key_id", key.KeyID, "expires", expires != nil, "act_on_behalf", grant != nil)
 	// A response that carries a secret is never cached.
 	w.Header().Set("Cache-Control", "no-store")
-	s.writeJSON(w, http.StatusCreated, map[string]any{"key": keyJSON(key, secret, time.Now())})
+	s.writeJSON(w, http.StatusCreated, MintKeyReplyWire{Key: keyJSON(key, secret, time.Now())})
 }
 
 // handleKeyByID serves DELETE /api/keys/{key_id}.
@@ -285,5 +287,5 @@ func (s *apiServer) handleKeyByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("api keys: revoked", "tenant_id", tid, "key_id", keyID, "already_revoked", res.AlreadyRevoked, "force", force)
-	s.writeJSON(w, http.StatusOK, map[string]any{"key_id": keyID.String(), "revoked": true, "already_revoked": res.AlreadyRevoked})
+	s.writeJSON(w, http.StatusOK, RevokeKeyReplyWire{KeyID: keyID.String(), Revoked: true, AlreadyRevoked: res.AlreadyRevoked})
 }

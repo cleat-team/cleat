@@ -182,6 +182,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # cleat#5254: the BASE commit, so the gate script that decides whether a body edit may skip this
+          # workflow is not one the PR can edit. The default ref is the PR's own merge commit.
+          ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: scripts
       - name: Has this head already passed this workflow?
         id: gate
@@ -353,7 +356,7 @@ jobs:
       # mysql and mssql subtests for real -- cleat-review confirmed that
       # while reviewing #2684, the PR that moved this test from tier 1
       # (skips_allowed: false) to plugins/eventtriggers, a plain tier-2
-      # package (tiers.yaml:577, skips_allowed: true). The move was
+      # package (tiers.yaml `tier2.rules.skips_allowed: true`). The move was
       # necessary -- registerAwaiter/unregisterAwaiter/registrationKey are
       # unexported, so exercising the REAL functions instead of a
       # hand-copy requires being in-package -- but it means a toolchain
@@ -363,7 +366,7 @@ jobs:
       #
       # A NARROW, ADDITIONAL, -run-filtered rerun of just this one test,
       # same DSNs, with a skip budget of ZERO -- the pattern
-      # tiers.yaml:1060-1066 already documents for tests/cross-language and
+      # tiers.yaml's tier2.modules comment already documents for tests/cross-language and
       # tests/plugin-harness, not new infrastructure. Filtering to one test
       # means this step's report contains only its own skip events, so a
       # single zero-budget __UNATTRIBUTED__ line suffices; no per-dialect

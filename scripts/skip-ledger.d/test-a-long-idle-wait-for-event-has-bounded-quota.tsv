@@ -1,0 +1,3 @@
+test-go/engine	2	^TestALongIdleWaitForEventHasBoundedQuota/(mysql|mssql)$	The unconfigured dialects skip in this PostgreSQL-only job.
+multi-db/mysql	2	^TestALongIdleWaitForEventHasBoundedQuota/(postgres|mssql)$	The unconfigured dialects skip in this MySQL-only job.
+multi-db/mssql	2	^TestALongIdleWaitForEventHasBoundedQuota/(postgres|mysql)$	The unconfigured dialects skip in this SQL Server-only job.

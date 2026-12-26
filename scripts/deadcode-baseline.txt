@@ -10,6 +10,7 @@ cleat/embedded	func (*execution).uuid
 cleat/embedded	type signalWaiter
 cmd/cleat-worker	field backoffUntil
 cmd/cleat-worker	field circuitOpen
+cmd/cleat-worker	field security
 cmd/cleat-worker	func (*Worker).waitForDB
 cmd/cleat-worker	func (*healthTracker).maxAge
 cmd/cleat-worker	func baseDSNFromDSN
@@ -56,6 +57,7 @@ internal/plugingen	func isArrayType
 internal/plugingen	func sanitizeIdent
 internal/plugingen	func unique
 monitoring/prometheus	field once
+plugin	func withBootstrapRoles
 plugins/blobstore	var jsonbContains
 plugins/kafkaconnect	field mux
 wasm	const outBufSize

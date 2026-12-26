@@ -150,10 +150,12 @@ class TestNoScalarHostCallDiscardsItsResult:
     caught the moment it lands rather than when someone writes a test for it.
     """
 
-    # Both are unfixable from the SDK, for reasons recorded at the call sites.
+    # Unfixable from the SDK, for the reason recorded at the call site. delete_cron was a second
+    # entry until 0.8.0 made its WIT import return a result (cleat#5176), which it now binds.
     KNOWN_UNCHECKED: ClassVar[set[tuple[str, str]]] = {
         ("log", "_import_cleat_log"),
-        ("delete_cron", "_import_cleat_delete_cron"),
+        # durable-defer-phase is ``func(on: bool)`` in the WIT: it returns nothing, so there is no result to bind (cleat#5192).
+        ("defer_phase", "_import_cleat_defer_phase"),
     }
 
     def test_every_other_import_result_is_bound(self) -> None:

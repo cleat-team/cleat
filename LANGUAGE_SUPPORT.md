@@ -135,12 +135,13 @@ provisioned.
 
 **Binary size:** ~324 KB measured (TeaVM includes a minimal class library + GC).
 
-### TypeScript options — AssemblyScript removed, TypeScript shipped via Javy (tier 2)
+### TypeScript options — AssemblyScript removed, TypeScript shipped via Javy (tier 1)
 
 > Corrected 2026-11-18: this section analysed three ways to run TypeScript.
 > **A) AssemblyScript** shipped at tier 2 and was removed (cleat#4023); its
 > analysis is not kept. **B) Javy / QuickJS-in-WASM** is what shipped as
-> TypeScript, at tier 2 (`tiers.yaml`, `sdk-typescript`). **C) Static Hermes**
+> TypeScript, at tier 2 and, since 2026-12-23 (cleat#4185), at tier 1
+> (`tiers.yaml`, `tier1.languages`). **C) Static Hermes**
 > has not been attempted. B and C are left as the original analysis below, which
 > is design rationale, not a status claim.
 
@@ -268,24 +269,34 @@ crates/cleat-macro/src/*.rs`) — grown substantially from the original
 | **Java/Kotlin** | TeaVM (mature) | Shipped | 324 KB (measured 2026-08-06) | 2 |
 | **C** | clang (mature) | Not built | 10-50 KB (design estimate) | — |
 | **Zig** | zig build-exe (mature) | Not built | 5-30 KB (design estimate) | — |
-| **TypeScript** (real) | Javy/QuickJS | Shipped (tier 2; known differences from Node in `packages/cleat-ts/DIVERGENCES.md`) | ~1.98 MB (measured 2026-11-29, the example module; see below) | 2 |
+| **TypeScript** (real) | Javy/QuickJS | Shipped (tier 1; known differences from Node in `packages/cleat-ts/DIVERGENCES.md`) | ~1.98 MB (measured 2026-11-29, the example module; see below) | 1 |
 | **C#/.NET** | componentize-dotnet (NativeAOT-LLVM, Component Model; **prerelease toolchain**) | Shipped (tier 2; prerelease toolchain and other limits in the section below) | 0.7-1.05 MB (measured in the cleat#4077 spike: a hello and a 9-mode test workflow); 1.35 MB for the SDK fixture (2026-11-18, `packages/cleat-csharp/README.md`) | 2 |
 
-### TypeScript (real): tier 2
+### TypeScript (real): tier 1
 
-`tiers.yaml` lists TypeScript under tier 2 as a supported language. It carried **IN DEVELOPMENT -- NOT SUPPORTED** from its first
-commit until cleat#3898's fix removed the last silent divergence from Node, which was the owner's condition for the claim. The
-language can be built, tested and run, and [the getting-started page](docs/tutorials/typescript-quick-start.md) is where to
+`tiers.yaml` lists TypeScript under `tier1.languages`, with Go and Python (owner decision of 2026-12-19, in effect 2026-12-23,
+cleat#4185). Tier 1 means must pass and a skip is a failure: the Tier 1 Gate runs the whole `tests/typescript` suite on PostgreSQL,
+MySQL and SQL Server, in three jobs, and fails a run whose TypeScript toolchain (Node 24, Rust with `wasm32-wasip1`, the pinned
+javy and esbuild) is missing rather than skipping its tests. The language was tier 2 from 2026-11-17 and carried
+**IN DEVELOPMENT -- NOT SUPPORTED** before that, from its first commit until cleat#3898's fix removed the last silent divergence
+from Node. It can be built, tested and run, and [the getting-started page](docs/tutorials/typescript-quick-start.md) is where to
 start. What it cannot do or has not been shown to do, each with its issue:
 
-- **Every host call is bound or deliberately unbound; none is pending; the last, `cleat_wait_for_event_resumable`, was bound by the TypeScript half of cleat#4539** (cleat#3827; checked 2026-12-03). Four are deliberately unbound, each with a `permanent:` reason in `packages/cleat-ts/host-calls.json`: `cleat_poll_work` and `cleat_complete` (the worker's own handshake), `cleat_register_query_handler` (not bindable from a guest) and `cleat_interrupt_requested` (polled by the plugin itself, never by a workflow). `TestEveryHostCallIsBoundOrListed` reads that file and `host-calls.d/*.json` and fails when a call is in neither list, so a host call added later without a binding turns it red. Re-derive it, reading both files: `python3 -c "import json,glob;u={n:str(r) for f in ['packages/cleat-ts/host-calls.json']+glob.glob('packages/cleat-ts/host-calls.d/*.json') for n,r in json.load(open(f)).get('unbound',{}).items()};print(len(u),'unbound; pending:',[n for n,r in u.items() if r.startswith('pending:')])"` should print `4 unbound; pending: []`.
-- **A killed workflow's `ctx.defer` cleanup runs, except for a guest whose work never returns to the bytecode loop** (cleat#3922, fixed in cleat#4053). The host asks the guest to stop through an interrupt poll before its hard limit, so the drain runs; a single native operation that never yields (a `"x".repeat(1_000_000)` loop reached no poll at all) still ends on the hard trap and its defers are lost. Measured and stated in `packages/cleat-ts/DIVERGENCES.md` D1. A *cancelled* workflow's cleanup runs on its own path.
-- **`CheckJoiners` is not implemented** (cleat#4020): a ZWNJ or ZWJ in a host label is refused whatever its context, so a
-  Devanagari, Malayalam or Arabic host that Node accepts is refused here. Loud, not silent.
+- **Every host call is bound or deliberately unbound; no *binding* is pending; the last, `cleat_wait_for_event_resumable`, was bound by the TypeScript half of cleat#4539** (cleat#3827; checked 2026-12-03). Four are deliberately unbound, each with a `permanent:` reason in `packages/cleat-ts/host-calls.json`: `cleat_poll_work` and `cleat_complete` (the worker's own handshake), `cleat_register_query_handler` (not bindable from a guest) and `cleat_interrupt_requested` (polled by the plugin itself, never by a workflow). `TestEveryHostCallIsBoundOrListed` reads that file and `host-calls.d/*.json` and fails when a call is in neither list, so a host call added later without a binding turns it red. Re-derive it, reading both files: `python3 -c "import json,glob;u={n:str(r) for f in ['packages/cleat-ts/host-calls.json']+glob.glob('packages/cleat-ts/host-calls.d/*.json') for n,r in json.load(open(f)).get('unbound',{}).items()};print(len(u),'unbound; pending:',[n for n,r in u.items() if r.startswith('pending:')])"` should print `4 unbound; pending: []`.
+- **Conformance rows pending under an owner waiver for 0.8.0** (cleat#4185, cleat#5258). The bullet above is about bindings. The cross-SDK conformance suite still lists nine TypeScript K1–K4 identities as `pending:`, and the owner accepts them for 0.8.0 as a recorded waiver. The three K5 handshake rows (`core:cleat_complete`, `core:cleat_poll_work`, `core:cleat_register_query_handler`) also carry `pending:` reasons (on cleat#4193) and are not part of the waiver — the inventory has twelve `pending:` TypeScript rows in all. Each names its open issue: `cleat_await_child` and `cleat_child_workflow` (cleat#5200), `cleat_complete_update` and `cleat_poll_update` (cleat#5201), `cleat_defer_phase` (cleat#5239), `cleat_side_effect` (cleat#5243), `cleat_random` (cleat#5219), `cleat_wait_for_event` (cleat#5181) and `cleat_wait_for_event_resumable` (cleat#5183). Six of them (`await_child`, `child_workflow`, `complete_update`, `poll_update`, `defer_phase`, `side_effect`) are also `expected_unsupported` entries, because no public TypeScript member dispatches the call alone. The advisory promotion bar that `hostcalls aggregate` prints reads `BLOCKED` for TypeScript for exactly these rows; it is advisory and not a finding. The record, with the commands that re-derive the lists, is the D-TS comment block in `tiers.yaml`.
+- **A killed workflow's `ctx.defer` cleanup runs, except when ONE native operation is longer than the kill reserve by itself** (cleat#3922, cleat#4053, cleat#4182). The host asks the guest to stop through an interrupt poll before its hard limit, so the drain runs. QuickJS now counts native work and polls on it, so a loop of long native operations (a `"x".repeat(1_000_000)` loop, which reached no poll at all before cleat#4182, or a loop that parses and drops a 200,000-object `JSON.parse` result, whose release also polls) reaches the poll and its defers run, on both kill arms. A single operation with no poll inside it that costs more than the reserve (32M fuel at most, 120 ms at least) still ends on the hard trap and loses its defers; roughly, a string search over a few hundred KB or a generic `Array.prototype.indexOf` over a 40M-element holey receiver. This is true of every SDK. Measured and stated in `packages/cleat-ts/DIVERGENCES.md` D1. A *cancelled* workflow's cleanup runs on its own path.
+- **`CheckJoiners` is implemented** (cleat#4020; this said it was not, and was stale): from tables measured from Node over every code
+  point, so a Devanagari, Malayalam or Arabic host that Node accepts is accepted here. What the shim still refuses rather than
+  mis-answer is listed in `packages/cleat-ts/DIVERGENCES.md`.
 - **No timers and no `crypto`; `TextEncoder`/`TextDecoder` are UTF-8 only** (cleat#3829, `DIVERGENCES.md` rows 3, 7 and 8): a `TextDecoder` for another encoding throws `RangeError`, and the stream variants are undefined. Local time is UTC.
-- **Dialects:** the database-backed worker tests run on PostgreSQL, MySQL and SQL Server in tier-2 CI jobs (they must run, they
-  gate no merge), and only those tests run on MySQL and SQL Server. **Deploying a *plugin* is PostgreSQL-only** (cleat#4005);
-  `cleatctl deploy workflow` works on all three (cleat#4004).
+- **Dialects:** the TypeScript tests run on PostgreSQL, MySQL and SQL Server, one job per dialect, and each runs the whole
+  package rather than the database-backed tests alone (cleat#4181). They run twice per pull request: in the Tier 1 Gate's three
+  `--typescript` jobs, and in the three `TypeScript Tier 2` jobs, which also run the node harness tests. Those three keep their
+  names and are required status checks that `tiers.yaml` now classifies `covers: tier1`; re-read `required_contexts` rather than
+  this sentence. **Deploying a *plugin* is PostgreSQL-only** (cleat#4005); `cleatctl deploy workflow` works on all three
+  (cleat#4004).
+- **No TypeScript application template and no TypeScript client in the crash suite's agent-loop acceptance.** Go and Python have
+  both; the other SDKs have neither (`skills/cleat-app-design/templates/`, `tests/crash`).
 
 The divergences from Node are listed in `packages/cleat-ts/DIVERGENCES.md`, and the URL claim is measured rather than asserted:
 every code point U+0000-U+10FFFF was swept in a raw and an already-Punycode-encoded host label, by accept/refuse and by the
@@ -295,7 +306,8 @@ mapping needs the UTS46 table the shim refuses rather than mis-encode: those are
 
 The binary-size cell is one measurement: the example module in `examples/ts-workflow` is 1,976,305 bytes and the Javy plugin it
 embeds is 1,699,806 bytes (2026-11-29, macOS arm64; it was 1,446,426 and 1,296,266 on 2026-11-17; `cleat build --target ts -o <dir> examples/ts-workflow/workflow.ts:greet`).
-The evidence behind the claim, and the open items, are in `tiers.yaml` under `sdk-typescript`.
+The evidence behind the claim, and the open items, are the comment block above `languages:` under `tier1` in `tiers.yaml`
+(D-TS), which replaced the `sdk-typescript` record the claim used to rest on.
 
 
 ### C#/.NET: tier 2
@@ -437,7 +449,7 @@ If binary size at scale becomes a real constraint, consider:
    shipped separately, via Javy; see the TypeScript sections.
 4. ~~Python WASM FFI~~ — shipped, tier 1, proven end-to-end in CI. See the
    Python section above.
-5. ~~TypeScript via Javy~~ — shipped, tier 2. Focus areas unchanged: reducing
+5. ~~TypeScript via Javy~~ — shipped, tier 1 (cleat#4185). Focus areas unchanged: reducing
    binary size (tree-shaking the JS runtime) and improving debugging.
 
 No shipped language hit a hard showstopper — Python via CPython-wasm works

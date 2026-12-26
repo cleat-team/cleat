@@ -70,6 +70,12 @@ type WorkerRegistration struct {
 	// worker's own row, and that record outlives the row: nothing deletes from it
 	// (cleat#3600). Names only; a plugin's version is checked at claim time.
 	Plugins []string
+
+	// Capabilities are the `call.*` ids of this worker's served form, as rows for the pool
+	// capability record (capability_record.go). They are recorded in the same statement span
+	// as the worker's own row, insert-if-absent, and that record outlives the row: nothing
+	// deletes from it (cleat#4946). The deploy admission check reads it.
+	Capabilities []CapabilityRow
 }
 
 // table is admin.workers everywhere except MySQL, which has no schemas -- its
@@ -143,7 +149,16 @@ func (r *WorkerRegistry) registerOn(ctx context.Context, q querier, reg WorkerRe
 	// the worker published with the secrets check never run. Measured by cleat-review on
 	// cleat#3604: with the registry table gone, 0 worker rows were left on PostgreSQL and SQL
 	// Server and 1 on MySQL. A name the table would reject is refused here for the same reason.
+	//
+	// The capability write (cleat#4946) shares that measured reason and the same position: on
+	// MySQL a failure after the worker INSERT would leave the worker published with no record
+	// of what it serves, and the deploy check would then refuse a definition the pool can
+	// serve. Its cost is part of this span too -- one statement per call id in the served
+	// form, inside the gate's named lock on MySQL.
 	if err := recordPluginsOn(ctx, q, r.Dialect, reg.Plugins); err != nil {
+		return fmt.Errorf("worker registry: register %s: %w", reg.WorkerID, err)
+	}
+	if err := recordCapabilitiesOn(ctx, q, r.Dialect, reg.Capabilities); err != nil {
 		return fmt.Errorf("worker registry: register %s: %w", reg.WorkerID, err)
 	}
 	_, err := q.ExecContext(ctx, r.stmt(

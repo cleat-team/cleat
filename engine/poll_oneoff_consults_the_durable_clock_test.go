@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // recordingSleepHandler answers ServeWasiSleep with a fixed duration and

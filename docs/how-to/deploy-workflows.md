@@ -2,7 +2,7 @@
 
 ## Overview
 
-Deploying a cleat workflow is a two-step process: build your workflow source code to a WebAssembly (WASM) binary, then insert that binary into the database so workers can load and execute it.
+Deploying a cleat workflow is a two-step process: build your workflow source code to a WebAssembly (WASM) binary, then deploy that binary directly to the database or through a worker API.
 
 ## Step 1: Build the workflow
 
@@ -58,39 +58,70 @@ either -- it need not match the artifact's filename at all.
 
 ## Step 2: Deploy the WASM binary
 
-### On MySQL or SQL Server, use `deploy-workflow` (or `cleatctl deploy workflow`)
+### Choose a direct database or worker target
 
-The `cleat deploy` command on this page is **PostgreSQL-only**. Given a MySQL connection string in
-the usual `user:password@tcp(host:3306)/db` or `mysql://…` form, or a `sqlserver://…`, `mssql://…` or
-`jdbc:sqlserver:` URL, it refuses before connecting. The message names the dialect, suggests
-`deploy-workflow --driver mysql` (or `--driver mssql`), and asks you to point `--db` /
-`CLEAT_DATABASE_URL` at a PostgreSQL connection string instead.
-
-It recognises only those forms. Others, such as a unix-socket MySQL DSN
-(`user:password@unix(/path)/db`) or `user@/db`, are not recognised: they reach the PostgreSQL driver
-and fail with its message, for example `missing "=" after "…" in connection info string`, which does
-not name the dialect. An ADO-style SQL Server string is not recognised either, and what it fails
-with depends on the host. So do not rely on the refusal to tell you which database you pointed it at.
-
-If your database is MySQL or SQL Server, deploy with one of these instead — both accept
-`--driver postgres|mysql|mssql` and apply the same version and plugin checks:
+Direct `cleat deploy` accepts a PostgreSQL connection string, a native MySQL
+DSN or a SQL Server connection string through `--db` or `CLEAT_DATABASE_URL`.
+Use native DSNs instead of `mysql://` URLs, and use `sqlserver://` URLs or
+ADO-style connection strings instead of `mssql://`, `jdbc:sqlserver:` or `odbc:` forms.
 
 ```bash
-# Standalone command; works on all three dialects.
-deploy-workflow --driver mysql --db "$CLEAT_DATABASE_URL" place_order ./out/place_order.wasm
+cleat deploy --db 'user:password@tcp(db.example.com:3306)/cleat' ./out/place_order.wasm
+cleat deploy --db 'sqlserver://user:password@db.example.com:1433?database=cleat' ./out/place_order.wasm
+```
 
-# cleatctl: 'deploy workflow' and 'versions' work on all three; 'deploy plugin' is still
-# PostgreSQL-only and, with -driver set as here, refuses with a message saying so.
+For MySQL, first provision the database named in the DSN so the client can
+connect. Deploy derives its destination database by prefixing the tenant UUID
+with `cleat_` and replacing hyphens with underscores. Direct MySQL deploy
+uses the all-zero UUID, so it writes to
+`cleat_00000000_0000_0000_0000_000000000000`. The deploy credentials must be
+able to see and write `workflow_defs` there and have `CREATE` on the tenant
+database because opening the tenant store issues `CREATE DATABASE IF NOT EXISTS`.
+On a fresh server, run the following with
+a MySQL DSN and migration credentials to create the default tenant database,
+migrate both databases and exit:
+
+```bash
+cleat-worker --migrate-only --driver mysql --db "$CLEAT_DATABASE_URL"
+```
+
+A normal worker start can create the tenant database and verifies both schemas.
+To apply migrations while starting the worker, use `--migrate-on-start`.
+
+For a worker deploy, set `CLEAT_API_KEY_FILE` to a file containing a key for
+the destination tenant, or set `CLEAT_API_KEY` with no key file configured.
+Use a verified HTTPS URL or HTTP on loopback. Set the URL with `--worker-url`
+or `CLEAT_API`.
+
+```bash
+cleat deploy --worker-url https://worker.example.com ./out/place_order.wasm
+```
+
+Direct deploy uses database credentials and supports `--force` to replace bytes
+under an open run. Worker deploy uses the API key's tenant and supports
+`--allow-missing-capabilities`. Both accept `--allow-missing-plugins`.
+See the [CLI deploy reference](../reference/cli.md#deploy) for target precedence,
+credential providers, flags and tenant rules.
+
+`cleat versions` and `cleat schedule` support the worker API or direct
+PostgreSQL. Rollback (including `--clear`), lock and plugin catalogue
+administration with `cleat plugin` require direct PostgreSQL.
+
+The standalone `deploy-workflow` command also accepts `--driver mysql` or
+`--driver mssql`.
+
+```bash
+deploy-workflow --driver mysql --db "$CLEAT_DATABASE_URL" place_order ./out/place_order.wasm
 cleatctl -driver mssql -db "$CLEAT_DATABASE_URL" deploy workflow place_order ./out/place_order.wasm
 ```
 
-`cleatctl deploy workflow` and `cleatctl versions` were ported to MySQL and SQL Server in cleat#3994
-and measured there; `cleatctl deploy plugin` was not, because the plugin loader's statements are
-still PostgreSQL-shaped.
+`cleatctl deploy workflow` and `cleatctl versions` support all three dialects
+(cleat#3994). `cleatctl deploy plugin` requires PostgreSQL.
 
 ### Deploying with `cleat deploy`
 
-Use `cleat deploy` to insert the built WASM binary into the `workflow_defs` database table:
+Use `cleat deploy` to store the built WASM binary in `workflow_defs`. These
+examples use a direct database connection:
 
 ```bash
 # Deploy with a specific name.
@@ -102,76 +133,81 @@ cleat deploy --db "$CLEAT_DATABASE_URL" --name place_order --task-queue high-mem
 
 The deploy command:
 
-1. Reads the WASM file and extracts embedded metadata
-2. Connects to PostgreSQL via `--db` or `CLEAT_DATABASE_URL`
-3. Auto-assigns the next version number (`SELECT COALESCE(MAX(version), 0) + 1`)
-4. Inserts a row into `workflow_defs` with the WASM bytes, version, ABI compatibility info, and plugin dependencies
+1. Reads the WASM file, embedded metadata and any entry-point schema sidecar.
+2. Uses a direct database connection or submits the definition through the worker API.
+3. Uses a readable positive version stamp or allocates the next version for the tenant and workflow name.
+4. Stores the definition with the WASM bytes, version, ABI compatibility details and plugin dependencies.
 
 ### Dry-run preview
 
-`cleat deploy` needs a database -- either `--db` or `CLEAT_DATABASE_URL` -- to
-actually deploy. Without one, it refuses rather than silently doing nothing:
+A real deploy requires a database or worker target. Pass `--dry-run` to
+preview without connecting to either. A direct preview works even without
+a configured destination. For an unstamped artifact it prints version 1.
+A real deploy can allocate a higher version if the workflow already exists.
 
 ```bash
-$ cleat deploy --name place_order ./out/place_order.wasm
-Error: no database configured. Set CLEAT_DATABASE_URL or --db to deploy, or pass --dry-run to preview without one.
-$ echo $?
-1
+cleat deploy --dry-run --name place_order ./out/place_order.wasm
+cleat deploy --worker-url https://worker.example.com --dry-run ./out/place_order.wasm
 ```
 
-Pass `--dry-run` to preview what would be deployed without connecting to a
-database at all -- the same name and behavior as `cleat plugin install
---dry-run`. It exits 0 whether or not a database is configured, so it is safe
-to run in a script that has neither:
+The direct preview includes a summary such as:
 
-```bash
-$ cleat deploy --dry-run --name place_order ./out/place_order.wasm
+```text
 Would deploy workflow "place_order" (version 1) from ./out/place_order.wasm (2457600 bytes) to queue "default"
   Metadata: place_order v1 (ABI: 1, min ver: 1)
 Dry run: no changes were made.
 ```
 
-> The size is printed in **raw bytes** (`%d`), not the `formatSize` MB/GB form that
-> `cleat build` uses above — this block showed `2.3 MB`, which is what `build`
-> prints and `deploy` does not (cleat#3027).
+Deploy prints sizes in raw bytes (cleat#3027). The worker preview also shows
+the destination, version or allocation rule, plugin dependencies, queue,
+history limit, schema presence and selected overrides. It skips HTTP requests
+and key-file reads.
 
 ### Database role and tenant
 
-`workflow_defs` carries row-level security, so `deploy` needs a connection
-that can satisfy it. Use the same `cleat_app` role the worker itself runs as
--- the worker refuses a superuser or `BYPASSRLS` connection outright and its
-own error messages name `cleat_app` as the role to use instead, so a DSN that
-gets the worker running will also deploy.
+For direct PostgreSQL deploy, use the worker's `cleat_app` role to satisfy
+row-level security. Direct PostgreSQL and SQL Server deploy use the global
+`--tenant` flag, then `CLEAT_TENANT_ID`, then the all-zero UUID. Place the
+flag before the subcommand:
 
-`deploy` sets the RLS tenant context for its own transaction from the global
-`--tenant` flag (default: the single-tenant default), the same way `cleat
-lock` resolves it -- flag, then `CLEAT_TENANT_ID`, then the default. Pass it
-before the subcommand: `cleat --tenant <tenant-uuid> deploy --db "$CLEAT_DATABASE_URL" ...`.
+```bash
+cleat --tenant <tenant-uuid> deploy --db "$CLEAT_DATABASE_URL" ./out/place_order.wasm
+```
+
+Direct MySQL deploy always uses the default tenant. Worker deploy uses the
+tenant of its API key and refuses an explicit `--tenant`.
 
 ### Version management
 
-Each `cleat deploy` creates a new version. Versions are auto-incremented integer values:
+A readable positive WASM stamp determines the version. For an unstamped
+artifact, deploy allocates the next version for the tenant and workflow name,
+starting at 1. Redeploying a default build targets its stamped version (1).
+It may update that version or report it as unchanged. Stamp version 2 when
+building a new version:
 
 ```bash
 # Deploy v1.
 cleat deploy --db "$CLEAT_DATABASE_URL" --name place_order ./out/place_order.wasm
-# Deployed workflow "place_order" version 1
 
-# Deploy v2 after making changes.
-cleat build -o ./out ./path/to/workflow/
+# Build and deploy v2 after making changes.
+cleat build --version 2 -o ./out ./path/to/workflow/
 cleat deploy --db "$CLEAT_DATABASE_URL" --name place_order ./out/place_order.wasm
-# Deployed workflow "place_order" version 2
 ```
 
 ### Listing versions
+
+Use direct PostgreSQL or a worker target.
 
 ```bash
 cleat --db "$CLEAT_DATABASE_URL" versions place_order
 # 2
 # 1
+cleat --worker-url https://worker.example.com versions place_order
 ```
 
 ### Rollback
+
+Use direct PostgreSQL to pin a version or clear the pin.
 
 ```bash
 cleat --db "$CLEAT_DATABASE_URL" rollback place_order 1
@@ -203,7 +239,19 @@ curl -X POST http://localhost:8080/api/definitions \
   }"
 ```
 
-There is no `namespace` or `task_queue` field: neither is a concept this endpoint knows about. The version is the one the binary is stamped with (`cleat build --version N`, default `1`); leave `version` out and that stamp is used. A `version` that disagrees with the stamp is refused with a `400` naming both numbers, and so is a binary stamped `0`, because a worker only runs a binary under the version it is stamped with: a row numbered anything else is a version that never runs. A binary that carries no version stamp at all is given the next free number. The response is a `201` with the version:
+There is no `namespace` field. The request also takes these optional fields:
+
+- `task_queue`: at most 255 UTF-16 code units, no NUL. Omitted or empty means `default` on a new definition, and keeps the current queue on a redeploy. A non-empty value sets it.
+- `max_history_length`: 0 (no limit) to 2147483647.
+- `entry_point_schemas`: the `<wasm>.schema.json` sidecar, keyed by entry point.
+  - Each `params` must be a JSON Schema object or null.
+  - The text must be valid UTF-8, with no `\u0000` and no unpaired surrogate escape.
+  - It must stay within what every supported database stores, so it is refused with a `400` rather than failing in the database: at most 16 MiB in all; at most 100 nested arrays and objects, counting the two levels around each schema; object keys of at most 65,535 bytes; and in each number, at most 308 digits before the decimal point as written, at most 16,383 digits after the decimal point once the exponent is applied, an exponent no larger than 308 plus the fraction digits MySQL reads (the zeros after the point and the first 17 significant digits; the rest do not count), and a magnitude below 1.797693134862e308 (the canonical largest double, `1.7976931348623157e+308`, is the one exception).
+  - The schemas do not set the definition's exposure.
+
+A redeploy that leaves out `max_history_length` or `entry_point_schemas` writes no limit and no schemas. The ABI and minimum compatible version come from the binary's stamp, or 1 when it has none or a value outside 1-2147483647.
+
+The version is the one the binary is stamped with (`cleat build --version N`, default `1`); leave `version` out and that stamp is used. A `version` that disagrees with the stamp is refused with a `400` naming both numbers, and so is a binary stamped `0`, because a worker only runs a binary under the version it is stamped with: a row numbered anything else is a version that never runs. A binary that carries no version stamp at all is given the next free number. The response is a `201` with the version:
 
 ```json
 {
@@ -289,10 +337,11 @@ other administrative tables are. A deploy asks that one registry once, before th
 refusal leaves nothing on any shard. A shard whose stored `source_digest` matches the incoming one is **not
 written** (cleat#4545), so after a mixed answer a deploy can write some shards and not others, and the shards
 then hold different bytes built from the same source. A name registered only in another shard's
-registry does not count. A command-line deploy (`cleatctl`, `cleat deploy`, `deploy-workflow`) reads the registry of the
-database it is given, so **a CLI run against a non-first shard's DSN reads that shard's (empty) registry** and refuses
-every declared plugin; point it at the first shard's DSN, or use `--allow-missing-plugins`, which is recorded. Library
-install is not available on a sharded store yet.
+registry does not count. A direct database deploy reads the registry of the database it is given. A direct deploy
+against a non-first shard reads that shard's registry and can refuse plugins that were
+registered on the first shard. Use the first shard's DSN or the recorded
+`--allow-missing-plugins` override. A worker-targeted deploy follows the worker's
+registry and shard handling. Library install is not available on a sharded store yet.
 
 **Upgrading.** The registry starts empty, and only a worker running a version that carries it writes to it: an
 older worker writes nothing, and the worker table has no plugin column to fill it from. So from the moment
@@ -303,6 +352,70 @@ an upgraded worker has started). During a rolling upgrade (supported only where 
 0.5.0 to 0.6.0: see [Upgrading](../operations/upgrading.md#automatic-migration-recommended))
 an older worker still claims and releases runs exactly as before: the check a worker makes against its own loaded plugins when it claims a run is unchanged,
 and the registry plays no part in it.
+
+## Capabilities are checked at deploy
+
+A workflow's module requires a set of `call.*` capability ids: the `env.cleat_*` functions it imports. Every
+core-module guest an SDK builds imports at least one (`cleat_complete` from the Go codegen, `cleat_defer_phase`
+from the Rust and Java SDKs), so this applies to every core-module workflow, not only ones that use a plugin.
+
+**This check runs at `POST /api/definitions`.** Worker-targeted `cleat deploy`
+uses that endpoint and is subject to capability admission. Direct `cleat deploy`,
+`cleatctl deploy workflow`, `deploy-workflow` and library install
+(`POST /api/libraries/{library}/install`) bypass the endpoint and its gate.
+
+**Library install is a bypass with bounds, and 0.8.0 ships it as an owner waiver** (cleat#5258). The install writes
+a tenant's definitions from the bundle's members and runs no capability admission. What still stands behind it:
+
+- a **core-module** member is caught at claim time, by the backstop behind this check: a worker that does not
+  serve a required id releases the run, up to `MaxConsecutiveCapabilityCheckReleases` (60) times, and the next
+  claim fails it (`failed`, not dead-lettered);
+- a **component** member is checked at **neither** layer, because a component is exempt from claim-time
+  derivation, as it is unmeasured at deploy (see "A component's required set is not judged yet" below).
+
+Admission on install is cleat#5260.
+
+At that endpoint, each required id is checked against the pool's capability record, which workers write when
+they register (and which nothing deletes from):
+
+- some worker has recorded the id as **served** → met;
+- only **disabled** rows → `422` with `code: "disabled-by-deployment"`, naming in `detail` what disabled it;
+- **no row** → `422` with `code: "tier-lacks-capability"`.
+
+The refusal body is declared: `{"error": …, "missing_capabilities": [{"id", "code", "detail"}]}`.
+
+Because the record is written by workers, **a first deploy of a core-module guest must come after a worker that
+serves what the workflow calls has started once**, or the deploy must say it is deliberate:
+
+    POST /api/definitions   {..., "allow_missing_capabilities": true}
+
+The field name must be spelled exactly: unknown JSON fields are ignored, so a misspelt name silently means
+`false`. An override changes **only the deploy that carries it**, is logged at `WARN`, and is **recorded, not
+just logged**: before the definition is written, one append-only row goes into
+`admin.capability_admission_overrides` (the tenant, the definition and version, who asked, and each missing id
+with its code and detail). If that row cannot be written the deploy is **refused** with `501` and nothing else
+is written. It is kept after a tenant is dropped, as an audit record is.
+
+If the pool record cannot be read while there is something to check, the deploy fails closed with `501`.
+
+**A component's required set is not judged yet.** A component (rather than a core module) is **admitted and says
+so**: the response carries `capability_check: {"status": "unmeasured", "reason": …}` on whichever success body
+the handler writes (`201`, or `200` for an identical redeploy), a `WARN` names the definition and version, and
+nothing is recorded. Worker-targeted `cleat deploy` reports the unmeasured result. An artefact with an unparseable import section, or
+one newer than this tool's ABI, is treated the same way.
+
+**`--enable-workflow-fetch`.** A workflow importing `cleat_fetch` needs a worker started with that flag to be
+*runnable*. At deploy, the POST refuses it with `disabled-by-deployment` naming the flag only while the pool has
+**never** recorded `call.cleat_fetch` as served. Once any worker has served it, a later flag-off restart's
+`disabled` row does not flip that answer (a served and a disabled row coexist, and the served row wins), so the
+deploy is admitted even if every worker currently running has the flag off. That admitted-but-unserved run is
+released at claim time by the worker that cannot serve it. Before this check existed, such a deploy succeeded and
+the run failed at runtime; the difference is that the refusal now comes at deploy time for a pool that has never
+served the call.
+
+**Met is advisory until the claim-time backstop lands.** "Met" means some worker has served the id at least once.
+It does not say a worker serving it is up now, and it says nothing about versions. Until the claim-time check
+ships, a met deploy is not a promise that a run will start.
 
 ## Locking child workflow versions
 
@@ -349,6 +462,10 @@ member of the bundle, naming the member it came from and holding no bytes of its
   tenant the operator has not opted in.
 
 Every published library is installable by every tenant. A `404` means that library has no such bundle.
+
+An install runs **no capability admission**: a member's required `call.*` ids are not checked against the pool
+record. See [Capabilities are checked at deploy](#capabilities-are-checked-at-deploy) for what catches it
+later, and for the 0.8.0 waiver.
 
 > A **sharded** deployment answers `501` to an install: serving many tenants on a sharded worker is not
 > supported yet. A library can still be **published to every shard**, ready for when it is; see

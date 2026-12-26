@@ -1,0 +1,657 @@
+{
+  "call": "durable-call-retry",
+  "class": "K1",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "R.diverge",
+    "D0.refused",
+    "F.code2",
+    "F.code4",
+    "F.code6",
+    "V.max-attempts",
+    "L.payload.at",
+    "L.payload.over"
+  ],
+  "na": {
+    "L.response.over": "UNMEASURED, not inapplicable: this call returns a host.service answer, so a case can size it. It is not written here because one 2 MiB host answer adds about 8.4 MB to the Python leg's result artifact (measured on durable-call's call/response-over, code 7 after the effect on both ABIs); a case at the 64 KiB core floor (limit bytes 65536, an answer one byte over) should answer code 7 on both ABIs and cost about 1/32 of that, which is derived from wasm/adapter_component.go:214-216 and not measured. Whether this call reaches code 7 the same way is not measured",
+    "N.no-store": "n/a: the service caller is a constructor argument of the engine, so there is no \"no caller\" message a case could assert",
+    "V.service": "n/a: any string is a valid service name; the host passes it to the caller and never refuses it",
+    "V.operation": "n/a: any string is a valid operation name; the host passes it to the caller and never refuses it",
+    "V.request": "n/a: a request is opaque text; the host forwards it and does not parse or validate it",
+    "V.initial-interval-ms": "n/a: any interval is accepted; a policy that does not fit the budget is refused as a whole, by code 6",
+    "V.backoff-coefficient-100x": "n/a: any coefficient is accepted; the whole policy is admitted or refused, never a field of it",
+    "V.max-interval-ms": "n/a: any interval is accepted; the whole policy is admitted or refused, never a field of it",
+    "V.non-retryable-errors": "n/a: the list only classifies a failure that already happened; it cannot make the host refuse the call"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the engine's own classification for a refusal it produced (a cancelled workflow, an ambiguous pending intent), and this file's cases exercise the recorded and divergent shapes instead"
+    },
+    "1": {},
+    "3": {},
+    "5": {},
+    "6": {
+      "produced_at": "engine/durablecalls.go:601"
+    },
+    "7": {
+      "na": "UNMEASURED, not inapplicable: see L.response.over. A host.service answer over the ceiling reaches code 7 for durable-call; whether this call answers the same way is not measured. On the core the first call is cut at the Go adapter's 64 KiB output-buffer floor (wasm/adapter_component.go:214-216), not only above the 2 MiB ceiling"
+    },
+    "8": {
+      "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a call that supplies a buffer and a response that fits does not reach it"
+    },
+    "2": {
+      "produced_at": "engine/callerrors.go:232"
+    },
+    "4": {
+      "produced_at": "engine/memory.go:447"
+    }
+  },
+  "cases": [
+    {
+      "id": "retry/success",
+      "why": "a retried call that succeeds records one call event whatever the attempt count (engine/durablecalls.go:1140-1160), so a replay answers it without a second attempt",
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "max_attempts": 3,
+            "initial_interval_ms": 0,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "retry/policy-exhausted",
+      "why": "every attempt fails: the engine makes max_attempts attempts inside the host and hands the guest the last failure, code 2 (engine/durablecalls.go:373-395), and all three attempts are accesses",
+      "host": {
+        "service": {
+          "svc/fail": {
+            "error": "boom"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "fail",
+            "request": "{}",
+            "max_attempts": 3,
+            "initial_interval_ms": 0,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code2",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 2
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/fail",
+            "svc/fail",
+            "svc/fail"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry code=2",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "retry/max-attempts-refused",
+      "why": "a policy with fewer than one attempt is refused before the host runs it (engine/durablecalls.go:576-580), with code 4 and no event recorded",
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "max_attempts": 0,
+            "initial_interval_ms": 0,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code4",
+          "step": "0"
+        },
+        {
+          "outcome": "V.max-attempts",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 4
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "retry/budget-exceeded",
+      "why": "a policy whose worst-case backoff exceeds the tenant's host-retry budget is refused as a whole before any attempt runs (engine/durablecalls.go:676-690): two backoffs of 40000ms make 80000ms against the engine's default 60000ms budget (engine/engine.go:666), the refusal is recorded as a call_retry_refused event and packed as code 6 (engine/durablecalls.go:601), and a replay answers the recorded refusal without running the policy",
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "max_attempts": 3,
+            "initial_interval_ms": 40000,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 40000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code6",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 6
+          }
+        ],
+        "effects": {},
+        "history": [
+          {
+            "type": "call_retry_refused"
+          }
+        ],
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "retry/diverge",
+      "why": "a retried call's replay identity compares service, operation and request (engine/durablecalls.go:187-195), so asking for another operation diverges",
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "max_attempts": 3,
+            "initial_interval_ms": 0,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.diverge",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "service": [
+            "svc/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "diverge",
+        "effects": {
+          "service": []
+        },
+        "steps": [
+          {
+            "op": "call_retry",
+            "args": {
+              "svc": "svc",
+              "operation": "y",
+              "request": "{}",
+              "max_attempts": 3,
+              "initial_interval_ms": 0,
+              "backoff_coefficient_100x": 100,
+              "max_interval_ms": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "retry/refused-in-a-defer-segment",
+      "why": "a retried call is an effect step with no Refuse of its own, so the dispatcher's default refuses it in a defer segment (engine/step_dispatcher.go:645)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "max_attempts": 3,
+            "initial_interval_ms": 0,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    },
+    {
+      "id": "retry/payload-at",
+      "why": "a `request` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `request` is the same string, compared byte for byte",
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": {
+              "$fill": "at"
+            },
+            "max_attempts": 3,
+            "initial_interval_ms": 0,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.at",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        },
+        "history": [
+          {
+            "n": 0,
+            "request": {
+              "$fill": "at"
+            }
+          }
+        ]
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "retry/payload-over",
+      "why": "a `request` one byte over the payload limit is refused BEFORE the host is asked, so no effect is made and no event is recorded; both ABIs answer it as a raise with code 4 (the component dispatcher's err(failed) code 4, and the core's bad-parameter word)",
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": {
+              "$fill": "over"
+            },
+            "max_attempts": 3,
+            "initial_interval_ms": 0,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 4
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "retry/one-attempt-is-one-call",
+      "why": "a policy of one attempt is no retry at all: the failing service is asked exactly once and the guest gets its failure, code 2 (engine/durablecalls.go:373-395). The case proves max_attempts is read as a count, which the three-attempt case cannot: three asks are what a count of 3 and a count wrongly read as 'at least 3' share",
+      "host": {
+        "service": {
+          "svc/fail": {
+            "error": "boom"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "fail",
+            "request": "{}",
+            "max_attempts": 1,
+            "initial_interval_ms": 0,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 0
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code2",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 2
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/fail"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry code=2",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "retry/budget-exceeded-names-the-refusal",
+      "why": "a policy over the host-retry budget is refused with the engine's own reason, not only with code 6 (engine/durablecalls.go:689): the guest is told the retry policy was rejected, and the replay's recorded refusal carries different words beyond that phrase (engine/durablecalls.go:590), so only the shared phrase is asserted",
+      "steps": [
+        {
+          "op": "call_retry",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "max_attempts": 3,
+            "initial_interval_ms": 40000,
+            "backoff_coefficient_100x": 100,
+            "max_interval_ms": 40000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "F.code6",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 6,
+            "text_contains": "retry policy rejected"
+          }
+        ],
+        "effects": {},
+        "history": [
+          {
+            "type": "call_retry_refused"
+          }
+        ],
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_retry",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    }
+  ]
+}

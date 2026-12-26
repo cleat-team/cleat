@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +25,7 @@ import (
 // which tenant (see handleAdminRoutesForTenant) rather than in making every
 // existing route ambiently cross-tenant.
 func (s *apiServer) handleAdminRoutes(w http.ResponseWriter, r *http.Request) {
-	s.dispatchAdmin(w, r, strings.TrimPrefix(r.URL.Path, "/api/admin/instances/"), "")
+	s.dispatchAdmin(w, r, adminInstancesRoute, strings.TrimPrefix(r.URL.Path, adminInstancesRoute.pattern), "")
 }
 
 // handleAdminRoutesForTenant routes /api/admin/tenants/{tenant}/instances/*
@@ -43,75 +42,66 @@ func (s *apiServer) handleAdminRoutes(w http.ResponseWriter, r *http.Request) {
 // There is no new read capability to reason about, and none to get wrong.
 //
 // ADDITIVE, so a tenant caller's behaviour on an existing URL is unchanged.
+// The stages below are NOT operation matching and remain explicit: they are
+// preconditions the operation table cannot carry without changing a status.
+// Each is preserved exactly, and each ordering is load-bearing:
+//
+//  1. The seven tenant-level operations (six lifecycle tails and the bare-tenant
+//     DELETE) are matched on the RAW tail, with today's `hasTail && tenant != ""`
+//     precondition and no trailing-slash trimming, before the tenant is parsed.
+//     A trimmed walk would reach the confirm handler for `…/tenants//confirm`
+//     and `…/T/confirm/`, which are 404 today. The six lifecycle matchers are
+//     method-agnostic, because their handlers write their own 405.
+//  2. The instances/ guard runs BEFORE the tenant parse, so `…/T/` and
+//     `…/T/bogus` are 404 while `…/T/instances/bogus` is 400.
+//  3. The tenant is parsed and RE-EMITTED rather than merely checked, and both
+//     halves matter.
+//
+// Checked, because the tenant string is bound to cleat.tenant_id on PostgreSQL,
+// where a non-UUID is a cast error raised by the policy rather than a clean
+// refusal — a 500 for what is a malformed request, and one that would read as a
+// cleat bug.
+//
+// Re-emitted, because this is the first place in the tree where a tenant reaches
+// a store from an HTTP request rather than from an authenticated uuid.UUID.
+// codeql flagged exactly that on this PR, at engine/mysql_store.go:1006, where
+// MySQL builds "CREATE DATABASE IF NOT EXISTS `"+dbName+"`" from the tenant — a
+// concatenated statement that is safe only because every previous caller passed
+// a UUID it had already parsed. Validity-checking the caller's string is not
+// enough for that sink: uuid.Parse accepts several spellings (braces, a urn:
+// prefix, bare 32-hex), so the string that arrives and the string that should be
+// used are different values. tid.String() is the one canonical lowercase form.
+//
+// It is also the cleat#2993 lesson at a new boundary: an identifier that crosses
+// one should be normalised there, not compared in whatever case it arrived.
 func (s *apiServer) handleAdminRoutesForTenant(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/api/admin/tenants/")
-	tenant, tail, ok := strings.Cut(rest, "/")
-	if ok && tenant != "" && tail == "confirm" {
-		// cleat#3552: the last step of the provisioning handshake. Not an instance route, so it
-		// is dispatched before the instance-prefix check below would 404 it.
-		s.handleConfirmProvisionedTenant(w, r, tenant)
-		return
+	rest := strings.TrimPrefix(r.URL.Path, adminTenantsSubtreeRoute.pattern)
+	tenant, tail, hasTail := strings.Cut(rest, "/")
+
+	if tenant != "" {
+		// The tenant-level stage's parts: the RAW tail split, with no trimming, and
+		// nil when there is no tail at all. The distinction between nil and [""] is
+		// what separates the bare-tenant arm from `…/T/`.
+		var parts []string
+		if hasTail {
+			parts = strings.Split(tail, "/")
+		}
+		if op, captures, ok := matchOperation(opsWithStage(adminTenantsSubtreeRoute.ops, stageTenantTail), r.Method, parts); ok {
+			op.serve(s, &routeCall{w: w, r: r, args: append([]string{tenant}, captures...)})
+			return
+		}
 	}
-	if ok && tenant != "" && tail == "drop-plan" {
-		// cleat#3552, B3b-1b: what a drop would remove, read-only. Not an instance route either.
-		s.handleTenantDropPlan(w, r, tenant)
-		return
-	}
-	if ok && tenant != "" && (tail == "suspend" || tail == "resume") {
-		// cleat#3552, B3a: the step a drop requires first. Dispatched here for the same reason as
-		// confirm: it is not an instance route.
-		s.handleSetTenantSuspended(w, r, tenant, tail == "suspend")
-		return
-	}
-	if ok && tenant != "" && tail == "recovery-key" {
-		// cleat#3578: an operator mints a key for a tenant that has locked itself out. Admin-only; the
-		// handler and the scope gate both say so. Not an instance route either.
-		s.handleRecoveryKey(w, r, tenant)
-		return
-	}
-	if ok && tenant != "" && tail == "tombstone" {
-		// cleat#3552, B3b-2b: the one act that lets a dropped id be provisioned again. Admin-only; the
-		// handler and the scope gate both say so. Not an instance route either.
-		s.handleDeleteTombstone(w, r, tenant)
-		return
-	}
-	if !ok && tenant != "" && r.Method == http.MethodDelete {
-		// cleat#3552, B3b-2: DELETE /api/admin/tenants/{tenant}. The only route with no tail, so it is
-		// told apart by having none; any other method on a bare tenant id is the 404 it always was.
-		s.handleDropTenant(w, r, tenant)
-		return
-	}
-	if !ok || tenant == "" || !strings.HasPrefix(tail, "instances/") {
+
+	if !hasTail || tenant == "" || !strings.HasPrefix(tail, "instances/") {
 		s.writeError(w, 404, "not found")
 		return
 	}
-	// Parsed and RE-EMITTED rather than merely checked, and both halves matter.
-	//
-	// Checked, because the tenant string is bound to cleat.tenant_id on
-	// PostgreSQL, where a non-UUID is a cast error raised by the policy rather
-	// than a clean refusal — a 500 for what is a malformed request, and one that
-	// would read as a cleat bug.
-	//
-	// Re-emitted, because this is the first place in the tree where a tenant
-	// reaches a store from an HTTP request rather than from an authenticated
-	// uuid.UUID. codeql flagged exactly that on this PR, at
-	// engine/mysql_store.go:1006, where MySQL builds "CREATE DATABASE IF NOT
-	// EXISTS `"+dbName+"`" from the tenant — a concatenated statement that is
-	// safe only because every previous caller passed a UUID it had already
-	// parsed. Validity-checking the caller's string is not enough for that sink:
-	// uuid.Parse accepts several spellings (braces, a urn: prefix, bare 32-hex),
-	// so the string that arrives and the string that should be used are
-	// different values. tid.String() is the one canonical lowercase form.
-	//
-	// It is also the cleat#2993 lesson at a new boundary: an identifier that
-	// crosses one should be normalised there, not compared in whatever case it
-	// arrived.
 	tid, err := uuid.Parse(tenant)
 	if err != nil {
 		s.writeError(w, 400, "tenant must be a UUID")
 		return
 	}
-	s.dispatchAdmin(w, r, strings.TrimPrefix(tail, "instances/"), tid.String())
+	s.dispatchAdmin(w, r, adminTenantsSubtreeRoute, strings.TrimPrefix(tail, "instances/"), tid.String())
 }
 
 // dispatchAdmin is the body both route families share: parse the action out of
@@ -120,49 +110,31 @@ func (s *apiServer) handleAdminRoutesForTenant(w http.ResponseWriter, r *http.Re
 // namedTenant is "" for the id-only family and the URL's tenant for the
 // tenant-named one; which of the two it is changes only how the store is
 // resolved, so the parsing and the dispatch are written once.
-func (s *apiServer) dispatchAdmin(w http.ResponseWriter, r *http.Request, path, namedTenant string) {
+func (s *apiServer) dispatchAdmin(w http.ResponseWriter, r *http.Request, rt *apiRoute, path, namedTenant string) {
 	if !*enableAdminAPI {
 		s.writeError(w, 404, "not found")
 		return
 	}
 
+	// The empty remainder is a 400, not a 404: it is reachable with the flag on
+	// as GET /api/admin/instances/ (and …/tenants/<uuid>/instances/, and
+	// …/instances//), while …/instances with no trailing slash fails the prefix
+	// and is 404. The two answers differ by one character.
 	if path == "" || path == "/" {
 		s.writeError(w, 400, "bad request")
 		return
 	}
 
 	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
-	if len(parts) < 1 {
-		s.writeError(w, 400, "bad request")
+	op, args, ok := matchOperation(opsWithStage(rt.ops, stageDefault), r.Method, parts)
+	if !ok {
+		s.writeError(w, 404, "not found")
 		return
 	}
-
-	id := parts[0]
-
-	var action func(http.ResponseWriter, *http.Request, string, engine.WorkflowStore)
-	switch {
-	case len(parts) == 2 && parts[1] == "force-complete" && r.Method == http.MethodPost:
-		action = s.handleAdminForceComplete
-	case len(parts) == 2 && parts[1] == "force-fail" && r.Method == http.MethodPost:
-		action = s.handleAdminForceFail
-	case len(parts) == 2 && parts[1] == "re-replay" && r.Method == http.MethodPost:
-		action = s.handleAdminReReplay
-	case len(parts) == 4 && parts[1] == "steps" && parts[3] == "resolve" && r.Method == http.MethodPost:
-		// The step travels in the path, and the action signature carries only
-		// the workflow ID, so it is bound here rather than re-parsed in the
-		// handler. Parsed before the ownership check below runs, so a
-		// malformed step is a 400 rather than a 404 that implies the workflow
-		// does not exist.
-		step, err := strconv.Atoi(parts[2])
-		if err != nil || step < 0 {
-			s.writeError(w, 400, "step must be a non-negative integer")
-			return
-		}
-		action = func(w http.ResponseWriter, r *http.Request, id string, st engine.WorkflowStore) {
-			s.handleAdminResolveStep(w, r, id, step, st)
-		}
-	default:
-		s.writeError(w, 404, "not found")
+	c := &routeCall{w: w, r: r, args: args}
+	// parse runs before the ownership check below, so a malformed step is a 400
+	// rather than a 404 that implies the workflow does not exist.
+	if op.parse != nil && !op.parse(s, c) {
 		return
 	}
 
@@ -176,11 +148,12 @@ func (s *apiServer) dispatchAdmin(w http.ResponseWriter, r *http.Request, path, 
 	// scope no matter who asked. That was invisible while the store methods
 	// were stubs: they returned "not implemented yet" from whichever store
 	// reached them.
-	st, ok := s.adminTargetStore(w, r, id, namedTenant)
+	st, ok := s.adminTargetStore(w, r, args[0], namedTenant)
 	if !ok {
 		return
 	}
-	action(w, r, id, st)
+	c.store = st
+	op.serve(s, c)
 }
 
 // adminTargetStore resolves the store an admin operation runs against, and
@@ -382,10 +355,7 @@ func (s *apiServer) handleAdminForceComplete(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var req struct {
-		Generation int64  `json:"generation"`
-		Result     string `json:"result"`
-	}
+	var req ForceCompleteRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -396,7 +366,7 @@ func (s *apiServer) handleAdminForceComplete(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	s.writeJSON(w, 200, map[string]string{"status": "completed"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "completed"})
 }
 
 func (s *apiServer) handleAdminForceFail(w http.ResponseWriter, r *http.Request, id string, st engine.WorkflowStore) {
@@ -405,11 +375,7 @@ func (s *apiServer) handleAdminForceFail(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	var req struct {
-		Generation int64  `json:"generation"`
-		ErrorMsg   string `json:"error_message"`
-		ErrorCode  string `json:"error_code"`
-	}
+	var req ForceFailRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -420,7 +386,7 @@ func (s *apiServer) handleAdminForceFail(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	s.writeJSON(w, 200, map[string]string{"status": "failed"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "failed"})
 }
 
 // handleAdminResolveStep records an outcome for a call left ambiguous by a
@@ -438,9 +404,7 @@ func (s *apiServer) handleAdminResolveStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var req struct {
-		Response string `json:"response"`
-	}
+	var req ResolveStepRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -451,7 +415,7 @@ func (s *apiServer) handleAdminResolveStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	s.writeJSON(w, 200, map[string]any{"status": "resolved", "step": step, "resolved_by": op})
+	s.writeJSON(w, 200, ResolveStepReplyWire{Status: "resolved", Step: step, ResolvedBy: op})
 }
 
 func (s *apiServer) handleAdminReReplay(w http.ResponseWriter, r *http.Request, id string, st engine.WorkflowStore) {
@@ -460,9 +424,7 @@ func (s *apiServer) handleAdminReReplay(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	var req struct {
-		Generation int64 `json:"generation"`
-	}
+	var req ReReplayRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -473,7 +435,7 @@ func (s *apiServer) handleAdminReReplay(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	s.writeJSON(w, 200, map[string]string{"status": "queued_for_replay"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "queued_for_replay"})
 }
 
 // handleAdminOpError maps engine admin operation errors to HTTP status codes.
@@ -574,12 +536,7 @@ func (s *apiServer) handleRetentionSweep(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var req struct {
-		OlderThan string `json:"older_than"`
-		// DryRun reports what the sweep would remove and removes nothing.
-		// cleat#1457.
-		DryRun bool `json:"dry_run"`
-	}
+	var req RetentionSweepRequest
 	if r.Body != nil {
 		// An absent or empty body means "use the configured windows", which is
 		// the operator-facing case: apply my config change now.

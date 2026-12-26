@@ -18,13 +18,8 @@ import (
 // has to deploy. So these tests are about the error a caller can match, not about the
 // transport.
 
-// realUnmetPluginsBody is what the worker's install route sends for a bundle that declares a
-// plugin no worker has registered. It was produced by marshalling the worker's own types
-// (engine.UnmetPluginDepsError and engine.MissingPlugin) rather than written by hand, which
-// matters: MissingPlugin has no JSON tags, so the keys are Name, Constraint and DeclaredBy,
-// and a client written against the keys one would guess (name, declared_by) decodes
-// "DeclaredBy" as an empty string.
-const realUnmetPluginsBody = `{"error":"plugin dependencies are not met; no worker has ever registered a plugin named: \"slack-notify\" (>=1.2), declared by acme-wf@3","missing_plugins":[{"Name":"slack-notify","Constraint":">=1.2","DeclaredBy":"acme-wf@3"}]}`
+// realUnmetPluginsBody matches the worker's 422 reply on library install.
+const realUnmetPluginsBody = `{"error":"plugin dependencies are not met; no worker has ever registered a plugin named: \"slack-notify\" (>=1.2), declared by acme-wf@3","missing_plugins":[{"name":"slack-notify","constraint":">=1.2","declared_by":"acme-wf@3"}]}`
 
 // The two 404 bodies a worker can send for an install, as literals. cmd/cleat-worker is package main
 // in another module and cannot be imported here, so the worker's own test
@@ -195,7 +190,7 @@ func TestUnmetPluginsAreReachableThroughErrorsAs(t *testing.T) {
 		}
 		want := MissingPlugin{Name: "slack-notify", Constraint: ">=1.2", DeclaredBy: "acme-wf@3"}
 		if len(unmet.Missing) != 1 || unmet.Missing[0] != want {
-			t.Errorf("Missing = %+v, want [%+v] -- DeclaredBy is the field a lower-case tag drops", unmet.Missing, want)
+			t.Errorf("Missing = %+v, want [%+v]", unmet.Missing, want)
 		}
 		if !strings.Contains(err.Error(), "slack-notify") {
 			t.Errorf("the message %q does not name the plugin", err)
@@ -209,7 +204,7 @@ func TestUnmetPluginsAreReachableThroughErrorsAs(t *testing.T) {
 			if i > 0 {
 				b.WriteString(",")
 			}
-			fmt.Fprintf(&b, `{"Name":"plugin-%03d","Constraint":"","DeclaredBy":"acme-wf@3"}`, i)
+			fmt.Fprintf(&b, `{"name":"plugin-%03d","constraint":"","declared_by":"acme-wf@3"}`, i)
 		}
 		b.WriteString(`]}`)
 		// The control: this body really does exceed what doRequest keeps. Without it the

@@ -1,5 +1,10 @@
 # The plugin contract
 
+> **Terminology (2026-12-13, cleat#4940).** "Contract" on this page refers to
+> the contributor guards for `plugin/`. The Go API is internal by intent and
+> carries no stability promise. Workflows can depend on each plugin's host-call
+> surface, as described in the [plugin developer guide](plugin-developer-guide.md#plugins-are-part-of-the-os).
+
 A plugin is the one place where cleat's two guarantees meet: the determinism
 sandbox that workflow code runs inside, and the host surface that makes cleat a
 backend rather than a scheduler. Every plugin is four surfaces at once —
@@ -66,9 +71,9 @@ requiring one.
 A bare context carries no tenant, so the statement runs unscoped.
 
 **Note what this layer rests on.** RLS is a *backstop*, not the mechanism —
-READ (`migrations/`): PostgreSQL forces it on 24 of 32 tenant-bearing tables,
-SQL Server filters 19
-and, since cleat#2205, blocks writes on the same 19, and MySQL has none. See
+READ (`migrations/`): PostgreSQL forces it on 25 of 33 tenant-bearing tables,
+SQL Server filters 20
+and, since cleat#2205, blocks writes on the same 20, and MySQL has none. See
 `docs/reference/multi-tenancy.md`. C1–C5 are the layer that actually enforces
 the boundary on every dialect.
 

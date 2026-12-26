@@ -26,11 +26,13 @@ Tags let you label versions for different purposes:
 | `latest` | Always MAX(version) | Resolved automatically, not stored |
 | Custom | A/B experiments | `experiment-b`, `redesign-v2` |
 
-Tags are stored in the `workflow_tags` table. The UNIQUE constraint on
-`(workflow_name, tag)` means each tag points to exactly one version per
-workflow. Moving `stable` from v4 to v5 is an UPDATE.
+Tags are stored in `workflow_tags`, keyed by `(tenant_id, workflow_name, tag)`.
+Within a tenant, each tag points to one version of a workflow. The historical
+SQL below predates the tenant-qualified key.
 
 ```sql
+-- DIRECT DATABASE CHANGE: manual tag writes bypass the tags API's tenant and version checks.
+-- Use PUT /api/workflows/{name}/tags to set or move a tag, or DELETE /api/workflows/{name}/tags/{tag} to remove it.
 -- Assign a tag
 INSERT INTO workflow_tags (workflow_name, version, tag)
 VALUES ('Payment', 3, 'stable')
@@ -41,12 +43,9 @@ UPDATE workflow_tags SET version = 5
 WHERE workflow_name = 'Payment' AND tag = 'stable';
 ```
 
-Or use `cleatctl`:
-```
-cleatctl versions tag Payment 3 stable
-cleatctl versions untag Payment stable
-cleatctl versions tag Payment 5 stable  # move the tag
-```
+Set or move a tag with `PUT /api/workflows/{name}/tags` and a JSON body such
+as `{"tag":"stable","version":5}`. Remove it with
+`DELETE /api/workflows/{name}/tags/{tag}`.
 
 ## Child workflow binding policies
 
@@ -192,30 +191,19 @@ through using the child versions it was tested with.
 
 ### 3. Managed rollout: move the stable tag
 
-```
-# Deploy new child version
-cleat deploy --name Payment payment-v5.wasm
-
-# Test it as canary first
-cleatctl versions tag Payment 5 canary
-
-# Build a canary parent that follows the canary tag
-cleat build --channel canary
-
-# After validation, promote to stable
-cleatctl versions tag Payment 5 stable
-```
+1. Deploy the new child version with `cleat deploy --name Payment payment-v5.wasm`.
+2. Call `PUT /api/workflows/Payment/tags` with `{"tag":"canary","version":5}`.
+3. Build a canary parent with `cleat build --channel canary` and validate it.
+4. Promote the child with `PUT /api/workflows/Payment/tags` and
+   `{"tag":"stable","version":5}`.
 
 Parents built with `--channel stable` and `"stable"` policy automatically pick
 up the new version next time they spawn a child — no rebuild needed.
 
 ### 4. A/B testing
 
-Deploy two versions and tag them:
-```
-cleatctl versions tag Payment 4 experiment-a
-cleatctl versions tag Payment 5 experiment-b
-```
+Deploy both versions, then call `PUT /api/workflows/Payment/tags` once with
+`{"tag":"experiment-a","version":4}` and once with `{"tag":"experiment-b","version":5}`.
 
 Build two parent variants:
 ```

@@ -1,6 +1,6 @@
 # TypeScript quick start
 
-> **Status: tier 2.** (`tiers.yaml`.) This page describes what exists and was measured. The known differences from Node are
+> **Status: tier 1.** (`tiers.yaml`, `tier1.languages`; it was tier 2 until 2026-12-23, cleat#4185.) This page describes what exists and was measured. The known differences from Node are
 > listed in `packages/cleat-ts/DIVERGENCES.md`, and the limits below are not a complete list.
 
 Cleat runs a TypeScript workflow as a WASM module: your code runs on QuickJS (through Javy, in static mode) inside the
@@ -14,18 +14,25 @@ do: it was 1,446,426 on 2026-11-17.
 
 | | Measured | Where |
 |---|---|---|
-| Build chain, harness, worker tests | Linux and macOS arm64 | `.github/workflows/typescript-tier2.yml` |
-| **PostgreSQL** | yes | the `TypeScript Tier 2 (Linux x86_64)` job |
-| **MySQL** | yes, the database-backed tests only | the `TypeScript Tier 2 (Linux x86_64, MySQL)` job |
-| **SQL Server** | yes, the database-backed tests only | the `TypeScript Tier 2 (Linux x86_64, SQL Server)` job |
+| Build chain, harness, worker tests | Linux and macOS arm64 | `.github/workflows/typescript-tier2.yml`, and the Tier 1 Gate's three `--typescript` jobs (`.github/workflows/tier1-gate.yml`) |
+| **PostgreSQL** | yes | the `TypeScript Tier 2 (Linux x86_64)` job and `Tier 1 Gate -- TypeScript (PostgreSQL)` |
+| **MySQL** | yes, the whole package and the harness tests | the `TypeScript Tier 2 (Linux x86_64, MySQL)` job; the package alone in `Tier 1 Gate -- TypeScript (MySQL)` |
+| **SQL Server** | yes, the whole package and the harness tests | the `TypeScript Tier 2 (Linux x86_64, SQL Server)` job; the package alone in `Tier 1 Gate -- TypeScript (SQL Server)` |
 
-"The database-backed tests only" is a real limit: the MySQL and SQL Server jobs run the tests that start a worker against a
-database (`TestTypeScriptRunsAllThreeSuspensionsOnARealWorker`, `TestTypeScriptRunSurvivesAKillInTheMiddleOfExecution`,
-`TestTypeScriptDeferSegmentRunsOnARealWorker`), not the whole package, because the rest never touch a database.
-`TestTypeScriptEveryDatabaseBackedTestRunsInBothDialectJobs` fails if a database-backed test is added and one of those jobs does
-not run it. These jobs are **tier 2: they must run and may fail, and they gate no merge**.
+Until cleat#4181 the MySQL and SQL Server jobs ran only the tests that start a worker against a database. They now run every
+test in `tests/typescript` and the node harness tests, with a missing toolchain or database a failure and not a skip.
+`TestTypeScriptEveryJobRunsTheWholeSuiteOnItsDialect` fails if a job filters the package, omits a test file, carries a
+condition the path classifier's gate does not permit, or does not declare what it needs.
 
-Cleat treats multi-database support as a portability discipline. What is measured here is what those three tests do on each database; nothing else about the guest was run on MySQL or SQL Server.
+The three `TypeScript Tier 2` display names above are **required status checks** (`tiers.yaml`'s `required_contexts`, which
+classifies them `covers: tier1`, and `.github/required-checks.txt`), live in branch protection since 2026-12-19; the name keeps
+"Tier 2" because renaming a live context is a branch-protection change. Tier 1 Gate also runs the package once per dialect, with
+a missing toolchain a failure. Because a required context has to report on every pull request, the workflow has no `paths:`
+filter: it runs on every change, and a `Path classifier` step (`scripts/ci-path-groups.py`, group `typescript`) decides
+which changes need the suite. A docs-only diff skips the suite's steps and the job still reports success; every code change
+runs all of it. The language is **tier 1** (cleat#4185): the Tier 1 Gate's `--typescript` jobs run the package on every dialect with no skip allowed.
+
+Cleat treats multi-database support as a portability discipline. What is measured here is what the package's tests do on each database; nothing else about the guest was run on MySQL or SQL Server.
 
 ## 1. Prerequisites
 
@@ -56,20 +63,23 @@ Everything durable goes through `ctx`: `ctx.call`, `ctx.sleep`, `ctx.waitForSign
 The engine records each one, so a replay returns the recorded answer instead of repeating the effect.
 
 **Signal and update payloads arrive parsed.** `ctx.waitForSignal` gives `payload` as `JSON.parse` of the delivered text, or the text
-itself when it does not parse; `ctx.pollSignal` returns that value directly, and `undefined` when nothing is queued. An update
+itself when it does not parse, and `payloadText`, the delivered text itself; `ctx.pollSignal` returns that value directly, and `undefined` when nothing is queued. An update
 handler's payload is parsed the same way, before `validate` runs (`packages/cleat-ts/index.ts` `waitForSignal` and `parseJSON`;
 `packages/cleat-ts/groups/updates.ts` `runOne`). A timeout, a delivered JSON `null` and a `signalWorkflow` with no payload all give
-`payload: ""`, so check `timedOut` to tell a timeout apart. The results of `ctx.call` and `ctx.child` are parsed too. Two consequences:
+`payload: ""`, so check `timedOut` to tell a timeout apart. The results of `ctx.call` and `ctx.child` are parsed too. `ctx.awaitPromise`, `ctx.awaitAll`, `ctx.awaitAny`, `ctx.pollChild` and
+`ctx.listCrons` give the host's text beside the parsed value (`valueText`, `inputText`), and `ctx.setScope` resolves with the
+previous scope's text in `text`. Two consequences:
 
 1. `typeof payload` does not tell you what the sender meant. A JSON string whose content is JSON arrives as the parsed value: an HTTP
    signal whose `payload` field is `"123"` arrives as the number `123`, and `signalWorkflow(id, name, '{"b":1}')` from TypeScript
    arrives as an object.
-2. A workflow that stores, forwards, signs or hashes a payload cannot recover the text that was sent. `JSON.stringify` of the parsed
-   value can differ in key order, whitespace, escaping and number form.
+2. A workflow that stores, forwards, signs or hashes a payload cannot recover the text that was sent from the parsed value.
+   `JSON.stringify` of it can differ in key order, whitespace, escaping and number form. Read `payloadText` or `valueText` for the text.
 
 The delivered text is not the sender's bytes in any SDK: the engine's store unwraps and compacts JSON first, as
 [What text a payload arrives as](../how-to/common-patterns.md#what-text-a-payload-arrives-as) describes. The Go and Rust SDKs hand the
-guest that text; TypeScript parses it. There is no raw-text field yet: it is a follow-up on
+guest that text; TypeScript parses it, and the members named above also give the text. `ctx.pollSignal` and an update handler's
+payload have no text field yet: that is a follow-up on
 [cleat#4530](https://github.com/cleat-team/cleat/issues/4530). The difference is recorded in
 [`DIVERGENCES.md`](../../packages/cleat-ts/DIVERGENCES.md#where-the-guest-differs-from-the-other-cleat-sdks) (D3).
 
@@ -85,8 +95,7 @@ global, and nothing is written (`TestTypeScriptCleatBuildTargetTSProducesTheModu
 cleat build --target ts -o /tmp/out examples/ts-workflow/workflow.ts:greet
 ```
 
-The argument is `file.ts:entry`; the entry is the exported name. The command prints that the target is tier 2 and not
-supported. `cleat build` finds the toolchain by walking up from the working directory, or from the `cleat` executable, to
+The argument is `file.ts:entry`; the entry is the exported name. The command prints no support notice, as the Go and Python builds do not. `cleat build` finds the toolchain by walking up from the working directory, or from the `cleat` executable, to
 `packages/cleat-ts/build.sh`. To build from elsewhere, set `CLEAT_TS_DIR` to the `packages/cleat-ts` directory **of a full checkout**,
 because `build.sh` builds Rust crates and a Go check from the checkout around it (`cmd/cleat/build_ts.go` `findTSToolchain`).
 
@@ -138,13 +147,13 @@ failing or quietly getting `{}`. Signals are delivered **before** the run starts
 Each is recorded, with the test that holds it, in [`packages/cleat-ts/DIVERGENCES.md`](../../packages/cleat-ts/DIVERGENCES.md).
 
 - **Every host call is bound or deliberately unbound; none is pending; the last, `cleat_wait_for_event_resumable`, was bound by the TypeScript half of cleat#4539** (cleat#3827; checked 2026-12-03). Four are deliberately unbound, each with a `permanent:` reason in `packages/cleat-ts/host-calls.json`: `cleat_poll_work` and `cleat_complete` (the worker's own handshake), `cleat_register_query_handler` (not bindable from a guest) and `cleat_interrupt_requested` (polled by the plugin itself, never by a workflow). `TestEveryHostCallIsBoundOrListed` reads that file and `host-calls.d/*.json` and fails when a call is in neither list, so a host call added later without a binding turns it red. Re-derive it, reading both files: `python3 -c "import json,glob;u={n:str(r) for f in ['packages/cleat-ts/host-calls.json']+glob.glob('packages/cleat-ts/host-calls.d/*.json') for n,r in json.load(open(f)).get('unbound',{}).items()};print(len(u),'unbound; pending:',[n for n,r in u.items() if r.startswith('pending:')])"` should print `4 unbound; pending: []`.
-- **`continueAsNew` with `options.version` starts the next run on that version, or fails the run** if it is not deployed (cleat#4041). It never continues on the current version instead.
+- **`continueAsNew` with `options.version` starts the next run on that version, or fails the run** if it is not deployed (cleat#4041). It never continues on the current version instead. `ctx.continueAsNew` resolves once the host accepts it, as Go's and Python's calls return (cleat#5212): the run is over from then on, so what follows runs only until the next call the host refuses, and the workflow's defers run when the body returns. Treat the call like a `return`.
 - **A synchronous `ctx.fetch` throws a plain `Error`, not a `CleatError`**, which differs from the other bindings (a synchronous call cannot get the class).
-- **A killed workflow's `ctx.defer` cleanup runs, except for a guest whose work never returns to the bytecode loop** (D1, cleat#3922, fixed in cleat#4053). The host asks the guest to stop through an interrupt poll before its hard limit, so the drain runs. A single native operation that never yields can still reach the hard trap, and its defers are lost.
+- **A killed workflow's `ctx.defer` cleanup runs, except when ONE native operation is longer than the kill reserve by itself** (D1, cleat#3922, cleat#4053, cleat#4182). The host asks the guest to stop through an interrupt poll before its hard limit, so the drain runs, including for a loop of long native operations such as `"x".repeat(1_000_000)` or `JSON.parse` of a large payload (including dropping the result). A single native call that costs more than the reserve (32M fuel at most, 120 ms at least) and has no poll inside it can still reach the hard trap, and its defers are lost. Do not hand one giant input to one native call.
 - **A cancelled one runs its cleanup too, on a different path.** Cancelling a *suspended* workflow that registered a defer makes the worker run the cleanup, asserted
   through the worker's own outbound calls (`TestTypeScriptDeferSegmentRunsOnARealWorker`). The two paths differ, and which one
   your workflow takes depends on how it stops.
-- A defer body that itself suspends stops the later bodies' calls (D2); no fixture covers it yet.
+- **A defer body that suspends (a sleep, say) ends the workflow's own drain for that segment, and the wake finishes it and then the older bodies.** In a host-run drain, the older bodies run at once, but the suspending body's work after its wait does not, and a `finally` around that wait now runs, with its service calls refused (ABI.md §2.10c; D2). Do not wait (sleep, await a signal, a child or a promise) in such a `finally` or `catch`: that wait never completes, and it stalls a host-run drain. This holds for the ordinary call path only: a body suspending through an update dispatch still stalls a host drain. A `continueAsNew` or a `defer` inside a defer body is refused before any host call (cleat#5212).
 - **No timers, no `crypto`** (rows 4-5): `ReferenceError`, loud. **`TextEncoder`/`TextDecoder` are UTF-8 only** (rows 3, 7, 8): a `TextDecoder` for another encoding throws `RangeError`, and `TextDecoderStream`/`TextEncoderStream` are undefined.
 - **Local time is UTC** (row 6).
 - **Silent divergences from Node are the dangerous kind, and the list is not closed.** Row 1 (`Date` setters given a non-finite
@@ -168,6 +177,6 @@ PostgreSQL-only (cleat#4005). The full how-to, including the version and plugin 
 [deploy-workflows](../how-to/deploy-workflows.md).
 
 `TestTypeScriptRunsAllThreeSuspensionsOnARealWorker`, `TestTypeScriptRunSurvivesAKillInTheMiddleOfExecution` and
-`TestTypeScriptDeferSegmentRunsOnARealWorker` in `tests/typescript/` do this on a real worker, and the tier-2 CI jobs run them
+`TestTypeScriptDeferSegmentRunsOnARealWorker` in `tests/typescript/` do this on a real worker, and the TypeScript CI jobs run them
 against PostgreSQL, MySQL and SQL Server. On MySQL and SQL Server they deploy through `deploy-workflow`, so that command is exercised by CI
 on those databases. `cleatctl deploy workflow` on them was measured by cleat#4004's own tests, not by these jobs. `CLEAT_TS_DIALECT` (cleat#3992) selects the database when you run them yourself.

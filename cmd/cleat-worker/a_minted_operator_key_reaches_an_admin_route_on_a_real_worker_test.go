@@ -142,7 +142,7 @@ func buildChainResolving(t *testing.T, requireHostMatch bool, wrap func(*notedTa
 	}
 	f.handler = composeRequestChain(inner, mux, &authChain{
 		Tenants: keys, Operators: keys, Domains: noDomains{asked: &asked}, RequireHostMatch: requireHostMatch,
-	}, tenantResolver)
+	}, tenantResolver, api)
 	return f
 }
 

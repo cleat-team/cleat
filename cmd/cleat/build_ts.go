@@ -2,8 +2,8 @@ package main
 
 // `cleat build --target ts`: compile a TypeScript workflow to a WASM module.
 //
-// TypeScript is a TIER-2 language, IN DEVELOPMENT and NOT SUPPORTED (cleat#3825, tiers.yaml): this target exists so the work
-// can be exercised and measured, and it makes no support claim. It drives packages/cleat-ts/build.sh (static check ->
+// TypeScript is a TIER-1 language (tiers.yaml, `tier1.languages`; cleat#4185). It was tier 2 from 2026-11-17 and IN DEVELOPMENT
+// and NOT SUPPORTED before that (cleat#3825), and this target printed a notice saying so until the move. It drives packages/cleat-ts/build.sh (static check ->
 // bundle -> compile -> link -> stamp) so a developer's flow is one command. Everything the build does is in that script;
 // this file finds the toolchain, checks that it was bootstrapped, passes the arguments through, and keeps the script's exit
 // statuses distinct:
@@ -121,7 +121,7 @@ func tsSourceRoot(abs string) string {
 // tsScrubbedEnv are the variables build.sh reads as development controls. `cleat build` does not expose them, so one inherited from
 // the caller's shell would change the module with nothing on the command line to show it.
 var tsScrubbedEnv = []string{"OUT_NAME", "JAVY_DETERMINISTIC", "SOURCEMAP", "NAN_POLICY", "SUSPEND_MODE", "RESULT_CANONICAL",
-	"PLUGIN", "CLEAT_SHIMS_OFF", "CLEAT_FAULT"}
+	"PLUGIN", "CLEAT_SHIMS_OFF", "CLEAT_FAULT", "CLEAT_TS_BUILTINS_OFF"}
 
 // tsBuild runs the build and returns the exit code: 0, 1 (the source was refused) or 2 (UNMEASURED). Any other status the script
 // ends with, and a signal, mean it did not run to the end, so they are 2 as well.
@@ -150,7 +150,6 @@ func tsBuild(spec, outDir string, channel string, workflowVersion int, stderr io
 			"This is a failure of the environment, not a finding about %s.\n", dir, strings.Join(m, ", "), filepath.Join(dir, "bootstrap.sh"), file)
 		return 2
 	}
-	fmt.Fprintf(stderr, "  TypeScript is a tier-2 target: in development and not supported (see tiers.yaml).\n")
 	if workflowVersion != 1 {
 		fmt.Fprintf(stderr, "  Note: --version is not stamped by the TypeScript target; `cleat deploy` assigns the version.\n")
 	}

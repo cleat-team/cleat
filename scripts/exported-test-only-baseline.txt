@@ -1,18 +1,15 @@
-auth/tenant_store.go	func NewTenantStore
 cmd/cleat-worker/memory_controller.go	func MemoryController.WorkflowMemoryEstimate
 cmd/cleat-worker/setup.go	func Worker.DrainComplete
 cmd/cleat/templates/fullstack/main.go	func SubmitOrder
 engine/adaptive_flush.go	func AdaptiveFlusher.GetRate
 engine/adaptive_flush.go	func AdaptiveFlusher.InBatchMode
 engine/app.go	func NewApp
-engine/callerrors.go	func GuestCallErrorCodes
 engine/cron.go	func NextCronTime
 engine/encryption.go	func NewPayloadEncryption
 engine/engine.go	func Engine.ExecuteCompiled
 engine/engine.go	func RunsOnWasmtime
 engine/engine.go	func WithAllowVersionMismatch
 engine/engine.go	func WithBackend
-engine/engine.go	func WithClock
 engine/engine.go	func WithContinueAsNewHandler
 engine/engine.go	func WithDeferPassBudget
 engine/engine.go	func WithPluginCallGuard
@@ -29,6 +26,7 @@ engine/fault_injector.go	func FaultInjector.InjectWorkerCrash
 engine/fault_injector.go	func FaultInjector.IsActive
 engine/fault_injector.go	func NewFaultInjector
 engine/helpers.go	func DeferralsFromHistory
+engine/hostcalltrace_sources.go	func CheckHostCallTraceFlagsForTest
 engine/idempotency.go	func Engine.CallerHonoursIdempotencyKeys
 engine/mssql_errors.go	func MSSQLConnectionString
 engine/mssql_lifecycle.go	func MSSQLStore.StartNewRunWithConcurrencyKey
@@ -90,6 +88,7 @@ engine/wasm_disk_cache.go	func WasmDiskCache.LookupBytes
 engine/wasmtime_hostfuncs.go	func InterruptStats
 engine/wasmtime_hostfuncs.go	func MeasureInterrupt
 internal/telemetry/tracing.go	func InitTracing
+internal/tenantdrop/testutil/audit_mssql.go	func StageAuditPairMSSQL
 migration/catalogdiff/catalogdiff.go	func AssertNoPluginObjects
 migration/chain_identity.go	func IsForeignChain
 plugin/capabilities.go	func DefaultLimits
@@ -100,7 +99,7 @@ plugin/migration.go	func RegisterPluginTables
 plugin/query.go	func Rebind
 plugin/recovery.go	func PluginHealthTracker.MarkHealthy
 plugin/registry.go	func LoadAll
-plugin/tenant_role_password.go	func TenantRoleName
+plugins/auditlog/s5k_drop_test_bridge.go	func AppendS5KFixtureAccess
 plugins/auditlog/verify.go	func VerifyChain
 plugins/blobstore/backend.go	func deploymentSecretsCredentialsProvider.IsExpired
 plugins/blobstore/backend.go	func deploymentSecretsCredentialsProvider.Retrieve

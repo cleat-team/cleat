@@ -16,12 +16,12 @@ import (
 	"testing"
 )
 
-// go.mod names the wasmtime-go MODULE, and wasmtime-go publishes one tag per wasmtime major (v48.0.0) while wasmtime itself ships patch releases. The library
-// that is linked is the one scripts/wasmtime-archive.sh prepared from scripts/wasmtime-archive.pins, so go.mod saying v48.0.0 says nothing about which wasmtime a
+// go.mod names the wasmtime-go MODULE, and wasmtime-go publishes one tag per wasmtime major (v51.0.0) while wasmtime itself ships patch releases. The library
+// that is linked is the one scripts/wasmtime-archive.sh prepared from scripts/wasmtime-archive.pins, so go.mod saying v51.0.0 says nothing about which wasmtime a
 // build contains, and nothing else in the Go tooling will say. The C headers' WASMTIME_VERSION is no better, because it describes the headers.
 //
 // What does say is the library itself, and it can be read two ways. A few of its exported symbols carry the release in their names
-// (wasmtime_using_libunwind_48_0_10), which needs the binary's symbol table; and the library carries its own `version: 48.0.10` string, which is data. A CI job
+// (wasmtime_using_libunwind_51_0_2), which needs the binary's symbol table; and the library carries its own `version: 51.0.2` string, which is data. A CI job
 // that builds its test binary with -ldflags=-s has no symbol table to read (measured on the Multi-DB job: "no symbol section"), so a symbol-only reader fails
 // there for a reason that has nothing to do with the release; the string survives. The serialized form of a module is no help, because it records only the major
 // version. scripts/linked-wasmtime-release.sh is the same reading for a built artifact; this one reads the running test binary.
@@ -40,7 +40,7 @@ func distinctSorted(seen map[string]bool) []string {
 	return out
 }
 
-// linkedVersionsIn returns the wasmtime releases named by versioned symbols among names, as "48.0.10".
+// linkedVersionsIn returns the wasmtime releases named by versioned symbols among names, as "51.0.2".
 func linkedVersionsIn(names []string) []string {
 	seen := map[string]bool{}
 	for _, n := range names {
@@ -154,7 +154,7 @@ func TestTheLinkedWasmtimeIsThePinnedRelease(t *testing.T) {
 	}
 	t.Logf("linked wasmtime %s, read with the symbol table %s", got, map[bool]string{true: "readable", false: "absent (read from the version string)"}[haveSymbols])
 	if got != want {
-		t.Fatalf("the linked wasmtime is %s, and scripts/wasmtime-archive.pins pins %s. go.mod's v48.0.0 names the wasmtime-go module and says nothing about this: run scripts/wasmtime-archive.sh prepare (make wasmtime-archive), and check that go.work replaces the module with .wasmtime/wasmtime-go", got, want)
+		t.Fatalf("the linked wasmtime is %s, and scripts/wasmtime-archive.pins pins %s. go.mod's v51.0.0 names the wasmtime-go module and says nothing about this: run scripts/wasmtime-archive.sh prepare (make wasmtime-archive), and check that go.work replaces the module with .wasmtime/wasmtime-go", got, want)
 	}
 }
 

@@ -106,7 +106,7 @@ func TestASentWebhookIsAttemptedAtOnceNotAtTheNextTick(t *testing.T) {
 				}
 			}()
 
-			sendCtx := plugin.WithCallContext(tenantCtx, &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-nudge", DB: be.DB})
+			sendCtx := plugin.WithCallContext(tenantCtx, &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-nudge"})
 			input := fmt.Sprintf(`{"webhook_id":%q,"event_type":"test.event","payload":{"n":1}}`, webhookID)
 			sent := time.Now()
 			if _, err := p.sendWebhook(sendCtx, input); err != nil {

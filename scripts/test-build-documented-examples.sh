@@ -333,9 +333,9 @@ expect "all 24 waits across 8 runs are inside their bands" "$(( outside == 0 ? 0
 #   15. the ts test's `test(` declarations become `test.skip(` -> TRIPWIRE;
 #   16. the README's `--target` changes -> TRIPWIRE (the other place no longer builds what the README documents);
 #   17. ci.yml's `targets: wasm32-unknown-unknown` is commented out -> TRIPWIRE;
-#   18. ONLY the pull_request `examples/ts-workflow/**` path is removed (the push: one stays) -> TRIPWIRE;
+#   18. the classifier's `examples/ts-workflow/**` rule line is deleted -> TRIPWIRE (the relevance claim moved there);
 #   19. a `//go:build ignore` line is put on the Go test -> TRIPWIRE;
-#   20. every `if: always()` in the ts workflow becomes `if: false` -> TRIPWIRE;
+#   20. every classifier gate in the ts workflow becomes `if: false` -> TRIPWIRE;
 #   21. the rust README stops documenting a build -> STALE EXCLUSION (the entry would never be evaluated);
 #   22. the Go test's `func Test...(` line is commented out (the declaration must start at column 0) -> TRIPWIRE;
 #   23. the ts workflow file is on disk but no longer tracked by git -> TRIPWIRE (the `file` kind needs the index half);
@@ -352,7 +352,7 @@ mktree() { # a scratch git repository holding every examples/*/README.md (the sc
   rm -rf "$WORK/tree"
   mkdir -p "$WORK/tree"
   (cd "$ROOT" && git ls-files 'examples/*/README.md' .github/workflows/typescript-tier2.yml .github/workflows/ci.yml \
-    examples/ts-workflow/workflow.test.ts cmd/cleat/rust_entry_point_resolution_live_test.go) |
+    scripts/ci-path-groups.py examples/ts-workflow/workflow.test.ts cmd/cleat/rust_entry_point_resolution_live_test.go) |
     while IFS= read -r f; do
       mkdir -p "$WORK/tree/$(dirname "$f")"
       cp "$ROOT/$f" "$WORK/tree/$f"
@@ -489,14 +489,18 @@ run_tree
 fires examples/rust-workflow examples/ts-workflow
 expect "names the line" "$(has "contains targets: wasm32-unknown-unknown"; echo $?)"
 
-echo "18. only the pull_request path for the example is removed (the push: one stays)"
+echo "18. the classifier's examples/ts-workflow rule is deleted (relevance now lives in the table, not the workflow)"
 mktree
-[[ "$(grep -c 'examples/ts-workflow/\*\*' "$WORK/tree/$TSY")" == 2 ]] || setup_fail "the workflow does not carry the path under both push: and pull_request:"
-mutate_awk "$TSY" '/^  pull_request:/{p=1} p && index($0,"examples/ts-workflow/**"){p=0; next} {print}'
-[[ "$(grep -c 'examples/ts-workflow/\*\*' "$WORK/tree/$TSY")" == 1 ]] || setup_fail "the edit removed more than the pull_request entry"
+[[ "$(grep -c 'examples/ts-workflow/\*\*' "$WORK/tree/scripts/ci-path-groups.py")" == 1 ]] || setup_fail "the classifier does not carry exactly one examples/ts-workflow/** rule"
+# AN ACTION-ONLY awk program, not `/index(...)/{next}`: a leading `/` starts a REGEX, and the `*` in
+# `examples/ts-workflow/**` makes it a syntax error -- after which awk exits non-zero and `mutate_awk`'s redirect
+# leaves an EMPTY file, every row reports MISSING, and this case passes for the wrong reason (measured: it did).
+mutate_awk scripts/ci-path-groups.py '{ if (index($0,"examples/ts-workflow/**")) next; print }'
+grep -q '^GROUPS = ' "$WORK/tree/scripts/ci-path-groups.py" || setup_fail "the edit truncated scripts/ci-path-groups.py, so this case would measure nothing"
+[[ "$(grep -c 'examples/ts-workflow/\*\*' "$WORK/tree/scripts/ci-path-groups.py")" == 0 ]] || setup_fail "the edit did not remove the rule"
 run_tree
 fires examples/ts-workflow examples/rust-workflow
-expect "names the pull_request block" "$(has "'pull_request:' block"; echo $?)"
+expect "names the file the rule went missing from" "$(has 'MISSING no uncommented line in scripts/ci-path-groups.py contains examples/ts-workflow/**'; echo $?)"
 
 echo "19. the Go test gains a build constraint"
 mktree
@@ -507,7 +511,11 @@ expect "names the line" "$(has "PRESENT $GOT:1 starts with //go:build"; echo $?)
 
 echo "20. the ts workflow's jobs are switched off"
 mktree
-mutate "$TSY" 's/if: always()/if: false/'
+# The gate is `if: ${{ always() && steps.ci_paths.outputs.run != 'false' }}` now (cleat#4181), so the sed replaces the
+# WHOLE expression with a bare `if: false`: the `absent` row's text is anchored at the start of the line, and
+# `if: ${{ false && ... }}` would not match it.
+# shellcheck disable=SC2016  # a sed pattern: the `${{` is GitHub's expression syntax, not a shell expansion
+mutate "$TSY" 's/if: \${{ always().* }}/if: false/'
 run_tree
 fires examples/ts-workflow examples/rust-workflow
 expect "names the line" "$(has "starts with if: false"; echo $?)"

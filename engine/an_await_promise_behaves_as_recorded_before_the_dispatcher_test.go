@@ -24,14 +24,17 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 const promiseT = int64(1_800_000_000_000) // the engine's clock for the fresh rows, in ms
 
-// promiseWorld is a promise store that records how the call used it.
+// promiseWorld is a promise store that records how the call used it. The mutex is for the held-wait rows, which drive it from a hold goroutine
+// while the test settles the promise from its own; the characterization table below is single-threaded and reads the fields directly.
 type promiseWorld struct {
+	mu                     sync.Mutex
 	status, result, errMsg string
 	getErr                 error
 	gets                   int
@@ -41,11 +44,40 @@ func (w *promiseWorld) CreatePromise(context.Context, string, string, string) er
 func (w *promiseWorld) ResolvePromise(context.Context, string, string) error        { return nil }
 func (w *promiseWorld) RejectPromise(context.Context, string, string) error         { return nil }
 func (w *promiseWorld) GetPromise(context.Context, string, string) (string, string, string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.gets++
 	if w.getErr != nil {
 		return "", "", "", w.getErr
 	}
 	return w.status, w.result, w.errMsg, nil
+}
+
+// settle makes the promise answer as resolved with result from now on; fail makes every read return err.
+func (w *promiseWorld) settle(result string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.status, w.result = "resolved", result
+}
+
+// reject makes the promise answer as rejected with errMsg from now on: a SECOND settlement a held wait must wake on, and the one an approval
+// workflow sees when the request is declined (see the held-wait row for it).
+func (w *promiseWorld) reject(errMsg string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.status, w.errMsg = "rejected", errMsg
+}
+
+func (w *promiseWorld) fail(err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.getErr = err
+}
+
+func (w *promiseWorld) readCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.gets
 }
 
 // promiseWant is what a row expects. Zero values mean "nothing": no events, no suspension.

@@ -1,0 +1,485 @@
+{
+  "call": "durable-reject-promise",
+  "class": "K1",
+  "requires": [
+    "R.recorded",
+    "R.diverge",
+    "D0.refused",
+    "N.no-store",
+    "L.payload.at",
+    "L.payload.over"
+  ],
+  "na": {
+    "L.response.over": "n/a: this call's response is a fixed-size id or a bare word, with no host-supplied variable string, so there is nothing that could exceed the response ceiling",
+    "S.value": "n/a: this call returns no value (`returns_word`): settling a promise answers a word and no payload",
+    "V.id": "n/a: any id is accepted; an unknown id is answered as ErrPromiseNotFound (engine/store_promises.go), an outcome and not a refused parameter",
+    "V.error": "n/a: an error string is opaque text; the host records it without parsing it"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the engine's own classification for a refusal it produced, and this call's failures are raw errCode words of its own rather than GuestCallErrorCodes"
+    },
+    "1": {},
+    "2": {
+      "na": "n/a: this call's failures are raw errCode words, not GuestCallErrorCodes: no case can make the engine pack callFailureCode through it"
+    },
+    "3": {},
+    "4": {
+      "na": "n/a: this call validates no parameter the host could refuse as invalid, so nothing produces code 4 here. An oversize payload is refused as well, but as errBadParam, a plain error word, on both ABIs, so payload-over asserts a raise and not code 4"
+    },
+    "5": {},
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
+    },
+    "7": {
+      "na": "n/a: this call has no response buffer, so it has no output that could truncate"
+    },
+    "8": {
+      "na": "n/a: this call has no response buffer, so it has no output write that could fail"
+    }
+  },
+  "cases": [
+    {
+      "id": "reject-promise/settles",
+      "why": "rejecting a seeded pending promise records one promise_rejected event (engine/promises.go); a replay answers the record and writes nothing",
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "reject_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "error": "no"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {
+          "promise.reject": [
+            "reject-promise_settles-p"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 reject_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "promise.reject": []
+        }
+      }
+    },
+    {
+      "id": "reject-promise/diverge",
+      "why": "a settle's replay identity is the promise id (engine/promises.go:30-37), so the variant rejects a different seeded promise. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          },
+          "promise:q": {
+            "state": "pending"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "reject_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "error": "no"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.diverge",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "promise.reject": [
+            "reject-promise_diverge-p"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 reject_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": [
+              "open 0",
+              "0 reject_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "diverge",
+        "effects": {
+          "promise.reject": []
+        },
+        "steps": [
+          {
+            "op": "reject_promise",
+            "args": {
+              "id": {
+                "$handle": "q"
+              },
+              "error": "no"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "reject-promise/refused",
+      "why": "settling a promise is an effect step with no Refuse of its own, so the dispatcher's default refuses it in a defer segment (engine/step_dispatcher.go:645)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "reject_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "error": "no"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {},
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          }
+        }
+      }
+    },
+    {
+      "id": "reject-promise/no-store",
+      "why": "a settle on an engine with no promise store records the refusal as the event's err and tells the guest only that it failed (engine/promises.go:451-459), so the guest sees no message and the engine's own words are asserted through the recorded event; the leg removes the store with host.stores no-promise-store",
+      "host": {
+        "stores": [
+          "no-promise-store"
+        ]
+      },
+      "steps": [
+        {
+          "op": "reject_promise",
+          "args": {
+            "id": "p-unseeded",
+            "error": "no"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "N.no-store",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "history": [
+          {
+            "n": 0,
+            "err": "no promise store configured on this engine (engine.WithPromiseStore was never called); a durable promise cannot be created, awaited or settled without one"
+          }
+        ],
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 reject_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "reject-promise/payload-at",
+      "why": "a `error` of exactly the payload limit is accepted and reaches the host whole: the recorded event's `promise_error` is the same string, compared byte for byte",
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          }
+        }
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "reject_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "error": {
+              "$fill": "at"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.at",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          }
+        ],
+        "effects": {
+          "promise.reject": [
+            "reject-promise_payload-at-p"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 reject_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        },
+        "history": [
+          {
+            "n": 0,
+            "promise_error": {
+              "$fill": "at"
+            }
+          }
+        ]
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "promise.reject": []
+        }
+      }
+    },
+    {
+      "id": "reject-promise/payload-over",
+      "why": "a `error` one byte over the payload limit is refused BEFORE the host is asked, so no effect is made and no event is recorded; this call's component import returns a packed word and not a result, so BOTH ABIs answer errBadParam, a plain error word that carries no code and no message of its own",
+      "host": {
+        "seed": {
+          "promise:p": {
+            "state": "pending"
+          }
+        }
+      },
+      "limit": {
+        "of": "payload",
+        "bytes": 4096
+      },
+      "steps": [
+        {
+          "op": "reject_promise",
+          "args": {
+            "id": {
+              "$handle": "p"
+            },
+            "error": {
+              "$fill": "over"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.payload.over",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 reject_promise",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "reject-promise/unknown-id-is-raised",
+      "why": "rejecting an id no store holds fails and the guest is told so: the engine answers a failed settle with the failure word and no message of its own (engine/promises.go:389-396), so the case states that the call raised, not what it said. The guest goes on to the next step, which proves the raise was a catchable failure and not a stop; the replay answers the same failure from the record",
+      "steps": [
+        {
+          "op": "reject_promise",
+          "args": {
+            "id": "nobody",
+            "error": "e"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "promise.reject": [
+            "nobody"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 reject_promise",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "promise.reject": [],
+          "service": []
+        }
+      }
+    }
+  ]
+}

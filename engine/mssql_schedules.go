@@ -948,39 +948,10 @@ func (s *MSSQLStore) DeleteCompletedWorkflows(ctx context.Context, olderThan tim
 }
 
 // mssqlWorkflowChildTables are the tables a workflow_instances row owns, in
-// deletion order.
-//
-// THIS COMMENT USED TO SAY SQL SERVER DECLARES NO FOREIGN KEYS TO
-// workflow_instances, citing a 0 from `grep -c "REFERENCES workflow_instances"
-// migrations/mssql/*.sql` against cleat#1265's original audit. That grep
-// pattern is missing the schema qualifier the migrations actually use --
-// `grep -o "REFERENCES dbo.workflow_instances" migrations/mssql/*.sql | wc -l`
-// is 6, not 0 (five in the tables below, one more on queue_holders, which
-// isn't), and confirmed live against a real SQL Server built from these
-// migrations (cleat#2060):
-//
-//	SELECT OBJECT_NAME(parent_object_id), delete_referential_action_desc
-//	FROM sys.foreign_keys WHERE referenced_object_id = OBJECT_ID('dbo.workflow_instances')
-//
-// returns event_history, workflow_signals, workflow_promises, concurrency_keys
-// and workflow_update_requests, every one ON DELETE CASCADE -- five of the six
-// tables below. Only idempotency_keys has no FK to workflow_instances at all.
-//
-// So deleting workflow_instances DOES cascade-remove five of these six tables
-// on its own, and the explicit deletes below are not what cleat#1265's fix
-// assumed. They still matter for a different reason: cascade gives no control
-// over HOW the removal happens, and for event_history specifically that
-// matters a great deal -- see deleteEventHistoryRowBoundedCommitting and
-// cleat#2060, where an unbounded delete (which is what an uncontrolled
-// cascade would run) is the exact failure this file exists to avoid. The
-// explicit deletes below run first so each table's own delete is the one
-// that actually removes its rows; the cascade that follows when
-// workflow_instances is deleted finds nothing left to touch.
-//
-// Not event_awaiters or workflow_blob_refs: those carry a workflow_id but are
-// owned by the eventtriggers and blobstore plugins, each with its own
-// migrations.go. Whether plugin-owned rows should follow the run is a real
-// question and a different one.
+// deletion order. The foreign keys cascade from workflow_instances, and
+// idempotency_keys has no run FK. Explicit deletes take precedence over cascade,
+// particularly for event_history, whose rows must be removed in bounded
+// transactions (cleat#2060). Plugin-owned tables have their own lifecycle.
 var mssqlWorkflowChildTables = []string{
 	"event_history",
 	"idempotency_keys",
@@ -988,6 +959,7 @@ var mssqlWorkflowChildTables = []string{
 	"workflow_signals",
 	"workflow_promises",
 	"workflow_update_requests",
+	"workflow_state_sort",
 }
 
 // mssqlDeleteByWorkflowPrefix holds the complete, constant head of each delete.
@@ -1005,16 +977,16 @@ var mssqlWorkflowChildTables = []string{
 // workflow_id (a UUID, not reused across tenants) cannot reach another
 // tenant's row even with no predicate here at all -- the same scopedByCaller
 // shape this file's other allowlist entries document for backtick literals.
-// Five of these six tables are also ON DELETE CASCADE from workflow_instances
+// Most child tables are also ON DELETE CASCADE from workflow_instances
 // (mssqlWorkflowChildTables's comment), so a missing predicate here would at
 // worst be redundant with the cascade, not unguarded.
 //
 // Even so, each entry now ALSO carries tenant_id = @tenant directly (bound by
 // deleteByWorkflowIDs below exactly as mssqlDeleteEventHistoryTopPrefix's
 // sibling statement already is), as defence in depth rather than because the
-// scopedByCaller argument above is insufficient -- and because three of these
-// seven tables (idempotency_keys, concurrency_keys, workflow_update_requests)
-// have no SQL Server security-policy filter predicate at all
+// scopedByCaller argument above is insufficient. Three tables
+// (idempotency_keys, concurrency_keys, workflow_update_requests) have no SQL
+// Server security-policy filter predicate at all
 // (mssqlTenantScopedTables derives its table set from
 // ADD FILTER PREDICATE bindings in the migrations, and none exists for these
 // three -- grep migrations/mssql/003_procedures.sql), so for them a Go-level
@@ -1035,6 +1007,7 @@ var mssqlDeleteByWorkflowPrefix = map[string]string{
 	"workflow_signals":         "DELETE FROM workflow_signals WHERE tenant_id = @tenant AND workflow_id IN (",
 	"workflow_promises":        "DELETE FROM workflow_promises WHERE tenant_id = @tenant AND workflow_id IN (",
 	"workflow_update_requests": "DELETE FROM workflow_update_requests WHERE tenant_id = @tenant AND workflow_id IN (",
+	"workflow_state_sort":      "DELETE FROM workflow_state_sort WHERE tenant_id = @tenant AND run_id IN (",
 	"workflow_instances":       "DELETE FROM workflow_instances WHERE tenant_id = @tenant AND id IN (",
 }
 
@@ -1323,6 +1296,16 @@ func (s *MSSQLStore) deleteWorkflowsChunkOnceOnce(ctx context.Context, chunk []s
 	for _, table := range mssqlWorkflowChildTables {
 		if table == "event_history" {
 			continue
+		}
+		if table == "workflow_state_sort" {
+			// A rolling upgrade can run retention before migration 046.
+			var present int
+			if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN OBJECT_ID(N'dbo.workflow_state_sort', N'U') IS NULL THEN 0 ELSE 1 END`).Scan(&present); err != nil {
+				return fmt.Errorf("check workflow state sort table: %w", err)
+			}
+			if present == 0 {
+				continue
+			}
 		}
 		if err := s.deleteByWorkflowIDs(ctx, tx, table, chunk); err != nil {
 			return err

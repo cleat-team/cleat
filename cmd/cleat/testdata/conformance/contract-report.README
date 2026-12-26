@@ -1,0 +1,14 @@
+contract-report.jsonl is a recorded run of tests/contractsuite, trimmed.
+
+Source: a LOCAL run, PostgreSQL only (CLEAT_TEST_POSTGRES set; MySQL and SQL Server unset, so their
+subtests skipped), on 2026-12-14, at develop eb967e87b2ed14c2d62a16ece0d6ef16d29731d9 plus the
+capability tags of this change. No CI capture was used: the multi-db-ci.yml runs on develop that were
+retrievable predate the suite.
+Command: go test -count=1 -p 1 -json -v -timeout 20m ./tests/contractsuite
+Trim: kept every event whose Action is start|run|pass|fail|skip (including the final package-level
+event), dropped Time, Elapsed and output events, and inserted one plain non-JSON line after the first
+event so the fixture exercises that path.
+
+It is a snapshot. If a later change alters a scenario's t.Run shape or adds a scenario row, the
+recorded-run test (TestConformanceReportOnARecordedSuiteRun) may need a fresh capture. That is the
+intended failure: a stale fixture should go red, not stay green.

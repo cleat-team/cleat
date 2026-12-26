@@ -20,11 +20,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // infiniteLoopGoStartWat is a hand-written WASM module (no wasi imports, no
@@ -276,4 +278,90 @@ func TestWasmtimeBackend_NormalExecution_StillCompletes(t *testing.T) {
 	if res == nil || res.Result != `"done"` {
 		t.Errorf("Execute result = %+v, want Result=%q", res, `"done"`)
 	}
+}
+
+func newMemoryLimitBackend(t *testing.T, memoryBytes int64) *wasmtimeBackend {
+	t.Helper()
+	ctx := context.Background()
+	backend, err := NewWasmtimeBackend(ctx, WithWasmtimeMemoryLimits(memoryBytes, 0, 0), WithWasmtimeExecutionTimeout(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close(ctx) })
+	return backend
+}
+
+func TestWasmtimePerExecutionMemoryLimitResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		request int
+		want    int64
+	}{
+		{"unset", 0, 8},
+		{"equal", 8, 8},
+		{"lower", 4, 4},
+		{"negative", -1, 8},
+		{"above", 12, 8},
+		{"max persisted", math.MaxInt32, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := newMemoryLimitBackend(t, 8<<20)
+			exec := backend.PerExecutionWithMemoryLimit(2*time.Second, tc.request).(*wasmtimeBackend)
+			if got := exec.limits.memoryLimitBytes; got != tc.want<<20 {
+				t.Errorf("request %d MiB: got %d bytes, want %d MiB", tc.request, got, tc.want)
+			}
+			if got := exec.limits.executionTimeout; got != time.Second {
+				t.Errorf("execution timeout = %v, want 1s", got)
+			}
+			if got := backend.PerExecution(0).(*wasmtimeBackend).limits.memoryLimitBytes; got != 8<<20 {
+				t.Errorf("next execution default = %d bytes, want 8 MiB", got)
+			}
+		})
+	}
+	const fractionalDefault = (8 << 20) + wasmPageSize
+	backend := newMemoryLimitBackend(t, fractionalDefault)
+	for _, request := range []int{0, 9} {
+		if got := backend.PerExecutionWithMemoryLimit(0, request).(*wasmtimeBackend).limits.memoryLimitBytes; got != fractionalDefault {
+			t.Errorf("request %d MiB: got %d bytes, want byte-exact default %d", request, got, fractionalDefault)
+		}
+	}
+}
+
+// Use the Go _start path so the host's direct-export scratch floor does
+// not interfere with the small test limits. The guest reports both outcomes
+// through cleat_complete, so a trap or unrelated failure can't count as refusal.
+func checkMemoryGrowth(t *testing.T, backend WasmBackend, targetMB int, want string) {
+	t.Helper()
+	module := mustWat2Wasm(t, fmt.Sprintf(`(module
+	  (import "env" "cleat_complete" (func $complete (param i32 i32 i32) (result i64)))
+	  (memory (export "memory") 1)
+	  (data (i32.const 16) "true")
+	  (data (i32.const 32) "false")
+	  (func (export "_start")
+	    (if (i32.eq (memory.grow (i32.sub (i32.const %d) (memory.size))) (i32.const -1))
+	      (then (drop (call $complete (i32.const 0) (i32.const 32) (i32.const 5))))
+	      (else (drop (call $complete (i32.const 0) (i32.const 16) (i32.const 4)))))))`, targetMB*16))
+	res, err := backend.Execute(context.Background(), module, "run", json.RawMessage(`{}`), &mockHostHandler{})
+	if err != nil || res == nil {
+		t.Fatalf("grow to %d MiB: result=%v, err=%v", targetMB, res, err)
+	}
+	if res.Result != want {
+		t.Errorf("grow to %d MiB succeeded = %s, want %s", targetMB, res.Result, want)
+	}
+}
+
+func TestWasmtimePerExecutionMemoryLimitClampsStaleRequest(t *testing.T) {
+	backend := newMemoryLimitBackend(t, 8<<20)
+	checkMemoryGrowth(t, backend.PerExecutionWithMemoryLimit(0, 12), 8, "true")
+	checkMemoryGrowth(t, backend.PerExecutionWithMemoryLimit(0, 12), 9, "false")
+
+	control := newMemoryLimitBackend(t, 12<<20)
+	checkMemoryGrowth(t, control.PerExecutionWithMemoryLimit(0, 12), 9, "true")
+}
+
+func TestWasmtimePerExecutionMemoryLimitLowersCoreStore(t *testing.T) {
+	backend := newMemoryLimitBackend(t, 8<<20)
+	checkMemoryGrowth(t, backend.PerExecutionWithMemoryLimit(0, 4), 4, "true")
+	checkMemoryGrowth(t, backend.PerExecutionWithMemoryLimit(0, 4), 5, "false")
+	checkMemoryGrowth(t, backend.PerExecution(0), 5, "true")
 }

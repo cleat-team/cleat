@@ -272,12 +272,14 @@ kill -TERM $(pgrep cleat-worker-v1)
 # After the worker exits, the reaper in the green pool handles the rest
 ```
 
-**Option B: Pre-drain with sticky worker removal**
+**Historical example: Pre-drain sticky-worker reset**
 
-Before starting the drain, reset the `sticky_worker_id` for instances pinned
-to the old workers. This allows the green pool to claim them immediately:
+Use the graceful drain above. There is no supported API or CLI to clear
+sticky workers. A manual reset bypasses the engine's claim protocol and
+sticky-worker bookkeeping.
 
 ```sql
+-- ILLUSTRATION: historical sticky-worker reset. Current schemas keep claim and sticky-worker columns in workflow_leases.
 UPDATE workflow_instances
 SET sticky_worker_id = NULL
 WHERE sticky_worker_id IN (
@@ -286,8 +288,6 @@ WHERE sticky_worker_id IN (
     WHERE assigned_to LIKE 'blue-worker-%'
 );
 ```
-
-After this, the green pool can claim these instances on the next claim cycle.
 
 ### Step 5: Remove old workers
 

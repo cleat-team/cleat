@@ -1,0 +1,224 @@
+{
+  "call": "durable-poll-update",
+  "class": "K3",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "D0.refused"
+  ],
+  "na": {},
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the ordinary answer of a read, not a failure it can report"
+    },
+    "1": {
+      "na": "n/a: a read of local state or a store has no timeout that could produce code 1"
+    },
+    "2": {
+      "na": "n/a: a read asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {
+      "na": "n/a: a missing object is answered as a value (not found, running, empty), not as code 3"
+    },
+    "4": {
+      "na": "n/a: a read takes no request body the host could refuse as invalid (code 4 is a call's)"
+    },
+    "5": {
+      "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
+    },
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+    },
+    "7": {
+      "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
+    },
+    "8": {
+      "na": "n/a: the output write cannot fail for an answer this short; the K1 cases exercise code 8"
+    }
+  },
+  "cases": [
+    {
+      "id": "poll-update/delivers-a-pending-request",
+      "why": "with an update store and one pending request the poll records update_received and answers the delivery envelope; the request_id is the composite key updateRequestKey builds, `u3:` then the length-prefixed name and request id (engine/updater.go:678-681). A replay answers from the record and reads the store zero times",
+      "host": {
+        "script": {
+          "updates": [
+            {
+              "request_id": "r1",
+              "name": "approve",
+              "payload": "{\"n\":1}"
+            }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "op": "poll_update"
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "name": "approve",
+              "payload": "{\"n\":1}",
+              "request_id": "u3:7:approve2:r1"
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "update.pending": [
+            "w"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 poll_update code=256",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "update": [],
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "poll-update/refused-in-a-defer-segment",
+      "why": "with an update store configured the poll refuses in a defer segment (engine/updater.go:126), the call-table row's `when`; the case selects the store",
+      "scaffold": "defer",
+      "host": {
+        "stores": [
+          "update"
+        ]
+      },
+      "steps": [
+        {
+          "op": "poll_update"
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    },
+    {
+      "id": "poll-update/nothing-pending",
+      "why": "with an update store and no pending request the poll answers the empty string, which every guest maps to not_found, and records NOTHING (RecordsNothing(pollNothingPending), engine/updater.go:179, :185). The replay finds the NEXT call's record at the poll's step, which a poll answers with nothing found without consuming it and without reading the store (ForeignFirst, engine/updater.go:96-100, :133), so the replayed effects hold no read: the answer is the same not_found, reached without the record that the delivering row's replay serves",
+      "host": {
+        "stores": [
+          "update"
+        ]
+      },
+      "steps": [
+        {
+          "op": "poll_update"
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "not_found"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "update.pending": [
+            "w"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 poll_update",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "update": [],
+          "service": []
+        }
+      }
+    }
+  ]
+}

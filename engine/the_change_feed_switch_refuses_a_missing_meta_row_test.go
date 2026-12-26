@@ -11,7 +11,7 @@ import (
 //
 // In a scratch database, never the shared one: the test deletes the meta row.
 func TestTheChangeFeedSwitchRefusesAMissingMetaRow(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_change_feed_meta_row_test")
+	db := bootstrapScratchDB(t)
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatal(err)

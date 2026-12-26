@@ -1,5 +1,8 @@
 # Cleat Worker Architecture
 
+> **Database tier (the default implementation).** The SQL examples illustrate the shipped database tier.
+> Exact statements vary by dialect. See the [implementation boundary](design/implementation-boundary.md).
+
 ## 1. How Worker Processes Run
 
 The worker is a single Go binary (`cmd/cleat-worker/main.go`) that runs as a
@@ -42,7 +45,7 @@ a line number is the part of a citation guaranteed to rot.)
 5. Call `engine.Replay()` — replays existing history through the WASM code:
    - For steps already in history: return cached results (deterministic replay).
    - For new steps: make actual calls, record new events.
-6. On **completion**: persist new events, mark `done`/`failed`.
+6. On **completion**, the database tier persists new events and marks the run `done` or `failed`.
 7. On **suspension** (sleep/await signals): release to `ready` with `next_wake_at`.
 8. On **`continue_as_new`**: start a new run, complete the current one.
 
@@ -52,10 +55,11 @@ a line number is the part of a citation guaranteed to rot.)
 
 ### A. Pull-based Queue Polling (primary)
 
-The dispatch loop uses `SELECT ... FOR UPDATE SKIP LOCKED` on
-`workflow_instances` to atomically claim work.
+The database tier's dispatch loop claims work atomically. The following example shows the
+`SELECT ... FOR UPDATE SKIP LOCKED` claim pattern.
 
 ```sql
+-- ILLUSTRATION: the worker claim write.
 UPDATE workflow_instances
 SET status = 'running', assigned_to = $1, heartbeat_at = now()
 WHERE id IN (
@@ -122,9 +126,10 @@ On SIGINT/SIGTERM:
 ### Crash Recovery (Zombie Reaper)
 
 If a worker crashes, the **reaper loop** runs every 30s on every surviving
-worker:
+worker. The database tier's reaper uses one statement.
 
 ```sql
+-- ILLUSTRATION: the reaper's stale-claim write.
 UPDATE workflow_instances
 SET status = 'ready', assigned_to = NULL, heartbeat_at = NULL
 WHERE status = 'running'

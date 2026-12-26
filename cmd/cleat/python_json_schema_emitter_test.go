@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/cleat-team/cleat/engine"
@@ -69,7 +70,7 @@ def place_order(h: HostCalls, user_id: str, cart: list[int], address: Address, p
     return "{}"
 `)
 
-	name, schemaJSON, err := computePythonEntryPointSchema(path, "place_order")
+	name, schemaJSON, err := computePythonEntryPointSchema(path, "place_order", "", "", findPythonSDKDir())
 	if err != nil {
 		t.Fatalf("computePythonEntryPointSchema: %v", err)
 	}
@@ -173,7 +174,7 @@ def place_order(h: HostCalls, user_id: str, priority: int = 1) -> str:
 	bare := writePythonFixture(t, fmt.Sprintf(source, "@cleat_entry"))
 	paren := writePythonFixture(t, fmt.Sprintf(source, `@cleat_entry("place_order")`))
 
-	bareName, bareSchema, err := computePythonEntryPointSchema(bare, "place_order")
+	bareName, bareSchema, err := computePythonEntryPointSchema(bare, "place_order", "", "", findPythonSDKDir())
 	if err != nil {
 		t.Fatalf("computePythonEntryPointSchema on the BARE form: %v\n\n"+
 			"This is cleat#2976. `cleat build --target python` treats a schema-computation "+
@@ -187,7 +188,7 @@ def place_order(h: HostCalls, user_id: str, priority: int = 1) -> str:
 			"produces when it is given no explicit name", bareName, "place_order")
 	}
 
-	_, parenSchema, err := computePythonEntryPointSchema(paren, "place_order")
+	_, parenSchema, err := computePythonEntryPointSchema(paren, "place_order", "", "", findPythonSDKDir())
 	if err != nil {
 		t.Fatalf("computePythonEntryPointSchema on the parenthesised form (the control): %v", err)
 	}
@@ -220,8 +221,40 @@ func TestComputePythonEntryPointSchemaIsNonFatalOnAnUnimportableFile(t *testing.
 	// itself returns an error rather than panicking or exiting the process.
 	path := writePythonFixture(t, "def broken(:\n")
 
-	if _, _, err := computePythonEntryPointSchema(path, "broken"); err == nil {
+	if _, _, err := computePythonEntryPointSchema(path, "broken", "", "", findPythonSDKDir()); err == nil {
 		t.Fatal("want an error for a file that cannot be imported, got nil")
+	}
+}
+
+func TestComputePythonEntryPointSchemaReportsMissingSDK(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise CPython's real -m error even when the SDK is installed locally.
+	// Isolated mode drops the working directory and PYTHONPATH, and -S skips site-packages.
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\nexec \"$CLEAT_TEST_PYTHON\" -I -S \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLEAT_TEST_PYTHON", python)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	path := writePythonFixture(t, "def wf(): pass\n")
+	const want = "cleat_sdk not importable (SDK not installed on this machine)"
+	if _, _, err := computePythonEntryPointSchema(path, "wf", "", "", ""); err == nil || err.Error() != want {
+		t.Fatalf("want %q, got %v", want, err)
+	}
+}
+
+func TestComputePythonEntryPointSchemaPreservesWorkflowImportError(t *testing.T) {
+	skipIfNoCleatSDKPython(t)
+	const dependency = "cleat_test_dependency_that_does_not_exist"
+	path := writePythonFixture(t, "import "+dependency+"\n")
+	_, _, err := computePythonEntryPointSchema(path, "wf", "", "", filepath.Join(repoRoot(t), "python-sdk"))
+	if err == nil || !strings.Contains(err.Error(), "No module named '"+dependency+"'") {
+		t.Fatalf("want the workflow's missing dependency %q, got %v", dependency, err)
 	}
 }
 
@@ -246,7 +279,7 @@ from cleat_sdk.host_calls import HostCalls
 def inventory_sync(h: HostCalls, item_id: str) -> str:
     return "{}"
 `)
-	name, schemaJSON, err := computePythonEntryPointSchema(declaredPath, "inventory_sync")
+	name, schemaJSON, err := computePythonEntryPointSchema(declaredPath, "inventory_sync", "", "", findPythonSDKDir())
 	if err != nil {
 		t.Fatalf("computePythonEntryPointSchema: %v", err)
 	}
@@ -272,7 +305,7 @@ from cleat_sdk.host_calls import HostCalls
 def plain_one(h: HostCalls, item_id: str) -> str:
     return "{}"
 `)
-	name, schemaJSON, err = computePythonEntryPointSchema(undeclaredPath, "plain_one")
+	name, schemaJSON, err = computePythonEntryPointSchema(undeclaredPath, "plain_one", "", "", findPythonSDKDir())
 	if err != nil {
 		t.Fatalf("computePythonEntryPointSchema: %v", err)
 	}

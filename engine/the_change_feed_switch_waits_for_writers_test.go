@@ -28,7 +28,7 @@ func readSwitch(t *testing.T, db *sql.DB) switchState {
 }
 
 func TestEnablingAndDisablingTheChangeFeedChangesTheEpoch(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_change_feed_epoch_test")
+	db := bootstrapScratchDB(t)
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func TestEnablingAndDisablingTheChangeFeedChangesTheEpoch(t *testing.T) {
 // TestEnablingTheChangeFeedWaitsForAnInFlightWriter is the design's "mixed configuration" case, with an explicit lock holder because no trigger exists yet: the holder takes the
 // documented shared key as a tenant role, and the switch must wait for it to commit.
 func TestEnablingTheChangeFeedWaitsForAnInFlightWriter(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_change_feed_wait_test")
+	db := bootstrapScratchDB(t)
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatal(err)
@@ -258,7 +258,7 @@ func TestEnablingTheChangeFeedWaitsForAnInFlightWriter(t *testing.T) {
 
 // TestTheChangeFeedSwitchIsAnOperatorAction: who may call the switch. EXECUTE only: the body runs as the superuser owner here.
 func TestTheChangeFeedSwitchIsAnOperatorAction(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_change_feed_privilege_test")
+	db := bootstrapScratchDB(t)
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatal(err)

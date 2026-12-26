@@ -20,6 +20,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -29,7 +30,7 @@ import (
 // QueryStateWindowResult is the answer to a window search.
 type QueryStateWindowResult struct {
 	// Runs is the requested page of matches (the filter's Limit and Offset applied over Matched), in the
-	// listing's order, newest first.
+	// requested order.
 	Runs []WorkflowInstance
 	// Matched is how many runs inside the window matched, before paging. It is what X-Total-Count reports
 	// for a window search: a total OVER THE WINDOW, never over the tenant's history.
@@ -55,14 +56,14 @@ type QueryStateWindowSearcher interface {
 	// window.
 	SealsQueryState() bool
 	// SearchQueryStateWindow examines the tenant's `window` most recent runs matching the filter's other
-	// fields, and returns those whose published state holds every pair in filter.QueryState.
+	// fields, applies any published state predicates and returns the requested page.
 	SearchQueryStateWindow(ctx context.Context, filter WorkflowFilter, window int) (*QueryStateWindowResult, error)
 }
 
 var _ QueryStateWindowSearcher = (*PostgresStore)(nil)
 
-// ErrQueryStateWindowInvalid is returned for a window that is not positive, or a search with no pair.
-var ErrQueryStateWindowInvalid = errors.New("a query-state window search needs at least one key/value pair and a positive window")
+// ErrQueryStateWindowInvalid is returned for a window that is not positive, or a search without a state predicate or state order.
+var ErrQueryStateWindowInvalid = errors.New("a query-state window search needs a state condition or state order and a positive window")
 
 // SealsQueryState reports whether this store writes query_state as ciphertext.
 func (s *PostgresStore) SealsQueryState() bool {
@@ -74,17 +75,21 @@ func (s *PostgresStore) SealsQueryState() bool {
 // It works on an unsealed store too (decryptPayloadJSON passes a plaintext object through), which is what
 // lets the SQL filter be the oracle for it in tests: the same data, searched both ways, must agree.
 func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter WorkflowFilter, window int) (*QueryStateWindowResult, error) {
-	if window <= 0 || !filter.HasQueryStateCondition() {
+	if window <= 0 || (!filter.HasQueryStateCondition() && filter.OrderState == "") {
 		return nil, ErrQueryStateWindowInvalid
 	}
 	if err := queryStateFilterError(filter); err != nil { // the cap on pairs, shared with the SQL filter
 		return nil, err
 	}
-	if filter.OrderAsc || filter.After != nil {
+	if (filter.OrderAsc && filter.OrderState == "") || filter.After != nil {
 		return nil, ErrQueryStateWindowOrder
 	}
 	if (filter.InputContains != "" || filter.ErrorContains != "") && s.SealsQueryState() {
 		return nil, ErrSearchUnavailableUnderEncryption
+	}
+
+	if filter.OrderState != "" {
+		return s.searchOrderedStateWindow(ctx, filter, window)
 	}
 
 	tx, err := s.beginTxWithRLS(ctx)
@@ -98,24 +103,7 @@ func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter Workf
 	// so they come off the filter before it reaches applyWorkflowFilters. One more row than the window is
 	// read, and only to learn whether anything older exists: it is never examined.
 	d := s.dialect
-	scanFilter := filter
-	// Every published-state condition comes off, the operators with the equalities: a negation sent to the
-	// database over ciphertext would be true of every run, and would read as "no run published that".
-	scanFilter.QueryState = nil
-	scanFilter.QueryStateNe = nil
-	scanFilter.QueryStateIn = nil
-	scanFilter.QueryStateNotIn = nil
-	qb := NewQueryBuilder(d,
-		"SELECT l.id, p.query_state FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id WHERE 1=1")
-	applyWorkflowFilters(qb, d, scanFilter, "l.id")
-	// Named in the SQL, as the SQL filter does (part 1): the listing is scoped by row-level security alone,
-	// and a connection that bypasses it would otherwise put another tenant's runs in this window.
-	qb.AddCondition("p.tenant_id = %s", s.tenantID)
-	qb.AddRaw(workflowListOrder("l.id", false))
-	qb.AddRaw(d.limitOffset(qb.NextPos(), 0, false))
-	qb.AddArgs(window + 1)
-
-	query, args := qb.SQL()
+	query, args := s.stateWindowCandidates(filter, "l.id, p.query_state", window).SQL()
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query-state window search: %w", err)
@@ -172,19 +160,49 @@ func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter Workf
 	return res, tx.Commit()
 }
 
+func (s *PostgresStore) stateWindowCandidates(filter WorkflowFilter, columns string, window int) *QueryBuilder {
+	d := s.dialect
+	scanFilter := filter
+	// Every published-state condition comes off, the operators with the equalities: a negation sent to the
+	// database over ciphertext would be true of every run, and would read as "no run published that".
+	scanFilter.QueryState = nil
+	scanFilter.QueryStateNe = nil
+	scanFilter.QueryStateIn = nil
+	scanFilter.QueryStateNotIn = nil
+	qb := NewQueryBuilder(d,
+		"SELECT "+columns+" FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id WHERE 1=1")
+	applyWorkflowFilters(qb, d, scanFilter, "l.id")
+	// Named in the SQL, as the SQL filter does (part 1): the listing is scoped by row-level security alone,
+	// and a connection that bypasses it would otherwise put another tenant's runs in this window.
+	qb.AddCondition("p.tenant_id = %s", s.tenantID)
+	qb.AddRaw(workflowListOrder("l.id", false))
+	qb.AddRaw(d.limitOffset(qb.NextPos(), 0, false))
+	qb.AddArgs(window + 1)
+
+	return qb
+}
+
 // openQueryStateErr decrypts and decodes one stored query_state. It is the ONE opener: ListQueryState,
 // openQueryState (the listing and the window search) and ReadChanges (the change feed, cleat#4553) all call
 // it, so no reader of this column has its own copy of "decrypt, then decode". A decrypt error wraps
 // ErrPayloadDecryption; a decode error is queryStateFromJSON's own.
 func (s *PostgresStore) openQueryStateErr(raw sql.NullString) (map[string]string, error) {
-	if raw.Valid {
-		opened, err := s.decryptPayloadJSON(raw.String)
-		if err != nil {
-			return nil, err
-		}
-		raw.String = opened
+	doc, err := s.openQueryStateRaw(raw)
+	if err != nil {
+		return nil, err
 	}
-	return decodeQueryState(raw)
+	return renderQueryState(doc), nil
+}
+
+func (s *PostgresStore) openQueryStateRaw(raw sql.NullString) (map[string]json.RawMessage, error) {
+	if !raw.Valid {
+		return nil, nil
+	}
+	opened, err := s.decryptPayloadJSON(raw.String)
+	if err != nil {
+		return nil, err
+	}
+	return queryStateRawFromJSON([]byte(opened))
 }
 
 // openQueryState decrypts and decodes one run's published state. false means it could not be read.

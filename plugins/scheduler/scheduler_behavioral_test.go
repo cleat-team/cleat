@@ -1816,29 +1816,59 @@ func (*rowsErrDrv) Open(_ string) (driver.Conn, error) { return nil, fmt.Errorf(
 // Test: ScheduleList scan error
 // ===========================================================================
 
+type listQueryDB struct {
+	plugin.PluginDB
+	rows plugin.Rows
+}
+
+func (db listQueryDB) Query(context.Context, string, ...any) (plugin.Rows, error) {
+	return db.rows, nil
+}
+
+type listErrorRows struct {
+	pending bool
+	scanErr error
+	iterErr error
+}
+
+func (r *listErrorRows) Next() bool {
+	pending := r.pending
+	r.pending = false
+	return pending
+}
+
+func (r *listErrorRows) Scan(...any) error { return r.scanErr }
+func (r *listErrorRows) Err() error        { return r.iterErr }
+func (r *listErrorRows) Close() error      { return nil }
+
 func TestScheduleList_ScanError(t *testing.T) {
-	_, handler, store := setupTestPlugin(t, nil)
+	assertScheduleListError(t, &listErrorRows{pending: true, scanErr: fmt.Errorf("corrupt schedule")})
+}
 
-	// Create a schedule so there's data to scan.
-	createBody := `{"name":"test","cron":"*/5 * * * *","workflow_name":"wf"}`
-	req := authedRequest("POST", "/schedules", bytes.NewReader([]byte(createBody)))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create: expected 201, got %d", rec.Code)
+func TestScheduleList_RowsErr(t *testing.T) {
+	assertScheduleListError(t, &listErrorRows{iterErr: fmt.Errorf("iterator failed before first row")})
+}
+
+func assertScheduleListError(t *testing.T, rows plugin.Rows) {
+	t.Helper()
+	p := &Plugin{}
+	ctx := context.Background()
+	if err := p.Init(ctx, &plugin.Environment{DB: listQueryDB{rows: rows}}); err != nil {
+		t.Fatal(err)
 	}
-
-	// Set scan error flag with skip=2 for auth middleware query.
-	store.mu.Lock()
-	store.forceScanErr = 2
-	store.mu.Unlock()
-
-	req = authedRequest("GET", "/schedules", nil)
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	// Should still return 200 — corrupt row is skipped and logged.
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 despite scan error, got %d: %s", rec.Code, rec.Body.String())
+	mux := http.NewServeMux()
+	if err := p.RegisterRoutes(mux); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/schedules", nil)
+	req = req.WithContext(auth.WithTenantID(req.Context(), uuid.New()))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var body map[string]string
+	if rec.Code != http.StatusInternalServerError ||
+		json.Unmarshal(rec.Body.Bytes(), &body) != nil ||
+		len(body) != 1 || body["error"] != "failed to list schedules" {
+		t.Fatalf("want 500 with a schedule listing error, got %d %s", rec.Code, rec.Body)
 	}
 }
 

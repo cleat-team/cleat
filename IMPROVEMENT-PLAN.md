@@ -2915,7 +2915,7 @@ Falsified by deleting `{"cleat_log", "DurableLog"}` from `hostFunctions`: red, n
 **It is fixed by wiring the fallback, which is not the same as fixed properly, and the difference is
 a live determinism defect that #786 made reachable.**
 
-`HostCallsImpl.DurableCallTypedWithOptions` (`cleat/runtime.go:1177`) checks its own
+`HostCallsImpl.DurableCallTypedWithOptions` (`cleat/runtime.go:1300`) checks its own
 `HostCallsOptions` field first and only falls through to an SDK implementation over
 `DurableCallWithOptions` when that field is nil. `compositeRequires` wires the **fallback's**
 imports; it does not emit the field. **Measured, on a guest compiled from a workflow whose only
@@ -2963,7 +2963,7 @@ could not see that `h.Now()` was itself the broken clock (#776, #787).
 Checked because the fix looked like a one-line recipe and the port session asked what would enforce
 `opts.Timeout` afterwards. **The answer widened the defect rather than the fix.**
 
-`HostCallsImpl.DurableCallWithOptions` (`cleat/runtime.go:1013`) has the identical shape — field
+`HostCallsImpl.DurableCallWithOptions` (`cleat/runtime.go:1215`) has the identical shape — field
 check first, then a fallback that spawns a goroutine and selects it against
 `time.After(opts.Timeout)`. And it is in `hostWrapperDefs`, not `adapterDefs`, so **no field is
 emitted for it either.** Measured on a guest whose only host call is
@@ -7005,6 +7005,10 @@ row**, so the same check against an empty table returns `(0 rows)` and no error 
 role — indistinguishable from working. Two sessions were caught by that on 2026-09-10. And CI
 could not find these anyway: every job hands the Go suite a superuser DSN, and a superuser
 bypasses RLS unconditionally, `FORCE` included.
+*(2026-12-11, cleat#4924: corrected. A superuser connection bypasses RLS even under `FORCE`,
+and `testutil.TestDB` is that connection. But `testutil.OpenPostgresRLSTestDB` is a
+non-superuser, non-owner connection inside the Go suite, and some CI jobs run the worker as
+`cleat_app`: `grep -n cleat_app .github/workflows/ci.yml`.)*
 
 **THREE DEFECTS IN THE GUARD, ALL FOUND BY RUNNING IT, ALL IN THE OVER-REPORTING DIRECTION** —
 which is the cheaper direction to have, but a guard that reports non-faults gets switched off:
@@ -7017,6 +7021,12 @@ which is the cheaper direction to have, but a guard that reports non-faults gets
     `WITH cfg AS (SELECT set_config('cleat.tenant_id', …, true))` ahead of its `INSERT`
     (`flush.go:102` explains why the CTE form is needed there). A guard looking only for
     Go-level `setRLSOnTx`/`beginTxWithRLS` calls scores both flusher statements a fault.
+    ⬛ **SUPERSEDED 2026-12-11 (cleat#4924):** the guard no longer accepts an in-statement
+    `set_config`. The CTE carried the flusher's batch INSERT only until cleat#4511 added a
+    `NOT EXISTS` subquery that rescans `event_history`. cleat#4919 measured it refused after that,
+    and both flusher statements now use `setRLSOnFlushTx` (#4923). The `flush.go:102` pointer above
+    no longer resolves (that line is now unrelated). The nearest surviving discussion of the CTE
+    form is the comment on the tenanted path in `engine/flush.go`.
   * **A table name inside a string literal is not a reference to the table.**
     `pg_total_relation_size('event_history')` takes the name and reads no rows, so no policy is
     evaluated. Stripping quoted literals before matching handles that shape wherever it

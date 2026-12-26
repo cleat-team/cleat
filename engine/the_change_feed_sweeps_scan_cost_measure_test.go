@@ -5,10 +5,13 @@ package engine
 // cleat#4740. MEASUREMENT ONLY, in no CI build: //go:build pgfeedmeasure, like engine/mysql_change_feed_cost_measure_test.go,
 // engine/mssql_claim_throughput_measure_test.go and cmd/cleat-worker/held_runs_gate_measure_test.go.
 //
-// It FAILS rather than skipping when no PostgreSQL DSN is set, because a measurement that quietly skipped would be
-// published as a number. A build-tagged file has no skip site, so it needs no scripts/skip-ledger.d/ fragment.
+// TestTheChangeFeedSweepsScanCost FAILS rather than skipping when no PostgreSQL DSN is set, because a measurement that
+// quietly skipped would be published as a number. TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects
+// SKIPS without one: it has one skip site, which fires before any connection, recorded in scripts/skip-baseline.txt.
+// No scripts/skip-ledger.d/ fragment, because no CI job builds this tag (cleat#5018).
 //
 //	/usr/bin/time -l go test ./engine/ -tags pgfeedmeasure -run '^TestTheChangeFeedSweepsScanCost$' -count=1 -v -timeout 150m
+//	go test ./engine/ -tags pgfeedmeasure -run '^TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects$' -count=1 -v -timeout 5m
 //
 // What it measures: the three statements of engine/store_change_feed_sweep.go (step 2, find P; step 3, delete the
 // prefix; step 6, the heads) — EXPLAIN (ANALYZE, BUFFERS, SETTINGS) of each, and the whole transaction — on a feed
@@ -21,7 +24,10 @@ package engine
 //
 // Environment:
 //   CLEAT_TEST_POSTGRES (or CLEAT_TEST_DB)  the container this run names (required)
-//   CLEAT_FEED_MEASURE_SELFTEST_ONLY=1      run only the statement-fidelity check, no database (for the mutant)
+//   CLEAT_FEED_MEASURE_SELFTEST_ONLY=1      TestTheChangeFeedSweepsScanCost only: run only the statement-fidelity and scan_rows
+//                                           parse checks, no database (for the mutant). The lossy-bitmap fixture ignores it.
+//   CLEAT_FEED_MEASURE_LOSSY_EXACT=1        the lossy-bitmap fixture's exact comparison; set it ONLY on the digest-pinned
+//                                           16.14 image (Re-derivation in the doc)
 //   CLEAT_FEED_MEASURE_SKIP=<id,id>         cut these case ids; each prints UNMEASURED (cut) and is excluded
 //   CLEAT_FEED_MEASURE_ONLY=<id,id>         run ONLY these case ids (everything else, Stage 1 included, prints UNMEASURED)
 //   CLEAT_FEED_MEASURE_XID_BASE=<n>         run the digit_boundary case with xid base n (1000000 re-derives the numeric-order
@@ -102,6 +108,7 @@ var (
 	sweepActualRowsRe = regexp.MustCompile(`actual time=[0-9.]+\.\.[0-9.]+ rows=(\d+)`)
 	sweepNodeRe       = regexp.MustCompile(`actual time=[0-9.]+\.\.[0-9.]+ rows=(\d+) loops=(\d+)`)
 	sweepRemovedRe    = regexp.MustCompile(`Rows Removed by Filter: (\d+)`)
+	sweepRecheckRe    = regexp.MustCompile(`Rows Removed by Index Recheck: (\d+)`)
 )
 
 type sweepPlanFacts struct {
@@ -112,8 +119,30 @@ type sweepPlanFacts struct {
 	Rows      int64 // the root node's actual rows
 	ChildRows int64 // the root's direct child's actual rows: a DELETE without RETURNING reports 0 at the ModifyTable root, and this is what it deleted
 	Removed   int64
-	RootNode  string
+	// RecheckRemoved: loops-corrected sum of "Rows Removed by Index Recheck" over every node. Kept apart from Removed,
+	// which is logged as removed_by_filter.
+	RecheckRemoved int64
+	// ScanRows: for each scan node, (actual rows + Rows Removed by Filter + Rows Removed by Index Recheck) x loops,
+	// summed. A scan node is a node whose name contains "Scan", EXCEPT "Bitmap Index Scan": its rows are TIDs that the
+	// Bitmap Heap Scan above it re-reads, so counting both would count those rows twice. Defined for the plan shapes
+	// assertScanRowsParse covers: seq, parallel seq, index-only, exact bitmap heap, lossy bitmap heap, and parallel
+	// bitmap heap with recheck. On those it is the visible rows the scan nodes examined. Two limits: a tuple rejected as
+	// invisible (dead, or not yet visible) appears in no EXPLAIN counter, so it is not counted; and "Subquery Scan",
+	// "CTE Scan", "Function Scan", "Values Scan", "WorkTable Scan" and "Named Tuplestore Scan" match the name rule but
+	// read no heap, and "Foreign Scan" and "Custom Scan" count non-heap rows, so a plan containing one is outside the
+	// definition: explainAnalyze refuses such a plan (OutsideDefinition) rather than report a number. A parallel node
+	// reports three per-loop averages, each rounded on its own, so the count is APPROXIMATE for it: off by at most
+	// 1.5 x loops per scan node (0.5 x loops from each of rows, removed-by-filter and removed-by-recheck).
+	ScanRows int64
+	// OutsideDefinition names the first node whose name matches the scan rule but reads no heap ("Subquery Scan",
+	// "CTE Scan", "Function Scan"); empty when there is none.
+	OutsideDefinition string
+	RootNode          string
 }
+
+// sweepOutsideScanNodes: scan nodes that match the "Scan" name rule but are outside scan_rows' definition.
+var sweepOutsideScanNodes = []string{"Subquery Scan", "CTE Scan", "Function Scan", "Values Scan", "WorkTable Scan",
+	"Named Tuplestore Scan", "Foreign Scan", "Custom Scan"}
 
 func parseSweepPlan(text string) sweepPlanFacts {
 	f := sweepPlanFacts{Text: text}
@@ -129,13 +158,28 @@ func parseSweepPlan(text string) sweepPlanFacts {
 	if m := sweepActualRowsRe.FindStringSubmatch(text); m != nil {
 		f.Rows, _ = strconv.ParseInt(m[1], 10, 64)
 	}
-	// "Rows Removed by Filter" is PER LOOP, so a parallel node's count multiplies by its loops. Walk the lines so
+	// "Rows Removed by Filter" and "Rows Removed by Index Recheck" are both PER LOOP, so a parallel node's count multiplies by its loops. Walk the lines so
 	// each removed-count is attributed to the node line above it.
 	loops := int64(1)
+	inScan := false // the most recent node is a scan node whose filter removals count as rows read
 	rootSeen, childSeen := false, false
 	for _, line := range strings.Split(text, "\n") {
 		if m := sweepNodeRe.FindStringSubmatch(line); m != nil {
 			loops, _ = strconv.ParseInt(m[2], 10, 64)
+			name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "->"))
+			if i := strings.Index(name, "  ("); i >= 0 {
+				name = name[:i]
+			}
+			inScan = strings.Contains(name, "Scan") && !strings.Contains(name, "Bitmap Index Scan")
+			if inScan {
+				n, _ := strconv.ParseInt(m[1], 10, 64)
+				f.ScanRows += n * loops
+				for _, bad := range sweepOutsideScanNodes {
+					if strings.Contains(name, bad) && f.OutsideDefinition == "" {
+						f.OutsideDefinition = name
+					}
+				}
+			}
 			if !rootSeen {
 				rootSeen = true
 				continue
@@ -151,6 +195,16 @@ func parseSweepPlan(text string) sweepPlanFacts {
 		if m := sweepRemovedRe.FindStringSubmatch(line); m != nil {
 			n, _ := strconv.ParseInt(m[1], 10, 64)
 			f.Removed += n * loops
+			if inScan {
+				f.ScanRows += n * loops
+			}
+		}
+		if m := sweepRecheckRe.FindStringSubmatch(line); m != nil {
+			n, _ := strconv.ParseInt(m[1], 10, 64)
+			f.RecheckRemoved += n * loops
+			if inScan {
+				f.ScanRows += n * loops
+			}
 		}
 	}
 	if line := firstLine(text); line != "" {
@@ -217,7 +271,11 @@ func explainAnalyze(t *testing.T, ctx context.Context, conn *sql.Conn, stmt stri
 	if err := rows.Err(); err != nil {
 		t.Fatalf("reading the plan: %v", err)
 	}
-	return parseSweepPlan(b.String())
+	f := parseSweepPlan(b.String())
+	if f.OutsideDefinition != "" {
+		t.Fatalf("UNMEASURED: the plan contains %q, which reads no heap and is outside scan_rows' definition:\n%s", f.OutsideDefinition, f.Text)
+	}
+	return f
 }
 
 // explainEstimate returns the top node's estimated rows and the whole plan as JSON. Used by the binding control: if the
@@ -573,8 +631,8 @@ func logStatementRow(t *testing.T, r sweepCaseRow, stmt string, reps, discarded 
 		deleted = f.ChildRows
 		stmtRows = 0
 	}
-	t.Logf("%s|stmt=%s|reps=%d|discarded=%d|median_ms=%.1f|spread_ms=%.1f..%.1f|runs_ms=%s|hit=%d|read=%d|stmt_rows=%d|deleted=%d|removed_by_filter=%d|plan=%s|rls=bypassed|plan_cache_mode=%s|candidate_indexes=%s",
-		r.prefix(), stmt, reps, discarded, med, lo, hi, sweepFloatsText(times), f.Hit, f.Read, stmtRows, deleted, f.Removed, f.RootNode, r.planCache, r.candidates)
+	t.Logf("%s|stmt=%s|reps=%d|discarded=%d|facts_rep=last|median_ms=%.1f|spread_ms=%.1f..%.1f|runs_ms=%s|hit=%d|read=%d|stmt_rows=%d|deleted=%d|removed_by_filter=%d|removed_by_recheck=%d|scan_rows=%d|plan=%s|rls=bypassed|plan_cache_mode=%s|candidate_indexes=%s",
+		r.prefix(), stmt, reps, discarded, med, lo, hi, sweepFloatsText(times), f.Hit, f.Read, stmtRows, deleted, f.Removed, f.RecheckRemoved, f.ScanRows, f.RootNode, r.planCache, r.candidates)
 	// The denominator beside the verdict, TENANT-SCOPED: on a multi-tenant table the whole-table count is a different
 	// population, so deleted/table-count would read as 1 % where the case is a 20 % cut of the measured tenant.
 	switch stmt {
@@ -631,15 +689,16 @@ func measureCase(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun int64, base
 	for i := 0; i < 5; i++ {
 		inSweepTx(t, ctx, conn, tenant, func() {
 			f := explainAnalyze(t, ctx, conn, sweepFindPSQL, tenant, cutoff, bound)
-			if i == 0 {
-				t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=2\n%s", cfg.id, f.Text)
-			}
 			if i > 0 {
 				t2 = append(t2, f.ExecMs)
 			}
 			f2 = f
 		})
 	}
+	// The plan printed is the RETAINED repetition's: f2 is the last execution, and its Text is the plan whose
+	// hit/read/removed_by_filter/scan_rows the stmt row reports. (Until cleat#4863 this printed repetition 1 beside
+	// repetition 5's numbers.)
+	t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=2|rep=last\n%s", cfg.id, f2.Text)
 	logStatementRow(t, r, "2", 5, 1, t2, f2, 0)
 
 	// ---- P, once, BEFORE the timed transaction (a second statement-2 execution inside it would inflate bar (b)).
@@ -658,9 +717,6 @@ func measureCase(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun int64, base
 		for i := 0; i < cfg.delReps; i++ {
 			inSweepTx(t, ctx, conn, tenant, func() {
 				f := explainAnalyze(t, ctx, conn, sweepDeletePrefixSQL, tenant, pXID.String, pSeq.Int64)
-				if i == 0 {
-					t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=3\n%s", cfg.id, f.Text)
-				}
 				if i >= sweepDiscarded(cfg.delReps) {
 					t3 = append(t3, f.ExecMs)
 				}
@@ -670,6 +726,7 @@ func measureCase(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun int64, base
 				vacuumAnalyze(t, db, "workflow_changes")
 			}
 		}
+		t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=3|rep=last\n%s", cfg.id, f3.Text)
 		logStatementRow(t, r, "3", cfg.delReps, sweepDiscarded(cfg.delReps), t3, f3, 0)
 	}
 
@@ -679,9 +736,6 @@ func measureCase(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun int64, base
 	for i := 0; i < 5; i++ {
 		inSweepTx(t, ctx, conn, tenant, func() {
 			f := explainAnalyze(t, ctx, conn, sweepDeleteHeadsSQL, tenant, cutoff)
-			if i == 0 {
-				t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=6\n%s", cfg.id, f.Text)
-			}
 			if i > 0 {
 				t6 = append(t6, f.ExecMs)
 			}
@@ -691,6 +745,7 @@ func measureCase(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun int64, base
 			vacuumAnalyze(t, db, "workflow_change_heads")
 		}
 	}
+	t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=6|rep=last\n%s", cfg.id, f6.Text)
 	logStatementRow(t, r, "6", 5, 1, t6, f6, 0)
 
 	// ---- the whole transaction, bar (b): BEGIN; set_config; stmt2; stmt3(P from the timed stmt2); stmt6; ROLLBACK.
@@ -771,7 +826,7 @@ func runSeededCase(t *testing.T, cfg sweepCase, shape sweepRealShape, base uint6
 		return
 	}
 	base = caseBase(base, cfg)
-	db := bootstrapScratchDB(t, "cleat_feed_measure_"+cfg.id)
+	db := bootstrapScratchDB(t)
 	dropCandidateIndexes(t, db)
 	disableAutovacuum(t, db)
 	start := time.Now()
@@ -865,7 +920,10 @@ func measureIndexCandidates(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun 
 	for _, cand := range candidates {
 		start := time.Now()
 		if _, err := db.Exec(cand.ddl); err != nil {
-			t.Fatalf("creating %s: %v", cand.name, err)
+			// A candidate that cannot be built is a measured result for THAT candidate; it must not end the run and
+			// discard the baseline and the candidates already measured.
+			t.Logf("PGFEEDSWEEP|case=%s|candidate=%s|UNMEASURED (create failed: %v)", cfg.id, cand.name, err)
+			continue
 		}
 		buildMs := time.Since(start).Milliseconds()
 		if _, err := db.Exec(`ANALYZE workflow_changes`); err != nil {
@@ -879,15 +937,13 @@ func measureIndexCandidates(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun 
 		for i := 0; i < 5; i++ {
 			inSweepTx(t, ctx, conn, tenant, func() {
 				f := explainAnalyze(t, ctx, conn, sweepFindPSQL, tenant, cutoff, bound)
-				if i == 0 {
-					t.Logf("PGFEEDSWEEP|plan_text|case=%s|candidate=%s|stmt=2\n%s", cfg.id, cand.name, f.Text)
-				}
 				if i > 0 {
 					t2 = append(t2, f.ExecMs)
 				}
 				f2 = f
 			})
 		}
+		t.Logf("PGFEEDSWEEP|plan_text|case=%s|candidate=%s|stmt=2|rep=last\n%s", cfg.id, cand.name, f2.Text)
 		logStatementRow(t, r, "2", 5, 1, t2, f2, 0)
 
 		var pX sql.NullString
@@ -900,9 +956,6 @@ func measureIndexCandidates(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun 
 		for i := 0; i < 5; i++ {
 			inSweepTx(t, ctx, conn, tenant, func() {
 				f := explainAnalyze(t, ctx, conn, sweepDeletePrefixSQL, tenant, pX.String, pS.Int64)
-				if i == 0 {
-					t.Logf("PGFEEDSWEEP|plan_text|case=%s|candidate=%s|stmt=3\n%s", cfg.id, cand.name, f.Text)
-				}
 				if i > 0 {
 					t3 = append(t3, f.ExecMs)
 				}
@@ -912,6 +965,7 @@ func measureIndexCandidates(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun 
 				vacuumAnalyze(t, db, "workflow_changes")
 			}
 		}
+		t.Logf("PGFEEDSWEEP|plan_text|case=%s|candidate=%s|stmt=3|rep=last\n%s", cfg.id, cand.name, f3.Text)
 		logStatementRow(t, r, "3", 5, 1, t3, f3, 0)
 
 		var txn []float64
@@ -951,10 +1005,103 @@ func measureIndexCandidates(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun 
 	}
 }
 
+// assertScanRowsParse needs no database, and returns the number of fixtures it checked. Three plan texts are SYNTHETIC
+// (labelled so), written in PostgreSQL 16's EXPLAIN (ANALYZE, BUFFERS) text format with costs present, so the
+// "(cost=... rows=N ...)" group must not be read as actual rows. One is CAPTURED from a real lossy bitmap heap scan.
+// It is the known-positive for ScanRows' attribution rules.
+func assertScanRowsParse(t *testing.T) int {
+	t.Helper()
+	cases := []struct {
+		name, text    string
+		want, recheck int64
+		outside       string // OutsideDefinition expected
+	}{
+		{"parallel_seq", `Limit  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+  ->  Gather Merge  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+        Workers Planned: 2
+        ->  Sort  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=3)
+              Sort Key: (((xid)::text)::xid8) DESC, seq DESC
+              ->  Parallel Seq Scan on workflow_changes  (cost=0.00..2.00 rows=40000 width=16) (actual time=0.1..1.0 rows=40000 loops=3)
+                    Filter: ((tenant_id = 't'::text) AND (changed_at < now()))
+                    Rows Removed by Filter: 293333
+Execution Time: 1.0 ms`, 999999, 0, ""},
+		{"index_only", `Limit  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+  ->  Sort  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+        ->  Index Only Scan using synthetic_idx on workflow_changes  (cost=0.00..2.00 rows=120000 width=16) (actual time=0.1..1.0 rows=120000 loops=1)
+Execution Time: 1.0 ms`, 120000, 0, ""},
+		{"bitmap", `Limit  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+  ->  Sort  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+        ->  Bitmap Heap Scan on workflow_changes  (cost=1.00..2.00 rows=500 width=16) (actual time=0.1..1.0 rows=500 loops=1)
+              Filter: (changed_at < now())
+              Rows Removed by Filter: 100
+              ->  Bitmap Index Scan on synthetic_idx  (cost=0.00..1.00 rows=600 width=0) (actual time=0.1..0.1 rows=600 loops=1)
+Execution Time: 1.0 ms`, 600, 0, ""},
+		// SYNTHETIC: a parallel bitmap heap scan with an index recheck, so the loops factor is exercised on the new line, and
+		// neither the Gather root (no "Scan" in its name) nor the Bitmap Index Scan child is summed.
+		{"parallel_bitmap_recheck", `Gather  (cost=1.00..2.00 rows=30000 width=16) (actual time=1.0..1.0 rows=30000 loops=1)
+  Workers Planned: 2
+  ->  Parallel Bitmap Heap Scan on workflow_changes  (cost=1.00..2.00 rows=10000 width=16) (actual time=0.1..1.0 rows=10000 loops=3)
+        Recheck Cond: (changed_at < now())
+        Rows Removed by Index Recheck: 1000
+        Filter: (seq > 0)
+        Rows Removed by Filter: 500
+        Heap Blocks: exact=100 lossy=20
+        ->  Bitmap Index Scan on synthetic_idx  (cost=0.00..1.00 rows=31500 width=0) (actual time=0.1..0.1 rows=31500 loops=1)
+Execution Time: 1.0 ms`, 34500, 3000, ""},
+		// CAPTURED from postgres 16.14 (digest 95206741a5b2...), 2026-12-14, by
+		// TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects. The two numbers were read off this text by hand:
+		// 30000 rows + 30000 removed by filter + 200519 removed by index recheck, and the recheck line alone.
+		{"lossy_bitmap_captured", `Bitmap Heap Scan on scan_rows_lossy_fixture  (cost=661.10..9035.38 rows=302 width=69) (actual time=1.315..17.009 rows=30000 loops=1)
+  Recheck Cond: (k < 200)
+  Rows Removed by Index Recheck: 200519
+  Filter: ((id % 2) = 0)
+  Rows Removed by Filter: 30000
+  Heap Blocks: exact=600 lossy=3104
+  Buffers: shared hit=3757
+  ->  Bitmap Index Scan on scan_rows_lossy_fixture_k  (cost=0.00..661.02 rows=60347 width=0) (actual time=1.229..1.230 rows=60000 loops=1)
+        Index Cond: (k < 200)
+        Buffers: shared hit=53
+Settings: search_path = 'public, pg_temp', enable_seqscan = 'off', enable_indexscan = 'off', max_parallel_workers_per_gather = '0', work_mem = '64kB'
+Planning:
+  Buffers: shared hit=6
+Planning Time: 0.096 ms
+Execution Time: 17.628 ms`, sweepLossyFixtureScanRows, sweepLossyFixtureRecheck, ""},
+		// SYNTHETIC: a Subquery Scan above a Seq Scan. The harness must refuse it (OutsideDefinition names the node),
+		// because the Subquery Scan's rows are rows its child produced, not rows read from a heap.
+		{"subquery_scan_refused", `Subquery Scan on s  (cost=0.00..2.00 rows=100 width=16) (actual time=0.1..1.0 rows=100 loops=1)
+  ->  Seq Scan on workflow_changes  (cost=0.00..2.00 rows=100 width=16) (actual time=0.1..1.0 rows=100 loops=1)
+Execution Time: 1.0 ms`, 200, 0, "Subquery Scan on s"},
+		// SYNTHETIC: a Values Scan, one of the other names that contain "Scan" and read no heap.
+		{"values_scan_refused", `Values Scan on "*VALUES*"  (cost=0.00..0.01 rows=2 width=4) (actual time=0.0..0.0 rows=2 loops=1)
+Execution Time: 1.0 ms`, 2, 0, `Values Scan on "*VALUES*"`},
+	}
+	for _, c := range cases {
+		got := parseSweepPlan(c.text)
+		if got.ScanRows != c.want {
+			t.Fatalf("assertScanRowsParse %s: scan_rows=%d, want %d", c.name, got.ScanRows, c.want)
+		}
+		if got.OutsideDefinition != c.outside {
+			t.Fatalf("assertScanRowsParse %s: OutsideDefinition=%q, want %q", c.name, got.OutsideDefinition, c.outside)
+		}
+		if got.RecheckRemoved != c.recheck {
+			t.Fatalf("assertScanRowsParse %s: removed_by_recheck=%d, want %d", c.name, got.RecheckRemoved, c.recheck)
+		}
+	}
+	return len(cases)
+}
+
+// sweepLossyFixtureScanRows and sweepLossyFixtureRecheck: read by hand from the lossy leg's plan text, captured on
+// postgres 16.14 (digest-pinned, docs/benchmarks/change-feed-sweeper-scan.md Re-derivation), 2026-12-14. cleat#5018.
+const (
+	sweepLossyFixtureScanRows = 260519
+	sweepLossyFixtureRecheck  = 200519
+)
+
 func TestTheChangeFeedSweepsScanCost(t *testing.T) {
 	assertStatementsMatchTheSweeper(t)
+	n := assertScanRowsParse(t)
 	if os.Getenv("CLEAT_FEED_MEASURE_SELFTEST_ONLY") != "" {
-		t.Log("PGFEEDSWEEP|selftest=ok|the three statements match the sweeper")
+		t.Logf("PGFEEDSWEEP|selftest=ok|the three statements match the sweeper|scan_rows parse ok (%d fixtures)", n)
 		return
 	}
 	if !postgresConfiguredForTest() {
@@ -996,15 +1143,14 @@ func TestTheChangeFeedSweepsScanCost(t *testing.T) {
 		cases = append(cases, sweepCase{id: "digit_boundary", rows: 100_000, spanDays: 30, tenants: 1,
 			firstSweep: true, delReps: 1, txnReps: 1, baseOverride: n})
 	}
-	// first_1m runs with its day-after case inside ONE subtest: a second bootstrapScratchDB with the same name would
-	// DROP the database and rebuild it, destroying the committed first sweep the day-after case is defined on.
+	// first_1m and its day-after case share one database so the latter sees the committed first sweep.
 	t.Run("first_1m_then_dayafter", func(t *testing.T) {
 		if cutByEnv("first_1m") {
 			t.Log("PGFEEDSWEEP|case=first_1m|UNMEASURED (cut)")
 			return
 		}
 		cfg := sweepCase{id: "first_1m", rows: 1_000_000, spanDays: 30, tenants: 1, firstSweep: true, delReps: 1, txnReps: 1}
-		db := bootstrapScratchDB(t, "cleat_feed_measure_first_1m")
+		db := bootstrapScratchDB(t)
 		dropCandidateIndexes(t, db)
 		disableAutovacuum(t, db)
 		start := time.Now()
@@ -1219,4 +1365,139 @@ SELECT count(*) FILTER (WHERE prev IS NOT NULL AND changed_at < prev) FROM o`).S
 		t.Fatalf("PRECONDITION: the seed base %d is not above the live visibility bound %d", sweepXIDBase, xmin)
 	}
 	return sweepRealShape{low: low, high: high, highEvery: highEvery, rowsPerRun: mode}, sweepXIDBase
+}
+
+// TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects: cleat#5018. Forces a lossy bitmap heap scan on a
+// 300,000-row table (work_mem = 64kB), then a control with room for an exact bitmap (64MB), and checks scan_rows.
+//
+// With matched = rows with k < 200 (what the index matches), selected = rows that also pass id % 2 = 0 (what the query
+// returns), total = table rows, lossy = the plan's "Heap Blocks: lossy=" count:
+//
+//	A1  scan_rows - removed_by_recheck == matched: every row the index matched is counted exactly once, and the
+//	    recheck rejects are the only addition.
+//	A2  scan_rows > matched: the recheck rejects are counted at all (the parser before
+//	    cleat#5018 returned matched, which already includes the filter's rejects).
+//	A3  removed_by_recheck is inside bounds computed from SQL, independent of the parser. A lossy page is read whole,
+//	    so it contributes at most max_pp rows: upper bound lossy*max_pp. Each lossy page holds at least min_pp rows,
+//	    and the rows that are not rejected by recheck are at most matched, so rejects >= lossy*min_pp - matched. The
+//	    bound used is (lossy-1)*min_pp - matched, which gives one page of slack: min_pp is taken over every page except
+//	    the last, which is partly filled and could hold fewer rows than any other. A red A3 on another image or block
+//	    size means the bound's inputs (min_pp, max_pp, lossy) or the parser disagree; the logged row has all of them.
+//	A4  scan_rows <= total: a scan cannot examine more rows than the table has.
+//	A5  the plan's root rows == selected: the query itself returned the right rows.
+//	A6  (only with CLEAT_FEED_MEASURE_LOSSY_EXACT=1, on the digest-pinned image) exact equality with the number read
+//	    from a captured plan.
+//	C1-C4  the control: exact bitmap (no "lossy="), removed_by_recheck == 0, scan_rows == matched, root rows == selected.
+func TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects(t *testing.T) {
+	if !postgresConfiguredForTest() {
+		t.Skip("no PostgreSQL DSN configured (this file's Environment block): the lossy-bitmap fixture needs a server it may create a scratch database on")
+	}
+	ctx := context.Background()
+	db := bootstrapScratchDB(t)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("pinning a connection: %v", err)
+	}
+	defer conn.Close() // before t.Cleanup's DROP DATABASE: an open session would leak the database
+	exec := func(stmt string) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	count := func(q string) int64 {
+		t.Helper()
+		var n int64
+		if err := conn.QueryRowContext(ctx, q).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		return n
+	}
+	exec(`CREATE TABLE scan_rows_lossy_fixture (id int, k int, pad text) WITH (autovacuum_enabled = false)`)
+	exec(`INSERT INTO scan_rows_lossy_fixture SELECT g, ((g::bigint * 7919) % 1000)::int, repeat('x', 60) FROM generate_series(1, 300000) g`)
+	exec(`CREATE INDEX scan_rows_lossy_fixture_k ON scan_rows_lossy_fixture (k)`)
+	exec(`VACUUM ANALYZE scan_rows_lossy_fixture`)
+	exec(`SET enable_seqscan = off`)
+	exec(`SET enable_indexscan = off`)
+	exec(`SET max_parallel_workers_per_gather = 0`)
+
+	const query = `SELECT * FROM scan_rows_lossy_fixture WHERE k < 200 AND id % 2 = 0`
+	matched := count(`SELECT count(*) FROM scan_rows_lossy_fixture WHERE k < 200`)
+	selected := count(`SELECT count(*) FROM scan_rows_lossy_fixture WHERE k < 200 AND id % 2 = 0`)
+	total := count(`SELECT count(*) FROM scan_rows_lossy_fixture`)
+	var minPP, maxPP int64
+	if err := conn.QueryRowContext(ctx, `WITH b AS (SELECT (ctid::text::point)[0]::bigint AS blk, count(*) AS c FROM scan_rows_lossy_fixture GROUP BY 1)
+SELECT min(c) FILTER (WHERE blk < (SELECT max(blk) FROM b)), max(c) FROM b`).Scan(&minPP, &maxPP); err != nil {
+		t.Fatalf("rows per page: %v", err)
+	}
+	var pg, blockSize, versionNum string
+	if err := conn.QueryRowContext(ctx, `SELECT version(), current_setting('block_size'), current_setting('server_version_num')`).Scan(&pg, &blockSize, &versionNum); err != nil {
+		t.Fatalf("version: %v", err)
+	}
+	lossyRe := regexp.MustCompile(`lossy=(\d+)`)
+	heapBlocksRe := regexp.MustCompile(`Heap Blocks:[^\n]*`)
+	logLeg := func(leg, workMem, exact string, f sweepPlanFacts) {
+		t.Logf("PGFEEDSWEEP|lossy_fixture|leg=%s|pg=%q|block_size=%s|work_mem=%s|exact=%s|heap_blocks=%s|scan_rows=%d|removed_by_recheck=%d|removed_by_filter=%d|matched=%d|selected=%d|total=%d|min_pp=%d|max_pp=%d",
+			leg, pg, blockSize, workMem, exact, heapBlocksRe.FindString(f.Text), f.ScanRows, f.RecheckRemoved, f.Removed, matched, selected, total, minPP, maxPP)
+	}
+
+	// ---- lossy leg
+	exec(`SET work_mem = '64kB'`)
+	f := explainAnalyze(t, ctx, conn, query)
+	logLeg("lossy", "64kB", "NOT COMPARED", f)
+	t.Logf("PGFEEDSWEEP|lossy_fixture|plan_text\n%s", f.Text)
+	lm := lossyRe.FindStringSubmatch(f.Text)
+	if !strings.Contains(f.Text, "Bitmap Heap Scan") || lm == nil || lm[1] == "0" {
+		t.Fatalf("UNMEASURED: could not force a lossy bitmap heap scan, so scan_rows was not tested:\n%s", f.Text)
+	}
+	lossy, _ := strconv.ParseInt(lm[1], 10, 64)
+	if got := f.ScanRows - f.RecheckRemoved; got != matched {
+		t.Errorf("A1 scan_rows-removed_by_recheck=%d, want matched=%d", got, matched)
+	}
+	if f.ScanRows <= matched {
+		t.Errorf("A2 scan_rows=%d is not above matched=%d: recheck rejects not counted", f.ScanRows, matched)
+	}
+	lo, hi := (lossy-1)*minPP-matched, lossy*maxPP
+	if f.RecheckRemoved < lo || f.RecheckRemoved > hi {
+		t.Errorf("A3 removed_by_recheck=%d outside SQL bounds [%d, %d] (lossy=%d min_pp=%d max_pp=%d)", f.RecheckRemoved, lo, hi, lossy, minPP, maxPP)
+	}
+	if f.ScanRows > total {
+		t.Errorf("A4 scan_rows=%d exceeds the table's %d rows", f.ScanRows, total)
+	}
+	if f.Rows != selected {
+		t.Errorf("A5 plan rows=%d, want selected=%d", f.Rows, selected)
+	}
+
+	// A6: exact equality, only on the digest-pinned image. The opt-in is a CLAIM about the server, so check what it can.
+	exact := "NOT COMPARED (CLEAT_FEED_MEASURE_LOSSY_EXACT unset; the SQL bounds A1-A5 ran; the captured-plan self-test pins the number)"
+	if os.Getenv("CLEAT_FEED_MEASURE_LOSSY_EXACT") == "1" {
+		if versionNum != "160014" || blockSize != "8192" {
+			t.Fatalf("UNMEASURED: CLEAT_FEED_MEASURE_LOSSY_EXACT=1 claims the pinned 16.14 image, but this server reports server_version_num=%s block_size=%s", versionNum, blockSize)
+		}
+		exact = "compared"
+		if f.ScanRows != sweepLossyFixtureScanRows || f.RecheckRemoved != sweepLossyFixtureRecheck {
+			t.Errorf("A6 scan_rows=%d removed_by_recheck=%d, want exactly %d/%d (pinned image)\n%s", f.ScanRows, f.RecheckRemoved, int64(sweepLossyFixtureScanRows), int64(sweepLossyFixtureRecheck), f.Text)
+		}
+	}
+	t.Logf("PGFEEDSWEEP|lossy_fixture|exact=%s", exact)
+
+	// ---- control leg: the same query with room for an exact bitmap
+	exec(`SET work_mem = '64MB'`)
+	c := explainAnalyze(t, ctx, conn, query)
+	logLeg("control", "64MB", "n/a", c)
+	if !strings.Contains(c.Text, "Bitmap Heap Scan") || !strings.Contains(c.Text, "Heap Blocks: exact=") {
+		t.Fatalf("UNMEASURED: the 64MB control did not run an exact bitmap heap scan:\n%s", c.Text)
+	}
+	if lossyRe.MatchString(c.Text) {
+		t.Errorf("C1 the 64MB control is lossy:\n%s", c.Text)
+	}
+	if c.RecheckRemoved != 0 {
+		t.Errorf("C2 control removed_by_recheck=%d, want 0", c.RecheckRemoved)
+	}
+	if c.ScanRows != matched {
+		t.Errorf("C3 control scan_rows=%d, want matched=%d", c.ScanRows, matched)
+	}
+	if c.Rows != selected {
+		t.Errorf("C4 control plan rows=%d, want selected=%d", c.Rows, selected)
+	}
 }

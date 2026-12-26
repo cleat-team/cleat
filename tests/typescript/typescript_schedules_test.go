@@ -54,6 +54,8 @@ func TestTypeScriptScheduleCronRefusesBadArgumentsWithTheHostsOwnReason(t *testi
 		// (cleat#4035), and the plugin no longer stands in for it -- the workaround went when the cause did.
 		"noName":   "host error code 1",
 		"badInput": "unsupported value: NaN",
+		// A rawText reaches the host as it is (cleat#5218), so malformed input is the HOST's refusal, which a value can never reach.
+		"rawBadInput": "input is not valid JSON",
 	}
 	for k, w := range want {
 		if !strings.Contains(got[k], w) {
@@ -61,7 +63,8 @@ func TestTypeScriptScheduleCronRefusesBadArgumentsWithTheHostsOwnReason(t *testi
 		}
 	}
 	// (A NaN in the input never reaches the host: refused in the guest as a REJECTION, so it records no event. It is in `want` above.)
-	// The two that reached the scheduler each recorded a schedule_cron event carrying the host's error.
+	// The three that reached the scheduler (the bad expression, the bad zone and the raw malformed input) each recorded a schedule_cron
+	// event carrying the host's error.
 	var recorded int
 	for _, ev := range history {
 		if ev.EventType == engine.EventTypeScheduleCron {
@@ -71,8 +74,8 @@ func TestTypeScriptScheduleCronRefusesBadArgumentsWithTheHostsOwnReason(t *testi
 			}
 		}
 	}
-	if recorded != 2 {
-		t.Errorf("%d schedule_cron events recorded, want 2 (the bad expression and the bad zone; the empty name is refused by the ABI wrapper and the NaN in the guest, so neither records one)", recorded)
+	if recorded != 3 {
+		t.Errorf("%d schedule_cron events recorded, want 3 (the bad expression, the bad zone and the raw malformed input; the empty name is refused by the ABI wrapper and the NaN in the guest, so neither records one)", recorded)
 	}
 	if strings.ContainsRune(got["noName"], 0) {
 		t.Errorf("noName's rejection carries NUL bytes: %q", got["noName"])

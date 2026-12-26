@@ -133,6 +133,18 @@ type Caller interface {
 	// which an older wasmtime host does not register, so the module fails to instantiate ("unknown import"; measured in cleat#4146 review).
 	// Upgrade the workers before deploying a rebuilt Go workflow.
 	SideEffect(fn func() (string, error)) (string, error)
+
+	// SideEffectWrite dispatches the side-effect write, and only the write: no lookup and no closure (cleat#5169). SideEffect asks the host
+	// for a recorded value first and, on a replay, answers from it without ever dispatching the write; this is the call that does. Use SideEffect
+	// for a value that must not be recomputed on replay. Use this when the value is already in hand and you want exactly one write step.
+	//
+	// The caller owns the lookup/replay pairing: Go has no public lookup, so the choice is between this method and SideEffect. On a replay the
+	// host returns the RECORDED value whatever is passed, so the return value is the one to use, never value. The argument is still evaluated on
+	// every replay: a computation that must not run again belongs in SideEffect.
+	//
+	// The build-time closure scan exempts non-determinism only inside a function literal passed to SideEffect or SideEffectTyped, so
+	// h.SideEffectWrite(time.Now().String()) is refused with E003 like the same expression anywhere else in a workflow.
+	SideEffectWrite(value string) (string, error)
 }
 
 // Timer provides durable, deterministic time operations.
@@ -246,7 +258,7 @@ type Lifecycle interface {
 	ContinueAsNew(newInputJSON string) error
 
 	// ContinueAsNewWithVersion restarts the workflow with new input and
-	// optionally a new version. If newVersion is 0, uses the current version.
+	// optionally a new version. If newVersion is 0, uses the current version. On a wasm guest the version is carried as an i32 (ABI.md 2.18), so a value outside 0..2147483647 is refused with an error before the host call.
 	ContinueAsNewWithVersion(newInputJSON string, newVersion int64) error
 
 	// DurableDefer registers a function to run when the workflow exits
@@ -866,6 +878,7 @@ type HostCallsImpl struct {
 	version                       func() int
 	minVersion                    func() int
 	setQueryState                 func(key, value string)
+	deferPhase                    func(on bool)
 	registerUpdateHandler         func(name string)
 	handleUpdate                  func(name, payload string) (string, error)
 	pollUpdate                    func() (envelopeJSON string, found bool, err error)
@@ -955,6 +968,7 @@ func NewHostCalls(opts HostCallsOptions) HostCalls {
 		version:                       opts.Version,
 		minVersion:                    opts.MinVersion,
 		setQueryState:                 opts.SetQueryState,
+		deferPhase:                    opts.DeferPhase,
 		registerUpdateHandler:         opts.RegisterUpdateHandler,
 		pollUpdate:                    opts.PollUpdate,
 		completeUpdate:                opts.CompleteUpdate,
@@ -989,7 +1003,7 @@ func NewHostCalls(opts HostCallsOptions) HostCalls {
 //     programmer error.
 //   - Error: callable operations (DurableCall, DurableAwaitSignals, etc.) —
 //     nil prevents the caller from proceeding safely.
-//   - No-op: diagnostic/logging (DurableLog, SetQueryState, PollCancellation).
+//   - No-op: diagnostic/logging (DurableLog, SetQueryState, DeferPhase, PollCancellation).
 //   - Default: Version/MinVersion return 1 when nil.
 //
 // Composite wrappers (not individually nullable — behavior derives from
@@ -1058,6 +1072,7 @@ type HostCallsOptions struct {
 	Version                       func() int
 	MinVersion                    func() int
 	SetQueryState                 func(key, value string)
+	DeferPhase                    func(on bool)
 	RegisterUpdateHandler         func(name string)
 	PollUpdate                    func() (envelopeJSON string, found bool, err error)
 	CompleteUpdate                func(requestID, resultJSON, errMsg string) error
@@ -1106,7 +1121,7 @@ type HostCallsOptions struct {
 //   Error:   DurableCall, DurableCallJSON, DurableCallTyped, DurableCallWithOptions,
 //            DurableCallJSONWithOptions, DurableCallWithHeartbeat, DurableAwaitSignals,
 //            DurableDefer, PollSignal, ContinueAsNew, ChildWorkflow, AwaitChild, AwaitAllChildren
-//   No-op:   DurableLog, LogKV, PollCancellation, SetQueryState — diagnostic/optional
+//   No-op:   DurableLog, LogKV, PollCancellation, SetQueryState, DeferPhase — diagnostic/optional
 //   Default: Version, MinVersion — return 1 when nil
 // ----
 
@@ -1468,6 +1483,14 @@ func (h *HostCallsImpl) SideEffect(fn func() (string, error)) (string, error) {
 		return "", err
 	}
 	return h.sideEffect(computedResult)
+}
+
+// SideEffectWrite is the write alone: see Caller.SideEffectWrite (cleat#5169).
+func (h *HostCallsImpl) SideEffectWrite(value string) (string, error) {
+	if h.sideEffect == nil {
+		return "", errors.New("durable: SideEffectWrite can only be called from within a workflow function (the HostCalls runtime was not initialized). Ensure this call is inside a cleat_entry / #[cleat_entry] / @CleatEntry / @cleatEntry function.")
+	}
+	return h.sideEffect(value)
 }
 
 func (h *HostCallsImpl) AcquireLock(key string, ttl time.Duration) (bool, error) {

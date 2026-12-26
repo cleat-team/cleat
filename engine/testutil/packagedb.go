@@ -64,10 +64,9 @@ func SuiteTestDB(t *testing.T, suite string) *sql.DB {
 			"which would merge two runs' databases (suite %q)", dbName, len(dbName), suite)
 	}
 
-	sweepOnce.Do(func() { sweepStaleSuiteDatabases(t, admin, time.Now()) })
+	SweepStaleTestDatabases(t, admin)
 
-	ensureDatabase(t, admin, dbName, base)
-	handedOut.record(dbName, base)
+	handedOut.ensureDatabase(t, admin, dbName, base)
 
 	dsn, err := swapDatabaseName(base, dbName)
 	if err != nil {
@@ -136,41 +135,19 @@ func openSuiteAdmin(t *testing.T) (admin *sql.DB, base string) {
 // prefix, a 10-digit pid and a sequence number under 10^20.
 var validSuiteName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,27}$`)
 
-// ensureDatabase creates dbName if it is absent.
-//
-// Deliberately not "drop and recreate": the migrations are the expensive part,
-// and a suite that wants a clean slate has the cleanup helpers for that. It is
-// also not an error for the database to already exist. Since cleat#4462 the
-// name is per run, so "already exists" means an earlier call in this process
-// asked for the same suite, or two calls raced to create it.
-func ensureDatabase(t *testing.T, admin *sql.DB, dbName, base string) {
+// ensureDatabase reuses a database only after this process has created it.
+func (h *handedOutSet) ensureDatabase(t *testing.T, admin *sql.DB, dbName, base string) {
 	t.Helper()
-
-	var exists bool
-	if err := admin.QueryRow(
-		`SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, dbName).Scan(&exists); err != nil {
-		t.Fatalf("checking for the %s database: %v", dbName, err)
-	}
-	if exists {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.names[dbName] {
 		return
 	}
-
-	// CREATE DATABASE cannot be parameterised. dbName is built from a name
-	// this function has already constrained to [a-z0-9_], so there is nothing
-	// here to inject.
+	// dbName contains only the validated suite key and the generated run tag.
 	if _, err := admin.Exec(`CREATE DATABASE ` + dbName); err != nil {
-		// A concurrent binary may have won the race; re-check rather than fail.
-		if err2 := admin.QueryRow(
-			`SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, dbName).Scan(&exists); err2 != nil || !exists {
-			t.Fatalf("creating the %s database: %v\n\n"+
-				"This needs a role with CREATEDB. The connection is %s. A suite "+
-				"database is how 2.60d keeps one package's unqualified DELETE "+
-				"out of another package's fixtures; there is deliberately no "+
-				"fallback to the shared database, because falling back silently "+
-				"is the failure this is meant to remove.",
-				dbName, err, redactDSN(base))
-		}
+		t.Fatalf("creating the %s database: %v (the role at %s needs CREATEDB)", dbName, err, redactDSN(base))
 	}
+	h.record(dbName, base)
 }
 
 // swapDatabaseName replaces the database component of a PostgreSQL DSN.
@@ -238,10 +215,9 @@ var thisRun = sync.OnceValue(func() suiteRun {
 // swept. That is accepted.
 const suiteDatabaseTTL = 6 * time.Hour
 
-// runDatabaseName matches exactly the names suiteDatabaseNameFor mints. Nothing
-// else is ever swept: not the legacy fixed names, other tests' databases,
-// scratch databases or the DSN's own database.
-var runDatabaseName = regexp.MustCompile(`^cleat_test_[a-z][a-z0-9_]{0,27}_r([0-9]{10})_[0-9a-f]{8}$`)
+// runDatabaseName matches generated suite databases and the engine's
+// timestamped per-test scratch databases under the reserved cleat_scr prefix.
+var runDatabaseName = regexp.MustCompile(`^(?:cleat_test_[a-z][a-z0-9_]{0,27}_r([0-9]{10})_[0-9a-f]{8}|cleat_scr_r([0-9]{10})_[a-z2-7]{25}[aeimquy4]_[1-9a-z][0-9a-z]{0,12})$`)
 
 // staleSuiteDatabases is pure: given names on the server, it returns those this
 // helper minted for a run that started more than ttl before now. A timestamp in
@@ -253,7 +229,7 @@ func staleSuiteDatabases(names []string, now time.Time, ttl time.Duration) []str
 		if m == nil {
 			continue
 		}
-		unix, err := strconv.ParseInt(m[1], 10, 64)
+		unix, err := strconv.ParseInt(m[1]+m[2], 10, 64)
 		if err != nil {
 			continue
 		}
@@ -267,6 +243,13 @@ func staleSuiteDatabases(names []string, now time.Time, ttl time.Duration) []str
 
 var sweepOnce sync.Once
 
+// SweepStaleTestDatabases checks for abandoned suite and scratch databases once
+// per process. The caller supplies its live connection to the base database.
+func SweepStaleTestDatabases(t *testing.T, admin *sql.DB) {
+	t.Helper()
+	sweepOnce.Do(func() { sweepStaleSuiteDatabases(t, admin, time.Now()) })
+}
+
 // sweepStaleSuiteDatabases drops each stale run database on the server. It is
 // best effort: it logs and continues on any error and never fails the test.
 //
@@ -279,7 +262,8 @@ var sweepOnce sync.Once
 // server would wait on and then refuse, and gives a clearer log line.
 func sweepStaleSuiteDatabases(t *testing.T, admin *sql.DB, now time.Time) {
 	t.Helper()
-	rows, err := admin.Query(`SELECT datname FROM pg_database WHERE datname LIKE 'cleat\_test\_%'`)
+	rows, err := admin.Query(`SELECT datname FROM pg_database WHERE datname <> current_database()
+		  AND (datname LIKE 'cleat\_test\_%' OR datname LIKE 'cleat\_scr\_%')`)
 	if err != nil {
 		t.Logf("suite database sweep: listing databases: %v", err)
 		return
@@ -318,9 +302,8 @@ type handedOutSet struct {
 
 var handedOut handedOutSet
 
+// record registers ownership. Callers sharing h between goroutines hold h.mu.
 func (h *handedOutSet) record(name, base string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.names == nil {
 		h.names = map[string]bool{}
 	}

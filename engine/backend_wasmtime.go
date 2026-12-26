@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 
 	"github.com/cleat-team/cleat/wasm"
 )
@@ -50,6 +50,9 @@ type wasmMeta struct {
 	envNeeded map[string]bool // "env" imports the module needs
 	hasWasi   bool            // imports from wasi_snapshot_preview1
 	language  string          // detected source language ("go", "python", etc.)
+	// multiMemory is true when the module has more than one linear memory, or its memories could not be counted (cleat#4426): the residency charge reads only the
+	// memory exported as "memory", so such a module keeps the per-language table figure.
+	multiMemory bool
 }
 
 // wasmtimeBackend implements WasmBackend using the wasmtime WASM runtime.
@@ -141,6 +144,9 @@ type wasmtimeBackend struct {
 	// envNeeded is the set of "env" module imports the WASM module requests.
 	// nil means "register everything" (conservative fallback on parse error).
 	envNeeded map[string]bool
+
+	// multiMemory: see wasmMeta.multiMemory.
+	multiMemory bool
 
 	// Work data for the Go dispatcher (cleat_poll_work).
 	workEntryPoint string
@@ -318,16 +324,19 @@ func (b *wasmtimeBackend) Close(ctx context.Context) error {
 	return nil
 }
 
-// PerExecution returns a new backend that shares the wasmtime Engine
-// but has its own per-execution handler and work data, eliminating
-// the data race when Execute is called concurrently. The resource limits
-// configured on the root backend are copied so every execution enforces
-// the same bounds; epochStop is deliberately left nil (see its doc).
-//
-// The one limit that is NOT simply copied is executionTimeout, which is
-// resolved per tenant here -- see the clamp below and IMPROVEMENT-PLAN 3.94
+// PerExecution makes a fresh backend with the configured memory limit and its
+// own handler and work data so concurrent executions do not race. It shares
+// the Wasmtime engine and deliberately leaves epochStop nil because the root
+// owns the epoch ticker. The tenant timeout clamp follows IMPROVEMENT-PLAN 3.94
 // step 5b.
 func (b *wasmtimeBackend) PerExecution(tenantInstanceTimeout time.Duration) WasmBackend {
+	return b.PerExecutionWithMemoryLimit(tenantInstanceTimeout, 0)
+}
+
+// PerExecutionWithMemoryLimit shares compilation state and copies resource
+// limits for the new execution. The timeout and memory request can tighten
+// the operator's configuration. The root retains ownership of the epoch ticker.
+func (b *wasmtimeBackend) PerExecutionWithMemoryLimit(tenantInstanceTimeout time.Duration, maxMemoryMB int) WasmBackend {
 	// Clamp HERE, not at the caller. This is the only place the tenant's value
 	// and the operator's ceiling (limits.executionTimeout, from
 	// --wasm-instance-timeout) are both in scope, and the direction is the
@@ -337,6 +346,12 @@ func (b *wasmtimeBackend) PerExecution(tenantInstanceTimeout time.Duration) Wasm
 	// nothing gets the operator's number unchanged.
 	lim := b.limits
 	lim.executionTimeout = ClampToCeiling(tenantInstanceTimeout, b.limits.executionTimeout)
+	const bytesPerMiB = 1 << 20
+	// Compare in MiB before multiplying to preserve the byte-exact default
+	// for stale requests and avoid overflow.
+	if maxMemoryMB > 0 && int64(maxMemoryMB) <= lim.memoryLimitBytes/bytesPerMiB {
+		lim.memoryLimitBytes = int64(maxMemoryMB) * bytesPerMiB
+	}
 
 	return &wasmtimeBackend{
 		engine:              b.engine,
@@ -858,9 +873,13 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 			hasWasi:   wasm.HasWasiImports(wasmBytes),
 			language:  wasm.DetectLanguage(wasmBytes),
 		}
+		if n, err := wasm.CountMemories(wasmBytes); err != nil || n > 1 {
+			meta.multiMemory = true
+		}
 		b.metaCache.Store(wKey, meta)
 	}
 	b.envNeeded = meta.envNeeded
+	b.multiMemory = meta.multiMemory
 	needsWasi := meta.hasWasi
 	if needsWasi {
 		wasiConfig := wasmtime.NewWasiConfig()
@@ -986,6 +1005,10 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 	}
 
 	lang := meta.language
+	// Read after same-store cleanup, while the guest memory is still live.
+	defer func() {
+		observeGuestLinearMemory(ctx, lang, uint64(mem.DataSize(store)))
+	}()
 
 	// If the module exports _start, call it first. Go wasip1 modules use
 	// the cleat_poll_work dispatcher protocol to route work. Java/TeaVM
@@ -1224,7 +1247,7 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 	if currentSize < needed {
 		pagesNeeded := (needed - currentSize + wasmPageSize - 1) / wasmPageSize
 		if _, err := mem.Grow(store, pagesNeeded); err != nil {
-			return nil, fmt.Errorf("host: grow memory: exceeded configured wasm memory limit (%d bytes; configure with --wasm-memory-max-mb): %w", b.limits.memoryLimitBytes, err)
+			return nil, fmt.Errorf("host: grow memory by %d pages (effective wasm memory limit %d bytes): %w", pagesNeeded, b.limits.memoryLimitBytes, err)
 		}
 	}
 

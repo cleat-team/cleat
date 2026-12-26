@@ -108,6 +108,7 @@ var postgresCleanupTables = []string{
 	"workflow_memory_samples",
 	"workflow_memory_stats",
 	"workflow_schedules",
+	"workflow_state_sort",
 	"workflow_instances",
 	"workflow_retention_sweeps",
 	"workflow_defs",
@@ -809,13 +810,26 @@ func SetupPostgresRLSRole(t *testing.T, db *sql.DB) {
 		// SELECT, INSERT and UPDATE on the plugin-name registry, which is what migration 008
 		// grants the real application role (and DELETE is revoked from it): a worker records
 		// its plugins at registration and the deploy and install checks read them
-		// (cleat#3600). Guarded, because a database that predates 008 has no such table.
+		// (cleat#3600). The pool capability record is granted the same way for the same
+		// reason (migration 028, cleat#4946): a worker's registration writes it and the
+		// deploy admission check reads it. The capability-admission override record is
+		// SELECT and INSERT (migration 029, cleat#4946 slice 3b): the deploy gate appends a
+		// row when an operator overrides the check. All guarded, because a database that
+		// predates the migration has no such table -- and `admin` has no blanket table grant
+		// (only `public` does), so without these an RLS-backed test fails with permission
+		// denied.
 		`DO $$ BEGIN
 			IF to_regclass('admin.registered_plugins') IS NOT NULL THEN
 				EXECUTE 'GRANT SELECT, INSERT, UPDATE ON admin.registered_plugins TO ` + PostgresRLSTestRole + `';
 			END IF;
 			IF to_regclass('admin.plugin_dep_overrides') IS NOT NULL THEN
 				EXECUTE 'GRANT SELECT, INSERT ON admin.plugin_dep_overrides TO ` + PostgresRLSTestRole + `';
+			END IF;
+			IF to_regclass('admin.registered_capabilities') IS NOT NULL THEN
+				EXECUTE 'GRANT SELECT, INSERT, UPDATE ON admin.registered_capabilities TO ` + PostgresRLSTestRole + `';
+			END IF;
+			IF to_regclass('admin.capability_admission_overrides') IS NOT NULL THEN
+				EXECUTE 'GRANT SELECT, INSERT ON admin.capability_admission_overrides TO ` + PostgresRLSTestRole + `';
 			END IF;
 		END $$;`,
 

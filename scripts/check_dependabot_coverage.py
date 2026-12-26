@@ -56,6 +56,9 @@ EXCLUDED_PREFIXES = (
     "tests/",
     "benchmarks/",
     "cmd/cleat/templates/",
+    # A vendored, locally patched copy of a third-party crate (cleat#4182). A scheduled
+    # bump would open a PR against a patched tree; the patch is re-based by hand.
+    "crates/cleat-js-plugin/vendor/",
 )
 
 

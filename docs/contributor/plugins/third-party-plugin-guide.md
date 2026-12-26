@@ -1,5 +1,14 @@
 # Third-Party Plugin Authoring Guide
 
+> **Audience and status (2026-12-13).** The plugin model cleat builds and ships
+> is in-tree Go drivers: plugin code lives in `plugins/`, is compiled into the
+> worker, and its Go API is internal by intent, not a contract (cleat#4940). The
+> WASM-guest mechanism this page describes is designed but not wired end to end
+> — no worker loads an installed module (IMPROVEMENT-PLAN §3.315) — and it is
+> not a third-party extension point. Read this page as a design sketch, not as
+> an API to build against. For the supported model, see the [plugin developer
+> guide](plugin-developer-guide.md#plugins-are-part-of-the-os).
+
 This guide shows you how to build a third-party plugin for cleat. Third-party
 plugins are WASM binaries that run inside the cleat worker. They let you extend
 cleat with custom host functions that workflows can call, all without modifying

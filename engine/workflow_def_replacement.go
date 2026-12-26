@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/cleat-team/cleat/wasm"
+	"github.com/lib/pq"
 )
 
 // A deploy must not replace the WASM of a version that has open runs (cleat#3497).
@@ -225,6 +226,10 @@ func libraryMemberReadError(op, library, name string, version int, err error) er
 // PostgresStore.DeployWorkflowDef and `cleat deploy` both call it, so the two share
 // one rule instead of each carrying a copy.
 func CheckWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenantID, name string, version int, wasmBytes []byte, force bool) error {
+	return checkWorkflowDefReplacementPostgres(ctx, tx, tenantID, name, version, wasmBytes, force, nil)
+}
+
+func checkWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenantID, name string, version int, wasmBytes []byte, force bool, keys []string) error {
 	// D59 (cleat#3629): before anything is read or locked on the row, so a refusal leaves no trace.
 	if err := lockLibraryNames(ctx, tx, DialectPostgres, false); err != nil {
 		return err
@@ -234,16 +239,28 @@ func CheckWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenant
 	}
 	var same bool
 	var library sql.NullString
+	columns := ""
+	var stored []string
+	dest := []any{&same, &library}
+	if keys != nil {
+		columns = ", sortable_state_keys"
+		dest = append(dest, pq.Array(&stored))
+	}
 	err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(wasm_bytes = $4, false), library FROM workflow_defs
+		SELECT COALESCE(wasm_bytes = $4, false), library`+columns+` FROM workflow_defs
 		WHERE tenant_id = $1 AND name = $2 AND version = $3
 		FOR UPDATE
-	`, tenantID, name, version, wasmBytes).Scan(&same, &library)
+	`, tenantID, name, version, wasmBytes).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // the first deploy of this version
 	}
 	if err != nil {
 		return fmt.Errorf("check workflow def replacement: read existing: %w", err)
+	}
+	if keys != nil {
+		if err := checkSortableStateKeysVersion(name, version, stored, keys); err != nil {
+			return err
+		}
 	}
 	if library.Valid {
 		return &WorkflowDefIsLibraryMemberError{Name: name, Version: version, Library: library.String}
@@ -278,18 +295,32 @@ func CheckWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenant
 
 // checkWorkflowDefReplacement is the rule on MySQL. A run keeps its definition and
 // status on workflow_instances there.
-func (s *MySQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx, def *WorkflowDef) error {
+func (s *MySQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx, def *WorkflowDef, keys []string) error {
 	var same bool
-	err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(wasm_bytes = ?, 0) FROM workflow_defs
-		WHERE tenant_id = ? AND name = ? AND version = ?
-		FOR UPDATE
-	`, def.WASMBytes, s.tenantID, def.Name, def.Version).Scan(&same)
+	var raw []byte
+	query := `SELECT COALESCE(wasm_bytes = ?, 0) FROM workflow_defs
+		WHERE tenant_id = ? AND name = ? AND version = ? FOR UPDATE`
+	dest := []any{&same}
+	if keys != nil {
+		query = `SELECT COALESCE(wasm_bytes = ?, 0), sortable_state_keys FROM workflow_defs
+			WHERE tenant_id = ? AND name = ? AND version = ? FOR UPDATE`
+		dest = append(dest, &raw)
+	}
+	err := tx.QueryRowContext(ctx, query, def.WASMBytes, s.tenantID, def.Name, def.Version).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("DeployWorkflowDef: read existing: %w", err)
+	}
+	if keys != nil {
+		stored, err := decodeMySQLSortableStateKeys(raw)
+		if err != nil {
+			return err
+		}
+		if err := checkSortableStateKeysVersion(def.Name, def.Version, stored, keys); err != nil {
+			return err
+		}
 	}
 	if same || def.ReplaceUnderOpenRuns {
 		return nil
@@ -320,7 +351,7 @@ func (s *MySQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx
 
 // checkWorkflowDefReplacement is the rule on SQL Server. The existing row is read
 // WITH (UPDLOCK, HOLDLOCK), the same lock the MERGE that follows takes.
-func (s *MSSQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx, def *WorkflowDef) error {
+func (s *MSSQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx, def *WorkflowDef, keys []string) error {
 	// D59 (cleat#3629): before anything is read or locked on the row, so a refusal leaves no trace.
 	if err := lockLibraryNames(ctx, tx, DialectMSSQL, false); err != nil {
 		return err
@@ -330,10 +361,17 @@ func (s *MSSQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx
 	}
 	var same int
 	var library sql.NullString
-	err := tx.QueryRowContext(ctx, `
-		SELECT CASE WHEN wasm_bytes = @p4 THEN 1 ELSE 0 END, library FROM workflow_defs WITH (UPDLOCK, HOLDLOCK)
-		WHERE tenant_id = @p1 AND name = @p2 AND version = @p3
-	`, s.tenantID, def.Name, def.Version, def.WASMBytes).Scan(&same, &library)
+	var stored sql.NullString
+	const selectExisting = `SELECT CASE WHEN wasm_bytes = @p4 THEN 1 ELSE 0 END, library`
+	const lockedDefinition = ` FROM workflow_defs WITH (UPDLOCK, HOLDLOCK)
+		WHERE tenant_id = @p1 AND name = @p2 AND version = @p3`
+	query := selectExisting + lockedDefinition
+	dest := []any{&same, &library}
+	if keys != nil {
+		query = selectExisting + ", sortable_state_keys" + lockedDefinition
+		dest = append(dest, &stored)
+	}
+	err := tx.QueryRowContext(ctx, query, s.tenantID, def.Name, def.Version, def.WASMBytes).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -342,6 +380,15 @@ func (s *MSSQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx
 	}
 	if library.Valid {
 		return &WorkflowDefIsLibraryMemberError{Name: def.Name, Version: def.Version, Library: library.String}
+	}
+	if keys != nil {
+		declared, err := decodeMSSQLSortableStateKeys(stored)
+		if err != nil {
+			return err
+		}
+		if err := checkSortableStateKeysVersion(def.Name, def.Version, declared, keys); err != nil {
+			return err
+		}
 	}
 	if same == 1 || def.ReplaceUnderOpenRuns {
 		return nil

@@ -279,7 +279,7 @@ const continueAsNewReason = "continue_as_new"
 var suspendResultFields = map[string]string{
 	"History":              "carried through the other return as the stripped history and covered by the first guard's history -> unflushed mapping; the events themselves are written per step",
 	"SuspendUntil":         "READ by the worker as nextWakeAt: see suspensionAssigns[nextWakeAt]",
-	"Reason":               "READ by the worker to choose the continue_as_new branch and to log; a hold is only ever of a timer or a signal wait (the kind refusal), never of continue_as_new",
+	"Reason":               "READ by the worker to choose the continue_as_new branch and to log; a hold is only ever of a timer or a store-driven wait, a signal or a promise (the kind refusal), never of continue_as_new",
 	"NewInput":             "READ by the worker for continue_as_new only, which is not a wait and is never held",
 	"NewVersion":           "READ by the worker for continue_as_new only, which is not a wait and is never held",
 	"EventWriteFailure":    "READ by the worker to count the failed event write across the suspension (cleat#4167); see suspensionAssigns[call:w.countEventWriteFailure]. A hold never begins after a failed event write (canPark -> stopBeforeNewWork)",

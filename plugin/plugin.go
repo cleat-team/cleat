@@ -23,6 +23,13 @@
 // linking them into the worker binary. WASM provides process-level
 // isolation so a plugin crash cannot affect the worker or other plugins.
 // The recovery wrappers exist for Go-compiled plugins only.
+//
+// The Go API in this package is internal by intent and is not a contract: it
+// exists for in-tree drivers (plugins/), carries no stability promise to third
+// parties, and may change between releases. What a workflow may depend on is
+// the host-call surface it sees; see
+// docs/contributor/plugins/plugin-developer-guide.md, "Plugins are part of the
+// OS".
 package plugin
 
 import (
@@ -135,9 +142,15 @@ type Rows interface {
 	Err() error
 }
 
-// PluginDB is the database handle available to plugins.
-// It intentionally does not mirror *sql.DB — plugins get a scoped
-// interface appropriate to their declared DatabaseAccess level.
+// PluginDB is the scoped database interface for plugins. The worker supplies
+// it in Environment.DB at Init according to the plugin's declared
+// DatabaseAccess. DatabaseAccessNone yields a nil handle.
+//
+// Internal by intent, not a contract: this is an in-tree driver interface, not
+// an extension point for plugins outside this repository. The contract is the
+// host-call surface a workflow sees; see
+// docs/contributor/plugins/plugin-developer-guide.md, "Plugins are part of the
+// OS".
 type PluginDB interface {
 	Begin(ctx context.Context) (PluginTx, error)
 	Exec(ctx context.Context, query string, args ...any) (int64, error)
@@ -580,6 +593,12 @@ type HasMigrations interface {
 }
 
 // Migration describes a single database migration.
+//
+// Internal by intent, not a contract: an in-tree driver declares its storage
+// here; this is not an extension point for plugins outside this repository.
+// The contract is the host-call surface a workflow sees; see
+// docs/contributor/plugins/plugin-developer-guide.md, "Plugins are part of the
+// OS".
 //
 // Up is the default SQL (PostgreSQL) and is required.
 // UpMySQL and UpMSSQL are optional dialect-specific overrides.

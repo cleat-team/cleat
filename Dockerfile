@@ -61,14 +61,14 @@ RUN attempt=1; \
 COPY . .
 
 # The wasmtime library this worker links is the pinned official release (scripts/wasmtime-archive.pins), digest-checked and prepared by
-# scripts/wasmtime-archive.sh, NOT the copy the wasmtime-go module ships: go.mod names the module version (v48.0.0) and says nothing about which wasmtime
+# scripts/wasmtime-archive.sh, NOT the copy the wasmtime-go module ships: go.mod names the module version (v51.0.0) and says nothing about which wasmtime
 # a build contains (cleat#3701). The script prepares the architecture this stage is running on, so a multi-platform build prepares each in its own stage.
 #
 # This image builds WITHOUT go.work (see .dockerignore), so the module is replaced through a modfile for this build only: go.mod and go.sum are copied,
 # the copy gets the replace, and -modfile points the build at it. A replace in go.mod itself would be refused by `go install pkg@version` for everyone.
 RUN bash scripts/wasmtime-archive.sh prepare \
     && cp go.mod go.wasmtime.mod && cp go.sum go.wasmtime.sum \
-    && go mod edit -modfile=go.wasmtime.mod -replace github.com/bytecodealliance/wasmtime-go/v48=./.wasmtime/wasmtime-go
+    && go mod edit -modfile=go.wasmtime.mod -replace github.com/bytecodealliance/wasmtime-go/v51=./.wasmtime/wasmtime-go
 
 RUN CGO_ENABLED=1 go build -modfile=go.wasmtime.mod -o /cleat-worker ./cmd/cleat-worker
 

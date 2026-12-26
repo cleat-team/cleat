@@ -4,6 +4,14 @@ This guide covers the operational security procedures for running plugins in a
 cleat deployment. It builds on the [plugin security model](../plans/plugin-security-model.md)
 design document and provides day-to-day operational guidance.
 
+> **Scope (2026-12-13, cleat#4940).** Cleat ships in-tree Go drivers compiled
+> into the worker. The `pgvector` driver is currently excluded from that build
+> (IMPROVEMENT-PLAN §3.315). The driver Go API is internal by intent and carries
+> no stability promise. The plugin index and installation procedures below
+> describe the WASM plugin design. The worker does not load installed modules
+> (IMPROVEMENT-PLAN §3.315). See the [plugin developer guide](plugin-developer-guide.md#plugins-are-part-of-the-os)
+> for the driver model that cleat ships.
+
 ## Table of Contents
 
 1. [How tenant isolation works](#1-how-tenant-isolation-works)
@@ -1068,6 +1076,9 @@ pool.SetMaxIdleConns(2)
 > genuinely wazero-typed (`wazero.CompiledModule`), unlike the worker paths
 > corrected elsewhere in this sweep. Tracked as its own item; see
 > IMPROVEMENT-PLAN §3.314.
+
+**2026-12-13 update.** The worker also has `--plugin-db` and
+`--plugin-migrate-db` for PostgreSQL plugin database selection (cleat#4879 S2).
 
 The limits below are the design intent, not the shipped behaviour:
 

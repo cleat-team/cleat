@@ -6,9 +6,10 @@ package testutil
 // migrations/<dialect>/*.sql through migration.Runner. The two copies drifted
 // -- mysql_schema.go declared event_history.service/operation/request
 // nullable where 001_schema.sql declared them NOT NULL, so every MySQL test
-// in the repo ran against a schema production never uses (migration 030 fixed
-// the schema; this guard is what stops the *mechanism* that let it drift back
-// out from under a future change).
+// in the repo ran against a schema production never uses. The shipped
+// migrations/mysql/001_schema.sql now declares them nullable; this guard is
+// what stops the *mechanism* that let it drift back out from under a future
+// change.
 //
 // A `CREATE TABLE` anywhere in this package's Go source is that mechanism:
 // this package is supposed to have no schema of its own, only the one under

@@ -11,6 +11,12 @@ import (
 // reclaim bumps the generation under an exclusive lock on that row, so it either committed before (the predicate matches nothing, ErrFenceLost) or has to wait for this commit. That is
 // the same serialisation Heartbeat gets from its single UPDATE of the lease row; here the write lands on a different row, so the lock is taken explicitly.
 func (s *PostgresStore) PublishQueryState(ctx context.Context, runID, workerID string, generation int64, queryState map[string]string) error {
+	return withPostgresRollbackGuaranteedRetry(ctx, "publish query state", postgresTxRetries, postgresTxRetryDelay, func() error {
+		return s.publishQueryStateOnce(ctx, runID, workerID, generation, queryState)
+	})
+}
+
+func (s *PostgresStore) publishQueryStateOnce(ctx context.Context, runID, workerID string, generation int64, queryState map[string]string) error {
 	if queryState == nil {
 		return nil
 	}
@@ -25,7 +31,7 @@ func (s *PostgresStore) PublishQueryState(ctx context.Context, runID, workerID s
 		return fmt.Errorf("publish query state: encrypt query_state: %w", err)
 	}
 
-	tx, err := s.beginTxWithRLS(ctx)
+	tx, err := s.beginReadCommittedTxWithRLS(ctx)
 	if err != nil {
 		return fmt.Errorf("publish query state: begin: %w", err)
 	}

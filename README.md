@@ -241,17 +241,21 @@ walkthrough with a real-world example.
   MySQL has no row-level security feature at all, so it is documented single-tenant
   only rather than emulating isolation the database can't back up (see
   `docs/reference/multi-tenancy.md`).
-  **All of the above is engine support, not CLI support**: the `cleat` CLI (`deploy`,
-  `versions`, `rollback`, `schedule`, `lock`, `plugin`) only connects to PostgreSQL
-  today, and refuses a MySQL or SQL Server connection string with an explicit error
-  rather than a confusing driver failure. `cmd/deploy-workflow --driver mysql|mssql`
-  is the one multi-dialect entry point, and it covers `deploy` only (see `tiers.yaml`).
-- **Plugin system** -- extensible via LLM, Slack, webhooks, and custom plugins;
-  plugins run in-process with lifecycle hooks.
+  **All of the above is engine support, not CLI support**: which database or worker a
+  `cleat` command can reach depends on the command. `cleat deploy` takes PostgreSQL,
+  MySQL or SQL Server directly (`--db`), or a worker (`--worker-url` or `CLEAT_API`).
+  `versions` and `schedule` take a worker or direct PostgreSQL. `rollback`, `lock` and
+  `plugin install|list|update|uninstall` are direct PostgreSQL, and a command given a
+  connection string it cannot use refuses it with an explicit error rather than a
+  confusing driver failure. `cmd/deploy-workflow --driver mysql|mssql` is one more way
+  to deploy. See [`docs/reference/cli.md`](docs/reference/cli.md) for each command's
+  targets.
+- **Plugin system** -- LLM, Slack, webhooks and other capabilities are in-tree
+  drivers compiled into the worker and run in-process with lifecycle hooks.
 - **WASM workflows** -- write in Go, Rust, Python, Java,
   [TypeScript](docs/tutorials/typescript-quick-start.md), or
-  [C#](docs/tutorials/csharp-quick-start.md) (the last two are tier 2: see
-  `tiers.yaml`), compile to WebAssembly. wasmtime is the only WASM backend cleat has, and it requires CGO --
+  [C#](docs/tutorials/csharp-quick-start.md) (Go, Python and TypeScript are tier 1; the
+  others are tier 2: see `tiers.yaml`), compile to WebAssembly. wasmtime is the only WASM backend cleat has, and it requires CGO --
   CPU/wall-clock/memory limits come from epoch interruption, fuel, and store limits.
   There is no fallback: a `CGO_ENABLED=0` build has no backend at all, and
   `cleat-worker` exits 1 at startup rather than running unfenced (check any worker
@@ -448,12 +452,18 @@ that Homebrew and `go install` both already require guarantee a C toolchain.
 Use Go 1.27.3 for the `go install` by version form (`GOTOOLCHAIN=go1.27.3`; see
 [From source](#from-source-go-and-a-c-toolchain) above).
 
-**Your own project's `go test` on Go 1.27.4 or newer.** A project that imports cleat's
-test packages links the same wasmtime library, which those Go releases reject. Run
-`cleat setup-wasmtime` once in the project with a release `cleat` (the prebuilt download
-or Homebrew): it writes the library to a per-user cache and points the project's `go.work`
-at it. `go install ...@version` builds a `cleat` without the library; use
-`GOTOOLCHAIN=go1.27.3` for that one.
+**Your own project's `go test`.** On Go 1.27.5 or newer, a project that imports cleat's
+test packages links wasmtime with no setup. `cleat setup-wasmtime` used to write a library
+into a per-user cache and point the project's `go.work` at it, because Go 1.27.4's linker
+rejected the library the wasmtime-go module ships. Go 1.27.4 was the only release that
+needed that. Go ships fixes only in the newest patch release of each supported version,
+so 1.27.4 and earlier are out of support, and the command no longer writes anything.
+`cleat setup-wasmtime --check` still reports whether a project links the library a
+release `cleat` carries, and a project an earlier cleat set up keeps working as it is. A
+project's `go.mod` carries no `toolchain` line, so its tests use the Go you have
+installed, not the one a cleat checkout pins: `go env GOVERSION` in the project says
+which. The `go install` by version advice above still names Go 1.27.3; whether Go 1.27.5
+makes it unnecessary is tracked in cleat#4954.
 The formula's test block additionally runs `cleat-worker --verify-backend`, so
 a worker that cannot construct the backend fails the `brew install` rather
 than being discovered later.

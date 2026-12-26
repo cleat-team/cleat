@@ -30,7 +30,7 @@ func (rs *realShards) runVersion(t *testing.T, i int, id string) int {
 }
 
 func TestARoutedOrTaggedVersionIsHonouredForARunOnANonDesignatedShard(t *testing.T) {
-	rs := newRealShards(t, "cleat_shard_defs_routing", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	ctx := context.Background()
 	const child = "shard-defs-routed-child"
 	const parentName = "shard-defs-routed-parent"

@@ -741,6 +741,11 @@ public class HostCalls {
      * could be: there is no callback parameter. See IMPROVEMENT-PLAN 3.73.
      * <p>
      * Use {@link #deferFunc(Runnable)} for cleanup that actually runs.
+     * <p>
+     * The host refuses a registration made after the run has suspended, a
+     * continue-as-new included (cleat#4285). That is not an ordinary failure:
+     * this throws {@link SuspendSignal}, which the generated entry point turns
+     * into the suspension, so do not wrap the call in {@code catch (Exception)}.
      *
      * @param description a human-readable description of the cleanup action
      * @return a result containing the defer ID on success, or an error
@@ -758,6 +763,10 @@ public class HostCalls {
      * did not finish the way it meant to. It does NOT run when the workflow
      * suspends: a suspended workflow has not exited and its cleanup is still
      * pending.
+     *
+     * <p>Like {@link #cleatDefer(String)} this throws {@link SuspendSignal} when
+     * the host refuses the registration because the run has already suspended,
+     * and the body is then not registered (cleat#5253).
      *
      * @param body the cleanup to run. Exceptions it throws are swallowed so one
      *             bad cleanup cannot stop the others.
@@ -785,6 +794,9 @@ public class HostCalls {
         long result = cleatDeferRaw(
             p[0], p[1],
             Memory.OUTPUT_OFFSET, Memory.OUT_BUF_SIZE);
+
+        // cleat#5253 (cleat#4285): the host refuses a registration after a suspension; read as an error code the stop word is a success.
+        Memory.throwIfStopped(result);
 
         int errCode = Memory.decodeSimpleErrCode(result);
         int deferIdLen = Memory.decodeSimpleExtra(result);

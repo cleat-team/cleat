@@ -527,3 +527,32 @@ func BranchOnChildResult(h cleat.HostCalls, input string) (string, error) {
 func ChildAnswersVersion(h cleat.HostCalls, input string) (string, error) {
 	return `{"api_key":"sk-live-SECRET123","version":"1.2.3"}`, nil
 }
+
+// DeferSuspendsInDrain is the cross-SDK fixture for the defer-suspension rule (ABI.md section 2.10c, cleat#4183).
+//
+// OLDER is registered first, so it runs last. NEWER calls, sleeps a minute and calls again. Nothing here catches: a
+// suspension unwinds the body that saw it, so a body that handles its own suspension (O2) is not exercised.
+func DeferSuspendsInDrain(h cleat.HostCalls, input string) (string, error) {
+	if _, err := h.DurableDeferFunc(func() {
+		if _, err := h.DurableCall("cleanup", "older", `{}`); err != nil {
+			panic(err)
+		}
+	}); err != nil {
+		return "", err
+	}
+	if _, err := h.DurableDeferFunc(func() {
+		if _, err := h.DurableCall("cleanup", "newer_before", `{}`); err != nil {
+			panic(err)
+		}
+		h.DurableSleepMs(60000)
+		if _, err := h.DurableCall("cleanup", "newer_after", `{}`); err != nil {
+			panic(err)
+		}
+	}); err != nil {
+		return "", err
+	}
+	if _, err := h.DurableCall("work", "body", `{}`); err != nil {
+		return "", err
+	}
+	return `{"result":"done"}`, nil
+}

@@ -1,9 +1,13 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"time"
+
+	"github.com/cleat-team/cleat/wasm"
 )
 
 // ExposureClass is one of a closed set of three, carried per workflow-definition
@@ -232,14 +236,41 @@ func ResolveDeployableExposure(declared, requested ExposureClass, tenantAllowsPu
 	return resolved, nil
 }
 
+// ValidateWorkflowMaxMemoryMB checks a definition's guest memory request against
+// the deploy target's cap and the measured startup minimum for its artifact.
+func ValidateWorkflowMaxMemoryMB(requestMB, capMB int, artifact []byte) error {
+	if requestMB < 0 || requestMB > math.MaxInt32 {
+		return fmt.Errorf("max_memory_mb must be between 0 (operator default) and %d, got %d", math.MaxInt32, requestMB)
+	}
+	if requestMB == 0 {
+		return nil
+	}
+	if requestMB > capMB {
+		return fmt.Errorf("requested guest memory limit %d MiB exceeds the deploy cap of %d MiB", requestMB, capMB)
+	}
+	// C# is the only language with a measured startup minimum (cleat#4077).
+	if minimum, measured := workflowMemoryStartupMinimumMB[wasm.DetectLanguage(artifact)]; measured && requestMB < minimum.mb {
+		return fmt.Errorf("requested guest memory limit %d MiB is below %d MiB, the measured %s startup minimum", requestMB, minimum.mb, minimum.runtime)
+	}
+	return nil
+}
+
+var workflowMemoryStartupMinimumMB = map[string]struct {
+	mb      int
+	runtime string
+}{
+	"csharp": {52, "C# .NET runtime"},
+}
+
 type WorkflowDef struct {
-	Name       string            `json:"name"`
-	Version    int               `json:"version"`
-	WASMBytes  []byte            `json:"wasm_bytes,omitempty"`
-	ABIVersion int               `json:"abi_version"`
-	MinVersion int               `json:"min_version"`
-	PluginDeps map[string]string `json:"plugin_deps,omitempty"`
-	CreatedAt  time.Time         `json:"created_at"`
+	SortableStateKeys []string          `json:"sortable_state_keys,omitempty"`
+	Name              string            `json:"name"`
+	Version           int               `json:"version"`
+	WASMBytes         []byte            `json:"wasm_bytes,omitempty"`
+	ABIVersion        int               `json:"abi_version"`
+	MinVersion        int               `json:"min_version"`
+	PluginDeps        map[string]string `json:"plugin_deps,omitempty"`
+	CreatedAt         time.Time         `json:"created_at"`
 
 	// EntryPointSchemas carries the JSON Schema internal/jsonschema computed
 	// at build time for this version's entry points, keyed by entry point
@@ -315,12 +346,35 @@ type WorkflowDef struct {
 	// endpoint-set cap would stay, silently mis-tuning the version it was not
 	// chosen for. See cleat#889.
 	MaxHistoryLength int `json:"max_history_length,omitempty"`
+	// MaxMemoryMB is the requested guest memory limit in MiB. Zero selects the operator default.
+	MaxMemoryMB int `json:"max_memory_mb,omitempty"`
 	// ReplaceUnderOpenRuns lets DeployWorkflowDef replace the WASM of a
 	// (tenant, name, version) whose bytes differ while runs of that version are
 	// still open. Off by default, and deliberately: a run replays its history under
 	// the bytes the definition holds, so this is a hot-fix a person chose, never
 	// something a default can reach. cleat#3497. Not part of the wire form.
 	ReplaceUnderOpenRuns bool `json:"-"`
+	// TaskQueue is the queue this version's runs are routed to (cleat#4878 S1).
+	// Empty means "the caller did not say": a first deploy writes "default", the
+	// column default on all three dialects, and a redeploy of an existing
+	// (tenant, name, version) keeps the queue already stored, so a caller that
+	// predates this field cannot reset a custom queue. A non-empty value is
+	// written on insert and on redeploy alike, "default" included, and is stored
+	// verbatim (no trimming).
+	//
+	// Tagged json:"-" in S1: it was added before the wire carried it, and
+	// cmd/cleat-worker's WorkflowDefWire mirror (and the versions listing that
+	// serialises this type whole) belong to the wire slice, S2, which gives it
+	// its task_queue tag.
+	TaskQueue string `json:"-"`
+	// CarryForwardOnConflict, when set, makes DeployWorkflowDef's conflict arm keep the matched
+	// row's exposure, disabled_at, gc_eligible and input_validation_disabled as they are at write
+	// time; on insert the payload values are written as usual. The zero value keeps the store
+	// policy every existing writer relies on (the conflict arm assigns the payload). Set by
+	// `cleat deploy`'s direct store targets (cleat#4878 S5), whose payload carries no opinion
+	// about those four columns. Evaluated inside the upsert statement, never as a read followed by
+	// a write-back. Not part of the wire form.
+	CarryForwardOnConflict bool `json:"-"`
 }
 
 // EntryPointSchema is one entry point's build-time-computed JSON Schema
@@ -415,6 +469,10 @@ type WorkflowInstance struct {
 	ErrorCode  string          `json:"error_code,omitempty"`
 	ErrorOp    string          `json:"error_op,omitempty"`
 	AssignedTo string          `json:"assigned_to"`
+
+	// ListSortValue and ListShard carry the cursor position for state-ordered pages.
+	ListSortValue *StateSortValue `json:"-"`
+	ListShard     string          `json:"-"`
 
 	// CompletedBy is the worker that took this run to a terminal status, or
 	// empty if none did. cleat#1118.
@@ -631,6 +689,13 @@ type WorkflowInstance struct {
 	// (cleat#4857). It is populated by the same claims as WriteFailureSuspends, and nil means "not read" on every other path, never
 	// "zero": the worker never fails a run on a nil count, and clears a possibly-stale one. json:"-": it is not an API field.
 	PluginCheckReleases *int64 `json:"-"`
+
+	// CapabilityCheckReleases is how many consecutive times a worker released this run because it does not serve a capability the run's
+	// binary requires (cleat#4946). It is its own column, never the shared plugin_check counter: the two bounds are independent, and a
+	// claim that passes one must not reset the other. Populated by the same claims as WriteFailureSuspends, and nil means "not read" on
+	// every other path, never "zero": the worker never fails a run on a nil count, and clears a possibly-stale one. json:"-": it is not
+	// an API field.
+	CapabilityCheckReleases *int64 `json:"-"`
 }
 
 // GenerationKey identifies one execution's claim on a run: the run it is
@@ -814,8 +879,7 @@ type WorkflowFilter struct {
 	InputContains string
 	// ResultContains is the counterpart to InputContains for the result
 	// payload. Both are UNINDEXED on every dialect and deliberately so: a
-	// trigram index over serialized JSON amplifies every write, which
-	// migrations/postgres/033 records rejecting for that reason. They are
+	// trigram index over serialized JSON amplifies every write. They are
 	// separate parameters so that the cost is chosen rather than inherited --
 	// Search used to include both and made every search pay for them.
 	ResultContains string
@@ -916,26 +980,33 @@ type WorkflowFilter struct {
 	IncludeState bool
 	StateKeys    []string
 	// MaxStateBytes, when positive, bounds the published state (keys and values summed) a listing that sets
-	// IncludeState will read. The store stops scanning at the run that passes it and returns a
-	// *ListedStateTooLargeError, so a page of large state is not materialised before being refused. 0 is no bound.
+	// IncludeState can return. A page over the budget returns a *ListedStateTooLargeError.
+	// State ordering checks the completeness of the selected page before reporting its budget result.
+	// A zero limit leaves the budget unbounded.
 	MaxStateBytes int
 
-	// OrderBy is "" (the default order) or ListOrderCreatedAt; anything else is ErrListOrderUnsupported. OrderAsc
-	// lists oldest first; the default is newest first, as it always was. The run id breaks ties in the same
-	// direction, so the order is total (workflowListOrder says why that matters).
-	OrderBy  string
-	OrderAsc bool
+	// OrderBy is "" (the default order) or ListOrderCreatedAt. OrderState
+	// selects a published state key on stores that support state ordering.
+	// OrderAsc sets the direction for the primary order and tie breaks.
+	OrderBy    string
+	OrderState string
+	OrderAsc   bool
+	// AfterStateOrderRead checks the final state-order attempt before any page
+	// is returned, including a page selected again after a deletion.
+	AfterStateOrderRead func(context.Context) error
 	// After, when set, keeps only the runs strictly after that position in the listing's order: a KEYSET, which
 	// pages without the shift an offset suffers when a run arrives at the front. It cannot be combined with
 	// Offset (ErrListCursorWithOffset). CountWorkflows ignores it, so the total stays the total of the filter.
 	After *WorkflowListPosition
 }
 
-// WorkflowListPosition is a place in the listing's order: the created_at and id of a run. The page after it is
-// the runs that sort after this pair, in whichever direction the listing runs.
+// WorkflowListPosition marks the last run of a page with its ID, timestamp or
+// state sort value, and shard name for state ordering across shards.
 type WorkflowListPosition struct {
-	CreatedAt time.Time
-	ID        string
+	StateSortValue *StateSortValue
+	Shard          string
+	CreatedAt      time.Time
+	ID             string
 }
 
 // queryStateConditionCount is how many conditions the published-state filter carries: one per key in each

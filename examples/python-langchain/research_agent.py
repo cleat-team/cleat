@@ -11,7 +11,7 @@ Demonstrates:
 Usage (WASM / cleat CLI)::
 
     cleat build --target python --entry research_agent.py:langchain_research_agent
-    cleat run --wasm langchain_research_agent.wasm --entry-point LangChainResearchAgent \
+    cleat run --wasm LangChainResearchAgent.wasm --entry-point LangChainResearchAgent \
       --input '{"topic": "Compare Temporal, DBOS, and Cleat"}'
 
 Usage (standalone test, no WASM needed)::
@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from typing import Any
 
 # Make the python-sdk available when running standalone
@@ -150,7 +151,6 @@ def _execute_calculator(h: HostCalls, expression: str) -> str:
 def _execute_get_current_date(h: HostCalls) -> str:
     """Return the current UTC date via the deterministic clock (h.now())."""
     now_ms = h.now()
-    from datetime import datetime, timezone
     now = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)
     return json.dumps({
         "date": now.strftime("%Y-%m-%d"),

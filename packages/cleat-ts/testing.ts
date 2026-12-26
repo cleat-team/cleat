@@ -146,7 +146,7 @@ function stringifyValues(values: Record<string, unknown>): Record<string, string
 function runnerPath(): string {
   const fromEnv = process.env.CLEAT_TS_RUN;
   if (fromEnv && fromEnv !== "") return fromEnv;
-  return "cleat-ts-run"; // PATH; the tier-2 job and the package's own test put it there
+  return "cleat-ts-run"; // PATH; the TypeScript CI jobs and the package's own test put it there
 }
 
 /**

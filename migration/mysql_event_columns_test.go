@@ -37,8 +37,9 @@ import (
 // The path that does NOT survive is WriteCallIntent (engine/store_intent.go),
 // a plain INSERT with no IGNORE, covered by the second subtest below.
 //
-// To watch this fail, drop migrations/mysql/030 and re-run: the intent subtest
-// reports Error 1048 (23000): Column 'request' cannot be null.
+// To watch this fail, declare event_history.service/operation/request NOT NULL
+// in migrations/mysql/001_schema.sql and re-run: the intent subtest reports
+// Error 1048 (23000): Column 'request' cannot be null.
 func TestShippedMySQLSchemaAcceptsEventsWithEmptyCallColumns(t *testing.T) {
 	db := newMySQLScratchDB(t, "cleat_migration_mysql_event_columns_test")
 	ctx := context.Background()
@@ -74,8 +75,9 @@ func TestShippedMySQLSchemaAcceptsEventsWithEmptyCallColumns(t *testing.T) {
 	})
 
 	// The path with no INSERT IGNORE behind it. This is the subtest that goes
-	// red without migration 030 -- and it is the reason the fix is a migration
-	// rather than a note saying the coercion is harmless.
+	// red without the nullability fix in migrations/mysql/001_schema.sql -- and
+	// it is the reason the fix is a migration rather than a note saying the
+	// coercion is harmless.
 	t.Run("plain INSERT accepts a NULL request", func(t *testing.T) {
 		// The FK chain is workflow_defs -> workflow_instances -> event_history,
 		// so both ancestors have to exist. Seeding them is not incidental

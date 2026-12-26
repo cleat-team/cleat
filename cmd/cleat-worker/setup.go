@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"container/list"
 	"context"
 	"crypto/rand"
@@ -57,6 +58,16 @@ type wasmBlob struct {
 	digest string
 	bytes  []byte
 	refs   int
+
+	// capOnce guards the capability pre-flight's derived required set for these bytes (cleat#4946 slice 3c):
+	// capIDs is the sorted required call.* ids and capReason a non-empty unmeasured reason. It is computed once per DISTINCT set of
+	// bytes -- blobs are shared by content across tenants, so this is stronger than once per key -- and lives on the blob so its
+	// lifetime is the bytes' lifetime, rather than a second map with its own eviction rules. sync.Once is the synchronization: the
+	// claim path runs on many goroutines and wasmLRUCache.get hands the bytes out after releasing c.mu, so a field read "under the
+	// mutex" is not possible without holding the lock across the parse. Only ever read through wasmLRUCache.requiredCallIDs.
+	capOnce   sync.Once
+	capIDs    []string
+	capReason string
 }
 
 // wasmLRUEntry is stored in container/list for LRU ordering.
@@ -97,6 +108,53 @@ func newWasmLRUCache(maxEntries, maxMB int) *wasmLRUCache {
 		maxEnts:  maxEntries,
 		maxBytes: int64(maxMB) * 1024 * 1024,
 	}
+}
+
+// wasmCacheKey is the one place the cache key "tenant/defName:version" is built. loadWASM and the capability pre-flight's blob lookup
+// must agree exactly, or the pre-flight could read a blob interned under a different key -- so the format is spelled once.
+func wasmCacheKey(cacheTenant, defName string, defVersion int) string {
+	return cacheTenant + "/" + defName + ":" + strconv.Itoa(defVersion)
+}
+
+// requiredCallIDs returns the required call.* ids and the unmeasured reason for the module a claim just loaded, computing them once
+// per distinct blob (cleat#4946 slice 3c).
+//
+// The blob pointer is read while c.mu is held, and only the pointer: putDigested rewrites e.blob under the same mutex on a force-replace
+// (setup.go's adoptWASM/loadWASM remove+intern paths), so dereferencing it after the unlock would be a data race. Everything after the
+// unlock is safe: wasmBlob.bytes is immutable once interned, and sync.Once gives the happens-before for capIDs/capReason. The
+// derivation runs outside the lock on purpose -- holding c.mu across a parse would serialize every claim on the cache.
+//
+// The loaded bytes are compared with the blob's by IDENTITY (length plus the address of the first byte), not by content. loadWASM
+// returns the blob's own slice on a hit and the slice it just interned on a miss, so identity holds; when it does not -- a concurrent
+// force-replace between loadWASM returning and this lookup, or equal bytes interned from a different slice for another tenant -- the
+// bytes in hand are derived directly and uncached. That is still correct, just not free, and it is O(1) where bytes.Equal over a 19 MB
+// module would be a full memcmp on every claim, larger than the 108-790 ns parse the cache exists to avoid.
+func (c *wasmLRUCache) requiredCallIDs(key string, wasmBytes []byte) ([]string, string) {
+	var b *wasmBlob
+	c.mu.Lock()
+	if elem, ok := c.index[key]; ok {
+		b = elem.Value.(*wasmLRUEntry).blob
+	}
+	c.mu.Unlock()
+
+	if b != nil {
+		sameBytes := len(b.bytes) == len(wasmBytes) &&
+			(len(wasmBytes) == 0 || &b.bytes[0] == &wasmBytes[0])
+		if sameBytes {
+			b.capOnce.Do(func() { b.capIDs, b.capReason = deriveRequiredCallIDs(b.bytes) })
+			return b.capIDs, b.capReason
+		}
+	}
+	return deriveRequiredCallIDs(wasmBytes)
+}
+
+// deriveRequiredCallIDs is the seam the once-per-blob test swaps for a counter: the property that test pins is call FREQUENCY through
+// the sync.Once, which a stub measures exactly and a production counter could not justify. The third value of requiredCallIDsFor is
+// deliberately dropped: an err yields "nothing required, run it", the same verdict the unmeasured skip gives and the only one the
+// wrapper's header permits a claim-path caller (it is unreachable in a running worker -- startup exits 1 if the registry does not load).
+var deriveRequiredCallIDs = func(wasmBytes []byte) ([]string, string) {
+	ids, reason, _ := requiredCallIDsFor(wasmBytes)
+	return ids, reason
 }
 
 func (c *wasmLRUCache) get(key string) ([]byte, bool) {
@@ -274,6 +332,8 @@ type serviceGrantChecker interface {
 	Granted(ctx context.Context, tenant, service string) (bool, error)
 }
 
+type fetchDialFunc func(context.Context, string, string) (net.Conn, error)
+
 // dbServiceCaller implements engine.ServiceCaller for the worker.
 type dbServiceCaller struct {
 	store       engine.WorkflowStore
@@ -330,6 +390,9 @@ type dbServiceCaller struct {
 	// It is a field only so that tests pinning non-egress behaviour can reach
 	// an httptest server. cleat#1565.
 	egress *engine.EgressGuard
+
+	// fetchDial is an optional final dial, after the workflow fetch guard checks policy.
+	fetchDial fetchDialFunc
 
 	// privateHosts is the operator's set of hosts permitted to be private
 	// addresses, from --plugin-egress-allow-private. Never nil: the zero value
@@ -1192,7 +1255,7 @@ func (c *dbServiceCaller) egressGuard(ctx context.Context) *engine.EgressGuard {
 	if c.egress != nil {
 		return c.egress // a test supplied one
 	}
-	g := &engine.EgressGuard{OperatorAllows: operatorAllowFunc(c.operatorEgress)}
+	g := &engine.EgressGuard{OperatorAllows: operatorAllowFunc(c.operatorEgress), Dial: c.fetchDial}
 	if c.egressAllow == nil {
 		// No allowlist source configured: AllowHost stays nil and the guard
 		// denies. Deliberately not a nil-check that opens the gate.
@@ -2843,6 +2906,9 @@ type Worker struct {
 	// caller, so the caller's own field is out of reach from there.
 	egress *engine.EgressGuard
 
+	// fetchDial is an optional final dial, after the workflow fetch guard checks policy.
+	fetchDial fetchDialFunc
+
 	// serviceEndpoints maps a service name to its declaration, from
 	// --service-endpoints and --services-file. Passed to every dbServiceCaller
 	// this worker builds.
@@ -2890,6 +2956,15 @@ type Worker struct {
 	// cap; both are read only through workflowFetcherFor. cleat#3377.
 	workflowFetch        bool
 	workflowFetchMaxBody int64
+
+	// servedCapabilityRows is this process's served form as rows for the pool capability
+	// record (cleat#4946), computed once at startup by servedCalls and carried on the SIGHUP
+	// re-registration so it is never recomputed.
+	servedCapabilityRows []engine.CapabilityRow
+	// servedCallIDs is the set of call.* ids this worker claims to serve right now, built
+	// from the SERVED rows only (servedCallIDsFrom). The claim-time backstop (slice 3c)
+	// checks a run's required ids against it.
+	servedCallIDs map[string]bool
 
 	// secrets resolves ${secret:name} in a DurableCall's request, on the way
 	// out to the service. Nil leaves references as literal text -- the same
@@ -3210,7 +3285,12 @@ type Worker struct {
 	// runtime recheck can never disagree with boot about what "current" means.
 	// Nil in a Worker built without the full main() setup (most unit tests),
 	// which schemaCheckLoop treats as "nothing to check" rather than a panic.
-	schemaMigrator      *migration.Runner
+	schemaMigrator *migration.Runner
+	// pluginSchemaDB is the pool the readiness recheck reads the plugin schema
+	// through; nil means w.db. pluginDatabase is true when that is a separate
+	// plugin database (cleat#4879), whose errors are built from SQLSTATE alone.
+	pluginSchemaDB      *sql.DB
+	pluginDatabase      bool
 	schemaCheckInterval time.Duration
 	// schemaBehind is read by healthReport() on every /readyz request without
 	// touching the database -- set only by schemaCheckLoop, matching dbReach's
@@ -4478,6 +4558,21 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		return
 	}
 
+	// The exact definition's request can change on a same-byte redeploy.
+	// Resolve it once per fresh dispatch, independently of the WASM caches.
+	maxMemoryMB := 0
+	if reader, ok := execStore.(engine.WorkflowMemoryLimitReader); ok {
+		requested, err := reader.LoadWorkflowMaxMemoryMB(execCtx, wf.DefName, wf.DefVersion)
+		if err != nil {
+			if w.releaseIfStopped(wf, "memory limit read", err) {
+				return
+			}
+			w.releaseForLimitsUnavailable(wf, err)
+			return
+		}
+		maxMemoryMB = requested
+	}
+
 	// ---- Assign trace ID ----
 	traceID := wf.TraceID
 	if traceID == "" {
@@ -4652,7 +4747,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		// is the wrong one, not that the run is unrunnable. cleat#1710.
 		if problems := pluginDepProblems(workerPlugins, wfMeta.PluginDeps); len(problems) > 0 {
 			if pluginCheckExhausted(wf.PluginCheckReleases) {
-				// cleat#4857: the one bounded exception to cleat#1710. See plugin_check_bound.go.
+				// cleat#4857: one of the two bounded exceptions to cleat#1710 (the other is capability_check, cleat#4946). See plugin_check_bound.go.
 				w.failRunForPluginCheckExhausted(wf, workflowStartTime, *wf.PluginCheckReleases, problems)
 				return
 			}
@@ -4667,6 +4762,12 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		w.clearPluginCheckReleases(wf, execStore)
 	}
 
+	// (c) The claim-time capability backstop (cleat#4946 slice 3c; design §9.9 item 3). Placed AFTER the plugin-counter reset so that
+	// reset stays unconditional with respect to this check: a claim that served the run resets both counters, whichever check decides.
+	if w.preflightCapabilityCheck(wf, workflowStartTime, wasmBytes, execStore) {
+		return
+	}
+
 	// Extract child binding policy from WASM metadata for the engine.
 	var childBindingPolicy string
 	if wfMeta != nil {
@@ -4676,6 +4777,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	// egressAllow is what makes http.fetch usable at all: without it the guard
 	// has no allowlist and refuses every destination. cleat#1565.
 	caller := &dbServiceCaller{
+		fetchDial:          w.fetchDial,
 		store:              execStore,
 		workerID:           w.id,
 		benchSvcURL:        *benchSvcURL,
@@ -5050,6 +5152,12 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	// run's next durable call is fencedRuns via WithCanStartNewWork above,
 	// not this context -- see fencedRuns' doc comment for the measurement
 	// showing wasmtime's host-call dispatch never observes it.
+	if metrics := w.Metrics; metrics != nil {
+		execCtx = engine.WithGuestLinearMemoryObserver(execCtx, wf.DefName, func(ctx context.Context, workflowName, language string, bytes uint64) {
+			metrics.RecordWorkflowGuestLinearMemory(ctx, workflowName, language, bytes)
+		})
+	}
+	execCtx = engine.WithWorkflowMaxMemoryMB(execCtx, maxMemoryMB)
 	result, resultHistory, suspended, _, queryState, err := eng.Replay(execCtx, wasmBytes, entryPoint, inputJSON, history)
 	engineElapsed := time.Since(engineStart)
 	if len(history) > 0 {
@@ -5189,7 +5297,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 			return
 		}
 		w.logger.InfoContext(context.Background(), "continue_as_new: starting new run", "worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID, "next_version", nextVersion)
-		newRunID, err := execStore.ContinueAsNew(w.ctx, wf.ID, w.id, wf.Generation, wf.DefName, nextVersion, json.RawMessage(suspended.NewInput), newEvents, result, queryState, wf.Priority)
+		newRunID, err := execStore.ContinueAsNew(engine.WithContinuationRecordFrom(w.ctx, history), wf.ID, w.id, wf.Generation, wf.DefName, nextVersion, json.RawMessage(suspended.NewInput), newEvents, result, queryState, wf.Priority)
 		if errors.Is(err, engine.ErrFenceLost) {
 			// Normal and expected under reaping: another worker now owns
 			// this workflow (this one was reaped as stale and reclaimed).
@@ -8458,7 +8566,7 @@ func (w *Worker) runSchemaCheck() {
 	ctx, cancel := context.WithTimeout(w.ctx, schemaCheckDeadline)
 	defer cancel()
 
-	err := verifySchema(ctx, w.schemaMigrator, w.db, plugin.Dialect(w.dbDialect), w.plugList, w.schemaName,
+	err := verifySchema(ctx, w.schemaMigrator, cmp.Or(w.pluginSchemaDB, w.db), w.pluginDatabase, plugin.Dialect(w.dbDialect), w.plugList, w.schemaName,
 		func(msg string, args ...any) {
 			w.logger.WarnContext(context.Background(), msg, append([]any{"worker_id", w.id}, args...)...)
 		})
@@ -9191,7 +9299,7 @@ func (w *Worker) loadWASM(store engine.WorkflowStore, cacheTenant, defName strin
 	// without also keying the caches would convert the failure above into a
 	// silent cross-tenant execution -- strictly worse. Both halves are one
 	// change for that reason.
-	key := cacheTenant + "/" + defName + ":" + strconv.Itoa(defVersion)
+	key := wasmCacheKey(cacheTenant, defName, defVersion)
 
 	// Check in-memory cache first.
 	//
@@ -9820,8 +9928,8 @@ const defaultUnservableBackoff = 5 * time.Second
 // the workers that have the plugin are not a small minority of the pool that claims; (1-f)^N is the chance N claims in a row all miss when a
 // fraction f of them can serve the run (DERIVED, not measured). The run it fails ends `failed` and RetryWorkflow does not bring it back.
 //
-// Only plugin_check is bounded. version_check, history_decrypt and compaction_state_decrypt stay unbounded, and a release for any other
-// reason leaves the count alone.
+// plugin_check and capability_check are bounded, each by its own stored count. version_check, history_decrypt and compaction_state_decrypt
+// stay unbounded, and a release for any other reason leaves both counts alone.
 func (w *Worker) releaseForAnotherWorker(wf *engine.WorkflowInstance, reason, op string) {
 	ctx := context.Background()
 	if w.Metrics != nil {
@@ -9843,7 +9951,55 @@ func (w *Worker) releaseForAnotherWorker(wf *engine.WorkflowInstance, reason, op
 		})
 		return
 	}
+	if op == opCapabilityCheck {
+		w.returnToQueueWith(wf, 0, func(ctx context.Context, st engine.WorkflowStore, until time.Time) error {
+			return w.releaseCountingCapabilityCheck(ctx, wf, reason, st, until)
+		})
+		return
+	}
 	w.returnToQueueAfterBackoff(wf)
+}
+
+// preflightCapabilityCheck is the claim-time backstop behind the deploy admission check (cleat#4946 slice 3c; design §9.9 item 3). It
+// re-derives the run's required call.* ids from the module THIS worker loaded, checks them against THIS worker's own served set
+// (w.servedCallIDs), and releases the run for a worker that serves them. It returns true when it handled the run (released or failed
+// it) and the caller must stop.
+//
+// The cache is per blob, keyed exactly as loadWASM keyed the bytes the caller holds, so a require-set derivation happens once per
+// distinct module rather than once per claim.
+//
+// An unmeasured required set skips the check entirely (design §9.10): the claim path re-derives exactly the set the deploy check saw, so
+// the same reason applies here, and a component, a truncated module or an artefact newer than this worker's ABI is admitted and runs as
+// today (a component is exempt from claim-time derivation). The counter is still cleared on that path: a claim that served the run -- judged or not
+// -- is the strongest reset signal, and keeping the reset unconditional with respect to the check matches the plugin reset above it.
+//
+// w.servedCallIDs is deliberately NOT guarded against nil: a nil set behaves as an empty one, so a construction path that forgets the
+// field fails loudly (every run is released) rather than silently disabling the backstop -- the "mechanism exists and is wired to
+// nothing" class.
+func (w *Worker) preflightCapabilityCheck(wf *engine.WorkflowInstance, startedAt time.Time, wasmBytes []byte, execStore engine.WorkflowStore) bool {
+	ids, unmeasuredReason := w.wasmCache.requiredCallIDs(wasmCacheKey(w.cacheTenantFor(wf.TenantID), wf.DefName, wf.DefVersion), wasmBytes)
+	if unmeasuredReason == "" {
+		var missing []string
+		for _, id := range ids {
+			if !w.servedCallIDs[id] {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			if capabilityCheckExhausted(wf.CapabilityCheckReleases) {
+				// cleat#4946: one of the two bounded exceptions to cleat#1710 (the other is plugin_check, cleat#4857). See capability_check_bound.go.
+				w.failRunForCapabilityCheckExhausted(wf, startedAt, *wf.CapabilityCheckReleases, missing)
+			} else {
+				w.releaseForAnotherWorker(wf, "required capabilities this worker does not serve: "+strings.Join(missing, ", "), "capability_check")
+			}
+			return true
+		}
+	}
+	// Pass, nothing required, or an unmeasured set: reset the count, skipping the write when the claim already read a 0.
+	if n := wf.CapabilityCheckReleases; n == nil || *n != 0 {
+		w.clearCapabilityCheckReleases(wf, execStore)
+	}
+	return false
 }
 
 // releaseForLimitsUnavailable returns a run to the queue because the engine
@@ -9922,9 +10078,9 @@ func (w *Worker) returnToQueueAfter(wf *engine.WorkflowInstance, at time.Duratio
 	})
 }
 
-// returnToQueueWith is returnToQueueAfter with the release itself supplied by the caller, so that the one release reason that is counted
-// (plugin_check, cleat#4857) can use a store call that adds to the stored count in the same UPDATE. The backoff, the lost-fence DEBUG and
-// the "stays claimed" WARN are the same for every release.
+// returnToQueueWith is returnToQueueAfter with the release itself supplied by the caller, so that the release reasons that are counted
+// (plugin_check, cleat#4857, and capability_check, cleat#4946) can use a store call that adds to their stored count in the same UPDATE. The
+// backoff, the lost-fence DEBUG and the "stays claimed" WARN are the same for every release.
 func (w *Worker) returnToQueueWith(wf *engine.WorkflowInstance, at time.Duration, release func(ctx context.Context, st engine.WorkflowStore, until time.Time) error) {
 	ctx := context.Background()
 	st, done := w.storeFor(wf)
@@ -10517,10 +10673,9 @@ func (w *Worker) dueSchedules() ([]engine.Schedule, error) {
 //
 // With claimAcrossTenants set it claims across tenants by rotation
 // (claimRotating): one enumeration of the tenant list per tick, then up to
-// --claim-tenants-per-tick per-tenant claims, each through a store scoped to
-// that tenant. Each claimed workflow then executes against a store scoped to
-// its OWN tenant -- see storeForTenant -- so no claim or execution ever runs in
-// a tenant's context but its own.
+// --claim-tenants-per-tick distinct tenants, each with one first-round claim
+// and at most one extra claim. Each claim and execution uses a store scoped to
+// its own tenant (see storeForTenant).
 //
 // A worker that cannot rotate -- no store factory, or a store that cannot
 // enumerate tenants -- falls back rather than failing (errRotatingClaimUnavailable,
@@ -11045,5 +11200,23 @@ func (w *Worker) holdEndedFor(wf *engine.WorkflowInstance) func(ctx context.Cont
 				return err
 			}
 		}
+	}
+}
+
+func warnSortableStateIsolation(ctx context.Context, logger *slog.Logger, targets []shardMigrationTarget) {
+	var elevated []string
+	for _, target := range targets {
+		var isolation string
+		if err := target.db.QueryRowContext(ctx, `SHOW default_transaction_isolation`).Scan(&isolation); err != nil {
+			logger.WarnContext(ctx, "could not read default_transaction_isolation", "shard", target.name, "error", err)
+			continue
+		}
+		if isolation == "repeatable read" || isolation == "serializable" {
+			elevated = append(elevated, cmp.Or(target.name, "worker")+"="+isolation)
+		}
+	}
+	if len(elevated) > 0 {
+		logger.WarnContext(ctx, "elevated default_transaction_isolation: unpinned writes projecting sortable state keys will fail with SQLSTATE 55000",
+			"pools", elevated)
 	}
 }

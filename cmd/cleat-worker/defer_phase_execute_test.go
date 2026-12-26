@@ -319,6 +319,21 @@ func newRealDeferPhaseWorker(t *testing.T, db *sql.DB, store engine.WorkflowStor
 	// (Unix epoch) as an unrecovered fence loss -- this worker never runs a
 	// heartbeat loop, so nothing else would ever advance it. cleat#2008.
 	w.lastHeartbeatOK.Store(time.Now().UnixNano())
+
+	// servedCallIDs is the claim-time capability backstop's input (cleat#4946 slice 3c). This helper builds a Worker literal, so without a
+	// value every real-guest run would be RELEASED -- and, after the bound, failed -- instead of executed: a Go guest imports
+	// env.cleat_*, so requiredCallIDsFor returns a non-empty set and a nil set misses every id. This is a fixture default that claims
+	// every call.* id the embedded file form advertises, which is every id a Go guest can import; capability tests replace it.
+	ad, err := embeddedFileAd()
+	if err != nil {
+		t.Fatalf("embeddedFileAd: %v", err)
+	}
+	w.servedCallIDs = make(map[string]bool, len(ad.Capabilities))
+	for _, c := range ad.Capabilities {
+		if strings.HasPrefix(c.ID, "call.") {
+			w.servedCallIDs[c.ID] = true
+		}
+	}
 	return w
 }
 

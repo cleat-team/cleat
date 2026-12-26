@@ -6,7 +6,9 @@ For every step boundary of a scripted workflow: inject a fault, let the system r
 it can be pointed at a build from before a fix (`CLEAT_CHAOS_TREE`) and does not move when the replay logic is refactored.
 
 **Workflows are data.** `testdata/chaosscript` is one Go guest that interprets a JSON list of operations (`call`, `call_retry`, `side_effect`,
-`sleep`, `defer`). The scenario table in `chaos_test.go` is the list; seeds and a generator come later (step 4 of the plan).
+`sleep`, `defer`). `testdata/chaosscript_py` implements the same list as a Python component; `testdata/chaosscript_cs` (cleat#4187) is a C#
+component that implements the four ops the latency benchmark's rows drive and refuses the rest by name (see "The C# guest" below). The
+scenario table in `chaos_test.go` is the list; seeds and a generator come later (step 4 of the plan).
 
 **Boundaries.** Every request the fault-free run makes to the recording service, held `before` its effect (arrived, nothing performed) or `after`
 it (performed, reply withheld).
@@ -33,6 +35,8 @@ left it in; the reaper's own timing is not exercised.
 
 ## Run
 
+The full fixed sweep needs the [Rust fetch fixture prerequisites](#kill-after-a-recorded-fetch-cleat4281).
+
     CLEAT_CRASH_DB='postgres://cleat:cleat@localhost:55432/cleat?sslmode=disable' \
       go test -tags chaos ./tests/chaos -count=1 -timeout 60m -v
 
@@ -40,7 +44,7 @@ left it in; the reaper's own timing is not exercised.
 
 **Residency.** `CLEAT_CHAOS_RESIDENT_MAX_RUNS=N` starts every worker with `--resident-max-runs N`, to run the whole fault suite at a value other than the product's default (cleat#4162, PR 3; an unset knob already runs it the way 0.6.0 ships); a `workflow_dispatch` of the Chaos workflow takes it as the `resident_max_runs` input. Unset, the harness passes nothing and a worker runs at the product's own default. A row that is *about* residency being off (the kill-while-held control, the held-vs-off `off` arm, the parked-run executor) says so with an explicit `--resident-max-runs 0` (`residencyOff`) and is never overridden by the knob; a caller's own flag always wins. `TestChaosTheResidencyKnobPassesOnlyWhatItWasGivenAndNeverOverridesACaller` and `TestChaosAWorkerIsStartedWithTheResidencyTheKnobAndTheCallerSay` pin that.
 
-**The guest is read from the bytes.** `CLEAT_CHAOS_GUEST=python` builds a component and every row that deploys `env.wasm` runs it (the kill-while-held row included: both its arms pass on the Python guest, the held arm reading `cleat_resident_runs=1`). `TestChaosTheDeployedScriptGuestIsTheLanguageThatWasAskedFor` checks the deployed binary's version word (core module `01 00 00 00`, component `0d 00 01 00`), and the nightly's Python step runs the held row and that check, each required to report a pass.
+**The guest is read from the bytes.** `CLEAT_CHAOS_GUEST=python` builds a component and every row that deploys `env.wasm` runs it (the kill-while-held row included: both its arms pass on the Python guest, the held arm reading `cleat_resident_runs=1`). `CLEAT_CHAOS_GUEST=csharp` builds the C# component the same way; for it the version word is necessary and not sufficient, because an UNSTAMPED C# component has the same component header and is detected as Python, so that arm also asserts `cleat.metadata` reads back `csharp` and holds a known-positive (the same bytes with the language stripped must NOT be detected as csharp). `TestChaosTheDeployedScriptGuestIsTheLanguageThatWasAskedFor` checks the deployed binary's version word (core module `01 00 00 00`, component `0d 00 01 00`), the C# stamp, and the negative control; the nightly's Python step runs the held row and that check, each required to report a pass. A name outside `go`, `python` and `csharp` is refused by name: it used to fall through to the Go build while the row said whatever was typed.
 
 One case: `-run 'Reclaim/retry/sigkill@before:R#1'` with `CLEAT_CHAOS_SCENARIO=retry`. A failure prints the scenario, the fault, the request order,
 and the worker log. Against another commit: `CLEAT_CHAOS_TREE=<checkout>` (copy `testdata/chaosscript` into it).
@@ -89,7 +93,7 @@ The oracle reads the **chain's END** (`workflow_leases.continued_from`, walked f
 
 `TestASignalAcrossAContinueAsNewSurvivesAKillAtTheSuccessorsHit` kills the worker at HIT's before/after boundary for the before, after and racing timings. Each case takes about 52 s: the successor is HELD (residency is on by default) and a held run is reclaimed on the slow path, which `ageLease` does not shorten (cleat#4490 shortens it).
 
-**The Python guest runs both tests** in the nightly's Python step (`CLEAT_CHAOS_GUEST=python`), each required to report a pass there; the kill cases take about 62 s each on it for the same held-reclaim reason. **A slow start is logged, not failed:** on the Python guest, and only there, a started run was sometimes not claimed for 9 to 60 s while the worker's log showed nothing (measured 2026-11-26 on a loaded laptop: six rounds of 9 to 60 s in the first five runs of the timings test, none in the next fourteen, and none in the Go guest's sweep), and a 60 s wait ended one round as UNMEASURED. The step wait is now 180 s and a start slower than 10 s is logged as `NOTE: call A arrived ... after the run was started`. **The cause is not confirmed.** A likely one (cleat-review's reading of `cmd/cleat-worker/setup.go`, unmeasured on the worker): on macOS the worker's memory monitor reads `source=goheap` (the stalled run's worker log says so), and at `--concurrency 1` a heap fraction above about 0.875 closes the claim gate without logging. Not done: `/metrics` read during a stall (`cleat_concurrency_limit` 0, `cleat_memory_pressure` above 0.5), and the known-negative with `--memory-soft-limit 1.0 --memory-hard-limit 1.0`, because the stall does not reproduce on demand.
+**The Python guest runs both tests** in the nightly's Python step (`CLEAT_CHAOS_GUEST=python`), each required to report a pass there; the kill cases take about 62 s each on it for the same held-reclaim reason. **A slow start is logged, not failed:** on the Python guest, and only there, a started run was sometimes not claimed for 9 to 60 s while the worker's log showed nothing (measured 2026-11-26 on a loaded laptop: six rounds of 9 to 60 s in the first five runs of the timings test, none in the next fourteen, and none in the Go guest's sweep), and a 60 s wait ended one round as UNMEASURED. The step wait is now 180 s and a start slower than 10 s is logged as `NOTE: call A arrived ... after the run was started`. **The cause is not confirmed.** A likely one (cleat-review's reading of `cmd/cleat-worker/setup.go`, unmeasured on the worker): on macOS the worker's memory monitor then read `source=goheap` (the stalled run's worker log says so), and at `--concurrency 1` a heap fraction above about 0.875 closes the claim gate without logging. **That source is gone as of cleat#4196**: macOS now reads `procrss` (this process's RSS against the machine total), where a laptop's own footprint is a few percent, so the hypothesis cannot be retested as written and the cause stays unconfirmed. Not done: `/metrics` read during a stall (`cleat_concurrency_limit` 0, `cleat_memory_pressure` above 0.5), and the known-negative with `--memory-soft-limit 1.0 --memory-hard-limit 1.0`, because the stall does not reproduce on demand.
 
 **Known positives, each made by mutating the engine on Postgres and restored by content:** dropping the carry-over (`UPDATE workflow_signals SET workflow_id` in `store_lifecycle.go`) fails `before` and the racing rounds whose signal precedes the continue (`MISS performed 1`, a signal left under the first run), and passes control and `after`; delivering a forwarded signal to the addressed run instead of the END (`deliverForwardedTx`) fails `after` and the late racing rounds (`HIT performed 0`, `MISS performed 1`), and passes control and `before`. A green sweep says nothing about whether the oracle could see; those two runs do.
 
@@ -143,12 +147,35 @@ The fourth row needed a stronger oracle than the harness had. "One op reported t
 aborted first arrival is not in the request list, so the only value the service sees is the wrong one, and the first version of this scenario passed that mutant at three boundaries of
 four. The count is deterministic, so `heldExpect` compares it with the right answer.
 
-**Not covered, and why:** `fetch` (G1b) cannot be driven by this harness at all. Both guests' SDKs route `fetch` through `call("http", "fetch")`, the ordinary durable-call path, so neither
-imports the `cleat_fetch` host call the dispatcher moved (`python-sdk/cleat_sdk/host_calls.py`, `Routes through call('http', 'fetch', ...) — no separate WASM import needed`; the Go SDK's
-`DurableFetch` says the same). And a worker's egress floor always refuses loopback (`--enable-workflow-fetch`'s help text), so a counting endpoint in the test process is unreachable for a
-black-box worker; the only override, `AllowLoopback`, is test-only and `TestNoProductionCodeAllowsLoopbackEgress` forbids setting it in production code. Driving `cleat_fetch` needs a guest
-language that imports it directly (Rust or Java) and an endpoint the floor permits. Also not covered: a kill INSIDE one of these calls (between the store write and the event being recorded: the
-boundaries are service requests and these calls make none), `schedule_invoke`, and MySQL and SQL Server.
+## Kill after a recorded fetch (cleat#4281)
+
+`TestChaosARecordedFetchIsNotRepeatedByAReclaim` uses a Rust fixture that imports
+`env.cleat_fetch` directly. The Go and Python script guests route fetch through
+`call("http", "fetch")`. The Rust fixture runs in the fixed PostgreSQL sweep
+and needs Cargo, the `wasm32-unknown-unknown` target, and a prewarmed crate cache.
+
+```sh
+make wasmtime-archive
+rustup target add wasm32-unknown-unknown
+cargo fetch --locked --target wasm32-unknown-unknown --manifest-path testdata/chaosscript_rust_fetch/Cargo.toml
+go test -tags chaos ./tests/chaos -run '^TestChaosARecordedFetchIsNotRepeatedByAReclaim$' -count=1 -timeout 15m -v
+```
+
+Set `CLEAT_CRASH_DB` as for the other chaos cases. The fixture builds offline
+from the selected checkout, which must contain the Rust fixture and worker
+test launcher. The executing workers run from a worker test binary with
+`--enable-workflow-fetch`. Its test-only dialer maps one pinned IPv6 documentation
+address and port to an ephemeral loopback listener after the normal egress checks. The tenant gets an explicit grant for that address.
+
+The control and crash run each return the fetched body and perform one
+checkpoint carrying that body. Both arms hold the checkpoint before its
+effect and verify the committed fetch event and one HTTP arrival. The control
+releases the checkpoint. The crash arm kills the first worker at the gate and
+waits for the stock reaper to reclaim the lease. The replacement must complete
+with the same body and the fetch counter must still read one.
+
+Kills inside a host call before its event commits remain uncovered here, as do
+`schedule_invoke` and these scenarios on MySQL and SQL Server.
 
 ## Kill while a run is held (cleat#4162)
 
@@ -200,12 +227,93 @@ than the instance timeout), seeds, the CI sample/full split, MySQL and SQL Serve
 | `signal` | the signal's HTTP commit to the guest's next call, after the run parked: a wait inside the 10 s window (held with residency on, suspended with it off) and one past it (suspended either way) |
 | `timer` | a `sleep` of D: the next call's arrival minus the previous one's, minus D, for D inside and past the window |
 | `history` | the signal row with K calls in the history before the wait: what replay costs as a run grows, and what holding it saves |
-| `queries` | statements the worker's role executes per wait, from `pg_stat_statements` (the run's own container must preload it; otherwise the row prints `UNMEASURED`, never a zero), with the idle rate printed so the per-wait figure can be read net of it |
+| `queries` | statements the worker's role executes over one WAKE WINDOW (the counter is read just before the signal and again at the guest's next step), from `pg_stat_statements` (the run's own container must preload it; otherwise the row prints `UNMEASURED`, never a zero), with the idle rate and the counter read's own cost printed so the per-wake figure can be read net of both. The older per-RUN-CYCLE figures (`statements_per_wait_raw`, …) are kept beside them: that is a different quantity over a different window and the row says so |
+| `breakdown` | one wake SPLIT into claim, WASM load, replay and finalize, from the instruments that already exist, plus a store-side history-load proxy, at each `CLEAT_BENCH_K`. Instantiation and the worker-path history load are `UNMEASURED` in every cell with the reason (no instrument is reachable without a production edit), and no residual is ever published. See "The per-wait breakdown row" below |
+
+### The per-wait breakdown row (cleat#4187)
+
+`breakdown` is the row that says what a wake's cost is MADE OF, rather than how much it is; `signal` and `history` measure the whole wake and this one splits it. One signal run per trial, three `/metrics` scrapes and one log slice:
+
+| snapshot | taken | its delta over S0 contains |
+|---|---|---|
+| S0 | after the run is parked (or held), after the store proxy and a 150 ms settle, immediately before the signal POST | — |
+| S1 | when the post-wake step (`HIT`) reaches the recording service | claim (suspended arm only) and WASM load |
+| S2 | when this run's `workflow completed` line appears in the worker log after S0 | replay and finalize |
+
+S2 keys on the **log line**, not on a store read: the finalize commits, then its metric is recorded, then the line is logged, so waiting for the line orders S2 after both observations.
+
+| component | number | instrument | gate before it is published |
+|---|---|---|---|
+| claim | ms | `cleat_claim_latency_seconds_sum`/`_count` delta, `workflow_name=""` | delta == 1 **and** exactly one `claimed workflow` line for this run after S0 |
+| WASM load | ms | `cleat_wasm_load_latency_seconds_sum`/`_count` delta, `def_name="chaosscript"` | delta == 1 (a WARM CACHE hit by construction: the same worker ran the same definition earlier in the trial) |
+| replay | ms | `cleat_replay_duration_seconds_sum`/`_count` delta, plus the run's own `replay_ms` | delta == 1 and the two readings agree within 2 ms. **Includes compile+link+instantiate and the post-wake guest step**; it is not a leaf component |
+| finalize | ms | `cleat_db_query_latency_seconds_sum`/`_count` delta, `operation="finalize"`, plus `finalize_ms` | delta == 1 and the two readings agree within 2 ms |
+| history load (store proxy) | ms | `WorkflowStore.LoadEventHistory(ctx, id)` through the dialect's own store factory, median of 5 reads while the parked/held run sits there | the read must return **K+3** events: call A, K calls H, call Z and the await. A mis-pointed connection returns 0 with no error, so the count is the gate |
+| history load (worker path) | **UNMEASURED** | none exists; `execStore.LoadEventHistory` has no duration instrument (a count under `CLEAT_DEBUG_TIMING` only) | — |
+| instantiation | **UNMEASURED** | the Go wasip1 branch returns at `engine/backend_wasmtime.go:1219` before the `TIMING-WASMTIME` print at `:1288-1296`, and the component path returns at `:930` with no timing | — |
+
+`_sum`/`_count` rather than buckets: with a delta of one observation the mean IS the observation, with no bucket interpolation. That is what lets the replay/finalize agreement check refuse: both readings derive from the same `engineElapsed` / `finalizeElapsed`, so a gap larger than the log's millisecond truncation (2 ms is the tolerance) means the observation was mis-attributed.
+
+**The arms mean different things here.** On the suspended (`off`) arm all four components are real wake costs. On the held (`on`, `on2`) arm there is no claim, no WASM load and no replay: claim is a **derived zero** (no `claimed workflow` line for this run on a held path — the raw claim delta is printed and is *not* attributable, because every empty poll call is an observation), WASM load is a **measured zero** (the series is present and its delta is 0), replay is **UNMEASURED by absence** (an initial execution records `cleat_fresh_duration_seconds`, not the replay metric; the row's `replay_log_ms` is that fresh run's park-spanning `engineElapsed` and is printed for context only), and finalize is measured. The store proxy is published on both arms: on the held arm it is the cost the hold avoided.
+
+`CLEAT_DEBUG_TIMING` is **not** set: the only timing line it adds for these guests is unreachable, and it would write per-durable-call `TIMING:` lines into the same process whose rows are published. The header records `debug_timing: unset`.
+
+The live-scrape control runs once per cell before any published trial: a fresh start-to-completion run must move the claim series by at least one observation and the WASM-load, fresh-duration and finalize series by exactly one. If the scrape cannot see those, **every** breakdown cell in the invocation is `UNMEASURED` with that reading. For the three exact series (WASM load, fresh duration, finalize) the control refuses a move of 2 just as it refuses one that does not move: `>=` would pass a scrape that double-counted a single run. The claim series is the exception and says so in the code (`roseAtLeast`): it counts every poll call, so a fresh run legitimately moves it by one or more.
+
+Rows carry `claim_ms`, `claim_count` (the raw window deltas, per trial), `claim_log_lines`, `claim_attribution`, `wasm_load_ms`/`wasm_load_count`, `replay_ms`/`replay_count`/`replay_log_ms`, `finalize_ms`/`finalize_count`/`finalize_log_ms`, `history_load_ms`/`history_load_events`/`history_load_expected_events`/`history_load_reps`, `dispatch_ms`, `events_prior_calls`, `paths` (a path→count map: how many trials took `held` or `suspended`) and the reasons for every component left out. `claim_attribution` counts the trials that contributed to the claim median, so a rep whose claim gate refused one trial says "measured on 4 of 5 trials" rather than "exactly one". On the gate cell (Go × PostgreSQL, `CLEAT_BENCH_K=0,10,100,500`) the suspended arm also carries `replay_per_event_us`, `replay_fixed_ms` and the residuals; with fewer than 3 distinct event counts the fit is `UNMEASURED`, never a two-point line through noise. Every other cell writes `replay_fit: "n/a: gate cell only"`.
 
 Three worker arms per rep: `on` (product defaults), `off` (`--resident-max-runs 0`), and `on2`, the same configuration as `on`. `on` against `on2` shows how far two runs of one configuration differ on this machine tonight; it is printed as a description and **is not a threshold**, because under no effect `off` and `on2` are exchangeable and a gap larger than the on/on2 one then occurs about half the time. What decides whether a difference is claimed is the **separation line**: with R reps per arm, do all R `off` rep medians lie on one side of all 2R `on`/`on2` rep medians? Under no effect that has probability 2/C(3R,R), 1/42 at R = 3 (it needs R >= 3 and says nothing otherwise). The arms rotate across reps, trial 0 of every cell is discarded, and in **every** row a trial that took a different path than the cell is about (held when it should be suspended, or the reverse) is excluded and counted; the per-trial path is read, never assumed. The load average is read before and after every cell and a cell above `CLEAT_BENCH_NOISY_LOAD` (default: the core count) is marked `NOISY`.
 
-    CLEAT_CRASH_DB='postgres://…' go test -tags 'chaos bench' ./tests/chaos -run TestBenchResidencyLatencyOnPostgres -count=1 -timeout 170m -v
+    CLEAT_CRASH_DB='postgres://…' CLEAT_BENCH_IMAGE='postgres@sha256:…' \
+      go test -tags 'chaos bench' ./tests/chaos -run TestBenchResidencyLatencyOnPostgres -count=1 -timeout 170m -v
 
-Knobs: `CLEAT_BENCH_TRIALS` (30), `CLEAT_BENCH_REPS` (3), `CLEAT_BENCH_POLL` (the workers' `--poll`, default `500ms`, the product default; the dispatch loop backs off up to six poll intervals when idle, so the suspended rows depend on it), `CLEAT_BENCH_ROWS` (`start,signal,timer,history,queries`), `CLEAT_BENCH_K` (`0,10,100,500`), `CLEAT_BENCH_OUT` (a JSON-lines file: a config header, then one object per cell and rep, with every sample). `CLEAT_CHAOS_GUEST=python` runs the Python guest (it needs `componentize-py` on PATH, the version `python-sdk/componentize-py-requirements.txt` pins; `scripts/install-componentize-py.sh` installs it). **A knob that is set and does not parse (a mistyped row, a poll with no unit) fails the run** instead of running a different benchmark from the one asked for. When fewer than 3 reps measured every arm the separation line says `CANNOT SAY` and claims neither a difference nor none. A p99 over fewer than 100 samples is the maximum, and the line says so. Read the results with the load beside them; run `uptime` first.
+`CLEAT_BENCH_IMAGE` is required on this cell too (it names the server and digest, and it is recorded in the header): a PostgreSQL row that does not name its server cannot be attributed.
 
-Not measured here: MySQL, SQL Server, a loaded or multi-worker deployment, x86-64.
+Knobs: `CLEAT_BENCH_TRIALS` (30), `CLEAT_BENCH_REPS` (3), `CLEAT_BENCH_POLL` (the workers' `--poll`, default `500ms`, the product default; the dispatch loop backs off up to six poll intervals when idle, so the suspended rows depend on it), `CLEAT_BENCH_ROWS` (`start,signal,timer,history,queries,breakdown`), `CLEAT_BENCH_K` (`0,10,100,500`), `CLEAT_BENCH_OUT` (a JSON-lines file: a config header, then one object per cell and rep, with every sample). `CLEAT_CHAOS_GUEST=python` runs the Python guest (it needs `componentize-py` on PATH, the version `python-sdk/componentize-py-requirements.txt` pins; `scripts/install-componentize-py.sh` installs it), and `CLEAT_CHAOS_GUEST=csharp` the C# one (see the C# guest section below). **A knob that is set and does not parse (a mistyped row, a poll with no unit) fails the run** instead of running a different benchmark from the one asked for. When fewer than 3 reps measured every arm the separation line says `CANNOT SAY` and claims neither a difference nor none. A p99 over fewer than 100 samples is the maximum, and the line says so. Read the results with the load beside them; run `uptime` first.
+
+Not measured here: a loaded or multi-worker deployment, x86-64. MySQL and SQL Server are measured by the file below.
+
+### The same rows on MySQL and SQL Server (cleat#4187)
+
+`residency_bench_dialects_test.go`, tags `chaos bench`: the rows above, on the two dialects that have no `NOTIFY` and no `workflow_leases` table. The row bodies, the arms, the path checks, the noise marking and the report are shared with the PostgreSQL file (`residency_bench_common_test.go`); only the store underneath differs. One cell is one dialect × guest, one cell per invocation, and each cell gets its own fresh database.
+
+    CLEAT_TEST_MYSQL='root:<pw>@tcp(127.0.0.1:<port>)/mysql?tls=false&parseTime=true&multiStatements=true' \
+    CLEAT_BENCH_DIALECTS=mysql CLEAT_BENCH_IMAGE='mysql@sha256:…' \
+    CLEAT_BENCH_OUT=$PWD/docs/benchmarks/resident-latency/raw/latency-mysql-go.jsonl \
+      go test -tags 'chaos bench' ./tests/chaos -run '^TestBenchResidencyLatencyAcrossDialects$' -count=1 -timeout 170m -v
+
+Knobs in addition to the ones above: `CLEAT_BENCH_DIALECTS` (`mysql`, `mssql`; unset means every dialect whose DSN is set, and `postgres` is refused by name because its row is the file above), `CLEAT_BENCH_IMAGE` (required: the image and digest the server runs, recorded in the header — a raw row that does not name its server cannot be attributed). A DSN that is set and does not connect **fails**; so does a dialect asked for by name with no DSN. `CLEAT_BENCH_OUT` should be absolute: the binary runs with `tests/chaos` as its working directory. One `CLEAT_BENCH_OUT` file takes one selected cell: a run that selects more than one cell with `CLEAT_BENCH_OUT` set is refused, because each cell creates its own file and the second would truncate the first's rows with no error (leave `CLEAT_BENCH_OUT` unset to run several cells in one invocation).
+
+What is different on these dialects, stated here so a row is not read as its PostgreSQL counterpart:
+
+- **`queries` counts a different thing, and says which.** MySQL reads `Questions` (client statements) and SQL Server reads `Batch Requests/sec` (batches — one batch may carry more than one statement). Both are **instance-wide**, so the row measures the wake window and subtracts, per cycle, both the counter's own read and the idle rate over that cycle's own length; a batch is never equated with a statement. Each source is validated once per cell against 20 known statements before any row is published, and a source that fails is `UNMEASURED` naming what it read.
+- **On these dialects the HELD arm may be the slower one.** With `--poll 500ms` a held wait rechecks the store every poll, so the held signal row may be SLOWER than the suspended one. That is the number the "is the MySQL/SQL Server wake path worth it" question turns on, not a defect in the harness; the separation line decides the direction and nothing here assumes `on < off`.
+- **The rows run as the OWNER** (root / sa): the engine's RLS startup refusal is PostgreSQL-only, so there is no app role here. The header records `db_role` and `rls_applied`, and every statement runs on one pinned connection with the SQL Server tenant set (`SESSION_CONTEXT`), without which an RLS-filtered table reads zero rows even as `sa`.
+- **A MySQL statement must name the tenant database.** The base database carries the same schema with no rows, so an unqualified probe reads "never parked" and an unqualified `DELETE` deletes nothing, both without an error. The statements are built from `dlDialect` in `residency_bench_dialects_units_test.go`, and a unit test pins the qualification — but a query typed by hand at a prompt is the hazard.
+- **`CLEAT_CHAOS_RESIDENT_MAX_RUNS` is not applied here**: the arm's own flags decide residency, so a stale knob cannot turn the `on` arm into something other than the product default. The header records the knob's value either way.
+
+A Python cell builds its component the ordinary way when the host has the toolchain (`python3.12 -m venv`, then `componentize-py==0.25.1`, the version `python-sdk/componentize-py-requirements.txt` pins; measured working on macOS on 2026-12-18), and otherwise in the `cleat-py-toolchain` container. A prebuilt component can be passed in with **both** knobs — the override builds nothing, so it cannot say what it built, and `CLEAT_CHAOS_GUEST_WASM` without `CLEAT_CHAOS_GUEST` is refused:
+
+    CLEAT_CHAOS_GUEST=python CLEAT_CHAOS_GUEST_WASM=/absolute/path/chaos_script.wasm …
+
+### The C# guest (cleat#4187)
+
+`testdata/chaosscript_cs/` is a C# component that interprets the same list of operations as the Go and Python guests, so a benchmark row is
+one script in three languages. `CLEAT_CHAOS_GUEST=csharp` builds it with `cleat build --target csharp` in the digest-pinned .NET SDK container
+the repo locks in `packages/cleat-csharp/toolchain.env` — natively `linux/arm64` on an arm64 host, `linux/amd64` under emulation elsewhere —
+and the cell's header records which: `guest_build_platform` and `guest_sdk_image` (the image and digest) are required keys for a C# row and
+`n/a` on a Go or Python one, so a C# row that does not name the toolchain that produced it is refused rather than published. The build needs
+docker and the image; the caller ASKED for this guest by name, so a missing toolchain or a failed build is a `Fatal`, never a skip. No CI job
+builds this arm (`-tags 'chaos bench'` is run by hand), which is why the raw rows' provenance is the only record of what built them.
+
+**It is a BENCHMARK guest, not an interchangeable sibling of the other two.** It implements the four ops its contract names — `call`,
+`side_effect`, `await_signal`, `sleep`. The five rows above drive three of them; `side_effect` is driven by no row on ANY guest, so
+`TestChaosEveryScriptGuestRunsTheBenchmarkOpsItClaims` runs each of the four once through a real worker, for whichever guest
+`CLEAT_CHAOS_GUEST` selects, and asserts the effects the recording service received, in order — an op that is documented, compiled and
+never run would otherwise go on being claimed through a rename or a broken host call with nothing noticing. Any other op is refused by
+name, so the seeded fault-injection suite (its retries, promises, cron, send, signal, set_scope, continue_as_new and defer ops) cannot
+run on this guest: `CLEAT_CHAOS_GUEST=csharp` is for the benchmark, and running the seeded suite on it fails naming the op instead of
+silently measuring a different workflow.
+
+Not measured here: a loaded or multi-worker deployment, x86-64, the Rust guest, and any residency flag's *value* (the arms are the product
+defaults against `--resident-max-runs 0`; the flags' range is not swept).

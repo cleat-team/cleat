@@ -347,10 +347,50 @@ class CleatEntryProcessorTest {
             + "still holds. Branch was:\n" + suspendBranch);
 
         // And the error paths must drain, because a defer is FOR the run that
-        // went wrong.
-        assertTrue(content.contains("cleat.Defer.runDeferredForHost()"),
-            "The error paths do not drain the defer table, so a failed workflow "
-            + "never runs its cleanup. Wrapper was:\n" + content);
+        // went wrong. They drain as a GUEST drain (ABI.md 2.10c, R1): the
+        // plain drain inside a try whose SuspendSignal catch returns the
+        // sentinel, so a defer that suspends suspends the segment. They must
+        // not call the host's drain, which swallows the signal and would, if it
+        // continued past a suspending body, run an older defer's calls behind
+        // a pending sleep.
+        assertFalse(content.contains("cleat.Defer.runDeferredForHost()"),
+            "The generated wrapper calls the host drain. Only the CleatDeferRunner "
+            + "export may (ABI.md 2.10c, R2); the wrapper's drains are guest drains "
+            + "(R1). Wrapper was:\n" + content);
+
+        // Each outer handler is sliced by anchors that are asserted, so a slice
+        // can neither stop at the handler's own nested SuspendSignal catch nor
+        // reach into its sibling.
+        int termAt = content.indexOf("} catch (cleat.TerminalError e) {");
+        int excAt = content.indexOf("} catch (Exception e) {");
+        String excEndMarker = "return Memory.encodeExportResult(1, written);";
+        int excEnd = content.indexOf(excEndMarker, excAt);
+        assertTrue(termAt > 0, "no TerminalError handler. Wrapper was:\n" + content);
+        assertTrue(excAt > termAt, "no Exception handler after the TerminalError handler. Wrapper was:\n" + content);
+        assertTrue(excEnd > excAt, "the Exception handler's final return was not found. Wrapper was:\n" + content);
+        assertEquals(termAt, content.lastIndexOf("} catch (cleat.TerminalError e) {"), "two TerminalError handlers");
+        assertEquals(excAt, content.lastIndexOf("} catch (Exception e) {"), "two Exception handlers");
+        String terminalHandler = content.substring(termAt, excAt);
+        String exceptionHandler = content.substring(excAt, excEnd + excEndMarker.length());
+
+        java.util.regex.Pattern guestDrain = java.util.regex.Pattern.compile(
+            "try \\{\\s*cleat\\.Defer\\.runDeferred\\(\\);\\s*\\} catch \\(cleat\\.SuspendSignal \\w+\\) \\{"
+            + "\\s*return cleat\\.Memory\\.SUSPEND_SENTINEL;\\s*\\}",
+            java.util.regex.Pattern.DOTALL);
+        assertAll(
+            () -> assertGuestDrainHandler("TerminalError", terminalHandler, guestDrain),
+            () -> assertGuestDrainHandler("Exception", exceptionHandler, guestDrain));
+    }
+
+    private static void assertGuestDrainHandler(String name, String slice, java.util.regex.Pattern guestDrain) {
+        assertTrue(guestDrain.matcher(slice).find(),
+            "The " + name + " handler does not drain as a guest drain that returns "
+            + "SUSPEND_SENTINEL when a defer suspends (ABI.md 2.10c, R1). Handler was:\n" + slice);
+        int drainAt = slice.indexOf("cleat.Defer.runDeferred()");
+        int reportAt = slice.indexOf("JsonHelper.errorJson(");
+        assertTrue(drainAt >= 0 && drainAt < reportAt,
+            "The " + name + " handler must drain before it reports the error (ABI.md 2.10c, R1). "
+            + "Handler was:\n" + slice);
     }
 
     // ========================================================================
@@ -551,9 +591,10 @@ class CleatEntryProcessorTest {
 
         // runDeferredForHost, NOT runDeferred, and the difference is the whole
         // point. The wrapper needs SuspendSignal to escape so its segment
-        // suspends; this caller must swallow it, because a workflow reached
-        // this way is already dead and has no segment left. Letting it out
-        // would turn the host's cleanup call into a trap.
+        // suspends; this caller must swallow it, because nothing resumes a host
+        // drain (ABI.md 2.10c, R2), whether it serves a killed workflow or a
+        // live defer segment. Letting it out would turn the host's cleanup call
+        // into a trap.
         assertTrue(content.contains("cleat.Defer.runDeferredForHost()"),
             "the runner must call runDeferredForHost(), which swallows SuspendSignal. "
             + "runDeferred() lets it out, which is right for the wrapper and wrong here. "

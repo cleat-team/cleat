@@ -19,8 +19,25 @@ public readonly record struct PromiseResult(string Result, bool TimedOut, bool R
 public sealed partial class HostCalls
 {
     /// <summary>Creates a durable promise and returns its id. A <paramref name="ttlMs"/> of zero means no expiry.</summary>
+    /// <remarks>
+    /// <c>durable-create-promise</c> returns <c>result&lt;string, call-failure&gt;</c> since 0.8.0 (cleat#5170), so this
+    /// translates the failure half the way <see cref="AwaitPromiseMs"/> does. It used to return the import straight out;
+    /// typed <c>-&gt; string</c>, a defer-segment refusal arrived as an empty id the guest ran on past, and a store failure
+    /// as a raw <c>WitException</c> the caller could not catch as a <see cref="CleatCallException"/>. A fresh create is not a
+    /// dispatch point, so unlike the await it serves no pending updates first.
+    /// </remarks>
     public string CreatePromise(string name, ulong ttlMs = 0)
-        => IDurablePromisesImports.DurableCreatePromise(name, ttlMs);
+    {
+        try
+        {
+            return IDurablePromisesImports.DurableCreatePromise(name, ttlMs);
+        }
+        catch (WitException e) when (e.Value is IOutcomesImports.CallFailure f)
+        {
+            // A stop unwinds and a host refusal or replay divergence raises. Neither is a promise id (cleat#5170).
+            throw Translate("promise", "create_promise", f);
+        }
+    }
 
     /// <summary>
     /// Waits for a promise to settle, or for <paramref name="timeout"/>. A timeout of zero or less does NOT wait: an

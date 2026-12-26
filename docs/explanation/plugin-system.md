@@ -1,8 +1,9 @@
 # Plugin System
 
-Cleat's plugin system extends the worker daemon with custom functionality.
+Cleat's plugin system adds functionality to the worker through in-tree drivers.
 Plugins are Go packages compiled into the worker binary, registered via
-`init()`, and discovered at startup.
+`init()`, and discovered at startup. Their Go API is internal by intent and can
+change between releases. See the [plugin developer guide](../contributor/plugins/plugin-developer-guide.md#plugins-are-part-of-the-os).
 
 ## Design Principle
 

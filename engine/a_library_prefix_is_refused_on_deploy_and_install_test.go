@@ -375,7 +375,7 @@ func (c *prefixCase) deployInTx(t *testing.T, tx *sql.Tx, tenant, name string, v
 		if !ok {
 			t.Fatalf("UNMEASURED: the SQL Server rig's store is %T", c.rig.store(tenant))
 		}
-		err = store.checkWorkflowDefReplacement(c.ctx, tx, def)
+		err = store.checkWorkflowDefReplacement(c.ctx, tx, def, nil)
 		ins = `INSERT INTO workflow_defs (tenant_id, name, version, wasm_bytes, abi_version) VALUES (@p1, @p2, @p3, @p4, 2)`
 	} else {
 		err = CheckWorkflowDefReplacementPostgres(c.ctx, tx, tenant, name, version, def.WASMBytes, false)
@@ -640,7 +640,7 @@ func TestAReinstallAndAnUpgradeAreNotRefusedByTheirOwnRows(t *testing.T) {
 // them, and nothing is written anywhere. A check that ran only inside each shard's own write would
 // let the shards without the library accept the name first.
 func TestADeployUnderALibraryPublishedOnOneShardWritesNothingOnAnyShard(t *testing.T) {
-	rs := newRealShards(t, "cleat_shard_defs_prefix", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	ctx := context.Background()
 	lib := fmt.Sprintf("shardpfx_%d", time.Now().UnixNano()%1_000_000_000)
 	name := lib + ".checkout"

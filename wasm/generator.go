@@ -206,7 +206,7 @@ var importDefs = map[string]importDef{
 		ImportName: "cleat_continue_as_new_versioned",
 		Params: []paramSpec{
 			{"newInputJSON", kindInString},
-			{"newVersion", kindInt64},
+			{"newVersion", kindInt32},
 		},
 	},
 	"cleat_child_workflow": {
@@ -448,6 +448,12 @@ var importDefs = map[string]importDef{
 			{"out", kindOutString},
 		},
 	},
+	// cleat#5192: read by generateField for DeferPhase's argument. GenerateImports
+	// does not emit it from this def: the declaration is unconditional.
+	"cleat_defer_phase": {
+		ImportName: "cleat_defer_phase",
+		Params:     []paramSpec{{"onWord", kindInt32}},
+	},
 }
 
 // outBufSize is DEAD and is kept only so this comment has somewhere to live.
@@ -495,7 +501,7 @@ func GenerateImports(pkgName string, usage *UsageInfo) []byte {
 
 	seen := make(map[string]bool)
 	for _, hf := range usage.Funcs {
-		if seen[hf.ImportName] {
+		if seen[hf.ImportName] || isGeneratorEmitted(hf.ImportName) {
 			continue
 		}
 		seen[hf.ImportName] = true
@@ -523,12 +529,14 @@ func GenerateImports(pkgName string, usage *UsageInfo) []byte {
 	// Always include cleat_complete — the export wrapper calls it
 	// to signal workflow completion before the Go WASI runtime exits.
 	//
-	// cleat_defer_phase is here for the same reason and not in hostFunctions:
-	// that table maps an import to a HostCalls METHOD, and this one has none.
-	// It is called by the generated defer table, which is emitted into every
-	// module, so it is needed whenever the generated code is -- exactly like
-	// cleat_complete. Putting it in hostFunctions instead generated a bogus
-	// adapter field and a call with no arguments. cleat#1155.
+	// cleat_defer_phase is here for the same reason: the generated defer table
+	// calls it, and that table is emitted into every module, so it is needed
+	// whenever the generated code is -- exactly like cleat_complete. cleat#1155
+	// kept it out of hostFunctions because that table maps an import to a
+	// HostCalls METHOD and this one had none, so a row there generated a bogus
+	// adapter field and a call with no arguments. A method row exists since
+	// cleat#5192 (DeferPhase), with an argument def, and the loop above skips
+	// generator-emitted names so the declaration is never written twice.
 	buf.WriteString(`//go:wasmimport env cleat_complete
 func cleatCompleteImport(status uint32, resultPtr unsafe.Pointer, resultLen uint32) int64
 

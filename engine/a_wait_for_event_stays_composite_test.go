@@ -25,7 +25,13 @@ var waitForEventSessionUses = map[string]bool{
 	"DurableAwaitSignals": true, // the dispatcher's await
 	// durableAwaitSignals is the SAME step reached with the resumable marker set (cleat#4750): it builds the identical awaitSignalsStep request and writes nothing of
 	// its own, so it adds no record and no replay decision -- the two things this whitelist exists to keep out of this file.
-	"durableAwaitSignals":   true,
+	"durableAwaitSignals": true,
+	// cleat#5050: the wrapper both imports run. It decides this call's deadline outside this file (wait_deadline_carry.go, held to no record and no step by
+	// TestTheWaitDeadlineCarryWritesNoRecord) and writes nothing.
+	"waitForEventCarried": true,
+	// cleat#5050: the carried deadline the claim in progress took, which freshPluginCall writes onto that claim. A plain field the loop sets around its one
+	// PluginCall; it is not a record and not a replay decision.
+	"claimStampMs":          true,
 	"writeResult":           true, // the failure message into the caller's buffer
 	"stopBeforeNewWork":     true, // the one guard before fresh work
 	"waitForEventInterrupt": true, // a step on the dispatcher (waitForEventResumableStep), as PluginCall and DurableAwaitSignals are (cleat#4539)

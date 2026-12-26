@@ -146,6 +146,7 @@ For non-idempotent operations against services that cannot dedupe.
 Add a dedicated column rather than overloading `error`:
 
 ```sql
+-- ILLUSTRATION: proposed intent marker. The current schema already includes the column.
 ALTER TABLE event_history ADD COLUMN intent_at TIMESTAMPTZ NULL;
 ```
 

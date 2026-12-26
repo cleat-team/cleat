@@ -1,0 +1,178 @@
+{
+  "call": "durable-poll-child",
+  "class": "K3",
+  "requires": [
+    "S.value",
+    "R.reenter",
+    "D3.answers"
+  ],
+  "na": {
+    "R.recorded": "n/a: PollChild records no event, so a replay reads the child store again; that is R.reenter, credited in poll-child/completed",
+    "V.run-id": "n/a: an unknown run id is not refused, it answers running (engine/store_children.go:235-236)"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the ordinary answer of a read, not a failure it can report"
+    },
+    "1": {
+      "na": "n/a: a read of local state or a store has no timeout that could produce code 1"
+    },
+    "2": {
+      "na": "n/a: a read asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {
+      "na": "n/a: a missing object is answered as a value (not found, running, empty), not as code 3"
+    },
+    "4": {
+      "na": "n/a: a read takes no request body the host could refuse as invalid (code 4 is a call's)"
+    },
+    "5": {
+      "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
+    },
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+    },
+    "7": {
+      "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
+    },
+    "8": {
+      "na": "n/a: the output write cannot fail for an answer this short; the K1 cases exercise code 8"
+    }
+  },
+  "cases": [
+    {
+      "id": "poll-child/completed",
+      "why": "PollChild answers a terminal child from GetChildResult and, for a terminal one, GetChildCompletedAtMs against the parent's durable time (engine/children.go:422-488); the runner seeds a completion instant a second before S0. It records no event, so a replay reads both again: R.reenter",
+      "host": {
+        "seed": {
+          "child:c2": {
+            "state": "completed",
+            "result": "\"r\""
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "poll_child",
+          "args": {
+            "run_id": {
+              "$handle": "c2"
+            }
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.reenter",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "status": "completed",
+              "result": "\"r\""
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "child.get": [
+            "poll-child_completed-c2"
+          ],
+          "child.completed_at": [
+            "poll-child_completed-c2"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 poll_child",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "reenter",
+        "effects": {
+          "child.get": [
+            "poll-child_completed-c2"
+          ],
+          "child.completed_at": [
+            "poll-child_completed-c2"
+          ],
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "poll-child/answers-a-completed-child",
+      "why": "an unknown run id answers `running`, so only a seeded completed child can show the call was answered for it: the trace's answer for the dispatch is the seed's result (design section 3.3)",
+      "scaffold": "defer",
+      "host": {
+        "seed": {
+          "child:c2": {
+            "state": "completed",
+            "result": "\"r\""
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "poll_child",
+          "args": {
+            "run_id": {
+              "$handle": "c2"
+            }
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D3.answers",
+          "step": "x"
+        }
+      ],
+      "want": {
+        "answer": {
+          "1": {
+            "status": "completed",
+            "result": "\"r\""
+          }
+        }
+      }
+    }
+  ]
+}

@@ -306,7 +306,7 @@ var awaitPromiseStep = stepSpec{
 				// reads as one (cleat#3383).
 				return timedOut
 			}
-			return awaitSuspendOrPark(c, deliverIfSettled, parkRequest{Kind: wakePromise, Key: promiseID, DeadlineMs: deadlineMs, Reason: reason, Until: time.UnixMilli(deadlineMs)}, timedOut)
+			return awaitSuspendOrPark(c, deliverIfSettled, parkRequest{Kind: wakePromise, Key: promiseID, DeadlineMs: deadlineMs, Reason: reason, Until: time.UnixMilli(deadlineMs), Recheck: promiseRecheckFor(s, promiseID)}, timedOut)
 		}
 
 		// Fresh: the store first, so a promise that is already settled is returned and no await is recorded for it.
@@ -339,11 +339,36 @@ var awaitPromiseStep = stepSpec{
 		if carried {
 			until = carriedUntil
 		}
-		return awaitSuspendOrPark(c, deliverIfSettled, parkRequest{Kind: wakePromise, Key: promiseID, DeadlineMs: until.UnixMilli(), Reason: reason, Until: until}, timedOut)
+		return awaitSuspendOrPark(c, deliverIfSettled, parkRequest{Kind: wakePromise, Key: promiseID, DeadlineMs: until.UnixMilli(), Reason: reason, Until: until, Recheck: promiseRecheckFor(s, promiseID)}, timedOut)
 	},
 }
 
 func init() { registerStepSpec(&awaitPromiseStep) }
+
+// promiseRecheckFor is the non-consuming read a HELD promise wait polls (parkRequest.Recheck). It asks the same question the call's own read
+// (deliver) asks — GetPromise on THIS workflow — and settles on exactly the two statuses deliver answers, "resolved" and "rejected". It must not
+// consume, claim, record or advance anything: GetPromise is a pure SELECT on all three stores, so reading it twice answers the same before a
+// resolve. The call's own read after the wake is what records the settle and delivers it to the guest, through the one path replay uses.
+//
+// It returns "settled" WHERE deliver would deliver, and nothing else: a third status would make the hold spin with no interval between reads
+// (parkWoke -> deliver false -> re-park -> immediate recheck true), so the two-status form cannot drift from deliver.
+//
+// An error is RETURNED, never read as "not settled": a wait that swallowed store errors would hold a run against a store that is down (signalRecheckFor
+// makes the same choice). Nil when there is no promise store — unreachable from AwaitPromise, which returns early without one, but nil is the safe
+// direction: admission refuses and the run suspends.
+func promiseRecheckFor(s *execSession, promiseID string) func(ctx context.Context) (bool, error) {
+	if s.engine.promiseStore == nil {
+		return nil
+	}
+	store, workflowID := s.engine.promiseStore, s.workflowID
+	return func(ctx context.Context) (bool, error) {
+		status, _, _, err := store.GetPromise(ctx, workflowID, promiseID)
+		if err != nil {
+			return false, err
+		}
+		return status == "resolved" || status == "rejected", nil
+	}
+}
 
 // awaitPromiseWithoutAStore is the answer to an await on an engine with no promise store: with none there is nothing to await and nothing that
 // could ever resolve it, so falling through to a suspend would wait forever. Say so instead (IMPROVEMENT-PLAN 3.231). It records nothing.

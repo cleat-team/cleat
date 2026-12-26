@@ -62,17 +62,58 @@ type fetchRequest struct {
 	Body    string            `json:"body"`
 }
 
+type sortableStateKeyList []string
+
+func (keys *sortableStateKeyList) UnmarshalJSON(data []byte) error {
+	var values []string
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	if values == nil {
+		return fmt.Errorf("%w: expected an array", engine.ErrSortableStateKeysInvalid)
+	}
+	canonical, err := engine.CanonicalSortableStateKeys(values)
+	*keys = canonical
+	return err
+}
+
 type createDefRequest struct {
-	Name        string            `json:"name"`
-	Version     int               `json:"version,omitempty"`
-	WASMBase64  string            `json:"wasm_bytes_base64"`
+	SortableStateKeys sortableStateKeyList `json:"sortable_state_keys,omitempty"`
+	Name              string               `json:"name" cleat:"required"`
+	Version           int                  `json:"version,omitempty"`
+	WASMBase64        string               `json:"wasm_bytes_base64" cleat:"required"`
+	// EntryPoints is accepted and ignored: no handler has ever read it (design
+	// deploy-targets.md §3), and #4935 left it in the declared surface, so an older
+	// client that sends it still sends a valid request.
 	EntryPoints []string          `json:"entry_points,omitempty"`
 	PluginDeps  map[string]string `json:"plugin_deps,omitempty"`
+	// TaskQueue is the queue new runs of this definition are claimed from. Empty or
+	// omitted is the store's "unspecified" input (engine workflowDefTaskQueueParams):
+	// a new row gets "default", and a redeploy keeps the row's current queue.
+	// At most 255 UTF-16 code units, no NUL (validateUploadFields).
+	TaskQueue string `json:"task_queue,omitempty"`
+	// MaxHistoryLength is the per-run event cap, 0 for none, at most 2147483647.
+	// Omitted writes 0, which is what every upload wrote before this field existed.
+	MaxHistoryLength int `json:"max_history_length,omitempty"`
+	// MaxMemoryMB is the requested guest linear-memory cap in MiB. Zero resets to the worker default.
+	MaxMemoryMB int `json:"max_memory_mb,omitempty"`
+	// EntryPointSchemas is the build's schema sidecar (<wasm>.schema.json), keyed by
+	// entry point. Omitted stores none, as before. Each params must be readable by
+	// the start-time validator, and the stored text must be within every dialect's
+	// JSON column limits (validateUploadSchemas). It does not decide exposure.
+	EntryPointSchemas map[string]engine.EntryPointSchema `json:"entry_point_schemas,omitempty"`
 	// AllowMissingPlugins is the explicit override of the plugin-dependency check
 	// (cleat#3600, owner D52): without it a definition naming a plugin that no worker
 	// has ever registered is refused with 422. With it the deploy proceeds and the
 	// missing names are logged at WARN. There is no such override on a library install.
 	AllowMissingPlugins bool `json:"allow_missing_plugins,omitempty"`
+	// AllowMissingCapabilities is the explicit override of the capability-admission check
+	// (cleat#4946, design tier-capabilities.md §9.9): without it a definition whose module
+	// requires a call.* id no worker in the pool has ever served is refused with 422. With it
+	// the deploy proceeds, the missing ids are logged at WARN, and one append-only row is
+	// written to admin.capability_admission_overrides. The docs spell this name exactly:
+	// decodeBody does not reject unknown fields, so a misspelt name silently means false.
+	AllowMissingCapabilities bool `json:"allow_missing_capabilities,omitempty"`
 }
 
 // ---- HTTP API server ----
@@ -83,9 +124,10 @@ type apiServer struct {
 	// from: it is scoped to the default tenant, so every caller would read and
 	// write that one tenant's data regardless of who they authenticated as.
 	// Handlers must go through storeFor. See the storeFor doc comment.
-	store       engine.WorkflowStore
-	worker      *Worker
-	maxBodySize int64
+	store             engine.WorkflowStore
+	stateOrderMarkers sync.Map
+	worker            *Worker
+	maxBodySize       int64
 	// maxDefinitionBodySize is --max-definition-body-size: the ceiling on POST /api/definitions, which carries a whole workflow component as
 	// base64 inside JSON. 0 means the default, definitionMaxBodySize (cleat#4400).
 	maxDefinitionBodySize int64
@@ -124,6 +166,12 @@ type apiServer struct {
 	// real worker.
 	pluginReg engine.PluginRegistryAccess
 
+	// capabilityReg is the pool capability record the deploy gate reads and records an
+	// override in (cleat#4946). nil in production, where capabilityRegistry() builds it from
+	// db and the store factory's dialect; it exists so a test can inject a fake for the 501
+	// and override-unwritable paths.
+	capabilityReg engine.CapabilityRecordAccess
+
 	// maxPriorityMagnitude mirrors --max-priority-magnitude and bounds the
 	// `priority` field of a start request in either direction. 0 means the
 	// operator set no bound. See engine.ValidatePriority for why the bound is
@@ -149,7 +197,11 @@ type apiServer struct {
 	// provisioner serves POST /api/admin/tenants and its confirm. Nil on a worker that cannot
 	// provision (MySQL, which is single-tenant, and a sharded worker), where both routes answer 501.
 	// cleat#3552.
-	provisioner tenantProvisioner
+	provisioner     tenantProvisioner
+	adminQuota      adminQuotaStore
+	tenantIsolation tenantIsolationMode
+	// roleCreate is the dedicated PostgreSQL create/replay capability.
+	roleCreate tenantRoleCreate
 
 	// tenantCreationGuard refuses a tenant creation on a connection that is not subject to row-level
 	// security, with 409. Nil on every dialect but PostgreSQL. cleat#3772, owner decision D82.
@@ -159,16 +211,20 @@ type apiServer struct {
 	// drop passes it to admin.drop_tenant, which refuses an empty one rather than resolve through search_path.
 	schema string
 
+	// readChangeFeedSwitch reads the change feed's database switch for the capabilities
+	// route (cleat#4946). The route passes it to contract.BuildServed, which invokes it
+	// lazily and only on an unsharded PostgreSQL worker. Production assigns
+	// changeFeedSwitchReader(db, schema); a test assigns a fake and counts its calls.
+	readChangeFeedSwitch func(context.Context) (bool, error)
+
 	// requireAuth mirrors --require-auth. It decides what an unauthenticated
 	// request means: with auth on, no tenant in context is a bug or a bypass
 	// attempt and is refused; with auth off, there is only ever one tenant and
 	// the default-tenant store is correct. See storeFor.
 	requireAuth bool
 
-	// plugins and spa are the two handlers only the shipped binary has: the
-	// plugin discovery endpoint closes over the loaded plugin list, and the
-	// SPA serves the embedded web/dist. Both are nil in tests, and
-	// registerRoutes skips a nil one.
+	// run sets plugins to the worker's plugin discovery handler and spa to
+	// the embedded web/dist handler. registerRoutes skips absent handlers.
 	//
 	// They are fields rather than registerRoutes parameters so that there is
 	// one route table with one signature. The reason that matters is what this
@@ -361,13 +417,12 @@ func (s *apiServer) writeJSON(w http.ResponseWriter, status int, v any) {
 	// that wants those redacted asks for it, see wantsRedaction.
 	switch t := v.(type) {
 	case []engine.EventRecord:
-		v = engine.RedactEventRecordsForEgress(t)
+		v = eventRecordWiresFrom(engine.RedactEventRecordsForEgress(t))
 	case engine.EventRecord:
-		v = engine.RedactEventRecordForEgress(t)
+		v = eventRecordWireFrom(engine.RedactEventRecordForEgress(t))
 	case *engine.EventRecord:
 		if t != nil {
-			red := engine.RedactEventRecordForEgress(*t)
-			v = &red
+			v = eventRecordWireFrom(engine.RedactEventRecordForEgress(*t))
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -391,27 +446,30 @@ func (s *apiServer) writeWorkflow(w http.ResponseWriter, r *http.Request, wf *en
 		red := engine.RedactWorkflowInstanceForEgress(*wf)
 		wf = &red
 	}
-	s.writeJSON(w, 200, wf)
+	if wf == nil {
+		s.writeJSON(w, 200, nil)
+		return
+	}
+	s.writeJSON(w, 200, workflowInstanceWireFrom(*wf))
 }
 
 // writeWorkflows is writeWorkflow for a list.
 func (s *apiServer) writeWorkflows(w http.ResponseWriter, r *http.Request, workflows []engine.WorkflowInstance) {
+	if s.listedStateFits(w, workflows) {
+		s.writeJSON(w, 200, workflowInstanceWiresFrom(workflows, wantsRedaction(r)))
+	}
+}
+
+func (s *apiServer) listedStateFits(w http.ResponseWriter, workflows []engine.WorkflowInstance) bool {
 	// cleat#4541: a listing that carries published state is bounded in bytes, not only in rows, because one
 	// run's state can be megabytes. Refused rather than cut short, so a short page never reads as the end.
 	if n := listedStateBytes(workflows); n > maxListedStateBytes {
 		s.writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf(
 			"this page carries %d bytes of published state, over the %d-byte limit on one response; ask for fewer runs with limit, or fewer keys with state_keys",
 			n, maxListedStateBytes))
-		return
+		return false
 	}
-	if wantsRedaction(r) {
-		out := make([]engine.WorkflowInstance, len(workflows))
-		for i := range workflows {
-			out[i] = engine.RedactWorkflowInstanceForEgress(workflows[i])
-		}
-		workflows = out
-	}
-	s.writeJSON(w, 200, workflows)
+	return true
 }
 
 // queryValueFor returns a published query value, redacted when the caller asked.
@@ -705,15 +763,12 @@ func (w *Worker) pluginHealthLoop() {
 }
 
 // handleDrain handles POST and GET /api/admin/drain for graceful worker drain.
+//
+// A method walk: the operations behind the one registration are told apart by
+// method alone, and a method with no operation is the 405 the switch's default
+// arm wrote (with no Allow header, as before).
 func (s *apiServer) handleDrain(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodPost:
-		s.handleDrainStart(w, r)
-	case http.MethodGet:
-		s.handleDrainStatus(w, r)
-	default:
-		s.writeError(w, 405, "method not allowed")
-	}
+	s.walkMethod(drainRoute, w, r)
 }
 
 // handleDrainStart initiates a worker drain.
@@ -726,9 +781,9 @@ func (s *apiServer) handleDrainStart(w http.ResponseWriter, r *http.Request) {
 		return true
 	})
 
-	s.writeJSON(w, 202, map[string]any{
-		"draining":  true,
-		"in_flight": count,
+	s.writeJSON(w, 202, DrainStatusWire{
+		Draining: true,
+		InFlight: count,
 	})
 }
 
@@ -742,16 +797,16 @@ func (s *apiServer) handleDrainStatus(w http.ResponseWriter, r *http.Request) {
 		return true
 	})
 
-	resp := map[string]any{
-		"draining":  draining,
-		"in_flight": count,
+	resp := DrainStatusWire{
+		Draining: draining,
+		InFlight: count,
 	}
 
 	// READ-ONLY. This used to close the drain channel and cancel the worker when the drain was done, so a
 	// drain only completed if something polled it, and a monitor polling the status stopped a worker that
 	// had been asked to drain (cleat#2285). The dispatch loop and gracefulShutdown complete the drain now.
 	if draining && count == 0 {
-		resp["complete"] = true
+		resp.Complete = true
 	}
 
 	s.writeJSON(w, 200, resp)
@@ -828,7 +883,7 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// cleat#4541 part b: the order, its direction, and a keyset position. Refused, not ignored, when it cannot be
-	// honoured; created_at is the only order, because a state-key sort scans (cleat#4647).
+	// honoured by the selected store.
 	var tenantKey string
 	if tid, ok := auth.TenantIDFromContext(r.Context()); ok {
 		tenantKey = tid.String()
@@ -839,6 +894,7 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	filter.OrderBy = engine.ListOrderCreatedAt
+	filter.OrderState = orderParams.StateKey
 	filter.OrderAsc = orderParams.Asc
 	filter.After = orderParams.After
 
@@ -879,8 +935,13 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	}
 	filter.ExcludeDefNames = internalNames
 
+	if filter.OrderState != "" {
+		s.listByPublishedState(w, r, st, filter, orderParams, tenantKey)
+		return
+	}
+
 	// cleat#3775 part 2: where query_state is ciphertext the database cannot match it, so the worker does.
-	if filter.HasQueryStateCondition() && s.searchSealedQueryState(w, r, st, filter) {
+	if s.searchSealedQueryState(w, r, st, filter, orderParams.RawCursor) {
 		return
 	}
 
@@ -934,109 +995,18 @@ func (s *apiServer) writeListWorkflowsError(w http.ResponseWriter, r *http.Reque
 }
 
 // handleWorkflows routes /api/workflows/* requests.
+//
+// The arms are the operations of workflowsSubtreeRoute, matched in declaration
+// order -- which is why "changes" is offered before the {id} catch-all, and
+// promises/{p} before promises/{p}/resolve|reject. An empty remainder delegates
+// to the list handler, the same delegation the mux makes for /api/workflows.
 func (s *apiServer) handleWorkflows(w http.ResponseWriter, r *http.Request) {
-	// Strip /api/workflows/ prefix.
-	path := strings.TrimPrefix(r.URL.Path, "/api/workflows/")
+	path := strings.TrimPrefix(r.URL.Path, workflowsSubtreeRoute.pattern)
 	if path == "" || path == "/" {
 		s.handleWorkflowsList(w, r)
 		return
 	}
-
-	// Split remaining path.
-	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
-	if len(parts) == 0 {
-		s.writeError(w, 400, "bad request")
-		return
-	}
-
-	id := parts[0]
-
-	switch {
-	case len(parts) == 1 && parts[0] == "changes" && r.Method == http.MethodGet:
-		// GET /api/workflows/changes -- the change feed (cleat#4553). BEFORE the :id case below, which would hand
-		// "changes" to handleGetWorkflow as a run id.
-		s.handleChangeFeed(w, r)
-	case len(parts) == 1 && r.Method == http.MethodGet:
-		// GET /api/workflows/:id or GET /api/workflows/:id?key=X
-		s.handleGetWorkflow(w, r, id)
-	case len(parts) == 2 && parts[1] == "start" && r.Method == http.MethodPost:
-		// POST /api/workflows/:name/start
-		s.handleStartWorkflow(w, r, id)
-	case len(parts) == 2 && parts[1] == "signal" && r.Method == http.MethodPost:
-		// POST /api/workflows/:id/signal
-		s.handleSignal(w, r, id)
-	case len(parts) == 2 && parts[1] == "cancel" && r.Method == http.MethodPost:
-		// POST /api/workflows/:id/cancel
-		s.handleCancel(w, r, id)
-	case len(parts) == 2 && parts[1] == "retry" && r.Method == http.MethodPost:
-		// POST /api/workflows/:id/retry
-		s.handleWorkflowRetry(w, r, id)
-	case len(parts) == 2 && parts[1] == "terminal" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/terminal
-		s.handleGetTerminalRun(w, r, id)
-	case len(parts) == 2 && parts[1] == "history" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/history
-		s.handleGetHistory(w, r, id)
-	case len(parts) == 2 && parts[1] == "stream" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/stream  -- SSE of plugin stream chunks
-		s.handleStreamWorkflow(w, r, id)
-	case len(parts) == 2 && parts[1] == "query" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/query?key=X
-		s.handleGetQueryState(w, r, id)
-	case len(parts) == 2 && parts[1] == "dag" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/dag
-		s.handleGetDAG(w, r, id)
-	case len(parts) == 2 && parts[1] == "promises" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/promises
-		s.handleListPromises(w, r, id)
-	case len(parts) == 3 && parts[1] == "promises" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/promises/:promiseId[?wait=<ms>] (cleat#4513). Three parts, so the >= 4 resolve/reject case below cannot see it.
-		s.handleGetPromise(w, r, id, parts[2])
-	case len(parts) >= 4 && parts[1] == "promises":
-		// /api/workflows/:id/promises/:promiseId/resolve|reject
-		if len(parts) == 4 {
-			promiseID := parts[2]
-			switch {
-			case parts[3] == "resolve" && r.Method == http.MethodPost:
-				s.handleResolvePromise(w, r, id, promiseID)
-			case parts[3] == "reject" && r.Method == http.MethodPost:
-				s.handleRejectPromise(w, r, id, promiseID)
-			default:
-				s.writeError(w, 404, "not found")
-			}
-		} else {
-			s.writeError(w, 404, "not found")
-		}
-	case len(parts) == 2 && parts[1] == "routing" && r.Method == http.MethodGet:
-		// GET /api/workflows/:name/routing
-		s.handleListRoutingRules(w, r, id)
-	case len(parts) == 2 && parts[1] == "routing" && r.Method == http.MethodPost:
-		// POST /api/workflows/:name/routing
-		s.handleSetRoutingRule(w, r, id)
-	case len(parts) == 3 && parts[1] == "routing" && r.Method == http.MethodDelete:
-		// DELETE /api/workflows/:name/routing/:ruleID
-		s.handleRemoveRoutingRule(w, r, id, parts[2])
-	case len(parts) == 2 && parts[1] == "tags" && r.Method == http.MethodGet:
-		// GET /api/workflows/:name/tags
-		s.handleListWorkflowTags(w, r, id)
-	case len(parts) == 2 && parts[1] == "tags" && r.Method == http.MethodPut:
-		// PUT /api/workflows/:name/tags
-		s.handleSetWorkflowTag(w, r, id)
-	case len(parts) == 3 && parts[1] == "tags" && r.Method == http.MethodDelete:
-		// DELETE /api/workflows/:name/tags/:tag
-		s.handleRemoveWorkflowTag(w, r, id, parts[2])
-	case len(parts) == 2 && parts[1] == "allowed-signals" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/allowed-signals
-		s.handleGetAllowedSignals(w, r, id)
-	case len(parts) == 2 && parts[1] == "allowed-signals" && r.Method == http.MethodPut:
-		// PUT /api/workflows/:id/allowed-signals
-		s.handleSetAllowedSignals(w, r, id)
-	case len(parts) == 3 && parts[1] == "update" && r.Method == http.MethodPost:
-		// POST /api/workflows/:id/update/:name
-		s.handleWorkflowUpdate(w, r, id, parts[2])
-	default:
-		s.writeError(w, 404, "not found")
-	}
+	s.walkFamily(workflowsSubtreeRoute, w, r, path, nil)
 }
 
 func (s *apiServer) handleGetWorkflow(w http.ResponseWriter, r *http.Request, id string) {
@@ -1064,7 +1034,7 @@ func (s *apiServer) handleGetWorkflow(w http.ResponseWriter, r *http.Request, id
 			s.writeStoreError(w, r, err)
 			return
 		}
-		s.writeStateReply(w, map[string]any{"key": key, "value": queryValueFor(r, value)}, version, haveVersion)
+		s.writeStateReply(w, &QueryStateKeyWire{Key: key, Value: queryValueFor(r, value)}, version, haveVersion)
 		return
 	}
 
@@ -1724,10 +1694,10 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 	if !ok {
 		return
 	}
-	var req struct {
-		SignalName string `json:"signal_name"`
-		Payload    string `json:"payload"`
-	}
+	// The decode target is the documented request component (SignalRequest), so
+	// a rename on either side is a compile error rather than a document that
+	// drifts from the handler.
+	var req SignalRequest
 	if !s.decodeJSONBody(w, r, signalBodyLimit(), &req) {
 		return
 	}
@@ -1790,6 +1760,9 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 			s.writeStoreError(w, r, err)
 			return
 		}
+		if s.worker != nil && !already {
+			s.worker.resident.NudgeRun(receipt.DeliveredTo)
+		}
 		s.worker.wakeIdleDispatch() // the store accepted the signal: a suspended wait is claimed now, not at the next idle rung (cleat#4507)
 		// 200 either way, and `status` says only WHAT HAPPENED. It used to
 		// also carry whether this was a retry -- "already_delivered" -- which
@@ -1818,6 +1791,9 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 		}
 		s.writeStoreError(w, r, err)
 		return
+	}
+	if s.worker != nil {
+		s.worker.resident.NudgeRun(receipt.DeliveredTo)
 	}
 	s.worker.wakeIdleDispatch() // the store accepted the signal: a suspended wait is claimed now, not at the next idle rung (cleat#4507)
 	// Keyless: no token, so nothing to replay -- the caller keeps the right to
@@ -2106,20 +2082,16 @@ func (s *apiServer) handleCancel(w http.ResponseWriter, r *http.Request, id stri
 	if s.refuseIfInternalRun(w, r, st, id, "not found") {
 		return
 	}
-	var req struct {
-		Reason string `json:"reason"`
-		// Preemptive selects the cleat#1153 behaviour: stop the workflow and
-		// record 'cancelled' as its terminal status, rather than setting a flag
-		// and hoping it looks.
-		//
-		// DEFAULTS TO FALSE, AND THAT IS THE WHOLE COMPATIBILITY STORY. An
-		// existing client sends {"reason": "..."} and gets exactly what it got
-		// before, including the "cancellation_requested" response. Making
-		// pre-emption the default would silently convert every cooperative
-		// caller into a forceful one, which is a behaviour change nobody asked
-		// for on a request body that did not change.
-		Preemptive bool `json:"preemptive"`
-	}
+	// The decode target is the documented request component (CancelRequest).
+	//
+	// PREEMPTIVE DEFAULTS TO FALSE, AND THAT IS THE WHOLE COMPATIBILITY STORY.
+	// An existing client sends {"reason": "..."} and gets exactly what it got
+	// before, including the "cancellation_requested" response. Making
+	// pre-emption the default would silently convert every cooperative caller
+	// into a forceful one, which is a behaviour change nobody asked for on a
+	// request body that did not change. The field and its optionality are
+	// declared once, in wire_workflows.go.
+	var req CancelRequest
 	if !s.decodeJSONBody(w, r, signalBodyLimit(), &req) {
 		return
 	}
@@ -2177,11 +2149,11 @@ func settleWithReceipt(st engine.WorkflowStore, withReceipt func(engine.SettleRe
 // settleReply is the 200 body for a cancel or a terminate the store ACCEPTED: {"status": ...}, plus, when the verb was forwarded, WHICH run it acted on (`workflow_id`) and which run
 // the caller addressed (`forwarded_from`), as a forwarded signal's reply does. Both keys are absent when it acted where it was addressed, so a client that does not read them sees
 // exactly what it saw before.
-func settleReply(status, addressed string, r engine.SettleReceipt) map[string]string {
-	body := map[string]string{"status": status}
+func settleReply(status, addressed string, r engine.SettleReceipt) SettleReplyWire {
+	body := SettleReplyWire{Status: status}
 	if r.Forwarded && r.SettledRun != "" {
-		body["workflow_id"] = r.SettledRun
-		body["forwarded_from"] = addressed
+		body.WorkflowID = r.SettledRun
+		body.ForwardedFrom = addressed
 	}
 	return body
 }
@@ -2345,13 +2317,17 @@ func (s *apiServer) handleListRoutingRules(w http.ResponseWriter, r *http.Reques
 	}
 	// A list, never null: an empty routing table is the normal state, and a
 	// caller iterating the response should not have to special-case it.
-	out := make([]map[string]any, 0, len(rules))
+	//
+	// RoutingRuleWire is the documented element shape; engine.RoutingRule has no
+	// json tags, which is why the mapping is written out here rather than
+	// marshalling the engine type.
+	out := make([]RoutingRuleWire, 0, len(rules))
 	for _, rule := range rules {
-		out = append(out, map[string]any{
-			"id":             rule.ID,
-			"workflow_name":  rule.WorkflowName,
-			"target_version": rule.TargetVersion,
-			"weight":         rule.Weight,
+		out = append(out, RoutingRuleWire{
+			ID:            rule.ID,
+			WorkflowName:  rule.WorkflowName,
+			TargetVersion: rule.TargetVersion,
+			Weight:        rule.Weight,
 		})
 	}
 	s.writeJSON(w, 200, out)
@@ -2365,10 +2341,7 @@ func (s *apiServer) handleSetRoutingRule(w http.ResponseWriter, r *http.Request,
 	if s.refuseIfAbsentOrInternalDef(w, r, st, name, fmt.Sprintf("no workflow named %q", name)) {
 		return
 	}
-	var req struct {
-		TargetVersion int      `json:"target_version"`
-		Weight        *float64 `json:"weight"`
-	}
+	var req RoutingRuleRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -2411,10 +2384,10 @@ func (s *apiServer) handleSetRoutingRule(w http.ResponseWriter, r *http.Request,
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 201, map[string]any{
-		"workflow_name":  name,
-		"target_version": req.TargetVersion,
-		"weight":         weight,
+	s.writeJSON(w, 201, RoutingWriteReplyWire{
+		WorkflowName:  name,
+		TargetVersion: req.TargetVersion,
+		Weight:        weight,
 	})
 }
 
@@ -2445,7 +2418,7 @@ func (s *apiServer) handleRemoveRoutingRule(w http.ResponseWriter, r *http.Reque
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"status": "removed"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "removed"})
 }
 
 // ---- Deployment channel tags, cleat#889 ----
@@ -2493,10 +2466,12 @@ func (s *apiServer) handleListWorkflowTags(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// An object, never null: no tags is the normal state for most definitions.
+	// WorkflowTagsWire is a named map, so this coerces and names the documented
+	// shape in one step and marshals exactly as the bare map did.
 	if tags == nil {
 		tags = map[string]int{}
 	}
-	s.writeJSON(w, 200, tags)
+	s.writeJSON(w, 200, WorkflowTagsWire(tags))
 }
 
 func (s *apiServer) handleSetWorkflowTag(w http.ResponseWriter, r *http.Request, name string) {
@@ -2507,10 +2482,7 @@ func (s *apiServer) handleSetWorkflowTag(w http.ResponseWriter, r *http.Request,
 	if s.refuseIfAbsentOrInternalDef(w, r, st, name, fmt.Sprintf("no workflow named %q", name)) {
 		return
 	}
-	var req struct {
-		Tag     string `json:"tag"`
-		Version int    `json:"version"`
-	}
+	var req TagSetRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -2570,10 +2542,10 @@ func (s *apiServer) handleSetWorkflowTag(w http.ResponseWriter, r *http.Request,
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]any{
-		"workflow_name": name,
-		"tag":           req.Tag,
-		"version":       req.Version,
+	s.writeJSON(w, 200, TagWriteReplyWire{
+		WorkflowName: name,
+		Tag:          req.Tag,
+		Version:      req.Version,
 	})
 }
 
@@ -2589,7 +2561,7 @@ func (s *apiServer) handleRemoveWorkflowTag(w http.ResponseWriter, r *http.Reque
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"status": "removed"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "removed"})
 }
 
 func (s *apiServer) handleGetHistory(w http.ResponseWriter, r *http.Request, id string) {
@@ -2780,7 +2752,7 @@ func (s *apiServer) handleGetQueryState(w http.ResponseWriter, r *http.Request, 
 			}
 			all = red
 		}
-		s.writeStateReply(w, map[string]any{"state": all}, version, haveVersion)
+		s.writeStateReply(w, &QueryStateMapWire{State: all}, version, haveVersion)
 		return
 	}
 	key := r.URL.Query().Get("key")
@@ -2789,7 +2761,7 @@ func (s *apiServer) handleGetQueryState(w http.ResponseWriter, r *http.Request, 
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeStateReply(w, map[string]any{"key": key, "value": queryValueFor(r, value)}, version, haveVersion)
+	s.writeStateReply(w, &QueryStateKeyWire{Key: key, Value: queryValueFor(r, value)}, version, haveVersion)
 }
 
 func (s *apiServer) handleGetDAG(w http.ResponseWriter, r *http.Request, id string) {
@@ -2849,11 +2821,7 @@ func (s *apiServer) handleGetDAG(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 
-	response := map[string]any{
-		"workflow_id": wf.ID,
-		"dag":         dagData,
-	}
-	s.writeJSON(w, 200, response)
+	s.writeJSON(w, 200, DAGWire{WorkflowID: wf.ID, Dag: dagData})
 }
 
 // ---- Promise API handlers ----
@@ -2887,7 +2855,7 @@ func (s *apiServer) handleGetAllowedSignals(w http.ResponseWriter, r *http.Reque
 	if callers == nil {
 		callers = []string{}
 	}
-	s.writeJSON(w, 200, map[string]any{"allowed_signals": callers})
+	s.writeJSON(w, 200, AllowedSignalsWire{AllowedSignals: callers})
 }
 
 // handleSetAllowedSignals handles PUT /api/workflows/:id/allowed-signals
@@ -2908,9 +2876,7 @@ func (s *apiServer) handleSetAllowedSignals(w http.ResponseWriter, r *http.Reque
 	if s.refuseIfAbsentOrInternalRun(w, r, st, id, "workflow not found") {
 		return
 	}
-	var req struct {
-		AllowedSignals []string `json:"allowed_signals"`
-	}
+	var req AllowedSignalsRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -2930,7 +2896,11 @@ func (s *apiServer) handleSetAllowedSignals(w http.ResponseWriter, r *http.Reque
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]any{"allowed_signals": req.AllowedSignals})
+	// A conversion, not a struct literal: the two types are declarations of the
+	// same shape (a JSON null echo included), and Go only permits the
+	// conversion while that stays true -- so a tag that diverges on one side is
+	// a compile error rather than a document that quietly stops matching.
+	s.writeJSON(w, 200, AllowedSignalsWire(req))
 }
 
 // handleListPromises handles GET /api/workflows/:id/promises
@@ -2950,7 +2920,7 @@ func (s *apiServer) handleListPromises(w http.ResponseWriter, r *http.Request, i
 	if promises == nil {
 		promises = []engine.PromiseInfo{}
 	}
-	s.writeJSON(w, 200, promises)
+	s.writeJSON(w, 200, promiseInfoWiresFrom(promises))
 }
 
 // handleResolvePromise handles POST /api/workflows/:id/promises/:promiseId/resolve
@@ -2962,9 +2932,7 @@ func (s *apiServer) handleResolvePromise(w http.ResponseWriter, r *http.Request,
 	if s.refuseIfAbsentOrInternalRun(w, r, st, id, "no such promise for this workflow") {
 		return
 	}
-	var req struct {
-		Result string `json:"result"`
-	}
+	var req PromiseResolveRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -2983,7 +2951,7 @@ func (s *apiServer) handleResolvePromise(w http.ResponseWriter, r *http.Request,
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"status": "resolved"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "resolved"})
 }
 
 // handleRejectPromise handles POST /api/workflows/:id/promises/:promiseId/reject
@@ -2995,9 +2963,7 @@ func (s *apiServer) handleRejectPromise(w http.ResponseWriter, r *http.Request, 
 	if s.refuseIfAbsentOrInternalRun(w, r, st, id, "no such promise for this workflow") {
 		return
 	}
-	var req struct {
-		Reason string `json:"reason"`
-	}
+	var req PromiseRejectRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -3011,7 +2977,7 @@ func (s *apiServer) handleRejectPromise(w http.ResponseWriter, r *http.Request, 
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"status": "rejected"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "rejected"})
 }
 
 // isTerminalStatus reports whether a workflow can no longer run guest code, and
@@ -3236,25 +3202,32 @@ func (s *apiServer) handleWorkflowUpdate(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	s.writeJSON(w, 202, map[string]string{"promise_id": promiseID})
+	s.writeJSON(w, 202, UpdateReplyWire{PromiseID: promiseID})
 }
 
 // ---- Schedule API handlers ----
 
-// handleSchedulesList handles GET /api/schedules and POST /api/schedules
+// handleSchedulesList handles GET /api/schedules and POST /api/schedules.
+//
+// The store is resolved BEFORE the method is matched, exactly as before: an
+// unauthenticated PUT /api/schedules answers the store error (401/403), not 405.
+// The resolved store is handed to the GET operation on its routeCall; create
+// re-resolves it, which is what it has always done.
 func (s *apiServer) handleSchedulesList(w http.ResponseWriter, r *http.Request) {
 	st, ok := s.scopedStore(w, r)
 	if !ok {
 		return
 	}
-	if r.Method == http.MethodPost {
-		s.handleCreateSchedule(w, r)
-		return
-	}
-	if r.Method != http.MethodGet {
+	op := matchMethod(schedulesListRoute.ops, r.Method)
+	if op == nil {
 		s.writeError(w, 405, "method not allowed")
 		return
 	}
+	op.serve(s, &routeCall{w: w, r: r, store: st})
+}
+
+// handleScheduleList serves GET /api/schedules.
+func (s *apiServer) handleScheduleList(w http.ResponseWriter, r *http.Request, st engine.WorkflowStore) {
 	schedules, err := st.ListSchedules(r.Context())
 	if err != nil {
 		s.writeStoreError(w, r, err)
@@ -3278,49 +3251,50 @@ func (s *apiServer) handleSchedulesList(w http.ResponseWriter, r *http.Request) 
 		}
 		hideInternalScheduleTargets(internalNames, schedules)
 	}
-	s.writeJSON(w, 200, schedules)
+	s.writeJSON(w, 200, scheduleWiresFrom(schedules))
 }
 
 // handleSchedules routes /api/schedules/* requests.
+//
+// The store is resolved before the path is matched (as before), and the
+// operations are the three mutation arms of schedulesSubtreeRoute. A path or
+// method no operation takes is the 404 the switch's default arm wrote -- never a
+// dispatcher-level 405, which is why the family's matchers carry the method.
 func (s *apiServer) handleSchedules(w http.ResponseWriter, r *http.Request) {
 	st, ok := s.scopedStore(w, r)
 	if !ok {
 		return
 	}
-	path := strings.TrimPrefix(r.URL.Path, "/api/schedules/")
+	path := strings.TrimPrefix(r.URL.Path, schedulesSubtreeRoute.pattern)
 	if path == "" || path == "/" {
 		s.handleSchedulesList(w, r)
 		return
 	}
-	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
-	if len(parts) == 0 {
-		s.writeError(w, 400, "bad request")
+	s.walkFamily(schedulesSubtreeRoute, w, r, path, st)
+}
+
+func (s *apiServer) handleEnableSchedule(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {
+	if err := st.SetScheduleEnabled(r.Context(), name, true); err != nil {
+		s.writeScheduleError(w, r, "enable", name, err)
 		return
 	}
-	name := parts[0]
+	s.writeJSON(w, 200, map[string]string{"status": "enabled"})
+}
 
-	switch {
-	case len(parts) == 2 && parts[1] == "enable" && r.Method == http.MethodPost:
-		if err := st.SetScheduleEnabled(r.Context(), name, true); err != nil {
-			s.writeScheduleError(w, r, "enable", name, err)
-			return
-		}
-		s.writeJSON(w, 200, map[string]string{"status": "enabled"})
-	case len(parts) == 2 && parts[1] == "disable" && r.Method == http.MethodPost:
-		if err := st.SetScheduleEnabled(r.Context(), name, false); err != nil {
-			s.writeScheduleError(w, r, "disable", name, err)
-			return
-		}
-		s.writeJSON(w, 200, map[string]string{"status": "disabled"})
-	case len(parts) == 1 && r.Method == http.MethodDelete:
-		if err := st.DeleteSchedule(r.Context(), name); err != nil {
-			s.writeScheduleError(w, r, "delete", name, err)
-			return
-		}
-		s.writeJSON(w, 200, map[string]string{"status": "deleted"})
-	default:
-		s.writeError(w, 404, "not found")
+func (s *apiServer) handleDisableSchedule(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {
+	if err := st.SetScheduleEnabled(r.Context(), name, false); err != nil {
+		s.writeScheduleError(w, r, "disable", name, err)
+		return
 	}
+	s.writeJSON(w, 200, map[string]string{"status": "disabled"})
+}
+
+func (s *apiServer) handleDeleteSchedule(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {
+	if err := st.DeleteSchedule(r.Context(), name); err != nil {
+		s.writeScheduleError(w, r, "delete", name, err)
+		return
+	}
+	s.writeJSON(w, 200, map[string]string{"status": "deleted"})
 }
 
 // handleCreateSchedule handles POST /api/schedules
@@ -3333,17 +3307,7 @@ func (s *apiServer) handleCreateSchedule(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, 405, "method not allowed")
 		return
 	}
-	var req struct {
-		Name       string          `json:"name"`
-		Cron       string          `json:"cron"`
-		DefName    string          `json:"def_name"`
-		EntryPoint string          `json:"entry_point"`
-		Input      json.RawMessage `json:"input"`
-		Timezone   string          `json:"timezone"`
-		Misfire    string          `json:"misfire_policy"`
-		CatchUp    int             `json:"catch_up_limit"`
-		Overlap    string          `json:"overlap_policy"`
-	}
+	var req ScheduleCreateRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -3365,15 +3329,15 @@ func (s *apiServer) handleCreateSchedule(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, 400, err.Error())
 		return
 	}
-	if err := engine.ValidateMisfirePolicy(req.Misfire); err != nil {
+	if err := engine.ValidateMisfirePolicy(req.MisfirePolicy); err != nil {
 		s.writeError(w, 400, err.Error())
 		return
 	}
-	if err := engine.ValidateOverlapPolicy(req.Overlap); err != nil {
+	if err := engine.ValidateOverlapPolicy(req.OverlapPolicy); err != nil {
 		s.writeError(w, 400, err.Error())
 		return
 	}
-	if req.CatchUp < 0 {
+	if req.CatchUpLimit < 0 {
 		s.writeError(w, 400, "catch_up_limit must not be negative")
 		return
 	}
@@ -3399,9 +3363,9 @@ func (s *apiServer) handleCreateSchedule(w http.ResponseWriter, r *http.Request)
 		// A new schedule is live, which after cleat#1702 is the zero value.
 		NextRunAt:     engine.NextCronTimeIn(req.Cron, time.Now(), loc),
 		Timezone:      req.Timezone,
-		MisfirePolicy: req.Misfire,
-		CatchUpLimit:  req.CatchUp,
-		OverlapPolicy: req.Overlap,
+		MisfirePolicy: req.MisfirePolicy,
+		CatchUpLimit:  req.CatchUpLimit,
+		OverlapPolicy: req.OverlapPolicy,
 	}
 	// The key is what lets this endpoint tell a retry from a name collision.
 	// Without one it cannot be asked the question: both arrive as a second
@@ -3520,21 +3484,10 @@ func (s *apiServer) handleDefinitions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	type defResponse struct {
-		Name            string                      `json:"name"`
-		Version         int                         `json:"version"`
-		ABIVersion      int                         `json:"abi_version"`
-		MinVersion      int                         `json:"min_version"`
-		CreatedAt       time.Time                   `json:"created_at"`
-		Deprecated      bool                        `json:"deprecated"`
-		ActiveInstances int                         `json:"active_instances"`
-		Memory          *engine.WorkflowMemoryStats `json:"memory,omitempty"`
-	}
-
-	var response []defResponse
+	var response []WorkflowDefSummaryWire
 	for _, def := range defs {
 		count, _ := st.CountActiveInstances(r.Context(), def.Name, def.Version)
-		dr := defResponse{
+		dr := WorkflowDefSummaryWire{
 			Name:       def.Name,
 			Version:    def.Version,
 			ABIVersion: def.ABIVersion,
@@ -3550,12 +3503,16 @@ func (s *apiServer) handleDefinitions(w http.ResponseWriter, r *http.Request) {
 			ActiveInstances: count,
 		}
 		if ms, ok := memoryStats[def.Name]; ok {
-			dr.Memory = ms
+			// The wire type, not the storage pointer: with *engine.WorkflowMemoryStats
+			// the emitter would inline the storage struct instead of publishing the
+			// nullable $ref.
+			mem := WorkflowMemoryStatsWire(*ms)
+			dr.Memory = &mem
 		}
 		response = append(response, dr)
 	}
 	if response == nil {
-		response = []defResponse{}
+		response = []WorkflowDefSummaryWire{}
 	}
 	s.writeJSON(w, 200, response)
 }
@@ -3582,6 +3539,16 @@ type deployErrorClassification struct {
 // classification cannot log with the request's name/version/error. LogMsg carries the
 // message text so the handler keeps one log line per outcome.
 func classifyDeployError(err error) (deployErrorClassification, bool) {
+	switch {
+	case errors.Is(err, engine.ErrSortableStateKeysInvalid),
+		errors.Is(err, engine.ErrSortableStateKeysUnsupported),
+		errors.Is(err, engine.ErrSortableStateKeysIsolation):
+		return deployErrorClassification{Status: http.StatusBadRequest,
+			Body: map[string]any{"error": err.Error()}, LogMsg: "sortable state keys refused"}, true
+	case errors.Is(err, engine.ErrSortableStateKeysImmutable):
+		return deployErrorClassification{Status: http.StatusConflict,
+			Body: map[string]any{"error": err.Error()}, LogMsg: "sortable state keys conflict"}, true
+	}
 	var unchanged *engine.WorkflowDefUnchangedError
 	if errors.As(err, &unchanged) {
 		body := map[string]any{
@@ -3650,8 +3617,8 @@ func classifyDeployError(err error) (deployErrorClassification, bool) {
 }
 
 func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.scopedStore(w, r)
-	if !ok {
+	if _, ok := auth.TenantIDFromContext(r.Context()); s.requireAuth && !ok {
+		s.writeError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -3676,9 +3643,27 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// Before anything is written, and before the plugin gate and the capability
+	// admission (which can write an override row): a value the store cannot hold is
+	// the caller's, so it is a 400 here rather than a 5xx from the store.
+	if err := validateUploadFields(&req); err != nil {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
 	wasmBytes, err := base64.StdEncoding.DecodeString(req.WASMBase64)
 	if err != nil {
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid base64: " + err.Error()})
+		return
+	}
+
+	capMB := effectiveLimits(s.worker, s.maxBodySize, s.maxPriorityMagnitude).WasmMemoryMaxMB
+	if err := engine.ValidateWorkflowMaxMemoryMB(req.MaxMemoryMB, capMB, wasmBytes); err != nil {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	st, ok := s.scopedStore(w, r)
+	if !ok {
 		return
 	}
 
@@ -3776,13 +3761,36 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// cleat#4946 §9.9 item 2. After the plugin gate, so a plugin refusal writes no capability
+	// override, and before DeployWorkflowDef, so a capability refusal leaves no row either.
+	// unmeasured is the §9.10 payload for the success body when the required set could not be
+	// judged; nil when it was known.
+	unmeasured, refused := s.capabilityAdmission(w, r, req.Name, version, wasmBytes, req.AllowMissingCapabilities)
+	if refused {
+		return
+	}
+
+	// ABI and minimum compatible version come from the binary's stamp, each field on
+	// its own, and are 1 when the metadata is unreadable or the value is outside
+	// [1, MaxInt32] (metadataInt). Never refused: an upload accepted before is still
+	// accepted.
+	var stampABI, stampMin int // meta is nil when metaErr != nil
+	if metaErr == nil {
+		stampABI, stampMin = meta.ABIVersion, meta.MinCompatibleVersion
+	}
 	def := &engine.WorkflowDef{
-		Name:       req.Name,
-		Version:    version,
-		WASMBytes:  wasmBytes,
-		ABIVersion: 1,
-		PluginDeps: req.PluginDeps,
-		Exposure:   exposure,
+		Name:              req.Name,
+		Version:           version,
+		WASMBytes:         wasmBytes,
+		ABIVersion:        metadataInt(metaErr == nil, stampABI),
+		MinVersion:        metadataInt(metaErr == nil, stampMin),
+		PluginDeps:        req.PluginDeps,
+		Exposure:          exposure,
+		TaskQueue:         req.TaskQueue,
+		MaxHistoryLength:  req.MaxHistoryLength,
+		MaxMemoryMB:       req.MaxMemoryMB,
+		EntryPointSchemas: req.EntryPointSchemas,
+		SortableStateKeys: req.SortableStateKeys,
 	}
 
 	if err := st.DeployWorkflowDef(ctx, def); err != nil {
@@ -3797,9 +3805,20 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 		// is exhaustive over them, so none falls into the 500 path below.
 		if c, ok := classifyDeployError(err); ok {
 			if c.Status == http.StatusOK {
+				keys, lookupErr := engine.WorkflowDefSortableStateKeys(ctx, st, def.Name, def.Version)
+				if lookupErr != nil {
+					s.writeStoreErrorDuring(w, r, "reading the deployed sortable state keys", lookupErr)
+					return
+				}
+				c.Body["sortable_state_keys"] = keys
 				slog.Info(c.LogMsg, "name", def.Name, "version", def.Version)
 			} else {
 				slog.Warn(c.LogMsg, "name", def.Name, "version", def.Version, "error", err)
+			}
+			// §9.10: the deploy RESPONSE carries capability_check, and an identical redeploy
+			// succeeds through here with its own 200 body, before the 201 body below exists.
+			if c.Status == http.StatusOK && unmeasured != nil {
+				c.Body["capability_check"] = unmeasured
 			}
 			s.writeJSON(w, c.Status, c.Body)
 			return
@@ -3812,12 +3831,22 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 	// Invalidate WASM cache
 	s.worker.wasmCache.remove(fmt.Sprintf("%s:%d", def.Name, def.Version))
 
-	s.writeJSON(w, http.StatusCreated, map[string]any{
-		"name":        def.Name,
-		"version":     def.Version,
-		"plugin_deps": def.PluginDeps,
-		"created":     true,
-	})
+	keys, err := engine.WorkflowDefSortableStateKeys(ctx, st, def.Name, def.Version)
+	if err != nil {
+		s.writeStoreErrorDuring(w, r, "reading the deployed sortable state keys", err)
+		return
+	}
+	body := map[string]any{
+		"sortable_state_keys": keys,
+		"name":                def.Name,
+		"version":             def.Version,
+		"plugin_deps":         def.PluginDeps,
+		"created":             true,
+	}
+	if unmeasured != nil {
+		body["capability_check"] = unmeasured
+	}
+	s.writeJSON(w, http.StatusCreated, body)
 }
 
 // generateUpdatePromiseID creates a unique ID for tracking an update's outcome.

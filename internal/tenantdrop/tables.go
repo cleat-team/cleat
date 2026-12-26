@@ -58,6 +58,7 @@ var PostgresTables = []Table{
 	// workflow_instances itself, so mssqlTenantTables (read from sys.columns)
 	// never needs to know about either name.
 	{"workflow_leases", `SELECT count(*) FROM workflow_leases WHERE tenant_id = $1`},
+	{"workflow_state_sort", `SELECT count(*) FROM workflow_state_sort WHERE tenant_id = $1`},
 	{"workflow_payloads", `SELECT count(*) FROM workflow_payloads WHERE tenant_id = $1`},
 	{"event_history", `SELECT count(*) FROM event_history WHERE tenant_id = $1`},
 	{"workflow_signals", `SELECT count(*) FROM workflow_signals WHERE tenant_id = $1`},

@@ -30,7 +30,7 @@ func policyRoute(t *testing.T, stores map[string]engine.WorkflowStore) policyRou
 	api := &apiServer{store: &mockStore{}, factory: &fakeStoreFactory{byTenant: stores}, requireAuth: true}
 	mux := http.NewServeMux()
 	registerRoutes(mux, api)
-	return policyRouteFixture{api, composeRequestChain(mux, mux, &authChain{Tenants: keys, Operators: keys}, "header:X-Tenant"), key, operator}
+	return policyRouteFixture{api, composeRequestChain(mux, mux, &authChain{Tenants: keys, Operators: keys}, "header:X-Tenant", api), key, operator}
 }
 func policyCall(t *testing.T, handler http.Handler, key, method string, body any, header string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -138,7 +138,7 @@ func TestTenantPolicyRouteOnEveryDialect(t *testing.T) {
 				defer func() { f.api.requireAuth = true }()
 				mux := http.NewServeMux()
 				registerRoutes(mux, f.api)
-				h := composeRequestChain(mux, mux, nil, "header:X-Tenant")
+				h := composeRequestChain(mux, mux, nil, "header:X-Tenant", f.api)
 				rec := policyCall(t, h, "", "PUT", map[string]any{"revision": revision, "audit_read_logging": "all"}, engine.DefaultTenantUUID)
 				if rec.Code != 403 {
 					t.Fatalf("auth off: %d %s", rec.Code, rec.Body.String())
@@ -259,7 +259,7 @@ func TestTenantPolicyCrossTenantKnownPositive(t *testing.T) {
 			keys := &keyTable{tenants: map[[32]byte]uuid.UUID{sha256.Sum256([]byte(keyB)): uuid.MustParse(id)}}
 			mux := http.NewServeMux()
 			registerRoutes(mux, f.api)
-			h := composeRequestChain(mux, mux, &authChain{Tenants: keys, Operators: keys}, "header:X-Tenant")
+			h := composeRequestChain(mux, mux, &authChain{Tenants: keys, Operators: keys}, "header:X-Tenant", f.api)
 			fresh := policyObject(t, policyCall(t, h, keyB, "GET", nil, engine.DefaultTenantUUID))
 			if fresh["revision"] != nil || fresh["audit_read_logging"] != nil {
 				t.Fatalf("fresh B: %v", fresh)

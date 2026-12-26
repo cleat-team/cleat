@@ -107,6 +107,15 @@ func (c *fenceFakeConn) Begin() (driver.Tx, error) {
 	return &fenceFakeTx{state: c.state}, nil
 }
 
+func (c *fenceFakeConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	switch sql.IsolationLevel(opts.Isolation) {
+	case sql.LevelDefault, sql.LevelReadCommitted:
+		return c.Begin()
+	default:
+		return nil, fmt.Errorf("fenceFakeConn: unsupported isolation %v", opts.Isolation)
+	}
+}
+
 // ExecContext handles every Exec call directly (bypassing Prepare/Stmt),
 // which is what database/sql does automatically when the Conn implements
 // driver.ExecerContext.

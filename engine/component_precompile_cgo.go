@@ -38,7 +38,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 // Compiling a component in a child process (cleat-internal/component-precompile-design-2026-11-23.md, Option A).

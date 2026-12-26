@@ -9,20 +9,18 @@ import (
 	"fmt"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cleat-team/cleat/engine"
 )
 
-// The parameters that order and page a listing (cleat#4541, part b).
+// These parameters control the listing order and page position.
 //
-//	order_by   created_at, or absent (the same thing). Anything else is a 400 naming created_at.
-//	direction  desc (the default, newest first) or asc (oldest first).
-//	cursor     the X-Next-Cursor of the previous page: the page after that one.
-//
-// Ordering by a published state key is not offered and is refused by name, because it scans on every database
-// and is wrong for long values on two of them (cleat#4647 has the measurements and the options).
+//	order_by   created_at (the default) or state.<key> for a published sortable state key.
+//	direction  desc (the default) or asc.
+//	cursor     the X-Next-Cursor of the previous page.
 const (
 	paramOrderBy   = "order_by"
 	paramDirection = "direction"
@@ -38,9 +36,11 @@ const (
 
 // listOrderParams is what the request said about the order and the position.
 type listOrderParams struct {
-	Asc    bool
-	After  *engine.WorkflowListPosition
-	Wanted bool // the request named an order, a direction or a cursor, so the response carries X-Next-Cursor
+	StateKey  string
+	RawCursor string
+	Asc       bool
+	After     *engine.WorkflowListPosition
+	Wanted    bool // the request named an order, a direction or a cursor, so the response carries X-Next-Cursor
 }
 
 // listCursor is the wire form of a position. It is opaque to a caller (base64 of JSON, versioned) and it carries a
@@ -60,7 +60,7 @@ type listCursor struct {
 
 var (
 	errCursorMalformed = errors.New("cursor is not one this server issued: pass the X-Next-Cursor of the previous page unchanged")
-	errCursorOtherList = errors.New("cursor was issued for a different listing (another filter, direction or tenant): start again without a cursor")
+	errCursorOtherList = errors.New("cursor was issued for a different listing (another filter, order, direction or tenant): start again without a cursor")
 )
 
 // listOrderParamsFromQuery reads and checks order_by, direction and cursor. tenant is the caller's, "" when the
@@ -69,10 +69,13 @@ func listOrderParamsFromQuery(q url.Values, tenant string) (listOrderParams, err
 	var p listOrderParams
 	if v, ok := q[paramOrderBy]; ok {
 		p.Wanted = true
-		if len(v) != 1 || (v[0] != engine.ListOrderCreatedAt && v[0] != "") {
-			return p, fmt.Errorf("order_by supports only %s (got %q): ordering by a published state key is not supported, "+
-				"so order the filtered page you fetched, or page with %s=%s", engine.ListOrderCreatedAt, strings.Join(v, ","),
-				paramOrderBy, engine.ListOrderCreatedAt)
+		if len(v) != 1 {
+			return p, engine.ErrListOrderUnsupported
+		}
+		if key, ok := strings.CutPrefix(v[0], "state."); ok && engine.ValidStateOrderKey(key) {
+			p.StateKey = key
+		} else if v[0] != "" && v[0] != engine.ListOrderCreatedAt {
+			return p, engine.ErrListOrderUnsupported
 		}
 	}
 	if v, ok := q[paramDirection]; ok {
@@ -82,14 +85,30 @@ func listOrderParamsFromQuery(q url.Values, tenant string) (listOrderParams, err
 		}
 		p.Asc = v[0] == "asc"
 	}
+	if p.StateKey != "" {
+		if q.Get("redact") == "true" {
+			return p, errors.New("state order cannot be combined with redact=true")
+		}
+		if q.Has("offset") {
+			offset, err := strconv.Atoi(q.Get("offset"))
+			if err != nil || offset < 0 {
+				return p, errors.New("offset must be a nonnegative integer")
+			}
+		}
+	}
+
 	raw := q.Get(paramCursor)
 	if _, ok := q[paramCursor]; ok {
 		p.Wanted = true
 		if raw == "" {
 			return p, errors.New("cursor is empty: omit it for the first page, or pass the X-Next-Cursor of the previous page")
 		}
-		if q.Get("offset") != "" {
+		if q.Get("offset") != "" || (p.StateKey != "" && q.Has("offset")) {
 			return p, errors.New("a cursor and an offset cannot be combined: use one to page")
+		}
+		if p.StateKey != "" {
+			p.RawCursor = raw
+			return p, nil
 		}
 		c, err := decodeListCursor(raw)
 		if err != nil {
@@ -132,6 +151,10 @@ func decodeListCursor(s string) (listCursor, error) {
 // cursor, include, state_keys, redact) are left out, so a client can change the page size, or ask for state, between
 // pages. A repeated parameter's values are sorted, because a set in a different order is the same set.
 func listQueryHash(q url.Values, tenant string, asc bool) string {
+	return listQueryHashForOrder(q, tenant, asc, engine.ListOrderCreatedAt)
+}
+
+func listQueryHashForOrder(q url.Values, tenant string, asc bool, order string) string {
 	skip := map[string]bool{
 		"limit": true, "offset": true, paramCursor: true, "include": true, "state_keys": true, "redact": true,
 		paramOrderBy: true, paramDirection: true,
@@ -144,7 +167,7 @@ func listQueryHash(q url.Values, tenant string, asc bool) string {
 	}
 	sort.Strings(names)
 	h := sha256.New()
-	fmt.Fprintf(h, "tenant=%q\norder=%s asc=%t\n", tenant, engine.ListOrderCreatedAt, asc)
+	fmt.Fprintf(h, "tenant=%q\norder=%s asc=%t\n", tenant, order, asc)
 	for _, name := range names {
 		vals := append([]string(nil), q[name]...)
 		sort.Strings(vals)

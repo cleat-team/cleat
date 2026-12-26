@@ -1,0 +1,1 @@
+multi-db/contract	1	^TestAReadOfAnotherTenantsRunIsRefused/mysql$	MySQL is single-tenant by design: worker tenant provisioning refuses MySQL (auth/tenant_store.go).

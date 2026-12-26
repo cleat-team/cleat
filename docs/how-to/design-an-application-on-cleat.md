@@ -4,7 +4,7 @@ For an author building an application on Cleat: the decisions that come before t
 rule, the reason for it, and a link to the page where the mechanism is documented. This page builds
 on [Model a long-lived entity](model-a-long-lived-entity.md) and does not repeat it.
 
-**cleat version:** 0.7.1
+**cleat version:** 0.8.0
 
 The read and write changes listed here are unreleased until the next release. The change feed is
 covered in [section 2](#the-change-feed-postgresql-and-off-by-default) (READ: the reference and
@@ -44,15 +44,17 @@ the bound. See
 ### Lists
 
 **Rule.** Read a list from the list endpoint with the state operators, and ask for each run's
-state in the same request with `include=state` or `state_keys`. Page with a cursor.
-`order_by=created_at` is the only order there is; `direction=desc` is newest first and
-`direction=asc` oldest first; `cursor` takes the `X-Next-Cursor` of the previous page, and a
-cursor belongs to one listing — the same filters, the same direction, the same caller — or it is a
-`400`. Ordering by a published state key is not supported: `order_by=state.<key>`, or any value
-but `created_at`, is a `400` that says so (#4647, open). A deployment that seals payloads is the
-exception to the paging: it answers a state filter over a window of recent runs, newest first,
-paged by `offset`, and `direction=asc` and `cursor` are a `422` there (READ: `find-a-run.md`, the
-sealed-deployment bullet in that section).
+state in the same request with `include=state` or `state_keys`.
+`order_by=created_at` is the default and supports cursors for listings without a sealed
+state filter. Use `order_by=state.<key>` to order runs by a
+published string declared with `--sortable-state-key` on a visible version. Absent values
+sort last in either direction. On unsealed deployments, use the previous page's
+`X-Next-Cursor` with the same order, filters, and direction. Sharded PostgreSQL
+deployments also need explicit ID collations and a validated ID constraint. A worker
+sealing locally on a single PostgreSQL store orders the newest configured window and
+pages with offsets. Use the window headers to check how much it covered. State
+ordering refuses `redact=true`.
+[Ordering and shard setup](find-a-run.md#order-by-a-published-state-key).
 
 **Why.** A list item carries the run's input and, with `include=state`, what it published. Without
 it, showing a published value for each item is one more call per item (see "Cost in calls" below).
@@ -275,7 +277,7 @@ Two cases need their own timing:
 held-started and 10 held (settled), and **0 of 1,000 other runs had finished 125 s after the burst
 began** (READ: source measurement, #4757's row R0, which reproduces the issue's row A). On the
 merged fix at `--concurrency` 10 with the default flags, 50 were held-started and **a median of 17
-stayed held** — the memory budget binds: 20 % of a 2 GiB container, charged at 24 MiB for a Go run
+stayed held** — the memory budget binds: 20 % of a 2 GiB container, charged at 24 MiB for a Go run (the figure before cleat#4426; a Go run is now charged its measured memory, so more of them stay held)
 (READ: [`#sizing-a-worker-by-language`](../reference/worker-config.md#sizing-a-worker-by-language)
 and [`--resident-memory-budget-mb`](../reference/worker-config.md#--resident-memory-budget-mb)) —
 while **1,000 other runs finished in 8.4 s, repeated at 8.0 s**, timed from the start of the
@@ -363,15 +365,15 @@ A tested pattern for upgrading open runs that wait on people is not yet document
 | Ordering by the application's own clock instead of `created_at` | The clock disagreed with `created_at` order for 80 of 200 requests; release/v0.6.0 branch | #4548 |
 | Generated fields in a start input that has an idempotency key | Every legitimate retry is refused with a `409` (a behaviour, no figure) | #4542, `TestAKeyReusedWithADifferentInputIsRefused` |
 | A plain-text update result | The handler ran about 88 times a second and the promise stayed pending 400 s; the 0.6.1 release branch before the fix, PostgreSQL (READ: the cited test). Now fails at once; the handler is not run again and the promise is `rejected` (READ: the same test) | `TestAPlainTextUpdateResultFailsTheUpdateOnEveryDialect` |
-| Designing as if every wait is held | READ: row R1-A reports a median of 17 of 50 held-started runs stayed held at `--concurrency` 10 in a 2 GiB / 4 CPU container, PostgreSQL, residency on, `--rate-limit` 0, Go guest looping on an 8 s signal wait; 1,000 other runs finished in 8.4 s (repeat 8.0 s), including the burst. READ: the default budget is 20 % with a 24 MiB Go charge; runs not held suspend and replay on wake | [R1-A](../benchmarks/held-runs-and-concurrency.md#the-table); [budget and replay](../reference/worker-config.md#sizing-a-worker-by-language) |
+| Designing as if every wait is held | READ: row R1-A reports a median of 17 of 50 held-started runs stayed held at `--concurrency` 10 in a 2 GiB / 4 CPU container, PostgreSQL, residency on, `--rate-limit` 0, Go guest looping on an 8 s signal wait; 1,000 other runs finished in 8.4 s (repeat 8.0 s), including the burst. READ: the default budget is 20 % with a 24 MiB Go charge at the time of that measurement (a Go core module is now charged its measured memory, cleat#4426); runs not held suspend and replay on wake | [R1-A](../benchmarks/held-runs-and-concurrency.md#the-table); [budget and replay](../reference/worker-config.md#sizing-a-worker-by-language) |
 | An application table projecting every list | UNMEASURED | none |
 
 ## 8. Using the agent skill
 
 The skill, named cleat-app-design, is [skills/cleat-app-design/SKILL.md](../../skills/cleat-app-design/SKILL.md). It is a thin
 layer over this page: decision rules, patterns, anti-patterns and a checklist, each a link into it,
-and a starter template for each tier 1 SDK. [tiers.yaml](../../tiers.yaml) lists Go and
-Python as tier 1, so those two have a template; the other SDKs are tier 2 and have none. The skill
+and a starter template for Go and for Python. [tiers.yaml](../../tiers.yaml) lists Go, Python and
+TypeScript as tier 1; Go and Python have a template here and TypeScript does not yet; the other SDKs are tier 2 and have none. The skill
 holds no fact this page does not, and it states which cleat version it describes.
 
 To install it in a project, copy the directory into the project's own skills directory:

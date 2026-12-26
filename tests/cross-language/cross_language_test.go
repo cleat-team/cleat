@@ -522,10 +522,10 @@ func TestCrossReplay_DivergenceDetection(t *testing.T) {
 	}
 
 	// Corrupt a service call in the history.
-	corrupted := make([]engine.EventRecord, len(history))
+	corrupted := make([]wasmtest.Event, len(history))
 	copy(corrupted, history)
 	for i := range corrupted {
-		if corrupted[i].EventType == engine.EventTypeCall {
+		if corrupted[i].EventType == wasmtest.EventType(engine.EventTypeCall) {
 			corrupted[i].Service = "nonexistent"
 			break
 		}
@@ -574,7 +574,7 @@ func (c *callRecorder) Call(_ context.Context, service, operation, requestJSON s
 
 // verifyCallSequence checks that the event history contains the expected
 // service/operation calls in order.
-func verifyCallSequence(t *testing.T, history []engine.EventRecord, expected []struct{ svc, op string }) {
+func verifyCallSequence(t *testing.T, history []wasmtest.Event, expected []struct{ svc, op string }) {
 	t.Helper()
 
 	var calls []struct{ svc, op string }

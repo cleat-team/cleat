@@ -5,7 +5,7 @@ description: Decision rules, patterns, anti-patterns and a checklist for designi
 
 # Designing an application on cleat
 
-**cleat version:** 0.7.1
+**cleat version:** 0.8.0
 
 Guide (source of truth): https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md
 
@@ -62,4 +62,4 @@ Each has a cost and a source in the guide's table: [guide, section 7](https://gi
 ## Starter templates
 
 - [Go](templates/go/main.go.tmpl), [Python](templates/python/workflow.py), [how to build them](templates/README.md)
-- Go and Python are tier 1 ([tiers.yaml](https://github.com/cleat-team/cleat/blob/develop/tiers.yaml)); the other SDKs are tier 2 and have no template here: [guide, section 8](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#8-using-the-agent-skill)
+- Go, Python and TypeScript are tier 1 ([tiers.yaml](https://github.com/cleat-team/cleat/blob/develop/tiers.yaml)); only Go and Python have a template here. The other SDKs are tier 2 and have none: [guide, section 8](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#8-using-the-agent-skill)

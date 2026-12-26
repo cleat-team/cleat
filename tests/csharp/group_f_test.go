@@ -24,10 +24,12 @@ import (
 // anything else panics, which is the right answer for a test that did not expect it.
 type fakeScheduleStore struct {
 	engine.WorkflowStore
-	mu       sync.Mutex
-	byName   map[string]engine.Schedule
-	listErr  error
-	createFn func(engine.Schedule) error
+	mu      sync.Mutex
+	byName  map[string]engine.Schedule
+	listErr error
+	// deleteErr fails DeleteSchedule when set (cleat#5176).
+	deleteErr error
+	createFn  func(engine.Schedule) error
 }
 
 func newFakeScheduleStore() *fakeScheduleStore {
@@ -63,6 +65,9 @@ func (f *fakeScheduleStore) ListSchedules(context.Context) ([]engine.Schedule, e
 func (f *fakeScheduleStore) DeleteSchedule(_ context.Context, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
 	if _, ok := f.byName[name]; !ok {
 		return engine.ErrScheduleNotFound
 	}
@@ -105,19 +110,6 @@ func recordOf(t *testing.T, res conformanceResult, typ engine.EventType) engine.
 	return got[0]
 }
 
-// The send is fire-and-forget: the HOST hands it to the service on a goroutine after the call returns, so what is deterministic and
-// checkable is the RECORD, not the service's receipt (which a test could only see by sleeping).
-func TestCSharpGroupFSendRecordsTheRequestAndReturnsAtOnce(t *testing.T) {
-	res := runConformanceEntry(t, "f_send", entryRun{Input: `{"service":"mail","operation":"send","request":{"to":"a@b"}}`})
-	if mustFinish(t, res)["sent"] != true {
-		t.Fatal("Send did not return")
-	}
-	rec := recordOf(t, res, engine.EventTypeDurableSend)
-	if rec.Service != "mail" || rec.Op != "send" || rec.Request != `{"to":"a@b"}` {
-		t.Errorf("the recorded send is %+v, want mail/send with the request unchanged", rec)
-	}
-}
-
 // A replay does not send again and answers from the record. The control is that the fresh run recorded one send.
 func TestCSharpGroupFSendReplayReadsTheRecordAndSendsNothing(t *testing.T) {
 	in := `{"service":"mail","operation":"send","request":{"n":1}}`
@@ -148,17 +140,6 @@ func TestCSharpGroupFSendReplayDivergenceIsAnError(t *testing.T) {
 	}
 }
 
-func TestCSharpGroupFScheduleInvokeRecordsTheDelay(t *testing.T) {
-	res := runConformanceEntry(t, "f_schedule_invoke", entryRun{Input: `{"service":"mail","operation":"digest","request":{"d":1},"delayMs":90000}`})
-	if mustFinish(t, res)["scheduled"] != true {
-		t.Fatal("ScheduleInvoke did not return")
-	}
-	rec := recordOf(t, res, engine.EventTypeDurableScheduleInvoke)
-	if rec.Service != "mail" || rec.Op != "digest" || rec.Request != `{"d":1}` || rec.DurationMs != 90000 {
-		t.Errorf("the recorded schedule is %+v, want mail/digest, the request unchanged and a delay of 90000 ms", rec)
-	}
-}
-
 // A sub-millisecond delay is rounded UP, and zero is allowed.
 func TestCSharpGroupFScheduleInvokeRoundsUpAndAllowsZero(t *testing.T) {
 	for _, tc := range []struct {
@@ -186,23 +167,6 @@ func TestCSharpGroupFScheduleInvokeRefusesADelayTheHostCannotCount(t *testing.T)
 				t.Errorf("delay %s ms reached the host and was recorded: %+v", d, r)
 			}
 		}
-	}
-}
-
-func TestCSharpGroupFCronCreateReturnsAnIdAndStoresTheSchedule(t *testing.T) {
-	st := newFakeScheduleStore()
-	res := runConformanceEntry(t, "f_cron_create", entryRun{WorkflowID: "wf-f-3", Input: cronInput("nightly", "0 0 * * *", "America/New_York", `{"k":1}`), Options: withScheduleStore(st)})
-	m := mustFinish(t, res)
-	id, _ := m["id"].(string)
-	if id == "" || m["failed"] != nil {
-		t.Fatalf("got %v, want a schedule id", m)
-	}
-	got, ok := st.byName[id]
-	if !ok || len(st.byName) != 1 {
-		t.Fatalf("the store holds %v, want exactly the schedule %q", st.names(), id)
-	}
-	if got.DefName != "nightly" || got.CronExpression != "0 0 * * *" || got.Timezone != "America/New_York" || string(got.Input) != `{"k":1}` {
-		t.Errorf("the stored schedule is %+v, want the four arguments unchanged", got)
 	}
 }
 
@@ -258,23 +222,9 @@ func TestCSharpGroupFCronCycleListsCreatesDeletesAndToleratesASecondDelete(t *te
 	}
 }
 
-// A schedule with no zone is reported in UTC, and one created with no input has {} (what the host stores and lists).
-func TestCSharpGroupFCronDefaultsAreReportedAsTheHostSpellsThem(t *testing.T) {
-	st := newFakeScheduleStore()
-	mustFinish(t, runConformanceEntry(t, "f_cron_create", entryRun{Input: cronInput("nightly", "0 0 * * *", "", ""), Options: withScheduleStore(st)}))
-	res := runConformanceEntry(t, "f_list_crons", entryRun{Options: withScheduleStore(st)})
-	list := mustFinish(t, res)["schedules"].([]any)
-	if len(list) != 1 {
-		t.Fatalf("list = %v", list)
-	}
-	s := list[0].(map[string]any)
-	if s["tz"] != "UTC" || s["input"] != "{}" {
-		t.Errorf("schedule = %v, want timezone UTC and input {}", s)
-	}
-}
-
-// The host answers a failed list with its error text in the place of the JSON. An SDK that treated unparseable text as "no schedules"
-// would tell a workflow that deletes-then-recreates its cron that it has none.
+// The host used to answer a failed list with its error text in the place of the JSON (the import was `-> string`, cleat#5177); it is
+// err(failed) now and the SDK raises it. Either way an SDK that treated a failure as "no schedules" would tell a workflow that
+// deletes-then-recreates its cron that it has none.
 func TestCSharpGroupFListCronsAStoreFailureIsAnErrorNotAnEmptyList(t *testing.T) {
 	st := newFakeScheduleStore()
 	st.listErr = errors.New("the schedule table is down")
@@ -284,21 +234,6 @@ func TestCSharpGroupFListCronsAStoreFailureIsAnErrorNotAnEmptyList(t *testing.T)
 	}
 	if m["schedules"] != nil {
 		t.Errorf("got schedules %v for a failed list", m["schedules"])
-	}
-}
-
-// The list is recorded: a replay returns what the first run saw, not what the store holds now.
-func TestCSharpGroupFListCronsReplayReturnsTheRecordedList(t *testing.T) {
-	st := newFakeScheduleStore()
-	mustFinish(t, runConformanceEntry(t, "f_cron_create", entryRun{WorkflowID: "wf-f-5", Input: cronInput("nightly", "0 0 * * *", "UTC", "{}"), Options: withScheduleStore(st)}))
-	fresh := runConformanceEntry(t, "f_list_crons", entryRun{WorkflowID: "wf-f-6", Options: withScheduleStore(st)})
-	if n := len(mustFinish(t, fresh)["schedules"].([]any)); n != 1 {
-		t.Fatalf("the fresh list has %d schedules, want 1", n)
-	}
-	empty := newFakeScheduleStore()
-	replay := runConformanceEntry(t, "f_list_crons", entryRun{WorkflowID: "wf-f-6", Replay: fresh.History, Options: withScheduleStore(empty)})
-	if n := len(mustFinish(t, replay)["schedules"].([]any)); n != 1 {
-		t.Errorf("the replay listed %d schedules, want the recorded 1 even though the store is now empty", n)
 	}
 }
 

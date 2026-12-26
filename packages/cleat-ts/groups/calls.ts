@@ -12,7 +12,7 @@
 
 import type { Helpers } from "./helpers";
 
-declare function __cleat_call_retry(service: string, operation: string, request: string, policyJson: string): string;
+declare function __cleat_call_retry(service: string, operation: string, request: string, policyJson: string, rawRequest: boolean): string;
 declare function __cleat_call_heartbeat(service: string, operation: string, request: string, heartbeatIntervalMs: number): string;
 declare function __cleat_send(service: string, operation: string, request: string): string;
 declare function __cleat_schedule_invoke(service: string, operation: string, request: string, delayMs: number): string;
@@ -21,11 +21,11 @@ declare function __cleat_schedule_invoke(service: string, operation: string, req
  * A retry policy for `callRetry`. Every field is optional and takes the default Go's `DefaultRetryPolicy` gives, so a workflow
  * that names none of them behaves as one written in Go would.
  *
- * The host decides whether the WHOLE policy runs inside one segment, holding the worker slot, and it runs it only while the
- * worst-case backoff fits the tenant's host-retry budget. A longer policy is refused before any call is made, and the SDK then
- * runs it itself: ONE ATTEMPT PER SEGMENT, sleeping (and therefore suspending) between attempts, which costs a replay per
- * backoff but keeps no worker waiting. Which path a policy takes is the host's decision -- it knows the tenant's budget and this
- * layer does not -- so the same `callRetry` may finish in one segment or suspend several times.
+ * The host decides whether the policy runs, and it runs it inside one segment only while the worst-case backoff fits the tenant's
+ * host-retry budget. A longer policy is REFUSED before any call is made: `callRetry` rejects with a `CleatError` whose `code` is 6,
+ * and nothing is dispatched and nothing is run in its place (cleat#5215; Go's `DurableCallWithRetry` and Python's
+ * `call_with_retry` do the same). It used to fall back to a loop of its own, one attempt per segment, which made a call the host
+ * had refused end `ok`. A workflow that needs a long policy writes the loop itself, with `ctx.sleep` between `ctx.call`s.
  */
 export interface RetryPolicy {
   /** Total attempts INCLUDING the first call. Default 3. */
@@ -39,11 +39,7 @@ export interface RetryPolicy {
   /**
    * Service error CODES that stop the retry immediately, e.g. `["INVALID_ARGUMENT"]`.
    *
-   * CODES, not messages, when the host runs the policy (`engine/helpers.go`, `isDefinitelyNonRetryable` compares
-   * `ServiceError.Code` exactly). The SDK-level fallback that runs a too-long policy matches these as SUBSTRINGS of the error
-   * message instead -- Rust's doc comment describes the fallback and Go's the host -- so a policy that must behave identically
-   * on both paths should use a value that is both a whole code and a unique substring, or a `remember`-style non-retryable
-   * error raised by the service itself.
+   * CODES, not messages: `engine/helpers.go`'s `isDefinitelyNonRetryable` compares `ServiceError.Code` exactly.
    */
   nonRetryableErrors?: string[];
 }
@@ -65,9 +61,13 @@ export interface CallsCtx {
    * error -- the prefix the worker dead-letters on. An error the policy marks non-retryable is rejected WITHOUT that prefix and
    * without further attempts, because the engine decided not to retry it, and reporting it as exhausted would say it had tried.
    *
-   * A policy whose worst-case backoff exceeds the host-retry budget is refused by the host and then run BY THE SDK, sleeping
-   * between attempts -- so a long policy costs one segment and one replay per backoff rather than a held worker, exactly as in
-   * Go and Rust.
+   * Every rejection that comes from the host carries its `code` and `retryable` (cleat#5196): a refused argument (`maxAttempts`
+   * below 1) is code 4, a policy whose worst-case backoff exceeds the host-retry budget is code 6 with `retryable` false and
+   * NOTHING dispatched -- no fallback runs it for you, exactly as in Go -- and an exhausted policy carries the last attempt's code.
+   * The SDK checks none of those numbers itself (only that `backoffCoefficient` is a finite number >= 1); the host refuses what it
+   * will not run.
+   *
+   * `request` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    *
    * Prefer this to a retry loop of your own when the policy is short: a loop in the workflow records an event per attempt and is
    * replayed attempt by attempt, while the host's loop records one.
@@ -78,8 +78,12 @@ export interface CallsCtx {
    * `heartbeatIntervalMs` has NO default: the host does not invent one, and a liveness interval nobody chose is a liveness
    * policy nobody chose.
    *
+   * An interval the host refuses (zero or negative) rejects with a `CleatError` whose `code` is 4, before anything is dispatched.
+   *
    * A heartbeat does not make the call durable against a service that never answers -- the host's own timeouts still apply --
    * and it does not change replay: the call is one recorded event either way.
+   *
+   * `request` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    */
   callHeartbeat<T = unknown>(service: string, operation: string, request: unknown, heartbeatIntervalMs: number): Promise<T>;
   /**
@@ -88,12 +92,16 @@ export interface CallsCtx {
    *
    * RECORDED as a `durable_send` event and matched on replay, so a replayed segment does not send a second time. That is the
    * difference between this and a plain side effect, and the reason to use it for anything a duplicate would matter to.
+   *
+   * `request` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    */
   send(service: string, operation: string, request?: unknown): Promise<void>;
   /**
    * Schedule the call `service.operation` to run after `delayMs`, and continue immediately. Like `send`, it resolves when the
    * host has recorded it -- recorded as a `durable_schedule_invoke` event, matched on replay -- and the scheduled work is not
    * this workflow's to observe.
+   *
+   * `request` is JSON-encoded; `rawText(text)` sends the text as given instead (see `rawText`).
    */
   scheduleInvoke(service: string, operation: string, delayMs: number, request?: unknown): Promise<void>;
 }
@@ -102,34 +110,37 @@ export function makeCalls(h: Helpers): CallsCtx {
   return {
     callRetry: <T>(service: string, operation: string, request?: unknown, policy: RetryPolicy = {}): Promise<T> => {
       const resolved = { ...DEFAULTS, ...policy };
-      if (resolved.maxAttempts < 1) throw new TypeError(`callRetry: maxAttempts must be at least 1, got ${resolved.maxAttempts}`);
+      // No `maxAttempts` check: the host refuses a value below 1 with code 4 and dispatches nothing (cleat#5216).
       // The ABI carries the coefficient in hundredths, and the plugin scales it; a value that is not a number would cross as
       // NaN and be refused by the host with a message about JSON rather than about the policy.
       if (!Number.isFinite(resolved.backoffCoefficient) || resolved.backoffCoefficient < 1) {
         throw new TypeError(`callRetry: backoffCoefficient must be a finite number >= 1, got ${resolved.backoffCoefficient}`);
       }
       return h
-        .settle<string>(__cleat_call_retry(service, operation, h.encode(request ?? null), h.encode(resolved)))
+        .settle<string>(__cleat_call_retry(service, operation, h.encodeArg(request ?? null), h.encode(resolved), h.isRawText(request)))
         .then((text) => h.parseJSON(text) as T);
     },
 
     callHeartbeat: <T>(service: string, operation: string, request: unknown, heartbeatIntervalMs: number): Promise<T> => {
-      if (!Number.isFinite(heartbeatIntervalMs) || heartbeatIntervalMs <= 0) {
-        throw new TypeError(`callHeartbeat: heartbeatIntervalMs must be a positive number, got ${heartbeatIntervalMs}`);
+      // Only a number the plugin cannot carry is refused here: NaN and the infinities have no integer form (an infinity would
+      // saturate to the largest one, which the host accepts). A zero or negative interval is the host's to refuse, with code 4
+      // and nothing dispatched (cleat#5216).
+      if (!Number.isFinite(heartbeatIntervalMs)) {
+        throw new TypeError(`callHeartbeat: heartbeatIntervalMs must be a finite number, got ${heartbeatIntervalMs}`);
       }
       return h
-        .settle<string>(__cleat_call_heartbeat(service, operation, h.encode(request ?? null), heartbeatIntervalMs))
+        .settle<string>(__cleat_call_heartbeat(service, operation, h.encodeArg(request ?? null), heartbeatIntervalMs))
         .then((text) => h.parseJSON(text) as T);
     },
 
     send: (service: string, operation: string, request?: unknown): Promise<void> =>
-      h.settle<null>(__cleat_send(service, operation, h.encode(request ?? null))).then(() => undefined),
+      h.settle<null>(__cleat_send(service, operation, h.encodeArg(request ?? null))).then(() => undefined),
 
     scheduleInvoke: (service: string, operation: string, delayMs: number, request?: unknown): Promise<void> => {
       if (!Number.isFinite(delayMs) || delayMs < 0) {
         throw new TypeError(`scheduleInvoke: delayMs must be a non-negative number, got ${delayMs}`);
       }
-      return h.settle<null>(__cleat_schedule_invoke(service, operation, h.encode(request ?? null), delayMs)).then(() => undefined);
+      return h.settle<null>(__cleat_schedule_invoke(service, operation, h.encodeArg(request ?? null), delayMs)).then(() => undefined);
     },
   };
 }

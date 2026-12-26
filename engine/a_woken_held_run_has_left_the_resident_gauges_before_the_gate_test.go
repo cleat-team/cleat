@@ -34,6 +34,7 @@ func TestAWokenRunWaitingAtTheGateIsNoLongerCountedOrChargedByTheResidentGauges(
 	awaitArmed(t, clock)
 
 	// Control: while the run is held, the gauges do count it, so a 0 below is the run leaving and not a gauge that never moved.
+	// the table's figure: this request carries no measured size (cleat#4426)
 	wantCharge := int(defaultResidentInstanceBytes["go"])
 	if got := residentCounter(t, m, "cleat_resident_runs"); got != 1 {
 		t.Fatalf("cleat_resident_runs reads %d while one run is held, want 1", got)

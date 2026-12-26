@@ -105,6 +105,11 @@ func Entry(h cleat.HostCalls, input string) (string, error) {
 	// 2026-09-05; see IMPROVEMENT-PLAN 3.216.
 	h.SetQueryState("k", "v")
 
+	// ---- defer phase (cleat#5192) ----
+	// The low-level bracket the SDK's own drain makes. Paired, and nothing between.
+	h.DeferPhase(true)
+	h.DeferPhase(false)
+
 	// ---- scope ----
 	_ = h.SetScope("obj", "key")
 	_, _ = h.GetScope()

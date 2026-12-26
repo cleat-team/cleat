@@ -88,17 +88,24 @@ const DefaultWasmtimeDeferBudget = 5 * time.Second
 // Sized from the largest amount of fuel measured between two consecutive handler calls, by
 // TestMeasureInterruptMargin (`go test -tags measure ./tests/typescript/`) over the shapes of
 // endless loop it keeps: 1,965,040 (tight numeric
-// loop), 3,840,041 (a native call in a loop) and 26,241,715 (JSON.parse of a 200k-element payload).
+// loop), 3,840,041 (a native call in a loop) and 26,241,715, which that harness named "JSON.parse of a 200k-element
+// payload". That attribution is NOT reliable: the harness started measuring before the shape's setup, and the 200k-object
+// loop reaches no poll at all on a plain QuickJS (polls=0 in 12G fuel, cleat#4182), so the 26.2M is an interval in setup
+// (most likely the payload's JSON.stringify; derived from reading, not measured). The largest gap measured inside that loop,
+// after cleat#4182, is the 195M release of its result, which this reserve does not cover on its own: see the release poll
+// below.
 // A fourth, a deliberately exponential regex at 2,116,250, was removed with its workload when code
 // scanning flagged the literal; it was never load bearing. 33,554,432 fuel units -- 32 x 1024 x 1024, wasmtime's own count and not
 // bytes -- is the largest of those with about a fifth of headroom.
 //
 // IT IS NOT A CEILING, and the margin is a best-effort reserve rather than a guarantee. QuickJS
 // polls its interrupt handler once per ~10,000 BYTECODE operations, while fuel is spent by whatever
-// that operation does, so an operation that spends a lot of wasm fuel in one go widens the gap
-// without bound: a loop of `"x".repeat(10_000)` did not reach a single poll inside a 400M budget
-// (measured 2026-11-17). A guest dominated by that shape still ends on the hard fuel trap, and its
-// defers then do not run. That residue is recorded in packages/cleat-ts/DIVERGENCES.md.
+// that operation does, so an operation that spends a lot of wasm fuel in one go widens the gap. A
+// loop of `"x".repeat(1_000_000)` reached no poll inside a 400M budget (measured 2026-11-17); since
+// cleat#4182 the plugin's QuickJS also polls on native work, so a LOOP of such operations is bounded.
+// The one native operation that is longer than the reserve and is not a loop of small steps, freeing a large object graph
+// (about 860 fuel per object), stops freeing once the host has asked the guest to stop. Any other single operation longer
+// than the reserve still reaches the hard fuel trap, and its defers then do not run. That residue is recorded in packages/cleat-ts/DIVERGENCES.md.
 //
 // It applies only when fuel is metered at all: with --wasm-instruction-limit 0 (the default) there
 // is no budget to approach and no soft stop to offer.

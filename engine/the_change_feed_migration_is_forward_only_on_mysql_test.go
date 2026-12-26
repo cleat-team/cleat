@@ -45,9 +45,16 @@ func TestTheChangeFeedMigrationIsForwardOnlyOnMySQL(t *testing.T) {
 	}
 
 	// A run row on the old shape, so the forward migration has something to meet and the triggers (in the second half of 018) have a table to attach to.
-	store.DeployWorkflowDef(ctx, &WorkflowDef{Name: "feed-forward", Version: 1, WASMBytes: []byte{0x00, 0x61, 0x73, 0x6d}, ABIVersion: 1, MinVersion: 1})
+	// Seed the definition using the pre-018 columns. DeployWorkflowDef uses the current schema.
+	const defName = "feed-forward"
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO workflow_defs (tenant_id, name, version, wasm_bytes, abi_version, min_version)
+		VALUES (?, ?, 1, ?, 1, 1)
+	`, DefaultTenantUUID, defName, []byte{0x00, 0x61, 0x73, 0x6d}); err != nil {
+		t.Fatalf("PRECONDITION FAILED: seed a definition on the pre-018 shape: %v", err)
+	}
 	const runID = "feed-forward-run"
-	if _, _, err := store.StartNewRun(ctx, runID, "feed-forward", 1, []byte(`{"k":"v"}`), "", DefaultTenantUUID, 0); err != nil {
+	if _, _, err := store.StartNewRun(ctx, runID, defName, 1, []byte(`{"k":"v"}`), "", DefaultTenantUUID, 0); err != nil {
 		t.Fatalf("PRECONDITION FAILED: start a run on the pre-018 shape: %v", err)
 	}
 

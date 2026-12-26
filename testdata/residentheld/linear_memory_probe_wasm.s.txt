@@ -1,0 +1,8 @@
+#include "textflag.h"
+
+// The shape of runtime·currentMemory (go/src/runtime/sys_wasm.s). Without Get SP the module fails validation.
+TEXT ·linearMemoryPages(SB), NOSPLIT, $0-4
+	Get SP
+	CurrentMemory
+	I32Store ret+0(FP)
+	RET

@@ -34,6 +34,17 @@ def durable_poll_update() -> str:
     recorded in the event history, which is what makes an update replayable:
     the handler sees the same input at the same point in the program on
     every run.
+    
+    ``ok`` carries the envelope, or an empty string when nothing is pending.
+    ``err(call-failure.suspended)`` is the engine stopping the workflow (a
+    poll refused in a defer segment, or after the run suspended): nothing was
+    delivered, and the guest must unwind rather than run on as if the queue
+    were empty. ``err(call-failure.failed)`` is a host refusal, which the
+    host does not produce for this call today. Typed ``-> string`` this
+    import could not say a stop at all (cleat#5145): the refusal arrived as
+    the empty string, which the SDK reads as "nothing pending".
+    
+    Raises: `componentize_py_types.Err(wit_world.imports.outcomes.CallFailure)`
     """
     raise NotImplementedError
 def durable_complete_update(request_id: str, outcome: str, err: str) -> int:

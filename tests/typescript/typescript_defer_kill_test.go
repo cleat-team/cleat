@@ -26,8 +26,8 @@ import (
 //   - the defer's body runs, so the ServiceCaller records its call;
 //   - the log says "ran the defers of a killed workflow" rather than "could not be run".
 //
-// The inverse is pinned by TestTypeScriptAKillTheGuestCannotObserveStillLosesItsDefers, which is the residue: a guest
-// whose work never returns to the QuickJS bytecode loop is still reached by the hard trap.
+// The shapes that used to be the residue (work that never returns to the QuickJS bytecode loop) are covered by
+// TestTypeScriptAKilledWorkflowRunsItsDefersInEveryEndlessShape (cleat#4182).
 func TestTypeScriptKilledWorkflowRunsItsDefers(t *testing.T) {
 	root := needToolchain(t)
 	src := "tests/typescript/testdata/workflows/defer_then_spin.ts"

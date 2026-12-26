@@ -512,11 +512,11 @@ func truncateAll(t *testing.T, store WorkflowStore) {
 // "ON DELETE CASCADE" FK, but migrations/postgres/003_procedures.sql
 // deliberately drops fk_event_history_workflow on PostgreSQL alone ("no
 // longer needed; events are deleted on terminal", by
-// finalize_workflow_status itself), and migrations/postgres/032's comment
-// re-derives the same fact independently, checked against pg_constraint on
-// a live database rather than assumed from the CREATE TABLE text: "NO FK AT
-// ALL". Adding fk_test_cascade_eh back here and asserting it cascades
-// tested a constraint the shipped PostgreSQL schema has not had since 003,
+// finalize_workflow_status itself). The pre-rebaseline drop migration
+// (a08b92bb) independently confirmed the absence of the FK against
+// pg_constraint on a live database. Adding fk_test_cascade_eh back here
+// and asserting it cascades tested a constraint the shipped PostgreSQL
+// schema has not had since 003,
 // and goes out of its way to explain why it does not have it -- not this
 // test's job to reassert.
 //
@@ -700,7 +700,8 @@ func TestCascadeDelete(t *testing.T) {
 
 // mysqlCascadeChildTables are the tables the shipped MySQL migrations declare
 // with a FOREIGN KEY to workflow_instances ON DELETE CASCADE -- five in
-// 001_schema.sql, plus queue_holders in 093 (cleat#1116). Re-derive with:
+// 001_schema.sql, plus queue_holders in 093 (cleat#1116) and
+// workflow_state_sort in 029 (cleat#4647). Re-derive with:
 //
 //	grep -rc "REFERENCES workflow_instances(id) ON DELETE CASCADE" migrations/mysql/*.sql
 var mysqlCascadeChildTables = []string{
@@ -710,12 +711,13 @@ var mysqlCascadeChildTables = []string{
 	"workflow_update_requests",
 	"concurrency_keys",
 	"queue_holders",
+	"workflow_state_sort",
 }
 
 // addCascadeFKs adds ON DELETE CASCADE foreign keys to the test schema.
 // The approach differs by dialect because the test schemas have different FK states:
 //   - Postgres: no FKs at all, so add them directly.
-//   - MySQL: 4 tables have FKs (drop+re-add), concurrency_keys has none (add fresh).
+//   - MySQL: verify the shipped cascade FKs in place.
 //   - MSSQL: 4 tables have inline REFERENCES (auto-named, IF EXISTS skips them),
 //     ADD CONSTRAINT creates named CASCADE FK alongside. concurrency_keys has no FK.
 func addCascadeFKs(t *testing.T, db *sql.DB, dialect testutil.Dialect) {
@@ -788,7 +790,7 @@ func addCascadeFKs(t *testing.T, db *sql.DB, dialect testutil.Dialect) {
 				  AND rc.REFERENCED_TABLE_NAME = 'workflow_instances'`, tbl).Scan(&rule)
 			if err != nil {
 				t.Fatalf("%s has no foreign key to workflow_instances: %v\n\n"+
-					"migrations/mysql/001_schema.sql declares one with ON DELETE CASCADE, "+
+					"The shipped MySQL migrations declare one with ON DELETE CASCADE, "+
 					"and MySQL's retention sweeps depend on it. If a test dropped it, that "+
 					"test is the defect (cleat#1364); if a migration did, this test is "+
 					"reporting a real schema change.", tbl, err)

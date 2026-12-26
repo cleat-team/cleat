@@ -54,9 +54,23 @@ var (
 		// plugin. Never deleted from, so unlike admin.workers a pool upgrading cannot
 		// make it lose rows.
 		"admin.registered_plugins",
+		// Migration 028, cleat#4946. Which call.* capability ids any worker in the pool has
+		// ever served is a deployment-wide fact: the deploy admission check asks it of every
+		// worker's claim, and a per-pool copy would let two pools disagree about whether a
+		// definition is admissible. Never deleted from, so unlike admin.workers a pool
+		// upgrading cannot make it lose rows.
+		"admin.registered_capabilities",
+		"admin.schedule_coverage_marks",
+		"admin.schedule_coverage_state",
 		// Migration 008, cleat#3600. The record of each use of the plugin-dependency override.
 		// Shared for the same reason: it describes a deploy, and a deploy is of the database.
 		"admin.plugin_dep_overrides",
+		// Migration 029, cleat#4946. The record of each use of the capability-admission
+		// override, and shared for exactly the reason the plugin-dep override record above is:
+		// it describes a deploy of the database, and the pool capability record it bypasses is
+		// itself deployment-wide. A per-pool copy would let two pools disagree about what was
+		// overridden and by whom.
+		"admin.capability_admission_overrides",
 		"admin.tenant_api_keys",
 		"admin.tenant_roles",
 		// 007_a_dropped_tenant_leaves_a_tombstone.sql, cleat#3552 (B3b-2). Shared for the same reason
@@ -129,6 +143,7 @@ var (
 		// could pin the three below and 023 could not pin the function this
 		// one replaced.
 		"admin.in_flight_workflow_ids",
+		"admin.record_schedule_coverage_mark",
 		"admin.revoke_plugin_from_tenant",
 		// Migration 091, cleat#1898. A trigger function on the shared
 		// admin.tenants table, so it is shared by construction -- there is

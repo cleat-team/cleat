@@ -23,10 +23,12 @@ type feedRow struct {
 	RunCreatedAt sql.NullTime
 }
 
-// newFeedStore returns a store over a fresh scratch database, the database, and its schema name. sealed turns on sensitive-payload encryption with a fixed test key.
-func newFeedStore(t *testing.T, dbName string, sealed bool) (*PostgresStore, *sql.DB, string) {
+// newFeedStore returns a store over a fresh scratch database, the database, and its schema name.
+// label is diagnostic only. sealed turns on sensitive-payload encryption with a fixed test key.
+func newFeedStore(t *testing.T, label string, sealed bool) (*PostgresStore, *sql.DB, string) {
 	t.Helper()
-	db := bootstrapScratchDB(t, dbName)
+	t.Logf("change feed fixture %q", label)
+	db := bootstrapScratchDB(t)
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatalf("current_schema: %v", err)

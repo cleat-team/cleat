@@ -16,11 +16,12 @@ import (
 const compileHeadroomFlagDefaultMB = 800
 
 // compileHeadroomReader adapts the memory monitor to what the engine's headroom check reads. A source that is not the container's or the host's memory (the Go heap, which the monitor falls back to when
-// nothing else is readable) or no reading at all is "cannot read", and the engine then compiles as it always did: refusing on a number that is not memory left would be worse than not checking.
+// nothing else is readable, and procrss, whose number is the MACHINE total minus THIS process's RSS and so ignores every other process on the host) or no reading at all is "cannot read", and the engine
+// then compiles as it always did: refusing on a number that is not memory left would be worse than not checking.
 func compileHeadroomReader(read func() MemoryInfo) func() (uint64, bool) {
 	return func() (uint64, bool) {
 		mi := read()
-		if mi.Source == "" || mi.Source == "goheap" {
+		if mi.Source == "" || mi.Source == "goheap" || mi.Source == "procrss" {
 			return 0, false
 		}
 		return mi.AvailableBytes, true
@@ -40,6 +41,11 @@ func compileHeadroomOptionFromFlags(logger *slog.Logger) []engine.WasmtimeOption
 	case "cgroupv2":
 	case "procmeminfo":
 		logger.Warn("no cgroup v2 memory limit was found, so the memory left for an in-process component compile is the HOST's available memory (/proc/meminfo), which a container with a limit or a cgroup v1 limit can exceed; set a cgroup v2 limit for the check to mean what it says")
+	case "procrss":
+		// The number the monitor has is the machine's total minus THIS process's RSS. It ignores every other process on the host, so it is not
+		// memory left; refusing a compile on it would be worse than not checking (the same reason the Go heap is refused above).
+		logger.Warn("the only memory reading on this host is this worker process's own RSS against the machine total, which does not count other processes, so in-process component compiles are not checked against the memory left", "source", mi.Source)
+		return nil
 	default:
 		logger.Warn("the memory left in this container could not be read, so in-process component compiles are not checked against it", "source", mi.Source)
 		return nil

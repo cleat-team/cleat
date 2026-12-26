@@ -139,9 +139,9 @@ else:
 expect(walked == list(reversed(newest_first)), "a walk by cursor, oldest first, is the newest-first listing reversed", (walked, newest_first))
 try:
     c.list_page(DEF, order_by="state.tag")
-    expect(False, "ordering by a published state key is refused", None)
+    expect(False, "ordering by an undeclared state key is refused", None)
 except CleatAPIError as e:
-    expect(e.status == 400 and "created_at" in str(e), "the refusal is a 400 that names created_at", (e.status, str(e)))
+    expect(e.status == 400 and "--sortable-state-key" in str(e) and "tag" in str(e), "the refusal names the undeclared key and flag", (e.status, str(e)))
 step("list_page, oldest first, by cursor")
 
 # start_workflow_result, cleat#4548: the start answers with the run's own created_at and status, so the run can be the

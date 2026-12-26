@@ -171,7 +171,7 @@ func (rs *realShards) advisoryLocksOn(t *testing.T, i int) int {
 }
 
 func TestConcurrentDeploysOfOneVersionLeaveEveryShardHoldingTheSameBytes(t *testing.T) {
-	rs := newRealShards(t, "cleat_3547_race", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	o := otherThan(d, 2)
 	st, gated := rs.gatedSharded(t, raceDefName)
@@ -248,7 +248,7 @@ func TestConcurrentDeploysOfOneVersionLeaveEveryShardHoldingTheSameBytes(t *test
 }
 
 func TestADeployOfAnotherVersionOrAnotherNameDoesNotQueueBehindTheLock(t *testing.T) {
-	rs := newRealShards(t, "cleat_3547_scope", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	st, _ := rs.gatedSharded(t, raceDefName)
 	st.defLockWait = 300 * time.Millisecond
 	ctx := context.Background()
@@ -294,7 +294,7 @@ func TestADeployOfAnotherVersionOrAnotherNameDoesNotQueueBehindTheLock(t *testin
 }
 
 func TestADeployThatCannotTakeTheLockInTimeNamesWhatHoldsItAndWritesNothing(t *testing.T) {
-	rs := newRealShards(t, "cleat_3547_timeout", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	st, _ := rs.gatedSharded(t, raceDefName)
 	const wait = 400 * time.Millisecond
 	st.defLockWait = wait
@@ -341,7 +341,7 @@ func TestADeployThatCannotTakeTheLockInTimeNamesWhatHoldsItAndWritesNothing(t *t
 }
 
 func TestACancelledDeployMidFanOutLeavesNoLockHeld(t *testing.T) {
-	rs := newRealShards(t, "cleat_3547_cancel", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	o := otherThan(d, 2)
 	st, gated := rs.gatedSharded(t, raceDefName)
@@ -383,7 +383,7 @@ func TestACancelledDeployMidFanOutLeavesNoLockHeld(t *testing.T) {
 type withoutALocker struct{ WorkflowStore }
 
 func TestAMultiShardDeployIsRefusedWhenTheDesignatedShardCannotLockAndASingleShardIsNot(t *testing.T) {
-	rs := newRealShards(t, "cleat_3547_nolock", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	plain := func(names ...string) *ShardedStore {
 		configs := make([]ShardConfig, len(names))
 		stores := make([]WorkflowStore, len(names))

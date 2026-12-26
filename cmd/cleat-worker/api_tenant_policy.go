@@ -57,28 +57,35 @@ func policyWindowJSON(v engine.RetentionWindow) (*int, *bool) {
 	return policyNullableDays(v.Days), &v.Forever
 }
 
-func policyResponse(p engine.TenantPolicy, rev engine.TenantPolicyRevision, b engine.TenantPolicyBounds) map[string]any {
+func policyResponse(p engine.TenantPolicy, rev engine.TenantPolicyRevision, b engine.TenantPolicyBounds) TenantPolicyWire {
 	ed, ef := policyWindowJSON(p.RetentionEvents)
 	cd, cf := policyWindowJSON(p.RetentionCompleted)
 	dd, df := policyWindowJSON(p.RetentionDeadLetter)
-	return map[string]any{
-		"revision": policyRevisionString(rev), "in_effect": false,
-		"effect_notice":         "No worker reads these values yet: audit read logging waits for S4 and retention waits for S6.",
-		"audit_read_logging":    policyNullableLevel(p.ReadLogging),
-		"retention_events_days": ed, "retention_events_forever": ef,
-		"retention_completed_days": cd, "retention_completed_forever": cf,
-		"retention_dead_letter_days": dd, "retention_dead_letter_forever": df,
-		"bounds": map[string]any{
-			"audit_read_floor":            b.ReadFloor,
-			"retention_events_floor_days": policyNullableDays(b.EventsFloorDays), "retention_events_ceiling_days": policyNullableDays(b.EventsCeilingDays),
-			"retention_completed_floor_days": policyNullableDays(b.CompletedFloorDays), "retention_completed_ceiling_days": policyNullableDays(b.CompletedCeilingDays),
-			"retention_dead_letter_floor_days": policyNullableDays(b.DeadLetterFloorDays), "retention_dead_letter_ceiling_days": policyNullableDays(b.DeadLetterCeilingDays),
+	return TenantPolicyWire{
+		Revision:                   policyRevisionString(rev),
+		InEffect:                   false,
+		EffectNotice:               "No worker reads these values yet: audit read logging waits for S4 and retention waits for S6.",
+		AuditReadLogging:           policyNullableLevel(p.ReadLogging),
+		RetentionEventsDays:        ed,
+		RetentionEventsForever:     ef,
+		RetentionCompletedDays:     cd,
+		RetentionCompletedForever:  cf,
+		RetentionDeadLetterDays:    dd,
+		RetentionDeadLetterForever: df,
+		Bounds: TenantPolicyBoundsWire{
+			AuditReadFloor:                 b.ReadFloor,
+			RetentionEventsFloorDays:       policyNullableDays(b.EventsFloorDays),
+			RetentionEventsCeilingDays:     policyNullableDays(b.EventsCeilingDays),
+			RetentionCompletedFloorDays:    policyNullableDays(b.CompletedFloorDays),
+			RetentionCompletedCeilingDays:  policyNullableDays(b.CompletedCeilingDays),
+			RetentionDeadLetterFloorDays:   policyNullableDays(b.DeadLetterFloorDays),
+			RetentionDeadLetterCeilingDays: policyNullableDays(b.DeadLetterCeilingDays),
 		},
 	}
 }
 
 type tenantPolicyWriteRequest struct {
-	Revision          json.RawMessage `json:"revision"`
+	Revision          json.RawMessage `json:"revision" cleat:"required"`
 	Level             json.RawMessage `json:"audit_read_logging"`
 	EventsDays        json.RawMessage `json:"retention_events_days"`
 	EventsForever     json.RawMessage `json:"retention_events_forever"`
@@ -156,38 +163,45 @@ func (req tenantPolicyWriteRequest) apply(p engine.TenantPolicy, b engine.Tenant
 	return p, revision, nil
 }
 
+// handleTenantPolicy serves GET and PUT /api/tenant/policy.
+//
+// A method walk: the method is checked BEFORE the store and the authentication,
+// so a wrong method is 405 with Allow: GET, PUT even on an unauthenticated
+// request -- the reverse of the schedule routes' store-first order.
 func (s *apiServer) handleTenantPolicy(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPut {
-		w.Header().Set("Allow", "GET, PUT")
-		s.writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
+	s.walkMethod(tenantPolicyRoute, w, r)
+}
+
+// tenantPolicyState runs the preamble both policy operations share: the store,
+// the bounds reader, the writer, and the current policy read for update. It
+// writes the response itself and returns ok=false when any of them refuses.
+func (s *apiServer) tenantPolicyState(w http.ResponseWriter, r *http.Request) (engine.TenantPolicy, engine.TenantPolicyRevision, engine.TenantPolicyBounds, engine.TenantPolicyWriter, bool) {
 	if s.store == nil {
 		s.writeError(w, http.StatusNotImplemented, "tenant policy is not available on this worker")
-		return
+		return engine.TenantPolicy{}, engine.TenantPolicyRevision{}, engine.TenantPolicyBounds{}, nil, false
 	}
 	if !s.requireAuth {
 		s.writeError(w, http.StatusForbidden, "tenant policy needs authentication: start the worker with --require-auth")
-		return
+		return engine.TenantPolicy{}, engine.TenantPolicyRevision{}, engine.TenantPolicyBounds{}, nil, false
 	}
 	if _, ok := auth.TenantIDFromContext(r.Context()); !ok {
 		s.writeError(w, http.StatusUnauthorized, "authentication required: provide a tenant API key")
-		return
+		return engine.TenantPolicy{}, engine.TenantPolicyRevision{}, engine.TenantPolicyBounds{}, nil, false
 	}
 	store, err := s.storeFor(r)
 	if err != nil {
 		s.writeStoreError(w, r, err)
-		return
+		return engine.TenantPolicy{}, engine.TenantPolicyRevision{}, engine.TenantPolicyBounds{}, nil, false
 	}
 	boundsReader, ok := store.(engine.TenantPolicyBoundsReader)
 	if !ok {
 		s.writeError(w, http.StatusNotImplemented, "tenant policy bounds are not available on this store")
-		return
+		return engine.TenantPolicy{}, engine.TenantPolicyRevision{}, engine.TenantPolicyBounds{}, nil, false
 	}
 	writer, ok := store.(engine.TenantPolicyWriter)
 	if !ok {
 		s.writeError(w, http.StatusNotImplemented, "tenant policy writing is not available on this store")
-		return
+		return engine.TenantPolicy{}, engine.TenantPolicyRevision{}, engine.TenantPolicyBounds{}, nil, false
 	}
 	fail := func(err error) {
 		slog.Error("tenant policy failed", "error", err)
@@ -196,56 +210,76 @@ func (s *apiServer) handleTenantPolicy(w http.ResponseWriter, r *http.Request) {
 	b, err := boundsReader.GetTenantPolicyBounds(r.Context())
 	if err != nil {
 		fail(err)
-		return
+		return engine.TenantPolicy{}, engine.TenantPolicyRevision{}, engine.TenantPolicyBounds{}, nil, false
 	}
 	p, rev, err := writer.ReadTenantPolicyForUpdate(r.Context())
 	if err != nil {
 		fail(err)
-		return
+		return engine.TenantPolicy{}, engine.TenantPolicyRevision{}, engine.TenantPolicyBounds{}, nil, false
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method == http.MethodPut {
-		raw, ok := s.readBody(w, r, bodyLimit{16 << 10, "fixed for the tenant policy endpoint and not moved by --max-body-size"})
-		if !ok {
-			return
-		}
-		var req tenantPolicyWriteRequest
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if len(bytes.TrimSpace(raw)) == 0 || bytes.TrimSpace(raw)[0] != '{' {
-			s.writeError(w, http.StatusBadRequest, "request body must be one JSON object")
-			return
-		}
-		if err := dec.Decode(&req); err != nil {
-			s.writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
-			return
-		}
-		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-			s.writeError(w, http.StatusBadRequest, "unexpected data after the JSON object")
-			return
-		}
-		next, presented, err := req.apply(p, b)
-		if err != nil {
-			s.writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if !reflect.DeepEqual(presented, policyRevisionString(rev)) {
+	return p, rev, b, writer, true
+}
+
+// handleTenantPolicyGet serves GET /api/tenant/policy.
+func (s *apiServer) handleTenantPolicyGet(w http.ResponseWriter, r *http.Request) {
+	p, rev, b, _, ok := s.tenantPolicyState(w, r)
+	if !ok {
+		return
+	}
+	s.writeJSON(w, http.StatusOK, policyResponse(p, rev, b))
+}
+
+// handleTenantPolicyPut serves PUT /api/tenant/policy.
+func (s *apiServer) handleTenantPolicyPut(w http.ResponseWriter, r *http.Request) {
+	p, rev, b, writer, ok := s.tenantPolicyState(w, r)
+	if !ok {
+		return
+	}
+	fail := func(err error) {
+		slog.Error("tenant policy failed", "error", err)
+		s.writeError(w, http.StatusInternalServerError, "tenant policy operation failed")
+	}
+	raw, ok := s.readBody(w, r, bodyLimit{16 << 10, "fixed for the tenant policy endpoint and not moved by --max-body-size"})
+	if !ok {
+		return
+	}
+	var req tenantPolicyWriteRequest
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if len(bytes.TrimSpace(raw)) == 0 || bytes.TrimSpace(raw)[0] != '{' {
+		s.writeError(w, http.StatusBadRequest, "request body must be one JSON object")
+		return
+	}
+	if err := dec.Decode(&req); err != nil {
+		s.writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		s.writeError(w, http.StatusBadRequest, "unexpected data after the JSON object")
+		return
+	}
+	next, presented, err := req.apply(p, b)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !reflect.DeepEqual(presented, policyRevisionString(rev)) {
+		s.writeError(w, http.StatusConflict, "stale policy revision: GET the policy and retry")
+		return
+	}
+	if err := writer.WriteTenantPolicy(r.Context(), next, rev); err != nil {
+		if errors.Is(err, engine.ErrTenantSettingsConflict) {
 			s.writeError(w, http.StatusConflict, "stale policy revision: GET the policy and retry")
 			return
 		}
-		if err := writer.WriteTenantPolicy(r.Context(), next, rev); err != nil {
-			if errors.Is(err, engine.ErrTenantSettingsConflict) {
-				s.writeError(w, http.StatusConflict, "stale policy revision: GET the policy and retry")
-				return
-			}
-			fail(err)
-			return
-		}
-		p, rev, err = writer.ReadTenantPolicyForUpdate(r.Context())
-		if err != nil {
-			fail(err)
-			return
-		}
+		fail(err)
+		return
+	}
+	p, rev, err = writer.ReadTenantPolicyForUpdate(r.Context())
+	if err != nil {
+		fail(err)
+		return
 	}
 	s.writeJSON(w, http.StatusOK, policyResponse(p, rev, b))
 }

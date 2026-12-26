@@ -322,7 +322,15 @@ func eventRecordToPayload(rec EventRecord) ([]byte, error) {
 		if rec.NewVersion != 0 {
 			payload["new_version"] = rec.NewVersion
 		}
+		// cleat#5050: the deadlines the event cap's continuation owes its successor. Only when set, so every continue_as_new written before it hashes as it did.
+		if rec.WaitDeadlinesOwed != "" {
+			payload["wait_deadlines_owed"] = rec.WaitDeadlinesOwed
+		}
 	case "plugin_call":
+		// cleat#5050: the carried deadline a WaitForEvent's claim took. Only when set, so every claim written before it hashes as it did.
+		if rec.WaitDeadlineMs > 0 {
+			payload["wait_deadline_ms"] = rec.WaitDeadlineMs
+		}
 		if rec.PluginName != "" {
 			payload["plugin_name"] = rec.PluginName
 		}
@@ -864,7 +872,13 @@ func populateFromPayload(rec *EventRecord, payload []byte) {
 		if v, ok := m["new_version"].(float64); ok {
 			rec.NewVersion = int(v)
 		}
+		if v, ok := m["wait_deadlines_owed"].(string); ok {
+			rec.WaitDeadlinesOwed = v
+		}
 	case "plugin_call":
+		if v, ok := m["wait_deadline_ms"].(float64); ok {
+			rec.WaitDeadlineMs = int64(v)
+		}
 		if v, ok := m["plugin_name"].(string); ok {
 			rec.PluginName = v
 		}

@@ -71,7 +71,7 @@ func TestTheHeaderTenantResolverIsInstalledAndTheWrongOrderIsVisible(t *testing.
 	// Without this row, every "A acted, not B" below would also be what a wrapper that was never
 	// installed gives.
 	*from = ""
-	noAuth := composeRequestChain(mux, mux, nil, headerMode)
+	noAuth := composeRequestChain(mux, mux, nil, headerMode, f.api)
 	if w := doWith(noAuth, http.MethodGet, "/api/workflows", "", ``, "X-Tenant", tenantB); w.Code != http.StatusOK || !only(*from, "B") {
 		t.Fatalf("header %s with authentication off = %d, store opened %q; want 200 and only B. The header wrapper is not taking effect, so nothing below is evidence",
 			tenantB, w.Code, *from)

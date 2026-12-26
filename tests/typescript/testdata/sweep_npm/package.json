@@ -1,0 +1,11 @@
+{
+  "name": "cleat-ts-sweep-npm",
+  "private": true,
+  "description": "Test-only dependencies of the differential sweep (cleat#4184). Not an SDK dependency; see packages/cleat-ts/DIVERGENCES.md.",
+  "devDependencies": {
+    "date-fns": "4.4.0",
+    "lodash-es": "4.18.1",
+    "uuid": "14.0.3",
+    "zod": "4.6.7"
+  }
+}

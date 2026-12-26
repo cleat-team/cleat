@@ -18,14 +18,8 @@ import (
 //
 // It is a separate test rather than a line in the engine one because the two
 // can fail independently, and the failure that prompted the issue lives here.
-// `handleGetWorkflow` ends in `s.writeJSON(w, 200, wf)` -- it serialises
-// engine.WorkflowInstance whole -- so a field added to that struct appears in
-// the response with no handler change. That is a real property and it is also
-// exactly the kind of reasoning CLAUDE.md records two sessions getting wrong in
-// the other direction, when both concluded `error_code` was never returned
-// because they enumerated response structs in cmd/cleat-worker/ and the field
-// was one package away. Reading the handler tells you what should happen;
-// decoding the body tells you what does.
+// The handler constructs WorkflowInstanceWire at egress. Decode the response
+// to verify the cancellation fields reach the client.
 func TestGETWorkflowReportsCancellation(t *testing.T) {
 	const reason = "INCIDENT-4242 operator cancelled, duplicate submission"
 

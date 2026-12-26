@@ -113,7 +113,7 @@ places.
 - `set_query_state(key, value) -> None` -- set queryable state key-value pair ([find a run by it](../docs/how-to/find-a-run.md))
 
 ### Promises
-- `create_promise(name, ttl_ms=None) -> str` -- create a durable promise, returns promise ID
+- `create_promise(name, ttl_ms=None) -> str` -- create a durable promise, returns promise ID (raises `SuspendSentinel`/`CleatCallError`; see "A failed call raises")
 - `await_promise(promise_id, timeout_seconds) -> PromiseResult` -- await a promise with timeout; `await_promise_ms` is the milliseconds form
 - `resolve_promise(promise_id, value) -> None` -- resolve a promise from within the workflow
 - `reject_promise(promise_id, error) -> None` -- reject a promise from within the workflow
@@ -767,6 +767,17 @@ cleat build --target python -o out ./workflow.py
 inside the installed `cleat-sdk`; inside a checkout of this repository it uses
 `python-sdk/` instead. Flags go before the path.
 
+The artifact basename comes from the `@cleat_entry` registry name. Use `-o DIR`
+to set the directory or `--output FILE` to set the exact WASM path. The schema
+sidecar uses that path with `.schema.json` appended.
+
+For a package entry such as `src/cleat_first/wf/hello.py`, pass the import root
+and dotted module: `cleat build --target python --path src cleat_first.wf.hello`.
+The Python script and stamp command take `--path src --entry cleat_first.wf.hello:wf`.
+For direct `build_wasm.py` calls, the default basename uses the function name
+when schema emission fails or is skipped with `--no-schema` or
+`CLEAT_BUILD_SKIP_SCHEMA=1`.
+
 A file with more than one `@cleat_entry` takes the entry explicitly:
 `cleat build --target python -o out ./workflow.py:place_order`.
 
@@ -790,7 +801,7 @@ There are two supported ways to finish a build, and they are kept in parity:
 | path | what it does |
 |---|---|
 | `cleat build --target python -o out ./workflow.py` | The Go CLI: determinism check, compile, metadata, source digest, schema sidecar, in one command. |
-| `python-sdk/scripts/build_wasm.py --entry ./workflow.py:place_order -o out/place_order.wasm`, then `python -m cleat_sdk.build --wasm out/place_order.wasm --entry workflow.py:place_order` | Python only: the first command compiles, the second stamps the same metadata, source digest and sidecar. **No Go toolchain is needed** for either. |
+| `python-sdk/scripts/build_wasm.py --entry ./workflow.py:place_order -o out/place_order.wasm`, then `python -m cleat_sdk.build --wasm out/place_order.wasm --entry workflow.py:place_order` | Python only: the first command compiles and emits metadata and schema, and the second stamps metadata including the source digest and writes the sidecar. **No Go toolchain is needed** for either. |
 
 **What `python -m cleat_sdk.build` does not do.** It does not compile and it
 does not run the determinism check (READ: `cmd/cleat/build_python.go` calls
@@ -946,16 +957,21 @@ surface"). Each method handles the pointer+length string protocol and bit-packed
 #### A failed call raises; it does not come back as a response
 
 `call`, `call_with_retry`, `call_with_heartbeat`, `child_workflow`,
-`child_workflow_with_options`, `plugin_call` and `plugin_call_streaming` return
-`result<string, call-failure>` in `wit/cleat.wit`, which the generated bindings lift into
-"return the response, or raise". So a failure reaches you as a `CleatCallError`, and the
-engine stopping your workflow reaches you as `SuspendSentinel` — neither can arrive as a
-string, whatever the service on the other end returns.
+`child_workflow_with_options`, `plugin_call`, `plugin_call_streaming` and
+`create_promise` return `result<string, call-failure>` in `wit/cleat.wit`, which
+the generated bindings lift into "return the response, or raise". So a failure
+reaches you as a `CleatCallError`, and the engine stopping your workflow reaches
+you as `SuspendSentinel` — neither can arrive as a string, whatever the service
+on the other end returns.
 
 This changed in IMPROVEMENT-PLAN 3.110. Before it, these returned a bare `string`, and both
 cases arrived as ordinary successful responses: a failure as the error text, and a stop as
 `""`. **If your workflow inspected a response for an error marker, delete that check** — the
 `"__CLEAT_ERROR__:"` prefix the SDK looked for had no producer in the host and never appeared.
+
+`create_promise` joined this list in 0.8.0 (cleat#5170). Before that a defer-segment
+refusal reached you as an empty promise ID and the workflow ran on, and a replay divergence
+arrived as the divergence message used as the ID.
 
 ### Saga
 

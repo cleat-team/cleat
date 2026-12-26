@@ -78,16 +78,63 @@ class DeferTest {
             + "as complete.");
     }
 
-    /** ...and the host's drain must NOT let it out: a workflow reached that way
-     * is already dead and has no segment left to suspend, so an escaping signal
-     * would turn the host's cleanup call into a trap. */
+    /**
+     * R1 (ABI.md 2.10c): the GUEST drain stops at the first body that suspends,
+     * so an older body does not run in that segment. The table was taken, so a
+     * second drain has nothing left; the wake replays the registrations.
+     */
+    @Test
+    void theGuestDrainStopsAtASuspendingBody() {
+        boolean[] olderRan = {false};
+        Defer.register(() -> olderRan[0] = true);
+        Defer.register(() -> { throw new SuspendSignal(); });
+
+        assertThrows(SuspendSignal.class, Defer::runDeferred);
+        assertFalse(olderRan[0],
+            "the guest drain continued past a suspending body, so an older body ran "
+            + "while a newer one was still mid-wait (ABI.md 2.10c, R1)");
+        assertEquals(0, Defer.runDeferred(), "the table was not taken");
+    }
+
+    /** ...and the host's drain must NOT let it out: nothing resumes a host drain
+     * (ABI.md 2.10c, R2), for a killed workflow and for a live defer segment
+     * alike, so an escaping signal would turn the host's cleanup call into a trap. */
     @Test
     void theHostDrainSwallowsASuspendSignal() {
         Defer.register(() -> { throw new SuspendSignal(); });
 
         assertDoesNotThrow(() -> Defer.runDeferredForHost(),
             "SuspendSignal escaped runDeferredForHost and would trap the host's "
-            + "cleanup call on a workflow that is already dead");
+            + "cleanup call, and nothing resumes a host drain");
+    }
+
+    /**
+     * R2 (ABI.md 2.10c): the HOST drain continues past a body that suspends,
+     * because the table was taken and nothing will run the later bodies if it
+     * stops. Until cleat#4183 it stopped, and the older body was lost.
+     */
+    @Test
+    void theHostDrainContinuesPastASuspendingBody() {
+        boolean[] olderRan = {false};
+        Defer.register(() -> olderRan[0] = true);
+        Defer.register(() -> { throw new SuspendSignal(); });
+
+        assertEquals(2, Defer.runDeferredForHost(),
+            "the host drain stopped at the suspending body (ABI.md 2.10c, R2)");
+        assertTrue(olderRan[0],
+            "the older body never ran: the host drain consumed it unrun (ABI.md 2.10c, R2)");
+    }
+
+    /** The flag is cleared after a host drain whose body suspended, or the next
+     * segment's first deferFunc would be refused. */
+    @Test
+    void theFlagIsClearedAfterAHostDrainWhoseBodySuspends() {
+        Defer.register(() -> { throw new SuspendSignal(); });
+
+        Defer.runDeferredForHost();
+
+        assertFalse(Defer.inDeferPhase(),
+            "inDeferPhase stayed set after a host drain whose body suspended");
     }
 
     @Test

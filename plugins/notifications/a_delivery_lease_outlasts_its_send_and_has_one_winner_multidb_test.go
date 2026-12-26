@@ -160,7 +160,7 @@ func claimFixture(t *testing.T, be testutil.PluginTestBackend, h http.HandlerFun
 // delivery's id.
 func queueDelivery(t *testing.T, p *Plugin, be testutil.PluginTestBackend, tenantCtx context.Context, webhookID string) uuid.UUID {
 	t.Helper()
-	cc := &plugin.CallContext{TenantID: engine.DefaultTenantUUID, WorkflowID: "wf-claim", DB: be.DB}
+	cc := &plugin.CallContext{TenantID: engine.DefaultTenantUUID, WorkflowID: "wf-claim"}
 	out, err := p.sendWebhook(plugin.WithCallContext(tenantCtx, cc),
 		fmt.Sprintf(`{"webhook_id":%q,"event_type":"test.event","payload":{"n":1}}`, webhookID))
 	if err != nil {

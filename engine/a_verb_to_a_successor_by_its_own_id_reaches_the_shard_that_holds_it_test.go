@@ -47,7 +47,7 @@ func (rs *realShards) signalsOn(t *testing.T, i int, run string) int {
 
 func TestAVerbToASuccessorByItsOwnIDReachesTheShardThatHoldsIt(t *testing.T) {
 	ctx := context.Background()
-	rs := newRealShards(t, "cleat_4500_verbs", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 
 	type verb struct {
 		name string
@@ -143,7 +143,7 @@ func TestAVerbToASuccessorByItsOwnIDReachesTheShardThatHoldsIt(t *testing.T) {
 // The verbs must still say not-found for a run no shard holds, and the cooperative cancel, which a store answers with success when nothing matched, must say it too.
 func TestAVerbToARunNoShardHoldsSaysNotFoundIncludingTheCooperativeCancel(t *testing.T) {
 	ctx := context.Background()
-	rs := newRealShards(t, "cleat_4500_nosuch", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	const id = "no-such-run-4500"
 	cases := map[string]func() error{
 		"DeliverSignal":           func() error { return rs.store.DeliverSignal(ctx, id, "S", `"x"`) },
@@ -166,7 +166,7 @@ func TestAVerbToARunNoShardHoldsSaysNotFoundIncludingTheCooperativeCancel(t *tes
 // The control that keeps the rows above honest: a run addressed by the FIRST run's id, which worked before, still works and still lands on the successor once.
 func TestAVerbToTheFirstRunOfAChainStillReachesTheSuccessorOnTheHoldingShard(t *testing.T) {
 	ctx := context.Background()
-	rs := newRealShards(t, "cleat_4500_first", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	first, second, holder, other := chainWhoseSuccessorHashesElsewhere(t, ctx, rs, "first")
 	if err := rs.store.DeliverSignal(ctx, first, "S", `"x"`); err != nil {
 		t.Fatalf("a signal to the first run's id: %v", err)

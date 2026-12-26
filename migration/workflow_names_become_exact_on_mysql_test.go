@@ -49,7 +49,10 @@ var mysqlNamesColumns = []string{
 // callers (mysqlChainBefore(12), mysqlChainThrough(12)) run against schemas where a later table does not exist, so growing
 // that list would make them report UNMEASURED over a table they cannot see. cleat#4553 adds workflow_changes.def_name in
 // migration 018.
-var mysqlFullChainNameColumns = append(append([]string{}, mysqlNamesColumns...), "workflow_changes.def_name")
+// cleat#4946 slice 3b adds capability_admission_overrides.definition_name in migration 027, declared
+// utf8mb4_0900_bin there rather than converted later.
+var mysqlFullChainNameColumns = append(append([]string{}, mysqlNamesColumns...),
+	"workflow_changes.def_name", "capability_admission_overrides.definition_name")
 
 var mysqlNamesForeignKeys = []string{"fk_instances_def", "fk_workflow_routing_def", "fk_workflow_tags_def"}
 

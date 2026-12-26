@@ -76,6 +76,7 @@ type Metrics struct {
 	replayFailures               metric.Int64Counter
 	residentParks                metric.Int64Counter
 	residentRefusals             metric.Int64Counter
+	stateVersionWaiterRefusals   metric.Int64Counter
 	residentEvictions            metric.Int64Counter
 	residentRechecks             metric.Int64Counter
 	replayShortHistories         metric.Int64Counter
@@ -113,6 +114,7 @@ type Metrics struct {
 	httpRequests           metric.Int64Counter
 
 	// --- UpDownCounters (Int64UpDownCounter) ---
+	stateVersionWaitersInFlight    metric.Int64UpDownCounter
 	workflowsActive                metric.Int64UpDownCounter
 	residentRuns                   metric.Int64UpDownCounter
 	residentMemoryBudget           metric.Int64UpDownCounter
@@ -153,6 +155,7 @@ type Metrics struct {
 	backgroundLoopLastRun  metric.Float64Gauge
 
 	// --- Histograms (Float64Histogram) ---
+	guestLinearMemory   metric.Float64Histogram
 	claimLatency        metric.Float64Histogram
 	wasmLoadLatency     metric.Float64Histogram
 	dbQueryLatency      metric.Float64Histogram
@@ -325,6 +328,15 @@ func New(cfg Config) (*Metrics, error) {
 		return nil, fmt.Errorf("cleat_resident_refusals_total: %w", err)
 	}
 
+	m.stateVersionWaiterRefusals, err = meter.Int64Counter(
+		"cleat_state_version_waiter_refusals_total",
+		metric.WithDescription("Total min_state_version waits refused with HTTP 429 state_version_waiters_exceeded on this worker"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_state_version_waiter_refusals_total: %w", err)
+	}
+	m.stateVersionWaiterRefusals.Add(context.Background(), 0, metric.WithAttributes(m.defaultAttrs...))
+
 	m.residentEvictions, err = meter.Int64Counter(
 		"cleat_resident_evictions_total",
 		metric.WithDescription("Held runs the worker sent back before their wait was due, by reason (shutdown, pressure)"),
@@ -335,7 +347,7 @@ func New(cfg Config) (*Metrics, error) {
 
 	m.residentRechecks, err = meter.Int64Counter(
 		"cleat_resident_rechecks_total",
-		metric.WithDescription("Store reads a HELD signal wait made to see whether its delivery had arrived, by what it waited for and the result (found: a delivery was there and the run resumes; none: nothing yet; error: the store could not be read, so the hold ended and the run suspended). This is the cost of holding such a wait: one read per awaited name per held run per --poll interval, bounded by --resident-max-runs"),
+		metric.WithDescription("Store reads a held store-driven wait (a signal or a promise) made to see whether what it waits for has arrived, by kind and the result (found: a delivery was there and the run resumes; none: nothing yet; error: the store could not be read, so the hold ended and the run suspended). This is the cost of holding such a wait: one read per held run per --poll interval for a promise, and one per awaited name for a signal, bounded by --resident-max-runs"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cleat_resident_rechecks_total: %w", err)
@@ -598,6 +610,15 @@ func New(cfg Config) (*Metrics, error) {
 
 	// --- Initialise UpDownCounters ---
 
+	m.stateVersionWaitersInFlight, err = meter.Int64UpDownCounter(
+		"cleat_state_version_waiters_in_flight",
+		metric.WithDescription("Current min_state_version waits holding a slot on this worker"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_state_version_waiters_in_flight: %w", err)
+	}
+	m.AddStateVersionWaitersInFlight(context.Background(), 0)
+
 	m.residentRuns, err = meter.Int64UpDownCounter(
 		"cleat_resident_runs",
 		metric.WithDescription("Runs held on this worker right now instead of suspended"),
@@ -617,7 +638,7 @@ func New(cfg Config) (*Metrics, error) {
 
 	m.residentMemoryCharged, err = meter.Int64UpDownCounter(
 		"cleat_resident_memory_charged_bytes",
-		metric.WithDescription("What the runs held on this worker are charged against that budget right now, in bytes: an estimate by language, not a reading"),
+		metric.WithDescription("What the runs held on this worker are charged against that budget right now, in bytes: a Go core module's measured linear memory plus a 1 MiB allowance, and for a component, or a run with no measured size, an estimate by language"),
 		metric.WithUnit("By"),
 	)
 	if err != nil {
@@ -889,6 +910,18 @@ func New(cfg Config) (*Metrics, error) {
 	}
 
 	// --- Initialise histograms ---
+
+	// The core backend measures only the export named "memory". Other memories
+	// in multi-memory modules are omitted. No readable export means no sample.
+	const mib = 1 << 20
+	m.guestLinearMemory, err = meter.Float64Histogram(
+		"cleat_workflow_guest_linear_memory_bytes",
+		metric.WithDescription("Guest linear memory in bytes at the end of a workflow execution"),
+		metric.WithExplicitBucketBoundaries(64<<10, mib, 2*mib, 4*mib, 8*mib, 16*mib, 32*mib, 52*mib, 64*mib, 128*mib, 256*mib, 512*mib),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_workflow_guest_linear_memory_bytes: %w", err)
+	}
 
 	m.claimLatency, err = meter.Float64Histogram(
 		"cleat_claim_latency_seconds",
@@ -1208,7 +1241,17 @@ func (m *Metrics) RecordResidentRefusal(ctx context.Context, kind, reason string
 	m.residentRefusals.Add(ctx, 1, metric.WithAttributes(attrs...))
 }
 
-// RecordResidentRecheck counts one store read a held signal wait made to see whether its delivery had arrived. It is the visible cost of holding a signal wait.
+// RecordStateVersionWaiterRefusal counts a min_state_version wait refused at the worker's waiter cap.
+func (m *Metrics) RecordStateVersionWaiterRefusal(ctx context.Context) {
+	m.stateVersionWaiterRefusals.Add(ctx, 1, metric.WithAttributes(m.defaultAttrs...))
+}
+
+// AddStateVersionWaitersInFlight tracks slot acquisition and release for min_state_version waits.
+func (m *Metrics) AddStateVersionWaitersInFlight(ctx context.Context, delta int64) {
+	m.stateVersionWaitersInFlight.Add(ctx, delta, metric.WithAttributes(m.defaultAttrs...))
+}
+
+// RecordResidentRecheck counts one store read a held store-driven wait (a signal or a promise) made to see whether what it waits for had arrived. It is the visible cost of holding such a wait.
 func (m *Metrics) RecordResidentRecheck(ctx context.Context, kind, result string) {
 	attrs := m.mergeAttrs(attribute.String("kind", kind), attribute.String("result", result))
 	m.residentRechecks.Add(ctx, 1, metric.WithAttributes(attrs...))
@@ -1803,6 +1846,12 @@ func (m *Metrics) RecordDesiredConcurrency(ctx context.Context, desired int64, e
 type workflowMemoryKey struct {
 	tenantID string
 	defName  string
+}
+
+// RecordWorkflowGuestLinearMemory records the size of the guest memory at invocation exit.
+func (m *Metrics) RecordWorkflowGuestLinearMemory(ctx context.Context, workflowName, language string, bytes uint64) {
+	attrs := m.mergeAttrs(attribute.String("workflow_name", workflowName), attribute.String("language", language))
+	m.guestLinearMemory.Record(ctx, float64(bytes), metric.WithAttributes(attrs...))
 }
 
 // RecordWorkflowMemoryEstimate records the estimated memory per workflow

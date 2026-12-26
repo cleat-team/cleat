@@ -35,8 +35,13 @@ when it is not an operator request, has a tenant and a subject set by an authent
 step (`auth.SubjectFromContext`), uses `GET` or `HEAD`, answers 2xx or 3xx, and resolves
 to `writes_only`. Operators, writes (including read-like `POST`s), refusals and
 unauthenticated requests reaching this middleware are recorded, including requests
-that only name a tenant through a header. Core-auth refusals answered before this
-middleware runs write no row; see *Attribution* below.
+that only name a tenant through a header. Core-auth refusals write no row because
+they occur before plugin middleware. The `501` refusal with reason
+`role_provisioning_unsupported` for an authorized operator's
+`POST /api/admin/tenants` under `--tenant-isolation=role` also occurs before plugin
+middleware and writes no access audit row. Configured role provisioning reaches
+the audit middleware. A committed create is attributed to its tenant, while a
+configured failure has no tenant target. See *Attribution* below.
 
 **A `writes_only` tenant's successful reads are not in the log.** READ (the same
 post-handler decision): skipped requests spend no queue slot and discard metadata
@@ -322,10 +327,13 @@ starting point for an offline verifier.
 
 ## Reading events: GET /audit/events
 
-`GET /audit/events` answers the caller's tenant's rows as a bare JSON array. Each element has the row's
-columns (`id`, `tenant_id`, `timestamp`, `method`, `path`, `status_code`, `user_id`, `ip_address`,
-`user_agent`, `duration_ms`, `metadata`) and `seq`, the row's place in the chain, which is `null` on a row
-written before the chain existed. A sealed `record_event` row comes back with its `metadata` opened. If
+`GET /audit/events` returns the caller's tenant's events as a bare JSON array. Each event carries
+the API fields `id`, `tenant_id`, `timestamp`, `method`, `path`, `status_code`, `user_id`, `ip_address`,
+`user_agent`, `duration_ms`, `metadata` and `seq`. The `seq` field gives the event's place in the
+chain and is `null` for events written before the chain existed. The database tier stores these
+fields under the same names.
+
+A sealed `record_event` row comes back with its `metadata` opened. If
 the worker that served the read cannot open it (it holds neither the sealing key as current nor as
 previous), the row carries `metadata_sealed: true` and `metadata` holds the envelope; the field is
 absent on every other row. The read still answers 200, and logs one warning with the count. A column that is NULL in the table reads as `0` or `""`. A query that
@@ -529,6 +537,18 @@ else it requires depends on the kind of export the checkpoint says it is:
 
 Exit `0` verified, `1` a break, `2` could not establish it: an incomplete or unreadable stream, a contradictory
 command line, or `INCONCLUSIVE` (below).
+
+The [tenant audit disposal procedure](../design/tenant-provisioning-api.md#6-q5-deletion)
+uses the same reference script to compare the rows returned by its transaction's DELETE with the kept exports.
+First verify each kept chain with `verify-export --require-full --expect-unchained 0`. Then, with the transaction
+still open, run:
+
+    python3 -I plugins/auditlog/testdata/audit_chain_reference.py compare-deleted \
+      --tenant <id> --deleted <deleted.jsonl> --kept access=<access.jsonl> --kept domain=<domain.jsonl>
+
+Exit `0` means the sets agree. Exit `1` names the stream and event id and the failed rule
+(`unchained`, `own_hash` or `set`). Exit `2` means the inputs could not be read or interpreted.
+Either failure requires a rollback. Commit only at the procedure's operator checkpoint after all checks pass.
 
 **The checkpoint is not signed**, and it says which kind of export the file is, so an edit can delete
 records and relabel the file as a range, or move an end to match. From the file alone that is not

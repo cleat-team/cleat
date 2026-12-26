@@ -49,6 +49,7 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"strings"
 	"unsafe"
 
 	"github.com/cleat-team/cleat/wasm"
@@ -63,22 +64,22 @@ func (b *wasmtimeBackend) dispatchDurableCallString(
 	}
 	svc, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-call", "svc")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-call", "svc")
 	}
 	op, ok := readNameArg(args, 1, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-call", "op")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-call", "op")
 	}
 	req, reqOK := readPayloadArg(args, 2, nargs)
 	if !reqOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-call", "req", len(req))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-call", "req", len(req))
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.DurableCall(respCtx, nil, svc, op, req, 0, hostCallResponseLimit())
 
 	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), durableCallLayout))
+		decodeCallOutcome(packed, resp.bytes(), durableCallLayout), b.traceDispatch())
 	return nil
 }
 
@@ -92,15 +93,15 @@ func (b *wasmtimeBackend) dispatchDurableCallRetry(
 	}
 	svc, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-call-retry", "svc")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-call-retry", "svc")
 	}
 	op, ok := readNameArg(args, 1, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-call-retry", "op")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-call-retry", "op")
 	}
 	req, reqOK := readPayloadArg(args, 2, nargs)
 	if !reqOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-call-retry", "req", len(req))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-call-retry", "req", len(req))
 	}
 	maxAttempts := int64(readU64Arg(args, 3, nargs))
 	initialInterval := int64(readU64Arg(args, 4, nargs))
@@ -108,7 +109,7 @@ func (b *wasmtimeBackend) dispatchDurableCallRetry(
 	maxInterval := int64(readU64Arg(args, 6, nargs))
 	nonRetryable, nonRetryableOK := readPayloadArg(args, 7, nargs)
 	if !nonRetryableOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-call-retry", "nonRetryable", len(nonRetryable))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-call-retry", "nonRetryable", len(nonRetryable))
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
@@ -116,7 +117,7 @@ func (b *wasmtimeBackend) dispatchDurableCallRetry(
 		svc, op, req, maxAttempts, initialInterval, backoffCoeff, maxInterval, nonRetryable, 0, hostCallResponseLimit())
 
 	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), durableCallLayout))
+		decodeCallOutcome(packed, resp.bytes(), durableCallLayout), b.traceDispatch())
 	return nil
 }
 
@@ -130,15 +131,15 @@ func (b *wasmtimeBackend) dispatchDurableCallHeartbeat(
 	}
 	svc, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-call-heartbeat", "svc")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-call-heartbeat", "svc")
 	}
 	op, ok := readNameArg(args, 1, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-call-heartbeat", "op")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-call-heartbeat", "op")
 	}
 	req, reqOK := readPayloadArg(args, 2, nargs)
 	if !reqOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-call-heartbeat", "req", len(req))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-call-heartbeat", "req", len(req))
 	}
 	heartbeatInterval := int64(readU64Arg(args, 3, nargs))
 
@@ -147,7 +148,7 @@ func (b *wasmtimeBackend) dispatchDurableCallHeartbeat(
 		svc, op, req, heartbeatInterval, 0, hostCallResponseLimit())
 
 	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), durableCallLayout))
+		decodeCallOutcome(packed, resp.bytes(), durableCallLayout), b.traceDispatch())
 	return nil
 }
 
@@ -165,7 +166,7 @@ func (b *wasmtimeBackend) dispatchDurableSleep(
 	}
 	durationMs := int64(readU64Arg(args, 0, nargs))
 	r := b.handler.DurableSleep(context.Background(), nil, durationMs)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -178,7 +179,7 @@ func (b *wasmtimeBackend) dispatchNow(
 		return nil
 	}
 	r := b.handler.Now(context.Background())
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -191,7 +192,7 @@ func (b *wasmtimeBackend) dispatchRandom(
 		return nil
 	}
 	r := b.handler.Random(context.Background())
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -205,10 +206,10 @@ func (b *wasmtimeBackend) dispatchDurableLog(
 	}
 	msg, msgOK := readPayloadArg(args, 0, nargs)
 	if !msgOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.DurableLog(context.Background(), nil, msg)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -225,7 +226,7 @@ func (b *wasmtimeBackend) dispatchVersion(
 		return nil
 	}
 	r := b.handler.Version(context.Background())
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -238,7 +239,7 @@ func (b *wasmtimeBackend) dispatchMinVersion(
 		return nil
 	}
 	r := b.handler.MinVersion(context.Background())
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -273,7 +274,7 @@ func (b *wasmtimeBackend) dispatchDurableDefer(
 	packed := b.handler.DurableDefer(respCtx, nil, desc, 0, hostCallResponseLimit())
 
 	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), simpleLayout))
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 
@@ -287,10 +288,10 @@ func (b *wasmtimeBackend) dispatchContinueAsNew(
 	}
 	input, inputOK := readPayloadArg(args, 0, nargs)
 	if !inputOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.ContinueAsNew(context.Background(), nil, input)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -307,7 +308,9 @@ func (b *wasmtimeBackend) dispatchPollCancellation(
 	packed := b.handler.PollCancellation(respCtx, nil, 0, hostCallResponseLimit())
 	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response)
+	trace := b.traceDispatch()
+	trace.recordWordCode(uint64(packed))
+	setResultString(results, nresults, response, trace)
 	return nil
 }
 
@@ -342,7 +345,7 @@ func (b *wasmtimeBackend) dispatchAwaitSignals(
 	}
 	names, namesOK := readPayloadArg(args, 0, nargs)
 	if !namesOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-await-signals", "names", len(names))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-await-signals", "names", len(names))
 	}
 	timeoutMs := int64(readU64Arg(args, 1, nargs))
 
@@ -355,7 +358,7 @@ func (b *wasmtimeBackend) dispatchAwaitSignals(
 	// lands inside this layout's timed-out field, so a word decoded first reads
 	// a stop as an ordinary timeout and the workflow runs on past it (§3.202).
 	if uint64(r)&uint64(callSuspendSentinel) != 0 {
-		setResultCallOutcome(results, nresults, callOutcome{suspended: true})
+		setResultCallOutcome(results, nresults, callOutcome{suspended: true}, b.traceDispatch())
 		return nil
 	}
 
@@ -366,7 +369,7 @@ func (b *wasmtimeBackend) dispatchAwaitSignals(
 		// told is that it cannot be handed over.
 		setResultCallOutcome(results, nresults, callOutcome{failed: true, payload: fmt.Sprintf(
 			"cleat: durable-await-signals: the delivered signal's name or payload is larger than the %d bytes "+
-				"the host can hand over (error code %d)", signalHandOverMax, errCode)})
+				"the host can hand over (error code %d)", signalHandOverMax, errCode)}, b.traceDispatch())
 		return nil
 	}
 	if (u>>16)&0xFFFF != 0 {
@@ -397,7 +400,7 @@ func (b *wasmtimeBackend) dispatchPollSignal(
 	packed := b.handler.PollSignal(respCtx, nil, name, 0, hostCallResponseLimit())
 	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response)
+	setResultString(results, nresults, response, b.traceDispatch())
 	return nil
 }
 
@@ -411,18 +414,18 @@ func (b *wasmtimeBackend) dispatchSignalWorkflow(
 	}
 	target, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	sigName, ok := readNameArg(args, 1, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	payload, payloadOK := readPayloadArg(args, 2, nargs)
 	if !payloadOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.SignalWorkflow(context.Background(), nil, target, sigName, payload)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -440,18 +443,18 @@ func (b *wasmtimeBackend) dispatchChildWorkflow(
 	}
 	name, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-child-workflow", "name")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-child-workflow", "name")
 	}
 	input, inputOK := readPayloadArg(args, 1, nargs)
 	if !inputOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-child-workflow", "input", len(input))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-child-workflow", "input", len(input))
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.ChildWorkflow(respCtx, nil, name, input, 0, hostCallResponseLimit())
 
 	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), simpleLayout))
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 
@@ -475,7 +478,7 @@ func (b *wasmtimeBackend) dispatchAwaitChild(
 	}
 	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response)
+	setResultString(results, nresults, response, b.traceDispatch())
 	return nil
 }
 
@@ -524,7 +527,7 @@ func (b *wasmtimeBackend) stopAtPendingChildAwait(
 		defer C.free(unsafe.Pointer(msg))
 		return C.wasmtime_error_new(msg)
 	}
-	setResultString(results, nresults, "")
+	setResultString(results, nresults, "", b.traceDispatch())
 	return nil
 }
 
@@ -574,7 +577,7 @@ func (b *wasmtimeBackend) dispatchPollChild(
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.PollChild(respCtx, nil, runID, 0, hostCallResponseLimit())
 
-	setResultString(results, nresults, extractChildAnswer(packed, resp.bytes()))
+	setResultString(results, nresults, extractChildAnswer(packed, resp.bytes()), b.traceDispatch())
 	return nil
 }
 
@@ -597,7 +600,7 @@ func (b *wasmtimeBackend) dispatchAwaitAnyChild(
 		return b.stopAtPendingChildAwait("await_any_child", results, nresults)
 	}
 
-	setResultString(results, nresults, extractChildAnswer(packed, resp.bytes()))
+	setResultString(results, nresults, extractChildAnswer(packed, resp.bytes()), b.traceDispatch())
 	return nil
 }
 
@@ -621,7 +624,7 @@ func (b *wasmtimeBackend) dispatchAwaitAllChildren(
 	}
 	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response)
+	setResultString(results, nresults, response, b.traceDispatch())
 	return nil
 }
 
@@ -635,17 +638,17 @@ func (b *wasmtimeBackend) dispatchChildWorkflowWithOptions(
 	}
 	name, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-child-workflow-with-options", "name")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-child-workflow-with-options", "name")
 	}
 	input, inputOK := readPayloadArg(args, 1, nargs)
 	if !inputOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-child-workflow-with-options", "input", len(input))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-child-workflow-with-options", "input", len(input))
 	}
 	version := int64(readU64Arg(args, 2, nargs))
 	priority := int64(readU64Arg(args, 3, nargs))
 	policy, ok := readOptionalNameArg(args, 4, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-child-workflow-with-options", "policy")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-child-workflow-with-options", "policy")
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
@@ -653,7 +656,7 @@ func (b *wasmtimeBackend) dispatchChildWorkflowWithOptions(
 		name, input, version, priority, policy, 0, hostCallResponseLimit())
 
 	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), simpleLayout))
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 
@@ -661,8 +664,18 @@ func (b *wasmtimeBackend) dispatchChildWorkflowWithOptions(
 // durable-promises interface
 // ---------------------------------------------------------------------------
 
-// dispatchCreatePromise handles (string[,u64]) -> string.
-// WIT defines a second arg (ttl-ms: u64) which the handler does not accept.
+// dispatchCreatePromise handles (string,u64) -> result<string, call-failure>.
+//
+// This was `-> string`, decoded with extractStringFromSimplePacked, which reads
+// the length field and nothing else (cleat#5170, measured on a real Python
+// guest): a defer-segment refusal arrived as an EMPTY promise id and the guest
+// ran on, and a replay divergence arrived as the divergence message used as the
+// id. It now finishes through setResultCallOutcome, as its await sibling and
+// dispatchChildWorkflowWithOptions do: simpleLayout gives the sentinel for
+// suspended, failed{code: 0} for a nonzero errCode, and ok(id) otherwise. The
+// packed word and the core/Go ABI are unchanged (ABI.md 2.34).
+//
+// The WIT declares a second arg (ttl-ms: u64) which the handler does not accept.
 func (b *wasmtimeBackend) dispatchCreatePromise(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -672,14 +685,14 @@ func (b *wasmtimeBackend) dispatchCreatePromise(
 	}
 	name, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return b.refuseNameWithoutAResult("durable-create-promise", "name", results, nresults)
+		return b.refuseNameWithCallFailure(results, nresults, "durable-create-promise", "name")
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.CreatePromise(respCtx, nil, name, 0, hostCallResponseLimit())
-	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response)
+	setResultCallOutcome(results, nresults,
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 
@@ -711,7 +724,7 @@ func (b *wasmtimeBackend) dispatchAwaitPromise(
 	}
 	id, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-await-promise", "id")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-await-promise", "id")
 	}
 	timeoutMs := int64(readU64Arg(args, 1, nargs))
 
@@ -726,7 +739,7 @@ func (b *wasmtimeBackend) dispatchAwaitPromise(
 	// reports the stop as "resolved" -- the same silent empty success this
 	// import produced before it could carry a stop at all.
 	if uint64(packed)&uint64(callSuspendSentinel) != 0 {
-		setResultCallOutcome(results, nresults, callOutcome{suspended: true})
+		setResultCallOutcome(results, nresults, callOutcome{suspended: true}, b.traceDispatch())
 		return nil
 	}
 
@@ -734,19 +747,19 @@ func (b *wasmtimeBackend) dispatchAwaitPromise(
 	payload := extractStringFromSimplePacked(packed, resp.bytes())
 	if errCode := uint16(u & 0xFFFF); errCode != 0 {
 		if r, ok := b.handler.(awaitRejectionReporter); ok && r.lastAwaitPromiseRejected() {
-			setResultAwaitOutcome(results, nresults, awaitRejected, payload)
+			setResultAwaitOutcome(results, nresults, awaitRejected, payload, b.traceDispatch())
 			return nil
 		}
 		// code 0: the packed errCode here is this call's own ("1"), not the
 		// call-error taxonomy the guest maps to retryable/permanent classes.
-		setResultCallOutcome(results, nresults, callOutcome{failed: true, payload: payload})
+		setResultCallOutcome(results, nresults, callOutcome{failed: true, payload: payload}, b.traceDispatch())
 		return nil
 	}
 	if byte(u>>16) != 0 {
-		setResultAwaitOutcome(results, nresults, awaitTimedOut, "")
+		setResultAwaitOutcome(results, nresults, awaitTimedOut, "", b.traceDispatch())
 		return nil
 	}
-	setResultAwaitOutcome(results, nresults, awaitResolved, payload)
+	setResultAwaitOutcome(results, nresults, awaitResolved, payload, b.traceDispatch())
 	return nil
 }
 
@@ -770,19 +783,19 @@ func (b *wasmtimeBackend) dispatchWaitForEvent(
 	}
 	plugin, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-wait-for-event", "plugin")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-wait-for-event", "plugin")
 	}
 	function, ok := readNameArg(args, 1, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-wait-for-event", "function")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-wait-for-event", "function")
 	}
 	input, ok := readPayloadArg(args, 2, nargs)
 	if !ok {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event", "input", len(input))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event", "input", len(input))
 	}
 	names, ok := readPayloadArg(args, 3, nargs)
 	if !ok {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event", "names", len(names))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event", "names", len(names))
 	}
 	timeoutMs := int64(readU64Arg(args, 4, nargs))
 
@@ -794,7 +807,7 @@ func (b *wasmtimeBackend) dispatchWaitForEvent(
 			failed:  true,
 			code:    uint32(callErrorInvalidRequest),
 			payload: "cleat: durable-wait-for-event: this host does not implement wait_for_event",
-		})
+		}, b.traceDispatch())
 		return nil
 	}
 	resp, respCtx := newResponseBuf(context.Background())
@@ -805,10 +818,10 @@ func (b *wasmtimeBackend) dispatchWaitForEvent(
 	// as decodeCallOutcome itself does): a stop must never be decoded as a
 	// length-0 success.
 	if uint64(packed)&uint64(callSuspendSentinel) != 0 {
-		setResultCallOutcome(results, nresults, callOutcome{suspended: true})
+		setResultCallOutcome(results, nresults, callOutcome{suspended: true}, b.traceDispatch())
 		return nil
 	}
-	setResultCallOutcome(results, nresults, decodeCallOutcome(packed, resp.bytes(), durableCallLayout))
+	setResultCallOutcome(results, nresults, decodeCallOutcome(packed, resp.bytes(), durableCallLayout), b.traceDispatch())
 	return nil
 }
 
@@ -837,19 +850,19 @@ func (b *wasmtimeBackend) dispatchWaitForEventResumable(
 	// (badParamDurableCall). dispatchAwaitPromise (above) does the same.
 	plugin, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "plugin")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "plugin")
 	}
 	function, ok := readNameArg(args, 1, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "function")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "function")
 	}
 	input, ok := readPayloadArg(args, 2, nargs)
 	if !ok {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "input", len(input))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "input", len(input))
 	}
 	names, ok := readPayloadArg(args, 3, nargs)
 	if !ok {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "names", len(names))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "names", len(names))
 	}
 	timeoutMs := int64(readU64Arg(args, 4, nargs))
 	deadlineMs := int64(readU64Arg(args, 5, nargs))
@@ -863,7 +876,7 @@ func (b *wasmtimeBackend) dispatchWaitForEventResumable(
 			failed:  true,
 			code:    uint32(callErrorInvalidRequest),
 			payload: "cleat: durable-wait-for-event-resumable: this host does not implement wait_for_event",
-		})
+		}, b.traceDispatch())
 		return nil
 	}
 	resp, respCtx := newResponseBuf(context.Background())
@@ -881,7 +894,7 @@ func (b *wasmtimeBackend) dispatchWaitForEventResumable(
 	// mutant that changes the OUTCOME instead, because a mutant that cannot redden
 	// its test is not a falsification.
 	if uint64(packed)&uint64(callSuspendSentinel) != 0 {
-		setResultCallOutcome(results, nresults, callOutcome{suspended: true})
+		setResultCallOutcome(results, nresults, callOutcome{suspended: true}, b.traceDispatch())
 		return nil
 	}
 	u := uint64(packed)
@@ -893,10 +906,10 @@ func (b *wasmtimeBackend) dispatchWaitForEventResumable(
 			failed:  true,
 			code:    uint32(callErrorUpdatePending),
 			payload: extractStringFromPacked(packed, resp.bytes()),
-		})
+		}, b.traceDispatch())
 		return nil
 	}
-	setResultCallOutcome(results, nresults, decodeCallOutcome(packed, resp.bytes(), durableCallLayout))
+	setResultCallOutcome(results, nresults, decodeCallOutcome(packed, resp.bytes(), durableCallLayout), b.traceDispatch())
 	return nil
 }
 
@@ -910,14 +923,14 @@ func (b *wasmtimeBackend) dispatchResolvePromise(
 	}
 	id, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	val, valOK := readPayloadArg(args, 1, nargs)
 	if !valOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.ResolvePromise(context.Background(), nil, id, val)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -931,14 +944,14 @@ func (b *wasmtimeBackend) dispatchRejectPromise(
 	}
 	id, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	errMsg, errMsgOK := readPayloadArg(args, 1, nargs)
 	if !errMsgOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.RejectPromise(context.Background(), nil, id, errMsg)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -956,14 +969,14 @@ func (b *wasmtimeBackend) dispatchSetQueryState(
 	}
 	key, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	val, valOK := readPayloadArg(args, 1, nargs)
 	if !valOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.SetQueryState(context.Background(), nil, key, val)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -981,10 +994,10 @@ func (b *wasmtimeBackend) dispatchRegisterUpdateHandler(
 	}
 	name, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.RegisterUpdateHandler(context.Background(), nil, name)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -998,10 +1011,10 @@ func (b *wasmtimeBackend) dispatchRegisterQueryHandler(
 	}
 	name, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.RegisterQueryHandler(context.Background(), nil, name)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -1009,12 +1022,18 @@ func (b *wasmtimeBackend) dispatchRegisterQueryHandler(
 // durable-messaging interface
 // ---------------------------------------------------------------------------
 
-// dispatchPollUpdate handles () -> string.
+// dispatchPollUpdate handles () -> result<string, call-failure>.
 //
-// The component signature returns the envelope directly rather than writing
-// into a guest buffer, so "nothing pending" is the empty string. A component
-// guest therefore cannot misread a not-found as a delivery, which is the same
-// property the result<> calls have.
+// This was `-> string`, decoded with extractStringFromSimplePacked, which reads
+// the length field and nothing else (cleat#5145, measured on a real Python
+// guest): a poll refused in a defer segment (pollUpdateStep's sentinel) arrived
+// as the empty string, which the SDK reads as "nothing pending", so the guest ran
+// on instead of unwinding. It now finishes through setResultCallOutcome, as
+// dispatchCreatePromise does: simpleLayout gives the sentinel for suspended,
+// failed{code: 0} for a nonzero errCode, and ok(envelope) otherwise, where the
+// empty string still means nothing is pending. found=false packs as 0 and a
+// delivery as updateFoundFlag|len<<32, so neither reads as a failure. The packed
+// word and the core/Go ABI (ABI.md 2.26c) are unchanged.
 func (b *wasmtimeBackend) dispatchPollUpdate(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -1024,9 +1043,12 @@ func (b *wasmtimeBackend) dispatchPollUpdate(
 	}
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.DurablePollUpdate(respCtx, nil, 0, hostCallResponseLimit())
-	// found=false packs as 0, and extractStringFromSimplePacked then yields "".
-	envelope := extractStringFromSimplePacked(packed, resp.bytes())
-	setResultString(results, nresults, envelope)
+	trace := b.traceDispatch()
+	out := decodeCallOutcome(packed, resp.bytes(), simpleLayout)
+	setResultCallOutcome(results, nresults, out, trace)
+	// Success only: abi_code is the returned call-failure's code on a refusal and the status word's code on success (a failed
+	// word's low byte is an errCode, not a call-error code); a stop records `stop` and no code (cleat#5145 review).
+	trace.recordWordCodeOnOK(out, uint64(packed))
 	return nil
 }
 
@@ -1040,18 +1062,18 @@ func (b *wasmtimeBackend) dispatchCompleteUpdate(
 	}
 	requestID, requestIDOK := readPayloadArg(args, 0, nargs)
 	if !requestIDOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	result, resultOK := readPayloadArg(args, 1, nargs)
 	if !resultOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	errMsg, errMsgOK := readPayloadArg(args, 2, nargs)
 	if !errMsgOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.DurableCompleteUpdate(context.Background(), nil, requestID, result, errMsg)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -1065,18 +1087,18 @@ func (b *wasmtimeBackend) dispatchDurableSend(
 	}
 	svc, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	op, ok := readNameArg(args, 1, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	req, reqOK := readPayloadArg(args, 2, nargs)
 	if !reqOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.DurableSend(context.Background(), nil, svc, op, req)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -1090,19 +1112,19 @@ func (b *wasmtimeBackend) dispatchScheduleInvoke(
 	}
 	svc, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	op, ok := readNameArg(args, 1, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	req, reqOK := readPayloadArg(args, 2, nargs)
 	if !reqOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	delayMs := int64(readU64Arg(args, 3, nargs))
 	r := b.handler.DurableScheduleInvoke(context.Background(), nil, svc, op, req, delayMs)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -1123,7 +1145,7 @@ func (b *wasmtimeBackend) dispatchWorkflowID(
 	packed := b.handler.WorkflowID(respCtx, nil, 0, hostCallResponseLimit())
 	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response)
+	setResultString(results, nresults, response, b.traceDispatch())
 	return nil
 }
 
@@ -1140,7 +1162,7 @@ func (b *wasmtimeBackend) dispatchRunID(
 	packed := b.handler.RunID(respCtx, nil, 0, hostCallResponseLimit())
 	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response)
+	setResultString(results, nresults, response, b.traceDispatch())
 	return nil
 }
 
@@ -1158,22 +1180,22 @@ func (b *wasmtimeBackend) dispatchPluginCall(
 	}
 	pluginName, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "plugin-call", "pluginName")
+		return b.refuseNameWithCallFailure(results, nresults, "plugin-call", "pluginName")
 	}
 	funcName, ok := readNameArg(args, 1, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "plugin-call", "funcName")
+		return b.refuseNameWithCallFailure(results, nresults, "plugin-call", "funcName")
 	}
 	input, inputOK := readPayloadArg(args, 2, nargs)
 	if !inputOK {
-		return refuseOversizeWithCallFailure(results, nresults, "plugin-call", "input", len(input))
+		return b.refuseOversizeWithCallFailure(results, nresults, "plugin-call", "input", len(input))
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.PluginCall(respCtx, nil, pluginName, funcName, input, 0, hostCallResponseLimit())
 
 	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), durableCallLayout))
+		decodeCallOutcome(packed, resp.bytes(), durableCallLayout), b.traceDispatch())
 	return nil
 }
 
@@ -1187,22 +1209,22 @@ func (b *wasmtimeBackend) dispatchPluginCallStreaming(
 	}
 	pluginName, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "plugin-call-streaming", "pluginName")
+		return b.refuseNameWithCallFailure(results, nresults, "plugin-call-streaming", "pluginName")
 	}
 	funcName, ok := readNameArg(args, 1, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "plugin-call-streaming", "funcName")
+		return b.refuseNameWithCallFailure(results, nresults, "plugin-call-streaming", "funcName")
 	}
 	input, inputOK := readPayloadArg(args, 2, nargs)
 	if !inputOK {
-		return refuseOversizeWithCallFailure(results, nresults, "plugin-call-streaming", "input", len(input))
+		return b.refuseOversizeWithCallFailure(results, nresults, "plugin-call-streaming", "input", len(input))
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.PluginCallStreaming(respCtx, nil, pluginName, funcName, input, 0, hostCallResponseLimit())
 
 	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), durableCallLayout))
+		decodeCallOutcome(packed, resp.bytes(), durableCallLayout), b.traceDispatch())
 	return nil
 }
 
@@ -1220,11 +1242,11 @@ func (b *wasmtimeBackend) dispatchAcquireLock(
 	}
 	key, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	ttlMs := int64(readU64Arg(args, 1, nargs))
 	r := b.handler.AcquireLock(context.Background(), nil, key, ttlMs)
-	setResultS64(results, nresults, r)
+	setResultS64(results, nresults, r, b.traceDispatch())
 	return nil
 }
 
@@ -1238,10 +1260,10 @@ func (b *wasmtimeBackend) dispatchReleaseLock(
 	}
 	key, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.ReleaseLock(context.Background(), nil, key)
-	setResultS64(results, nresults, r)
+	setResultS64(results, nresults, r, b.traceDispatch())
 	return nil
 }
 
@@ -1249,7 +1271,18 @@ func (b *wasmtimeBackend) dispatchReleaseLock(
 // durable-scope interface
 // ---------------------------------------------------------------------------
 
-// dispatchSetScope handles (string,string) -> string.
+// dispatchSetScope handles (string,string) -> result<string, call-failure>.
+//
+// This was `-> string`, decoded with extractStringFromSimplePacked, which reads the length field and nothing else
+// (cleat#5145; read from the code, the same defect as poll-update's, which was measured): a set-scope refused in a
+// defer segment arrived as the empty string,
+// which is also what the first set-scope of a run returns, so the guest ran on
+// with a scope it never held. A concurrency-key store failure and a replay
+// divergence (both errCode 1) arrived as "" and as the divergence message used
+// as the previous scope. It now finishes through setResultCallOutcome, as
+// dispatchCreatePromise does, and a bad name is err(failed) code 4 rather than a
+// trap. The packed word and the core/Go ABI are unchanged. Its success word has a
+// zero low byte and no code to record, so no recordWordCode.
 func (b *wasmtimeBackend) dispatchSetScope(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -1259,18 +1292,18 @@ func (b *wasmtimeBackend) dispatchSetScope(
 	}
 	objType, ok := readOptionalNameArg(args, 0, nargs)
 	if !ok {
-		return b.refuseNameWithoutAResult("set-scope", "objType", results, nresults)
+		return b.refuseNameWithCallFailure(results, nresults, "set-scope", "objType")
 	}
 	instKey, ok := readOptionalNameArg(args, 1, nargs)
 	if !ok {
-		return b.refuseNameWithoutAResult("set-scope", "instKey", results, nresults)
+		return b.refuseNameWithCallFailure(results, nresults, "set-scope", "instKey")
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.SetScope(respCtx, nil, objType, instKey, 0, hostCallResponseLimit())
-	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response)
+	setResultCallOutcome(results, nresults,
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 
@@ -1330,7 +1363,7 @@ func (b *wasmtimeBackend) dispatchUUID(
 	packed := b.handler.UUID(respCtx, nil, seed, 0, hostCallResponseLimit())
 	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response)
+	setResultString(results, nresults, response, b.traceDispatch())
 	return nil
 }
 
@@ -1358,14 +1391,14 @@ func (b *wasmtimeBackend) dispatchRunDetached(
 	}
 	name, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	input, inputOK := readPayloadArg(args, 1, nargs)
 	if !inputOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	r := b.handler.RunDetached(context.Background(), nil, name, input)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -1397,11 +1430,11 @@ func (b *wasmtimeBackend) dispatchContinueAsNewVersioned(
 	}
 	input, inputOK := readPayloadArg(args, 0, nargs)
 	if !inputOK {
-		return refuseNameWithBadParam(results, nresults)
+		return b.refuseNameWithBadParam(results, nresults)
 	}
 	newVersion := int(readU32Arg(args, 1, nargs))
 	r := b.handler.ContinueAsNewWithVersion(context.Background(), nil, input, newVersion)
-	setResultU64(results, nresults, uint64(r))
+	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
 }
 
@@ -1415,7 +1448,7 @@ func (b *wasmtimeBackend) dispatchSideEffect(
 	}
 	result, resultOK := readPayloadArg(args, 0, nargs)
 	if !resultOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-side-effect", "result", len(result))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-side-effect", "result", len(result))
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
@@ -1425,7 +1458,7 @@ func (b *wasmtimeBackend) dispatchSideEffect(
 	// the component guest as the `suspended` case rather than as a response the
 	// service could also have produced. setResultString discarded those bits.
 	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), simpleLayout))
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 
@@ -1443,8 +1476,9 @@ func (b *wasmtimeBackend) dispatchSideEffectRecorded(
 	}
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.SideEffectRecorded(respCtx, nil, 0, hostCallResponseLimit())
+	trace := b.traceDispatch()
 	if uint64(packed)&uint64(callSuspendSentinel) != 0 {
-		setResultCallOutcome(results, nresults, callOutcome{suspended: true})
+		setResultCallOutcome(results, nresults, callOutcome{suspended: true}, trace)
 		return nil
 	}
 	switch status := byte(uint64(packed) & 0xFF); status {
@@ -1453,8 +1487,14 @@ func (b *wasmtimeBackend) dispatchSideEffectRecorded(
 	case sideEffectNotRecorded:
 		setResultSideEffectLookup(results, nresults, false, "")
 	default:
-		setResultCallOutcome(results, nresults, callOutcome{failed: true, code: 0, payload: extractStringFromSimplePacked(packed, resp.bytes())})
+		setResultCallOutcome(results, nresults, callOutcome{failed: true, code: 0, payload: extractStringFromSimplePacked(packed, resp.bytes())}, trace)
 	}
+	// The status byte is this callback's code, and the two successful variants above unpack the word and dropped it, so the
+	// component leg used to see a bare token where the core leg saw `code=2` (cleat#5145). Recorded AFTER the result is
+	// written, because the failure branch above sets its own code (0, unclassified) through setResultCallOutcome and
+	// would otherwise overwrite this one; the core leg reports the status byte on that branch too, so this restores the
+	// parity the comment used to claim.
+	trace.recordWordCode(uint64(packed))
 	return nil
 }
 
@@ -1472,26 +1512,26 @@ func (b *wasmtimeBackend) dispatchFetch(
 	}
 	method, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "fetch", "method")
+		return b.refuseNameWithCallFailure(results, nresults, "fetch", "method")
 	}
 	url, urlOK := readPayloadArg(args, 1, nargs)
 	if !urlOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-fetch", "url", len(url))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-fetch", "url", len(url))
 	}
 	headers, headersOK := readPayloadArg(args, 2, nargs)
 	if !headersOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-fetch", "headers", len(headers))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-fetch", "headers", len(headers))
 	}
 	body, bodyOK := readPayloadArg(args, 3, nargs)
 	if !bodyOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-fetch", "body", len(body))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-fetch", "body", len(body))
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.Fetch(respCtx, nil, method, url, headers, body, 0, hostCallResponseLimit())
 
 	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), simpleLayout))
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 
@@ -1534,19 +1574,19 @@ func (b *wasmtimeBackend) dispatchScheduleCron(
 	}
 	workflowName, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return refuseNameWithCallFailure(results, nresults, "durable-schedule-cron", "workflowName")
+		return b.refuseNameWithCallFailure(results, nresults, "durable-schedule-cron", "workflowName")
 	}
 	cronExpr, cronExprOK := readPayloadArg(args, 1, nargs)
 	if !cronExprOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-schedule-cron", "cronExpr", len(cronExpr))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-schedule-cron", "cronExpr", len(cronExpr))
 	}
 	timezone, timezoneOK := readPayloadArg(args, 2, nargs)
 	if !timezoneOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-schedule-cron", "timezone", len(timezone))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-schedule-cron", "timezone", len(timezone))
 	}
 	input, inputOK := readPayloadArg(args, 3, nargs)
 	if !inputOK {
-		return refuseOversizeWithCallFailure(results, nresults, "durable-schedule-cron", "input", len(input))
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-schedule-cron", "input", len(input))
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
@@ -1557,18 +1597,17 @@ func (b *wasmtimeBackend) dispatchScheduleCron(
 	// the component guest as the `suspended` case rather than as a response the
 	// service could also have produced. setResultString discarded those bits.
 	setResultCallOutcome(results, nresults,
-		decodeCallOutcome(packed, resp.bytes(), simpleLayout))
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 
-// dispatchDeleteCron handles (string) -> void, per the WIT signature
-// (durable-delete-cron has no return type -- the only void host call in
-// cleat.wit). DeleteCron (engine/schedules.go) writes no output buffer, only
-// an errCode via packSimpleResult, so there is nothing to extract. results
-// still gets a best-effort u64 write: setResultU64 already no-ops when
-// nresults is 0, which is what wasmtime asks for on a component function
-// that returns nothing, so this stays the same shape as every other
-// dispatch* method here instead of special-casing void.
+// dispatchDeleteCron handles (string) -> result<_, call-failure>. It was
+// (string) -> void until 0.8.0, and a void import has no result slot: DeleteCron's
+// errCode and the dispatcher's own refusal word reached no guest (cleat#5176).
+// DeleteCron (engine/schedules.go) writes no output buffer, only an errCode via
+// packSimpleResult, so a failure carries no text and the ok carries no value --
+// hence out.unit. A bad id is err(failed) code 4 rather than a trap, as
+// set-scope's bad names became in cleat#5145.
 func (b *wasmtimeBackend) dispatchDeleteCron(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -1578,14 +1617,20 @@ func (b *wasmtimeBackend) dispatchDeleteCron(
 	}
 	scheduleID, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return b.refuseNameWithoutAResult("durable-delete-cron", "scheduleID", results, nresults)
+		return b.refuseNameWithCallFailure(results, nresults, "durable-delete-cron", "scheduleID")
 	}
-	r := b.handler.DeleteCron(context.Background(), nil, scheduleID)
-	setResultU64(results, nresults, uint64(r))
+	packed := b.handler.DeleteCron(context.Background(), nil, scheduleID)
+	out := decodeCallOutcome(packed, nil, simpleLayout)
+	out.unit = true
+	setResultCallOutcome(results, nresults, out, b.traceDispatch())
 	return nil
 }
 
-// dispatchListCrons handles () -> string.
+// dispatchListCrons handles () -> result<string, call-failure>. It was
+// `-> string` until 0.8.0 and read the packed word with
+// extractStringFromSimplePacked, which drops the errCode ListCrons packs: a
+// store failure reached the guest as a successful string holding the refusal
+// message (cleat#5177).
 func (b *wasmtimeBackend) dispatchListCrons(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -1596,9 +1641,8 @@ func (b *wasmtimeBackend) dispatchListCrons(
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.ListCrons(respCtx, nil, 0, hostCallResponseLimit())
-	response := extractStringFromSimplePacked(packed, resp.bytes())
-
-	setResultString(results, nresults, response)
+	setResultCallOutcome(results, nresults,
+		decodeCallOutcome(packed, resp.bytes(), simpleLayout), b.traceDispatch())
 	return nil
 }
 
@@ -1612,7 +1656,7 @@ func (b *wasmtimeBackend) dispatchComponentDefault(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
 ) *C.wasmtime_error_t {
-	setResultU64(results, nresults, 0)
+	setResultU64(results, nresults, 0, b.traceDispatch())
 	return nil
 }
 
@@ -1675,7 +1719,7 @@ func (b *wasmtimeBackend) dispatchWasiRandomU64(
 	if b.handler == nil {
 		return nil
 	}
-	setResultU64(results, nresults, uint64(b.handler.Random(context.Background())))
+	setResultU64(results, nresults, uint64(b.handler.Random(context.Background())), b.traceDispatch())
 	return nil
 }
 
@@ -1976,10 +2020,82 @@ func (b *wasmtimeBackend) registerWasiDeterminismImports(linker *C.wasmtime_comp
 			}
 			for fnName, fnType := range funcs {
 				fnBytes := []byte(fnName)
+				// No trace name: these WASI determinism shadows are not host-call
+				// identities (cross-sdk-conformance.md §5.4); only
+				// registerCleatComponentImports passes a function name.
 				cbID := scope.register(b, fnType)
 				if err := C.add_func_with_id(
 					sub, (*C.char)(unsafe.Pointer(&fnBytes[0])), C.size_t(len(fnName)), C.uintptr_t(cbID)); err != nil {
 					return fmt.Errorf("shadow %s.%s: %s", iface, fnName, componentErrorMessage(err))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// wasiPolicyVersionsOf returns every "@x.y.z" the policy traps must be registered under: the default, plus each version the component imports a
+// trapped interface at. A trap registered under a version the guest does not import shadows nothing, so the default alone would leave a guest
+// importing @0.2.6 on the real function.
+func wasiPolicyVersionsOf(importNames []string) []string {
+	versions := map[string]bool{wasiDeterminismVersion: true}
+	for _, n := range importNames {
+		if i := strings.LastIndex(n, "@"); i >= 0 {
+			_, trapped := wasiP2TrapFuncs[n[:i]]
+			_, emptied := wasiP2EmptyResults[n[:i]]
+			if (trapped || emptied) && wasiP2VersionRE.MatchString(n[i+1:]) {
+				versions[n[i:]] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(versions))
+	for v := range versions {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// registerWasiPolicyTraps is LAYER B of the WASI preview 2 policy: it shadows each wasiP2Fatal interface with an instance whose every function
+// traps. The interface names and function lists come from wasi_policy.go (wasiP2TrapFuncs) and no name is spelled here. Same ordering rule as
+// registerWasiDeterminismImports: after add_wasip2, inside the allow_shadowing bracket.
+func (b *wasmtimeBackend) registerWasiPolicyTraps(linker *C.wasmtime_component_linker_t, versions []string, scope *cbScope) error {
+	root := C.wasmtime_component_linker_root(linker)
+	if root == nil {
+		return fmt.Errorf("component linker root is nil")
+	}
+	for _, version := range versions {
+		for ifaceBase, funcs := range wasiP2EmptyResults {
+			iface := ifaceBase + version
+			nameBytes := []byte(iface)
+			var sub *C.wasmtime_component_linker_instance_t
+			if err := C.wasmtime_component_linker_instance_add_instance(
+				root, (*C.char)(unsafe.Pointer(&nameBytes[0])), C.size_t(len(iface)), &sub); err != nil {
+				return fmt.Errorf("empty %s: %s", iface, componentErrorMessage(err))
+			}
+			for _, fnName := range funcs {
+				fnBytes := []byte(fnName)
+				cbID := scope.registerEmptyList(b)
+				if err := C.add_func_with_id(
+					sub, (*C.char)(unsafe.Pointer(&fnBytes[0])), C.size_t(len(fnName)), C.uintptr_t(cbID)); err != nil {
+					return fmt.Errorf("empty %s.%s: %s", iface, fnName, componentErrorMessage(err))
+				}
+			}
+		}
+		for ifaceBase, funcs := range wasiP2TrapFuncs {
+			iface := ifaceBase + version
+			nameBytes := []byte(iface)
+			var sub *C.wasmtime_component_linker_instance_t
+			if err := C.wasmtime_component_linker_instance_add_instance(
+				root, (*C.char)(unsafe.Pointer(&nameBytes[0])), C.size_t(len(iface)), &sub); err != nil {
+				return fmt.Errorf("trap %s: %s", iface, componentErrorMessage(err))
+			}
+			for _, fnName := range funcs {
+				fnBytes := []byte(fnName)
+				cbID := scope.registerRefusal(b, wasiP2RefusalMessage(ifaceBase, fnName))
+				if err := C.add_func_with_id(
+					sub, (*C.char)(unsafe.Pointer(&fnBytes[0])), C.size_t(len(fnName)), C.uintptr_t(cbID)); err != nil {
+					return fmt.Errorf("trap %s.%s: %s", iface, fnName, componentErrorMessage(err))
 				}
 			}
 		}
@@ -2031,7 +2147,7 @@ func (b *wasmtimeBackend) registerCleatComponentImports(linker *C.wasmtime_compo
 			if len(fnBytes) > 0 {
 				fnPtr = (*C.char)(unsafe.Pointer(&fnBytes[0]))
 			}
-			cbID := scope.register(b, fnType)
+			cbID := scope.register(b, fnType, witFuncName)
 			err := C.add_func_with_id(sub, fnPtr, C.size_t(len(witFuncName)), C.uintptr_t(cbID))
 			if err != nil {
 				var msg C.wasm_byte_vec_t

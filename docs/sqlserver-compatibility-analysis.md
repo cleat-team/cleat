@@ -32,6 +32,7 @@ Each database has different tooling for this:
 SQL Server can claim and return data in a single `UPDATE ... OUTPUT` statement:
 
 ```sql
+-- ILLUSTRATION: a SQL Server claim pattern from the compatibility analysis.
 UPDATE TOP(@limit) w
 SET assigned_to = @workerID,
     status = 'running',
@@ -66,7 +67,8 @@ proves its enterprise pedigree:
 The migration is a near-direct translation:
 
 ```sql
--- PostgreSQL (from migration 002)
+-- ILLUSTRATION: PostgreSQL and SQL Server policy shapes from the compatibility analysis.
+-- PostgreSQL policy sketch
 CREATE POLICY tenant_isolation ON workflow_instances
   FOR ALL
   USING (tenant_id = current_setting('app.tenant_id')::uuid);

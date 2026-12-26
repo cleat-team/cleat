@@ -179,6 +179,9 @@ var hostFunctions = []HostFunction{
 	{"cleat_schedule_cron", "ScheduleCron"},
 	{"cleat_delete_cron", "DeleteCron"},
 	{"cleat_list_crons", "ListCrons"},
+	// cleat#5192: the low-level phase bracket, bound since that issue. The import is
+	// still emitted unconditionally for the generated defer table.
+	{"cleat_defer_phase", "DeferPhase"},
 }
 
 // UsageInfo records which host functions are actually called by the
@@ -337,13 +340,15 @@ var compositeRequires = map[string][]string{
 	// field is what populates h.now. IMPROVEMENT-PLAN 3.234.
 	"NowMs": {"cleat_now"},
 	// HostCallsImpl.SideEffect asks the host whether the value is recorded before it runs the user's function (cleat#4113).
-	"SideEffect":     {"cleat_side_effect_recorded"},
-	"NewUUID":        {"cleat_random"},
-	"NewUUIDv7":      {"cleat_random", "cleat_now"},
-	"UUID":           {"cleat_workflow_id"},
-	"Log":            {"cleat_log"},
-	"Call":           {"cleat_call"},
-	"AwaitCondition": {"cleat_await_signals", "cleat_now", "cleat_complete_update", "cleat_log", "cleat_poll_update"},
+	"SideEffect": {"cleat_side_effect_recorded"},
+	// HostCallsImpl.SideEffectWrite is the write itself, with no lookup (cleat#5169).
+	"SideEffectWrite": {"cleat_side_effect"},
+	"NewUUID":         {"cleat_random"},
+	"NewUUIDv7":       {"cleat_random", "cleat_now"},
+	"UUID":            {"cleat_workflow_id"},
+	"Log":             {"cleat_log"},
+	"Call":            {"cleat_call"},
+	"AwaitCondition":  {"cleat_await_signals", "cleat_now", "cleat_complete_update", "cleat_log", "cleat_poll_update"},
 	// WaitForEvent's claim/register/re-claim loop is composed in
 	// cleat/runtime_signals.go from PluginCall, AwaitSignals and NowMs, so a
 	// workflow that calls it reaches all three -- plugin_call for the claim,

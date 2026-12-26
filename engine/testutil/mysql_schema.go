@@ -17,11 +17,12 @@ import (
 // real defects rather than being merely untidy: it was missing whole tables
 // production has (tenants, tenant_roles, workflow_tags, workflow_routing,
 // plugin_tables), and it declared event_history.service/operation/request
-// NOT NULL where the shipped schema does not (migration 030 fixed that at
-// the schema level; this file is the mechanism that let the two disagree in
-// the first place -- IMPROVEMENT-PLAN, "the tests do not run against the
-// schema that ships"). migration/mysql_bootstrap_test.go already proves the
-// Runner applies these files correctly, DELIMITER handling included.
+// NOT NULL where the shipped schema does not (migrations/mysql/001_schema.sql
+// declares them nullable; this file is the mechanism that let the two
+// disagree in the first place -- IMPROVEMENT-PLAN, "the tests do not run
+// against the schema that ships"). migration/mysql_bootstrap_test.go already
+// proves the Runner applies these files correctly, DELIMITER handling
+// included.
 func SetupMySQLFullSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
 	applyMigrations(t, db, DialectMySQL)
@@ -46,6 +47,7 @@ var mysqlCleanupTables = []string{
 	"workflow_memory_samples",
 	"workflow_memory_stats",
 	"workflow_schedules",
+	"workflow_state_sort",
 	"workflow_instances",
 	"workflow_retention_sweeps",
 	"workflow_defs",

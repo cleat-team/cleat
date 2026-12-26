@@ -17,7 +17,9 @@ import (
 	"time"
 )
 
-const restoreImage = "postgres:16"
+// Use the same pinned mirror image as Tier 1 so restore tests can reuse its
+// service image and do not depend on Docker Hub pulls in other jobs.
+const restoreImage = "mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b"
 const restoreTenant = "00000000-0000-0000-0000-000000000000"
 
 // restoreCluster names only a container started by this test.
@@ -41,6 +43,9 @@ func startRestoreCluster(t *testing.T, suffix string) *restoreCluster {
 		}
 	}
 	name := fmt.Sprintf("cleat-cleat-4553-s3c-restore-test-%d-%d-%s", os.Getpid(), time.Now().UnixNano(), suffix)
+	if session := os.Getenv("CLEW_SESSION"); session != "" {
+		name += "-" + session
+	}
 	t.Cleanup(func() {
 		if out, err := exec.Command("docker", "rm", "-f", "-v", name).CombinedOutput(); err != nil {
 			t.Errorf("remove %s: %v: %s", name, err, out)
@@ -130,14 +135,16 @@ func applyShippedMigrations(t *testing.T, db *sql.DB) {
 	}
 }
 
-// READ: migrations 001/005 create these cluster-wide roles; the pg_dump
-// procedure in docs/operations/disaster-recovery.md does not recreate them.
+// A database-level pg_dump includes grants to these cluster-wide roles.
+// Provision the roles on the target before replaying the grants.
 func createRestoreRoles(t *testing.T, db *sql.DB) {
 	t.Helper()
 	restoreExec(t, db, `CREATE ROLE cleat_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
  CREATE ROLE cleat_dispatcher NOLOGIN BYPASSRLS;
  CREATE ROLE cleat_sweep NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
  CREATE ROLE cleat_library_publisher NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+ CREATE ROLE cleat_coverage_publisher NOLOGIN;
+ CREATE ROLE cleat_coverage_mark_writer NOLOGIN;
  CREATE ROLE cleat_tenant_00000000_0000_0000_0000_000000000000 LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;`)
 }
 func restoreExec(t *testing.T, db *sql.DB, q string, args ...any) {

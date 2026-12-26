@@ -43,17 +43,20 @@ it; see [Installation](../../README.md#installation).
 > rejects the wasmtime library that install fetches (`disallowed LTO section`):
 > `export GOTOOLCHAIN=go1.27.3` first. A checkout has no such limit.
 >
-> **Testing your own project on Go 1.27.4 or newer.** A project that imports cleat's
-> test packages (the `workflow` and `fullstack` templates do) links the same wasmtime
-> library, so its `go test` fails with `disallowed LTO section` on those Go releases.
-> With a **release** `cleat` (the prebuilt download or Homebrew, not `go install`), run
-> `cleat setup-wasmtime` once in the project: it writes the library cleat itself builds
-> against to a per-user cache and points the project's `go.work` at it. It downloads no
-> library and needs no `objcopy`; `cleat setup-wasmtime --check` says whether a project
-> is set up. `cleat init` prints a line telling you to when it applies.
-> Details and the reason are in the README's
+> **Testing your own project.** On Go 1.27.5 or newer, a project that imports cleat's
+> test packages (the `workflow` and `fullstack` templates do) links wasmtime with no
+> setup: run `go test ./...`. `cleat setup-wasmtime` used to write a library into a
+> per-user cache for Go 1.27.4, whose linker rejected the library the wasmtime-go
+> module ships (`disallowed LTO section`); 1.27.4 and earlier are out of support
+> (Go ships fixes only in the newest patch release of each supported version), so the
+> command no longer writes anything. `cleat setup-wasmtime --check` verifies that a
+> project links the library a release `cleat` carries. A project's `go.mod` carries no
+> `toolchain` line, so its tests use the Go you have installed: `go env GOVERSION` in
+> the project says which. The `go install` by version item just above still names
+> Go 1.27.3; whether Go 1.27.5 makes it unnecessary is tracked in cleat#4954.
+> Details are in the README's
 > [From source](../../README.md#from-source-go-and-a-c-toolchain) section
-> (cleat#3787).
+> (cleat#3787, cleat#4928).
 
 > **Alternatively, install from a checkout of this repository.** The tree
 > tracks ahead of the last release, so this is the

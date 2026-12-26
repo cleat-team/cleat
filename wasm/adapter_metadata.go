@@ -19,7 +19,7 @@ type adapterDef struct {
 
 type adapterParam struct {
 	Name string // parameter name
-	Type string // "string", "int64", "[]string"
+	Type string // "string", "int64", "[]string", "bool"
 }
 
 // suspendSentinelStmts is the guest-side half of callSuspendSentinel
@@ -357,13 +357,15 @@ var adapterDefs = map[string]adapterDef{
 			{"operation", "string"},
 			{"requestJSON", "string"},
 		},
-		ResultStmts: []string{
+		// Refused in a defer segment (cleat#4193 R1), so the stop is tested before the error code: bit 31 read as a code is
+		// 0x80000000, an ordinary error, and the guest would carry on instead of unwinding.
+		ResultStmts: withSuspendCheck(
 			"errCode := uint32(result)",
 			"if errCode != 0 {",
 			`	return fmt.Errorf("cleat_send: error %d", errCode)`,
 			"}",
 			"return nil",
-		},
+		),
 	},
 	// ResolvePromise: two strings in, nothing out. IMPROVEMENT-PLAN 3.226.
 	"ResolvePromise": {
@@ -414,13 +416,15 @@ var adapterDefs = map[string]adapterDef{
 			{"requestJSON", "string"},
 			{"delayMs", "int64"},
 		},
-		ResultStmts: []string{
+		// Refused in a defer segment (cleat#4193 R1): schedule_invoke is refused inline by the engine, and a bare
+		// decoder read the sentinel as errCode 0x80000000, so the guest ran on.
+		ResultStmts: withSuspendCheck(
 			"errCode := uint32(result)",
 			"if errCode != 0 {",
 			`	return fmt.Errorf("cleat_schedule_invoke: error %d", errCode)`,
 			"}",
 			"return nil",
-		},
+		),
 	},
 	// SignalWorkflow: three strings in, nothing out. IMPROVEMENT-PLAN 3.224.
 	//
@@ -437,13 +441,15 @@ var adapterDefs = map[string]adapterDef{
 			{"signalName", "string"},
 			{"payload", "string"},
 		},
-		ResultStmts: []string{
+		// Refused in a defer segment (cleat#4193 R1), so the stop is tested before the error code, as in
+		// RunDetached's cleat#1154 fix: the sentinel read as a code is an ordinary error and the guest runs on.
+		ResultStmts: withSuspendCheck(
 			"errCode := uint32(result)",
 			"if errCode != 0 {",
 			`	return fmt.Errorf("cleat_signal_workflow: error %d", errCode)`,
 			"}",
 			"return nil",
-		},
+		),
 	},
 	"ContinueAsNew": {
 		FieldName:  "ContinueAsNew",
@@ -487,6 +493,11 @@ var adapterDefs = map[string]adapterDef{
 			// continuation is recorded and silently never taken.
 			"if _cleatInDeferPhase {",
 			`	return _cleatErrInDeferPhase("ContinueAsNewWithVersion")`,
+			"}",
+			// cleat#5190: the import carries new_version as an i32 (ABI.md 2.18). Refuse here rather than narrow:
+			// wasmtime reads the i32 as signed and wazero as unsigned, so a value above 2^31-1 means two things.
+			"if newVersion < 0 || newVersion > 2147483647 {",
+			`	return fmt.Errorf("ContinueAsNewWithVersion: version %d is outside the host's 32-bit range 0..2147483647", newVersion)`,
 			"}",
 		},
 		// withSuspendCheck since cleat#4159: the host refuses a continuation in a defer segment. Without the check a stop
@@ -992,6 +1003,25 @@ var adapterDefs = map[string]adapterDef{
 			"close(ch)",
 			"return ch, nil",
 		),
+	},
+	// cleat#5192: the public phase bracket. The host always answers 0 (D3.answers,
+	// engine/durablecalls.go), so there is no suspend check and no
+	// _cleatInDeferPhase refusal: the SDK's own guard flag is not touched, only
+	// the host is told.
+	"DeferPhase": {
+		FieldName: "DeferPhase",
+		Params: []adapterParam{
+			{"on", "bool"},
+		},
+		PreStmts: []string{
+			"onWord := uint32(0)",
+			"if on {",
+			"	onWord = 1",
+			"}",
+		},
+		ResultStmts: []string{
+			"_ = result",
+		},
 	},
 }
 

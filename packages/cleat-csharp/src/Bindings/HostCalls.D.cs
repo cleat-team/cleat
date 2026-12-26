@@ -64,19 +64,31 @@ public sealed partial class HostCalls
     /// <b>This call does not tell you that the object was busy, and the guest is not stopped.</b> The host answers contention by recording
     /// the refusal and suspending the workflow AT THE END OF THE SEGMENT; the string it returns is the same as for success, and later host
     /// calls in the segment are not refused. So a normal return does not mean the scope is held, and effectful calls made right after it
-    /// can run without it (cleat#3916, open; the C# SDK measures the same as the Python and TypeScript ones, whose WIT function has no
-    /// failure channel either). If mutual exclusion matters before the first effect, take a lock with <see cref="AcquireLock"/>, whose
-    /// answer is a value you can branch on.
+    /// can run without it (cleat#3916, open; the C# SDK measures the same as the Python and TypeScript ones). If mutual exclusion
+    /// matters before the first effect, take a lock with <see cref="AcquireLock"/>, whose answer is a value you can branch on.
+    /// A store failure and a replay divergence are different: the import returns <c>result&lt;string, call-failure&gt;</c> since 0.8.0
+    /// (cleat#5145), so they are thrown rather than returned as the previous scope.
     /// </remarks>
     /// <exception cref="ArgumentException">Exactly one of the two is empty: the host would take a scope no one can name, and the Python
     /// SDK reads that combination as "no scope".</exception>
+    /// <exception cref="CleatSuspendException">The engine stopped the workflow (a set-scope refused in a defer segment, or after the run
+    /// suspended). The scope was not set.</exception>
+    /// <exception cref="CleatCallException">The host refused the call: a bad name, a concurrency-key store failure or a replay
+    /// divergence.</exception>
     public string SetScope(string objectType, string instanceKey)
     {
         ArgumentNullException.ThrowIfNull(objectType);
         ArgumentNullException.ThrowIfNull(instanceKey);
         if ((objectType.Length == 0) != (instanceKey.Length == 0))
             throw new ArgumentException("a scope needs both an object type and an instance key, or neither to clear it");
-        return IDurableScopeImports.SetScope(objectType, instanceKey);
+        try
+        {
+            return IDurableScopeImports.SetScope(objectType, instanceKey);
+        }
+        catch (WitException e) when (e.Value is IOutcomesImports.CallFailure f)
+        {
+            throw Translate("scope", "set_scope", f);
+        }
     }
 
     /// <summary>The scope this workflow runs under, or two empty strings when none is set. Reading it cannot fail and cannot stop.</summary>

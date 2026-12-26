@@ -8,20 +8,20 @@ namespace Cleat.Runtime;
 /// The guest's defer table: bodies registered under the id the host minted for them, drained LIFO.
 /// </summary>
 /// <remarks>
-/// Behaviour follows python-sdk/cleat_sdk/defer.py's <c>run_deferred</c>:
+/// Behaviour, pinned by tests/csharp/defer_suspension_rule_test.go (ABI.md section 2.10c):
 /// <list type="bullet">
 /// <item>The table is emptied BEFORE the first body runs, so a second drain runs nothing. Cleanup that runs
 /// twice releases a lock twice or refunds a charge twice.</item>
 /// <item>LIFO. A defer releases what the defer before it acquired.</item>
 /// <item>An exception in one body does not stop the others and does not disturb the workflow's result, which
 /// is already decided.</item>
-/// <item>A suspend from a body depends on WHO drains: the guest's own drain at the end of a finished run
-/// propagates it (suspension wins over the result); the host's drain (<c>run-deferred</c>) swallows it,
-/// because the remaining bodies are already off the table and propagating would consume them unrun.</item>
+/// <item>A suspend from a body depends on WHO drains (ABI.md section 2.10c): the guest's own drain stops at that
+/// body and propagates it (R1; suspension wins over the result); the host's drain (<c>run-deferred</c>) continues
+/// to the next body (R2), because the remaining bodies are already off the table and nothing resumes a host drain.</item>
 /// <item>The drain is bracketed with <c>durable-defer-phase(true/false)</c> in a <c>finally</c>, so the engine
 /// can tell a defer body's durable calls from the workflow body's (cleat#1155).</item>
 /// </list>
-/// One deliberate difference from Python: an empty table makes no <c>durable-defer-phase</c> calls. The phase
+/// An empty table makes no <c>durable-defer-phase</c> calls. The phase
 /// marks the events the drain produces, and an empty drain produces none.
 /// </remarks>
 internal sealed class DeferTable

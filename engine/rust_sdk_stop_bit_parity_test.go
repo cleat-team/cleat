@@ -72,10 +72,12 @@ func TestTheRustSDKAgreesOnTheStopBit(t *testing.T) {
 // the Java and AssemblyScript versions: bit 31 is REACHABLE in packSleepResult,
 // so a guard on the sleep path would be a defect.
 //
-// Eight, not nine: this SDK has no call_with_retry.
+// No call_with_retry entry: this SDK has none (see its sdkStopSiteExemptions entry).
 var rustCallsTheHostCanRefuse = []sdkRefusableCall{
 	// The plain call goes through step, so its refusal is the dispatcher's and the host method is the site (cleat#4152, G3).
 	{"cleat_call", "DurableCall"},
+	// cleat_defer joined in cleat#5253: a registration after a suspension (a continue-as-new, cleat#4285) is refused, and read as error code 0 the stop word is an empty, successful id.
+	{"cleat_defer", "DurableDefer"},
 	// side_effect_recorded joined in cleat#4113: a fresh lookup in a stopped workflow is refused so the function never runs.
 	{"side_effect_recorded", "SideEffectRecorded"},
 	// delete_cron joined in cleat#4083, with the stop_requested guard in

@@ -72,7 +72,7 @@ type recoveryKeyMinter interface {
 var bareHex64 = regexp.MustCompile(`(?i)(?:^|[^0-9a-f])[0-9a-f]{64}(?:$|[^0-9a-f])`)
 
 type recoveryKeyRequest struct {
-	Reason string `json:"reason"`
+	Reason string `json:"reason" cleat:"required"`
 }
 
 // validateRecoveryReason returns the trimmed reason, or the sentence that says what is wrong with it. The
@@ -183,14 +183,14 @@ func (s *apiServer) handleRecoveryKey(w http.ResponseWriter, r *http.Request, te
 	slog.Warn("admin: minted a recovery key", "tenant_id", tid, "key_id", key.KeyID, "reason", reason,
 		"operator", operatorFromContext(r))
 	w.Header().Set("Cache-Control", "no-store")
-	s.writeJSON(w, http.StatusCreated, map[string]any{
-		"tenant_id":         tid.String(),
-		"key_id":            key.KeyID.String(),
-		"secret":            key.Secret,
-		"provisional":       true,
-		"expires_at":        time.Now().Add(key.ValidFor).UTC().Format(time.RFC3339),
-		"valid_for_seconds": int(key.ValidFor / time.Second),
-		"next": "Use this key to POST /api/keys for a permanent key, then DELETE /api/keys/" + key.KeyID.String() +
+	s.writeJSON(w, http.StatusCreated, RecoveryKeyReplyWire{
+		TenantID:        tid.String(),
+		KeyID:           key.KeyID.String(),
+		Secret:          key.Secret,
+		Provisional:     true,
+		ExpiresAt:       time.Now().Add(key.ValidFor).UTC().Format(time.RFC3339),
+		ValidForSeconds: int(key.ValidFor / time.Second),
+		Next: "Use this key to POST /api/keys for a permanent key, then DELETE /api/keys/" + key.KeyID.String() +
 			" to revoke this one. It lapses unused; the route can then be called again.",
 	})
 }

@@ -74,6 +74,8 @@ const mysqlBaselineCollation = "utf8mb4_0900_ai_ci"
 // have said whether that column was binary on purpose or by accident. Now it is
 // written down, and a column arriving here without an entry fails.
 var mysqlBaselineCollationExceptions = map[string]string{
+	// Declared sortable keys are ASCII identifiers and are case-sensitive.
+	"workflow_state_sort.state_key": "ascii_bin",
 	// Opaque external identifier: case-insensitive comparison would let two
 	// distinct Slack workspaces collide on the primary key.
 	"slack_workspace.team_id": "utf8mb4_bin",
@@ -84,6 +86,14 @@ var mysqlBaselineCollationExceptions = map[string]string{
 	// then be refused at claim time. Measured: the default collation returned a row for
 	// the wrong-case name on MySQL and SQL Server.
 	"registered_plugins.plugin_name": "utf8mb4_bin",
+
+	// cleat#4946. The pool capability record is matched against a worker's own exact call id
+	// at the deploy check, so the record must agree byte for byte, for the reason
+	// registered_plugins.plugin_name above does. `state` is in the primary key beside it and is
+	// a closed two-value vocabulary, so it carries the same binary treatment: the tuple is
+	// compared exactly and a case-folding collation would let one key be spelled two ways.
+	"registered_capabilities.capability_id": "utf8mb4_bin",
+	"registered_capabilities.state":         "utf8mb4_bin",
 
 	// A workflow-definition NAME is compared exactly on every dialect (cleat#3640, owner
 	// decision D60-b; PostgreSQL and, since migration 011, SQL Server do), so migration 012
@@ -101,6 +111,11 @@ var mysqlBaselineCollationExceptions = map[string]string{
 	"workflow_memory_stats.def_name":       "utf8mb4_0900_bin",
 	"event_history.child_name":             "utf8mb4_0900_bin",
 	"plugin_dep_overrides.definition_name": "utf8mb4_0900_bin",
+	// cleat#4946 slice 3b. The capability-admission override record is the same kind of row as
+	// plugin_dep_overrides above, and migration 027 declares its definition_name with the same
+	// NO PAD byte comparison rather than leaving the one definition-name column in the schema
+	// folding case and accent.
+	"capability_admission_overrides.definition_name": "utf8mb4_0900_bin",
 	// cleat#4553, migration 018. The change feed's outbox copies workflow_instances.def_name,
 	// which 012 made exact above; a feed row that folded case would name a different workflow
 	// than the run it describes.
@@ -152,6 +167,8 @@ func TestTheMySQLBaselineKeepsWhatCatalogdiffCannotSee(t *testing.T) {
 		want := []string{
 			"change_feed_changed", "change_feed_created", "change_feed_deleted",
 			"tenants_org_id_immutable",
+			"workflow_defs_sortable_state_keys_bu",
+			"workflow_instances_state_sort_ai", "workflow_instances_state_sort_au",
 		}
 		var got []string
 		rows, err := db.QueryContext(ctx, `

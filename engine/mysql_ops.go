@@ -766,6 +766,9 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	if err := queryStateFilterError(filter); err != nil {
 		return nil, err
 	}
+	if filter.OrderState != "" {
+		return s.stateListing().list(ctx, filter)
+	}
 	if err := listOrderError(filter); err != nil {
 		return nil, err
 	}
@@ -788,25 +791,36 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	var workflows []WorkflowInstance
 	budget := listedStateBudget{limit: filter.MaxStateBytes}
 	for rows.Next() {
-		var wf WorkflowInstance
-		var stateRaw sql.NullString
-		var stateVersion int64
-		if filter.IncludeState {
-			// scanWorkflowInstance reads the fixed column list; the state column and its version ride behind it.
-			if err := d.scanWorkflowInstanceWith(rows, &wf, &stateRaw, &stateVersion); err != nil {
-				return nil, fmt.Errorf("ListWorkflows: scan: %w", err)
-			}
-			wf.StateVersion = &stateVersion
-			setListedState(&wf, stateRaw, openPlainQueryState, filter.StateKeys)
-			if err := budget.charge(&wf); err != nil {
-				return nil, err
-			}
-		} else if err := d.scanWorkflowInstance(rows, &wf); err != nil {
-			return nil, fmt.Errorf("ListWorkflows: scan: %w", err)
+		wf, err := s.scanStateListRow(ctx, rows, filter)
+		if err != nil {
+			return nil, err
 		}
+		if err := budget.charge(&wf); err != nil {
+			return nil, err
+		}
+
 		workflows = append(workflows, wf)
 	}
 	return workflows, rows.Err()
+}
+
+func (s *MySQLStore) scanStateListRow(ctx context.Context, rows *sql.Rows, filter WorkflowFilter) (WorkflowInstance, error) {
+	d := s.dialect
+
+	var wf WorkflowInstance
+	var stateRaw sql.NullString
+	var stateVersion int64
+	if filter.IncludeState {
+		// scanWorkflowInstance reads the fixed column list; the state column and its version ride behind it.
+		if err := d.scanWorkflowInstanceWith(rows, &wf, &stateRaw, &stateVersion); err != nil {
+			return WorkflowInstance{}, fmt.Errorf("ListWorkflows: scan: %w", err)
+		}
+		wf.StateVersion = &stateVersion
+		setListedState(&wf, stateRaw, openPlainQueryState, filter.StateKeys)
+	} else if err := d.scanWorkflowInstance(rows, &wf); err != nil {
+		return WorkflowInstance{}, fmt.Errorf("ListWorkflows: scan: %w", err)
+	}
+	return wf, nil
 }
 
 // GetWorkflowByID returns a single workflow instance by ID.
@@ -921,6 +935,21 @@ func (s *MySQLStore) ListVersions(ctx context.Context, defName string) ([]int, e
 	return versions, rows.Err()
 }
 
+// LoadWorkflowMaxMemoryMB implements WorkflowMemoryLimitReader.
+func (s *MySQLStore) LoadWorkflowMaxMemoryMB(ctx context.Context, defName string, defVersion int) (int, error) {
+	var maxMemoryMB int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT max_memory_mb FROM workflow_defs WHERE name = ? AND version = ? AND tenant_id = ?
+	`, defName, defVersion, s.tenantID).Scan(&maxMemoryMB)
+	if err == sql.ErrNoRows {
+		return 0, err
+	}
+	if err != nil {
+		return 0, fmt.Errorf("load workflow memory limit: %w", err)
+	}
+	return maxMemoryMB, nil
+}
+
 // LoadWorkflowConfig returns the max_history_length for a workflow definition.
 func (s *MySQLStore) LoadWorkflowConfig(ctx context.Context, defName string, defVersion int) (int, error) {
 	var maxHistoryLength int
@@ -967,6 +996,10 @@ func (s *MySQLStore) TraceWorkflow(ctx context.Context, workflowID, traceID stri
 
 // DeployWorkflowDef inserts or updates a workflow definition.
 func (s *MySQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) error {
+	keys, err := CanonicalSortableStateKeys(def.SortableStateKeys)
+	if err != nil {
+		return err
+	}
 	// json.Marshal of a nil map returns the four bytes "null", not nil, so the
 	// guard this replaced -- `if pluginDepsJSON == nil` -- could never fire and
 	// every workflow that declares no plugin dependencies stored the literal
@@ -1013,36 +1046,72 @@ func (s *MySQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) er
 	// EXISTING row is still locked, which is what serialises two replacements.
 	tx, err := s.beginTxReadCommitted(ctx)
 	if err != nil {
-		return fmt.Errorf("DeployWorkflowDef: begin: %w", err)
+		return atDeployStage(DeployStageBegin, fmt.Errorf("DeployWorkflowDef: begin: %w", err))
 	}
 	defer tx.Rollback()
 
+	if keys != nil {
+		if err := checkMySQLSortableStateKeysDeploy(ctx, tx); err != nil {
+			return atDeployStage(DeployStageReplacementCheck, err)
+		}
+	}
 	// cleat#3497: see engine/workflow_def_replacement.go.
-	if err := s.checkWorkflowDefReplacement(ctx, tx, def); err != nil {
-		return err
+	if err := s.checkWorkflowDefReplacement(ctx, tx, def, keys); err != nil {
+		return atDeployStage(DeployStageReplacementCheck, err)
 	}
 
 	// No ownership check: under (tenant_id, name, version) another tenant's
 	// definition of the same name is a different row. IMPROVEMENT-PLAN 3.77.
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, gc_eligible, tenant_id, max_history_length, entry_point_schemas, input_validation_disabled, exposure)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	queueInsert, queueUpdate := workflowDefTaskQueueParams(def.TaskQueue)
+	args := []any{def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, pluginDepsJSON, def.DisabledAt, def.GCEligible, s.tenantID, def.MaxHistoryLength, entryPointSchemasJSON, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert, def.MaxMemoryMB}
+	insert := `INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, gc_eligible, tenant_id, max_history_length, entry_point_schemas, input_validation_disabled, exposure, task_queue, max_memory_mb)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	if keys != nil {
+		var declaration any
+		if len(keys) > 0 {
+			raw, err := json.Marshal(keys)
+			if err != nil {
+				return atDeployStage(DeployStageInsert, err)
+			}
+			declaration = string(raw)
+		}
+		insert = `INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, gc_eligible, tenant_id, max_history_length, entry_point_schemas, input_validation_disabled, exposure, task_queue, max_memory_mb, sortable_state_keys)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		args = append(args, declaration)
+	}
+	// Carry flags bind in SET-list order, followed by the queue.
+	args = append(args, def.CarryForwardOnConflict, def.CarryForwardOnConflict,
+		def.CarryForwardOnConflict, def.CarryForwardOnConflict, queueUpdate)
+	_, err = tx.ExecContext(ctx, insert+`
 		ON DUPLICATE KEY UPDATE
 			wasm_bytes = VALUES(wasm_bytes),
 			abi_version = VALUES(abi_version),
 			min_version = VALUES(min_version),
 			plugin_deps = VALUES(plugin_deps),
-			disabled_at = VALUES(disabled_at),
-			gc_eligible = VALUES(gc_eligible),
+			disabled_at = IF(?, disabled_at, VALUES(disabled_at)),
+			gc_eligible = IF(?, gc_eligible, VALUES(gc_eligible)),
 			max_history_length = VALUES(max_history_length),
+			max_memory_mb = VALUES(max_memory_mb),
 			entry_point_schemas = VALUES(entry_point_schemas),
-			input_validation_disabled = VALUES(input_validation_disabled),
-			exposure = VALUES(exposure)
-	`, def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, pluginDepsJSON, def.DisabledAt, def.GCEligible, s.tenantID, def.MaxHistoryLength, entryPointSchemasJSON, def.InputValidationDisabled, def.Exposure.OrDefault())
+			input_validation_disabled = IF(?, input_validation_disabled, VALUES(input_validation_disabled)),
+			exposure = IF(?, exposure, VALUES(exposure)),
+			task_queue = COALESCE(?, task_queue)
+	`, args...)
 	if err != nil {
-		return fmt.Errorf("DeployWorkflowDef: %w", err)
+		return atDeployStage(DeployStageInsert, fmt.Errorf("DeployWorkflowDef: %w", err))
 	}
-	return tx.Commit()
+	// Another first deploy can win after the replacement read missed. Check
+	// the declaration under the upsert's lock before committing any updates.
+	if keys != nil {
+		if err := s.checkStoredSortableStateKeys(ctx, tx, def, keys); err != nil {
+			return atDeployStage(DeployStageReplacementCheck, err)
+		}
+	}
+	// Wrapped so the CLI can name the stage; callers compare with errors.Is/As, never identity.
+	if err := tx.Commit(); err != nil {
+		return atDeployStage(DeployStageCommit, fmt.Errorf("DeployWorkflowDef: commit: %w", err))
+	}
+	return nil
 }
 
 // ListWorkflowDefs returns all versions of a workflow, ordered by version DESC.
@@ -1052,13 +1121,13 @@ func (s *MySQLStore) ListWorkflowDefs(ctx context.Context, name string) ([]Workf
 	var err error
 	if name == "" {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT name, version, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure
+			SELECT name, version, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue, max_memory_mb
 			FROM workflow_defs WHERE tenant_id = ?
 			ORDER BY name, version DESC
 		`, s.tenantID)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT name, version, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure
+			SELECT name, version, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue, max_memory_mb
 			FROM workflow_defs WHERE name = ? AND tenant_id = ?
 			ORDER BY version DESC
 		`, name, s.tenantID)
@@ -1075,7 +1144,7 @@ func (s *MySQLStore) ListWorkflowDefs(ctx context.Context, name string) ([]Workf
 		var entryPointSchemasRaw []byte
 		var createdAt time.Time
 		if err := rows.Scan(&def.Name, &def.Version, &def.ABIVersion, &def.MinVersion,
-			&pluginDepsRaw, &createdAt, &def.DisabledAt, &def.GCEligible, &entryPointSchemasRaw, &def.InputValidationDisabled, &def.Exposure); err != nil {
+			&pluginDepsRaw, &createdAt, &def.DisabledAt, &def.GCEligible, &entryPointSchemasRaw, &def.InputValidationDisabled, &def.Exposure, &def.TaskQueue, &def.MaxMemoryMB); err != nil {
 			return nil, fmt.Errorf("ListWorkflowDefs: scan: %w", err)
 		}
 		def.CreatedAt = createdAt
@@ -1099,10 +1168,10 @@ func (s *MySQLStore) GetWorkflowDef(ctx context.Context, name string, version in
 	var wasmBytes []byte
 	var createdAt time.Time
 	err := s.db.QueryRowContext(ctx, `
-		SELECT name, version, wasm_bytes, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure
+		SELECT name, version, wasm_bytes, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue, max_memory_mb
 		FROM workflow_defs WHERE name = ? AND version = ? AND tenant_id = ?
 	`, name, version, s.tenantID).Scan(&def.Name, &def.Version, &wasmBytes, &def.ABIVersion,
-		&def.MinVersion, &pluginDepsRaw, &createdAt, &def.DisabledAt, &def.GCEligible, &entryPointSchemasRaw, &def.InputValidationDisabled, &def.Exposure)
+		&def.MinVersion, &pluginDepsRaw, &createdAt, &def.DisabledAt, &def.GCEligible, &entryPointSchemasRaw, &def.InputValidationDisabled, &def.Exposure, &def.TaskQueue, &def.MaxMemoryMB)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

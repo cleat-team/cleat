@@ -29,7 +29,7 @@ import (
 // fill the table. Generous: rotation needs two, and an app with a key per replica needs few more.
 const MaxLiveTenantKeys = 25
 
-// maxListedTenantKeys bounds one listing. Revoked and expired keys stay in the table as history.
+// maxListedTenantKeys bounds the history listing. Revoked and expired keys stay in the table as history.
 const maxListedTenantKeys = 200
 
 // listLimit is the same bound as the text a statement carries.
@@ -146,7 +146,7 @@ func (k TenantKey) Status(now time.Time) string {
 }
 
 type keyStmts struct {
-	lockTenant, liveCount, insertKey, list, keyRow, liveOthers, revoke string
+	lockTenant, liveCount, insertKey, list, listLive, keyRow, liveOthers, revoke string
 }
 
 func keyStatements(dialect string) (keyStmts, error) {
@@ -157,6 +157,7 @@ func keyStatements(dialect string) (keyStmts, error) {
 			liveCount:  `SELECT count(*) FROM admin.tenant_api_keys WHERE tenant_id = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`,
 			insertKey:  `INSERT INTO admin.tenant_api_keys (key_id, tenant_id, key_hash, description, expires_at, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 			list:       `SELECT key_id::text, description, created_at, expires_at, disabled_at, provisional, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE tenant_id = $1 ORDER BY created_at DESC, key_id LIMIT ` + listLimit,
+			listLive:   `SELECT key_id::text, description, created_at, expires_at, disabled_at, provisional, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE tenant_id = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC, key_id`,
 			keyRow:     `SELECT disabled_at FROM admin.tenant_api_keys WHERE tenant_id = $1 AND key_id = $2`,
 			liveOthers: `SELECT count(*) FROM admin.tenant_api_keys WHERE tenant_id = $1 AND key_id <> $2 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`,
 			revoke:     `UPDATE admin.tenant_api_keys SET disabled_at = now(), updated_at = now() WHERE tenant_id = $1 AND key_id = $2 AND disabled_at IS NULL`,
@@ -167,6 +168,7 @@ func keyStatements(dialect string) (keyStmts, error) {
 			liveCount:  `SELECT COUNT(*) FROM admin.tenant_api_keys WHERE tenant_id = @p1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`,
 			insertKey:  `INSERT INTO admin.tenant_api_keys (key_id, tenant_id, key_hash, description, expires_at, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds) VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9)`,
 			list:       `SELECT TOP (` + listLimit + `) LOWER(CONVERT(NVARCHAR(36), key_id)), description, created_at, expires_at, disabled_at, provisional, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE tenant_id = @p1 ORDER BY created_at DESC, key_id`,
+			listLive:   `SELECT LOWER(CONVERT(NVARCHAR(36), key_id)), description, created_at, expires_at, disabled_at, provisional, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE tenant_id = @p1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME()) ORDER BY created_at DESC, key_id`,
 			keyRow:     `SELECT disabled_at FROM admin.tenant_api_keys WHERE tenant_id = @p1 AND key_id = @p2`,
 			liveOthers: `SELECT COUNT(*) FROM admin.tenant_api_keys WHERE tenant_id = @p1 AND key_id <> @p2 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`,
 			revoke:     `UPDATE admin.tenant_api_keys SET disabled_at = SYSUTCDATETIME(), updated_at = SYSUTCDATETIME() WHERE tenant_id = @p1 AND key_id = @p2 AND disabled_at IS NULL`,
@@ -177,6 +179,7 @@ func keyStatements(dialect string) (keyStmts, error) {
 			liveCount:  `SELECT count(*) FROM tenant_api_keys WHERE tenant_id = ? AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > NOW(6))`,
 			insertKey:  `INSERT INTO tenant_api_keys (key_id, tenant_id, key_hash, description, expires_at, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			list:       `SELECT key_id, description, created_at, expires_at, disabled_at, 0, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM tenant_api_keys WHERE tenant_id = ? ORDER BY created_at DESC, key_id LIMIT ` + listLimit,
+			listLive:   `SELECT key_id, description, created_at, expires_at, disabled_at, 0, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM tenant_api_keys WHERE tenant_id = ? AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > NOW(6)) ORDER BY created_at DESC, key_id`,
 			keyRow:     `SELECT disabled_at FROM tenant_api_keys WHERE tenant_id = ? AND key_id = ?`,
 			liveOthers: `SELECT count(*) FROM tenant_api_keys WHERE tenant_id = ? AND key_id <> ? AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > NOW(6))`,
 			revoke:     `UPDATE tenant_api_keys SET disabled_at = NOW(6), updated_at = NOW(6) WHERE tenant_id = ? AND key_id = ? AND disabled_at IS NULL`,
@@ -270,7 +273,21 @@ func (s *TenantStore) ListKeys(ctx context.Context, tenantID uuid.UUID) ([]Tenan
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, st.list, tenantID.String())
+	return s.queryTenantKeys(ctx, st.list, tenantID)
+}
+
+// ListLiveKeys returns the complete set of enabled, unexpired keys for the tenant, newest first.
+// The database clock determines expiry. The result includes provisional keys and has no row limit.
+func (s *TenantStore) ListLiveKeys(ctx context.Context, tenantID uuid.UUID) ([]TenantKey, error) {
+	st, err := keyStatements(s.dialect)
+	if err != nil {
+		return nil, err
+	}
+	return s.queryTenantKeys(ctx, st.listLive, tenantID)
+}
+
+func (s *TenantStore) queryTenantKeys(ctx context.Context, stmt string, tenantID uuid.UUID) ([]TenantKey, error) {
+	rows, err := s.db.QueryContext(ctx, stmt, tenantID.String())
 	if err != nil {
 		return nil, err
 	}

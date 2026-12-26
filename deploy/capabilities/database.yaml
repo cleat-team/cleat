@@ -1,0 +1,80 @@
+# What the database deployment tier claims it can serve (cleat#4946 slice 1).
+#
+# A bare id is claimed in every shape this implementation runs in. `only:` narrows a claim
+# to the shapes it names; the served form reports the rest as `unavailable`, which means
+# 'not granted here', never 'not implemented' (owner decision O6).
+#
+# The change feed is the only qualified row: tiers.yaml grants it on PostgreSQL and not on
+# MySQL, SQL Server or a sharded worker, and a claim must not exceed that grant.
+schema_version: 1
+deployment_tier: database
+implementation: cleat-worker
+registry_version: 1
+capabilities:
+  - call.cleat_call
+  - call.cleat_call_retry
+  - call.cleat_call_heartbeat
+  - call.cleat_sleep
+  - call.cleat_now
+  - call.cleat_random
+  - call.cleat_log
+  - call.cleat_version
+  - call.cleat_min_version
+  - call.cleat_defer
+  - call.cleat_defer_phase
+  - call.cleat_interrupt_requested
+  - call.cleat_poll_cancellation
+  - call.cleat_poll_signal
+  - call.cleat_await_signals
+  - call.cleat_signal_workflow
+  - call.cleat_continue_as_new
+  - call.cleat_continue_as_new_versioned
+  - call.cleat_child_workflow
+  - call.cleat_child_workflow_with_options
+  - call.cleat_await_child
+  - call.cleat_await_all_children
+  - call.cleat_run_detached
+  - call.cleat_start_detached
+  - call.cleat_register_query_handler
+  - call.cleat_register_update_handler
+  - call.cleat_poll_update
+  - call.cleat_complete_update
+  - call.set_query_state
+  - call.cleat_create_promise
+  - call.cleat_await_promise
+  - call.cleat_resolve_promise
+  - call.cleat_reject_promise
+  - call.cleat_set_scope
+  - call.cleat_get_scope
+  - call.cleat_uuid
+  - call.cleat_acquire_lock
+  - call.cleat_release_lock
+  - call.cleat_side_effect
+  - call.cleat_side_effect_recorded
+  - call.cleat_workflow_id
+  - call.cleat_run_id
+  - call.cleat_send
+  - call.cleat_schedule_invoke
+  - call.cleat_fetch
+  - call.cleat_json_parse
+  - call.cleat_json_stringify
+  - call.plugin_call
+  - call.plugin_call_streaming
+  - call.cleat_await_any_child
+  - call.cleat_poll_child
+  - call.cleat_schedule_cron
+  - call.cleat_delete_cron
+  - call.cleat_list_crons
+  - call.cleat_poll_work
+  - call.cleat_complete
+  - call.cleat_wait_for_event
+  - call.cleat_wait_for_event_resumable
+  - guarantee.idempotency.start-key
+  - id: guarantee.change-feed.cursor-expiry
+    only: {dialect: [postgres], sharded: false}
+limits:
+  max-body-size: 1048576
+  max-priority-magnitude: 1000
+  wasm-memory-max-mb: 256
+  wasm-instance-timeout: 30s
+  max-queued: 0

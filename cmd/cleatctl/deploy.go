@@ -11,7 +11,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/mod/semver"
@@ -87,6 +89,8 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 	// carries its plugin has registered. Each use is logged at WARN with the names.
 	allowMissingPlugins := fs.Bool("allow-missing-plugins", false,
 		"deploy even though a plugin this definition depends on has never been registered by any worker (logged; a run that needs it is released until a worker carrying it registers)")
+	var sortableKeys stringList
+	fs.Var(&sortableKeys, "sortable-state-key", "published state key to project, repeatable")
 	positional, err := parseFlagsAnywhere(fs, args)
 	if err != nil {
 		osExit(1)
@@ -219,10 +223,26 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 	// disk does not carry.
 	hash := sha256.Sum256(wasmBytes)
 
+	keys, err := engine.CanonicalSortableStateKeys(sortableKeys)
+	if err == nil {
+		err = engine.CheckSortableStateKeysDeploy(ctx, store, keys)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		osExit(1)
+		return
+	}
+
 	// Determine next version number.
 	var nextVersion int
+	var sameBinaryVersion int
 	existingDefs, err := store.ListWorkflowDefs(ctx, name)
 	if err != nil {
+		if keys != nil {
+			fmt.Fprintf(os.Stderr, "error listing %s versions: %v\n", name, err)
+			osExit(1)
+			return
+		}
 		// Assume no existing versions.
 		nextVersion = 1
 	} else {
@@ -275,10 +295,27 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 			incoming := sha256.Sum256(normaliseWorkflowVersion(wasmBytes))
 			stored := sha256.Sum256(normaliseWorkflowVersion(storedBytes))
 			if stored == incoming {
-				fmt.Printf("WASM unchanged: %s v%d already has the same binary (skipped)\n", name, latest.Version)
-				return
+				var storedKeys []string
+				if keys != nil {
+					storedKeys, err = engine.WorkflowDefSortableStateKeys(ctx, store, name, latest.Version)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "error reading sortable state keys for %s v%d: %v\n", name, latest.Version, err)
+						osExit(1)
+						return
+					}
+				}
+				if keys == nil || slices.Equal(keys, storedKeys) {
+					fmt.Printf("WASM unchanged: %s v%d already has the same binary (skipped)\n", name, latest.Version)
+					return
+				}
+				sameBinaryVersion = latest.Version
 			}
 		} else {
+			if keys != nil {
+				fmt.Fprintf(os.Stderr, "error reading %s v%d: %v\n", name, latest.Version, loadErr)
+				osExit(1)
+				return
+			}
 			// Not fatal -- the deploy proceeds and creates a new version, which
 			// is exactly what it did before this guard worked at all. But NOT
 			// silent: a guard that fails without saying so is cleat#2947's own
@@ -334,6 +371,7 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 		EntryPointSchemas:       entryPointSchemas,
 		InputValidationDisabled: *noValidateInput,
 		Exposure:                exposure,
+		SortableStateKeys:       keys,
 		CreatedAt:               time.Now(),
 	}
 
@@ -360,8 +398,13 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 		osExit(1)
 	}
 
-	fmt.Printf("Deployed %s v%d (ABI v%d, minVersion=%d, %d bytes, SHA256=%x)\n",
-		name, nextVersion, abiVersion, minVersion, len(wasmBytes), hash[:8])
+	if sameBinaryVersion != 0 {
+		fmt.Printf("Deployed %s v%d (the same binary as v%d; sortable state keys: %s)\n",
+			name, nextVersion, sameBinaryVersion, strings.Join(keys, ", "))
+	} else {
+		fmt.Printf("Deployed %s v%d (ABI v%d, minVersion=%d, %d bytes, SHA256=%x)\n",
+			name, nextVersion, abiVersion, minVersion, len(wasmBytes), hash[:8])
+	}
 	// cleat#3766: name the tenant. main opened the store for the default tenant and
 	// nothing on the command line changes that; whether deploy should take a tenant
 	// is an open product question, not decided here. On stdout, beside the line it

@@ -1,22 +1,27 @@
 {
   "go": {
-    "covered": 49,
-    "surface": 49,
-    "executed": 29
+    "covered": 51,
+    "surface": 51,
+    "executed": 50
   },
   "python": {
-    "covered": 69,
-    "surface": 69,
-    "executed": 10
+    "covered": 71,
+    "surface": 71,
+    "executed": 49
   },
   "rust": {
-    "covered": 60,
+    "covered": 66,
     "surface": 77,
-    "executed": 29
+    "executed": 58
   },
   "java": {
-    "covered": 68,
+    "covered": 74,
     "surface": 76,
-    "executed": 30
+    "executed": 55
+  },
+  "csharp": {
+    "covered": 46,
+    "surface": 51,
+    "executed": 46
   }
 }

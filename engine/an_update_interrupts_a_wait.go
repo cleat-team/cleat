@@ -121,6 +121,8 @@ type waitCarry struct {
 	kind       EventType
 	key        string // the signal names, or the promise id
 	deadlineMs int64
+	// rolloverBound is set only by boundWaitCarry (cleat#5050): this await is a slice of a WaitForEvent bounded by a carried deadline.
+	rolloverBound bool
 }
 
 // carryFromWaitRow reads the deadline a wait row carries. ok is false for a row that has none to give (a child wait, or a row with no timestamp or no

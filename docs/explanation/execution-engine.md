@@ -24,9 +24,10 @@ dispatchLoop:
 
 ### Claim Query
 
-The core claim pattern uses PostgreSQL's `SELECT ... FOR UPDATE SKIP LOCKED`:
+The database tier's PostgreSQL claim pattern uses `SELECT ... FOR UPDATE SKIP LOCKED`.
 
 ```sql
+-- ILLUSTRATION: the engine's claim selection.
 SELECT * FROM workflow_instances
 WHERE namespace = $1
   AND status = 'ready'
@@ -141,9 +142,11 @@ types used by the replay loop:
 ### Worker Heartbeat
 
 A background goroutine in the worker updates `heartbeat_at` for all in-flight
-instances at a configurable interval (default 5s, flag: `--heartbeat`):
+instances at a configurable interval (default 5s, flag `--heartbeat`). The database tier updates
+the heartbeat only while the worker still owns the run.
 
 ```go
+// ILLUSTRATION: the engine's heartbeat write.
 UPDATE workflow_instances
 SET heartbeat_at = now()
 WHERE id = $1 AND assigned_to = $2;
@@ -165,9 +168,10 @@ The heartbeat timestamp serves two purposes:
 ## Reaper
 
 A background goroutine runs every 30 seconds to reclaim instances with stale
-heartbeats:
+heartbeats. The database tier resets stale claims with an update of this shape.
 
 ```sql
+-- ILLUSTRATION: the reaper's state transition.
 UPDATE workflow_instances
 SET status = 'ready', assigned_to = NULL
 WHERE status = 'running'

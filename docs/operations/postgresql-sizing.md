@@ -219,9 +219,12 @@ max_parallel_workers = '16'
 
 ### Required indexes (created by default migrations)
 
-**The whole block below is now corrected against `migrations/postgres/001_schema.sql`** (cleat#2608, cleat#2609); the expired-cleanup entry was additionally confirmed live with `EXPLAIN (ANALYZE, BUFFERS)` against a seeded database, not just a column-name comparison -- see the note under that entry.
+The block below illustrates index shapes. In the current schema, the claim
+and sticky-worker columns are on `workflow_leases`. See
+`migrations/postgres/001_schema.sql` for the installed indexes.
 
 ```sql
+-- ILLUSTRATION: index shapes. The claim and sticky-worker columns now live in workflow_leases.
 -- Primary key: workflow_id + step for event_history
 -- Already covered by PRIMARY KEY (workflow_id, step)
 
@@ -285,6 +288,8 @@ The `event_history` table is append-only with DELETEs from retention cleanup. Th
 ### Per-table autovacuum configuration
 
 ```sql
+-- DIRECT DATABASE CHANGE: this sets storage options directly, outside the migration chain.
+-- There is no supported API or CLI to set these options.
 ALTER TABLE event_history SET (
     autovacuum_vacuum_scale_factor = 0.001,
     autovacuum_vacuum_threshold = 10000,
@@ -339,6 +344,8 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_name
 ### Adding a column with a default value
 
 ```sql
+-- DIRECT DATABASE CHANGE: adding a column by hand bypasses the migration chain.
+-- There is no supported API or CLI for this schema change.
 -- PostgreSQL 11+: Adding a column with a non-volatile DEFAULT is instant
 ALTER TABLE event_history ADD COLUMN IF NOT EXISTS new_col TEXT DEFAULT '';
 ```
@@ -349,6 +356,8 @@ ALTER TABLE event_history ADD COLUMN IF NOT EXISTS new_col TEXT DEFAULT '';
 ### Adding a column with a NOT NULL constraint
 
 ```sql
+-- DIRECT DATABASE CHANGE: this changes the schema outside migrations and backfills rows outside the engine's write path.
+-- There is no supported API or CLI for this schema change.
 -- Step 1: Add column without NOT NULL
 ALTER TABLE event_history ADD COLUMN IF NOT EXISTS new_col TEXT;
 
@@ -364,9 +373,11 @@ ALTER TABLE event_history ALTER COLUMN new_col SET NOT NULL;
 
 ### Table partitioning for event_history
 
-For Tier 2 and Tier 3 deployments, consider partitioning `event_history` by time:
+This sketch shows what time partitioning for `event_history` could look like.
+The table already exists in an installed database.
 
 ```sql
+-- ILLUSTRATION: a partitioning sketch. The migrations already create event_history.
 -- Create partitioned table
 CREATE TABLE event_history (
     workflow_id TEXT NOT NULL,
@@ -497,9 +508,13 @@ ORDER BY n_dead_tup DESC;
 
 ### Emergency retention cleanup
 
-If retention cleanup starts falling behind:
+If retention cleanup falls behind, use
+[`POST /api/admin/retention/sweep`](admin-api.md) to trigger the worker's retention
+sweep with its configured cutoff and tenant scope. The historical example below
+bypassed the sweep's cutoff accounting.
 
 ```sql
+-- ILLUSTRATION: historical manual cleanup using columns absent from the current workflow_instances table.
 -- Manual one-time cleanup with smaller batches
 DO $$
 DECLARE

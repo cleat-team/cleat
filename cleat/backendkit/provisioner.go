@@ -127,15 +127,17 @@ func (k FirstKey) MarshalJSON() ([]byte, error) {
 	}{KeyID: k.KeyID, Secret: "<redacted>", ValidForSeconds: int64(k.ValidFor / time.Second)})
 }
 
-// Provisioner creates tenants on a worker (cleat#3552). It holds an operator credential with the provision
-// scope, which can create tenants and nothing else: it cannot reach any tenant's data, and it can mint a key
-// only inside the create handshake, for a tenant it created that has no confirmed key.
+// Provisioner creates tenants and calls operator tenant lifecycle routes on a worker.
+// A provision-scoped credential can manage tenants created by its principal and can
+// mint a key only during the create handshake for a tenant it created that has no
+// confirmed key. An admin-scoped credential can use the lifecycle routes for any
+// tenant the route permits.
 type Provisioner struct {
 	c *Client
 }
 
-// NewProvisioner returns a Provisioner that calls the worker through c. c must carry the provisioner's operator
-// key (WithAPIKey); a tenant key is refused by the worker with a 403.
+// NewProvisioner returns a Provisioner that uses the operator key configured on
+// c with WithAPIKey.
 func NewProvisioner(c *Client) *Provisioner { return &Provisioner{c: c} }
 
 type ensureTenantBody struct {
@@ -176,18 +178,14 @@ type ensureTenantReply struct {
 // one). Once a key is confirmed, a repeat returns the tenant and a nil *FirstKey, so a repeat can never be used
 // to obtain a second working key.
 func (p *Provisioner) EnsureTenant(ctx context.Context, req TenantRequest) (Tenant, *FirstKey, error) {
-	if req.TenantID == "" {
-		return Tenant{}, nil, errors.New("backendkit: TenantRequest.TenantID is required: it is the idempotency key, and without " +
-			"one a retry after a lost response would create a second tenant")
-	}
-	if (req.OrgID == "") == (req.OrgName == "") {
-		return Tenant{}, nil, errors.New("backendkit: give exactly one of TenantRequest.OrgID and TenantRequest.OrgName")
+	if err := validateTenantRequest(req); err != nil {
+		return Tenant{}, nil, err
 	}
 	body := ensureTenantBody{TenantID: req.TenantID, Name: req.Name, DisplayName: req.DisplayName, OrgID: req.OrgID, OrgName: req.OrgName}
 	body.Key.Description = req.KeyDescription
 
 	var reply ensureTenantReply
-	if err := p.c.doJSON(ctx, "provision tenant", http.MethodPost, "/api/admin/tenants", body, &reply); err != nil {
+	if err := p.c.doJSON(ctx, "provision tenant", http.MethodPost, "/api/admin/tenants", nil, body, &reply); err != nil {
 		return Tenant{}, nil, classifyProvisionError(err)
 	}
 	t := Tenant{
@@ -199,6 +197,17 @@ func (p *Provisioner) EnsureTenant(ctx context.Context, req TenantRequest) (Tena
 		k = &FirstKey{KeyID: reply.Key.KeyID, Secret: reply.Key.Secret, ValidFor: time.Duration(reply.Key.ValidForSeconds) * time.Second}
 	}
 	return t, k, nil
+}
+
+func validateTenantRequest(req TenantRequest) error {
+	if req.TenantID == "" {
+		return errors.New("backendkit: TenantRequest.TenantID is required: it is the idempotency key, and without " +
+			"one a retry after a lost response would create a second tenant")
+	}
+	if (req.OrgID == "") == (req.OrgName == "") {
+		return errors.New("backendkit: give exactly one of TenantRequest.OrgID and TenantRequest.OrgName")
+	}
+	return nil
 }
 
 // ConfirmKey makes the tenant's provisional key permanent. Call it after the key is stored, not before: a
@@ -215,7 +224,7 @@ func (p *Provisioner) ConfirmKey(ctx context.Context, tenantID, keyID string) er
 		return errors.New("backendkit: ConfirmKey needs the tenant id and the key id EnsureTenant returned")
 	}
 	path := "/api/admin/tenants/" + url.PathEscape(tenantID) + "/confirm"
-	if err := p.c.doJSON(ctx, "confirm tenant key", http.MethodPost, path, map[string]string{"key_id": keyID}, nil); err != nil {
+	if err := p.c.doJSON(ctx, "confirm tenant key", http.MethodPost, path, nil, map[string]string{"key_id": keyID}, nil); err != nil {
 		return classifyProvisionError(err)
 	}
 	return nil

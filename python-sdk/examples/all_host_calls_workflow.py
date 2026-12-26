@@ -124,6 +124,7 @@ def _exercise_every_host_call(h: HostCalls) -> None:
     h.continue_as_new_versioned({"a": 1}, 2)
     h.extend_timeout(1000)
     h.side_effect("computed")
+    h.host_side_effect("direct")
 
     # ---- plugins ----
     h.plugin_call("p", "f", {"a": 1})
@@ -134,6 +135,8 @@ def _exercise_every_host_call(h: HostCalls) -> None:
     h.schedule_cron("wf", "* * * * *", "UTC", "{}")
     h.delete_cron("sched-1")
     h.list_crons()
+    h.defer_phase(True)
+    h.defer_phase(False)
 
     # ---- locks ----
     h.acquire_lock("k", 1)

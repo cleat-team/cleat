@@ -31,24 +31,30 @@ the port off the public network, and leave it off otherwise.
 
 ## Which routes are worker-level and which are tenant-scoped
 
-Audited 2026-09-24 from `cmd/cleat-worker/app.go`. The scope column is the property that matters:
+The [OpenAPI document](../reference/openapi.md) includes the admin operations
+alongside the tenant API. It supplies methods, paths, path parameters, and
+schemas where the generator has them. Using a single document gives both
+surfaces one drift guard and one input for client generation. The entries
+carry `x-cleat-admin-api: true` even when the flag is off. See below for
+credential scope, concrete status codes, refusal reasons, and `X-Confirm`
+requirements.
 
-| Route | What it acts on | Scope |
-|---|---|---|
-| `POST`, `GET /api/admin/drain` | this worker's claim loop and lifetime | **worker-level**: any key, any tenant |
-| `GET /api/admin/health` | this worker's loops, database error text and every plugin's health message | **worker-level**: any key, any tenant; unreadable during a database outage (its key lookup needs the database) |
-| `POST /api/admin/retention/sweep` | retention through this worker's own store (its own tenant's data under the application login; see above) | **worker-level**: any key, any tenant |
-| `POST /api/admin/instances/{id}/force-complete` | one workflow | tenant-scoped: 404 unless the caller's tenant owns `{id}` |
-| `POST /api/admin/instances/{id}/force-fail` | one workflow | tenant-scoped |
-| `POST /api/admin/instances/{id}/re-replay` | one workflow | tenant-scoped |
-| `POST /api/admin/instances/{id}/steps/{n}/resolve` | one workflow's step | tenant-scoped |
-| `POST /api/admin/tenants/{tenant}/instances/{id}/force-complete` | one workflow, in the named tenant | tenant-scoped, **and cross-tenant for an operator** |
-| `POST /api/admin/tenants/{tenant}/instances/{id}/force-fail` | one workflow, in the named tenant | as above |
-| `POST /api/admin/tenants/{tenant}/instances/{id}/re-replay` | one workflow, in the named tenant | as above |
-| `POST /api/admin/tenants/{tenant}/instances/{id}/steps/{n}/resolve` | one workflow's step, in the named tenant | as above |
-| `POST /api/admin/tenants` | creates a tenant (and its org, by name) and mints its first key | **operator credential only**: a tenant key gets `403`. `409` on a worker whose database connection is not subject to row-level security (cleat#3772): see [the startup check](../explanation/postgresql-schema.md#the-startup-check) |
-| `POST /api/admin/tenants/{tenant}/confirm` with `{"key_id": …}` | makes that key permanent | **operator credential only**, and only the principal that created the tenant |
-| `POST /api/admin/tenants/{tenant}/recovery-key` with `{"reason": …}` | mints a provisional key for a tenant with **no live key** | **admin-scoped operator key only**: a provision-scoped key and a tenant key get `403` |
+Scope was audited on 2026-09-24 from `cmd/cleat-worker/app.go`. The registrations
+now live in the inventory in `routes.go` and `routes_core.go`.
+
+| Operation or family | Scope and operational constraints |
+|---|---|
+| Drain | **Worker-level.** Any admitted key from any tenant. See [the drain lifecycle](#get-apiadmindrain-is-read-only-and-post-is-a-cordon). |
+| Admin health | **Worker-level.** Any admitted key from any tenant can read database error text and plugin health messages. During a database outage, key lookup prevents access. |
+| Admin capabilities | **Worker-level.** Any admitted key from any tenant. On an unsharded PostgreSQL worker, failure to read the change-feed switch returns `501`. The worker reads the switch per request, so changes take effect without a restart. |
+| Retention sweep | **Worker-level.** Any admitted key from any tenant. With the application login the sweep operates on the worker's own tenant data. |
+| Id-only instance actions | **Tenant-scoped.** The caller's tenant must own the instance. |
+| Tenant-named instance actions | **Tenant-scoped.** An operator can act across tenants as described [below](#acting-on-another-tenant). |
+| Tenant creation | **Operator credential only.** A tenant key gets `403`. Creation returns `409` on a worker whose connection is exempt from row-level security. See [the startup check](../explanation/postgresql-schema.md#the-startup-check). |
+| Provisioning confirmation | **Operator credential only.** The caller must be the principal that created the tenant. |
+| Read tenant quota (`GET`) | **Admin** for any tenant. **Provision** for a tenant its principal created. Tenant keys get `403`. |
+| Create or replace tenant quota (`PUT`) | **Admin** for any tenant. **Provision** for a tenant its principal created. Tenant keys get `403`. |
+| Recovery key | **Admin-scoped operator key only.** A provision-scoped key or tenant key gets `403`. The tenant must have no live key. |
 
 The id-only tenant-scoped routes are checked by `callerOwnsTarget` before anything runs, and answer 404 (never
 403) for another tenant's workflow, so they do not confirm it exists. They sit behind the flag because they are
@@ -62,15 +68,35 @@ Both need an **operator credential** (a tenant key is refused with `403`, becaus
 `/api/admin/*` when this flag is on and must not create tenants), and both answer `501` on a worker that cannot
 provision: MySQL, which is single-tenant, or a sharded worker.
 
+On a single-database PostgreSQL worker with `--tenant-isolation=role`, enable role
+creation with `--tenant-role-provision-db-file`. Mount a file readable only by the
+worker (mode `0600`) containing one PostgreSQL URL. Use the same direct, stable
+writable primary database as `--db` and let the worker set the URL's search path
+from `--schema`. The provisioning pool has two connection slots and uses the URL
+from this file for role-mode create and replay. Confirm uses the runtime
+connection. See [worker configuration](../reference/worker-config.md#tenant-role-provisioning)
+for PostgreSQL grants and log settings.
+
+A worker without this configuration, or without support for role-mode create,
+returns `501 role_provisioning_unsupported` before the access audit middleware.
+A configured connection or role operation that fails returns
+`503 role_provisioning_failed`. After correcting a startup configuration failure,
+restart the worker. A failed role operation rolls back the new tenant, role,
+schema, mapping and provisional key together. An org created by name may remain.
+Retry with the same tenant UUID after correcting the failure or after a lost
+response. A matching replay reuses an existing registration without resetting
+the password. It can repair a matching tenant with no role registration if its
+canonical login and schema names are free. Failed replay preserves any existing
+credential.
+
 A service that only creates tenants should hold a **provision-scoped** operator key, not an admin one:
 
 ```bash
 cleatctl operator-key create --scope provision --principal clew-service --description "tenant provisioning"
 ```
 
-That key reaches exactly these two routes, and nothing else under `/api/admin/` (drain, force-complete and the
-rest are `403`). The `principal` is a name you choose; rotating the key keeps the principal, so it keeps
-authority over the tenants it created.
+The `principal` is a name you choose. Rotating the key keeps authority over the tenants it created.
+The lifecycle sections below describe which other operations that scope permits.
 
 ```bash
 curl -X POST -H "Authorization: Bearer $PROVISION_KEY" -H 'Content-Type: application/json' \
@@ -78,30 +104,37 @@ curl -X POST -H "Authorization: Bearer $PROVISION_KEY" -H 'Content-Type: applica
   -d '{"tenant_id":"<uuid, optional>","display_name":"Acme","org_name":"Acme Org","key":{"description":"first key"}}'
 ```
 
-| Field | |
+See `ProvisionTenantRequest` in the [OpenAPI document](../reference/openapi.md)
+for the JSON schema. These fields affect identity and retries.
+
+| Field | Operational meaning |
 |---|---|
 | `tenant_id` | optional. A UUID **you** choose makes the create idempotent. The nil UUID is refused (it is the default tenant). Omitted, one is generated. |
 | `name` | optional, unique across the whole deployment (not per org). Omitted, it is the tenant id. |
-| `display_name` | optional, not part of identity. |
+| `display_name` | does not affect identity. |
 | `org_id` **or** `org_name` | exactly one. `org_name` finds the org or creates it. |
-| `key.description` | optional label for the first key. |
 
 **The key is provisional until you confirm it.** The create returns `201` with a key that authenticates
 immediately and **lapses after 15 minutes** (`valid_for_seconds`). Store it durably, then
 `POST /api/admin/tenants/{tenant}/confirm` with `{"key_id": "<the key_id the create returned>"}`: that key becomes
 permanent. **Confirm names the key**, because a repeated create can replace it: if a retry and a stalled original both
 reach the worker, the second is issued a new key and the first is revoked, and a confirm that took no key id would
-make permanent whichever one was live, possibly one nobody holds. A confirm of a replaced key is `409`. If the response is lost, or you crash
-before storing, do nothing: the key lapses on its own, and repeating the same create returns `200` with a **fresh**
-key (the previous provisional one is revoked). Once a key is confirmed, repeating the create returns `200` with the
-tenant and **no key**, so a replay can never be used to obtain a second working key.
+make permanent whichever one was live, possibly one nobody holds. A confirm of a replaced key is `409`.
+
+To replay the create, use the same creator principal, tenant ID, name, and org. When the tenant has
+**no live confirmed key**, the replay returns `200` with the tenant and a **fresh provisional key** and
+revokes earlier provisional keys. A live key is neither disabled nor expired. This works after a lost response
+or a crash before storing the key, and when all previously confirmed keys are disabled or expired.
+If any confirmed key is still live, the replay returns `200` with the tenant and **no key**.
+Successful replays are audited on the tenant's chain. The worker's `admin: provision tenant` log
+records `outcome=replayed` and `key_issued=true` when the replay issues a key.
 
 | Request | Result |
 |---|---|
 | id free, name free | `201`, the tenant and a provisional key |
-| id exists, same name and org, created by this principal, no confirmed key | `200`, a fresh provisional key |
-| the same, with a confirmed key | `200`, no key |
-| id exists with a different name or org | `409 tenant_differs`, with `fields` naming which |
+| id exists, same name and org, created by this principal, no live confirmed key | `200`, the tenant and a fresh provisional key |
+| the same, with a live confirmed key | `200`, the tenant and no key |
+| id exists, created by this principal, with a different name or org | `409 tenant_differs`, with `fields` naming which |
 | id exists and **another principal** created it, or it was made offline | `409 tenant_exists`, with nothing about the tenant |
 | name held by another tenant | `409 name_taken` |
 | `org_id` names no org | `404` |
@@ -151,11 +184,14 @@ A tenant manages its own API keys with its own key. These routes are **not** und
 did not authenticate has no identity to rotate. With authentication off they answer `403`. An **operator** key is
 refused with `403` here too: an operator has no tenant, so there is no key set for it to manage.
 
+The [OpenAPI document](../reference/openapi.md) supplies the key schemas.
+The operation names below orient the status, limit, and ordering rules.
+
 | Request | Result |
 |---|---|
-| `POST /api/keys` with `{"description"?, "expires_at"?}` | `201` with the key's metadata and its **`secret`, shown once**, `Cache-Control: no-store`. `expires_at` is RFC 3339, must be in the future, and may not be later than **2038-01-01T00:00:00Z** (a `400` names the limit; one limit on every database, because MySQL's timestamp columns end in January 2038). The key is permanent from the start (there is no handshake). |
-| `GET /api/keys` | `200 {"keys": [...]}`, newest first: `key_id`, `description`, `created_at`, `expires_at`, `disabled_at`, `provisional` and a `status` of `active`, `provisional`, `expired` or `revoked`. Never a secret or a hash. |
-| `DELETE /api/keys/{key_id}` | `200 {"key_id", "revoked": true, "already_revoked"}`. A key id that is not this tenant's is `404`; revoking a revoked key is `200` with `already_revoked`. |
+| Mint a key | `201`. The secret is shown once. `expires_at` must be in the future and at or before **2038-01-01T00:00:00Z**. A `400` names the limit, which applies to all databases because MySQL's timestamp columns end in January 2038. The key is permanent immediately. |
+| List keys | `200`, newest first. The list omits secrets and hashes. |
+| Revoke a key | `404` for a key outside the caller's tenant. Revoking an already revoked key returns `200` with `already_revoked`. |
 | a revoke that would leave the tenant with **no live key** | `409 last_key`. Repeat with `?force=true` to do it anyway. |
 | a mint when the tenant holds 25 live keys | `409 key_limit`: revoke one first. |
 | a malformed body, an unknown field, trailing data, a past `expires_at`, an `expires_at` past 2038-01-01, a `key_id` that is not a UUID, a `force` that is not a boolean | `400`; a body over 16 KiB is `413`. |
@@ -280,8 +316,10 @@ without a shell on a worker (cleat#3578).
     X-Confirm: {tenant}
     {"reason": "the last key was revoked with force=true on 2026-10-30; the owner asked for access back"}
 
-It is **admin-scoped operator keys only**. A provision-scoped key is refused (`403`), as is a tenant key. Whether
-a service that created a tenant may recover it is an open question for the owner, not a gap.
+The `recovery-key` route requires an **admin-scoped operator key**. A provision-scoped key is refused
+(`403`), as is a tenant key. The owner accepted [creator replay](#creating-a-tenant) as a supported
+recovery path on 2026-12-17 (D-B). When the tenant has no live confirmed key, its creator can
+replay the matching create request to get a fresh provisional key.
 
 | Result | When |
 |---|---|
@@ -327,6 +365,54 @@ HTTP by a credential that can be stolen, which is why it is admin-scoped, why th
 why every use is attributed to the operator and recorded, with a reason, where the tenant can read it. PostgreSQL
 and SQL Server only, like the rest of tenant provisioning.
 
+## Managing tenant quotas
+
+`GET /api/admin/tenants/{tenant}/quotas/{resource}` reads the quota.
+`PUT /api/admin/tenants/{tenant}/quotas/{resource}` creates or replaces the complete quota.
+Use a lowercase hyphenated UUID and a resource matching
+`^[a-z0-9](?:[a-z0-9_-]{0,253}[a-z0-9])?$`, such as `workflow_starts`.
+Use the literal path without percent encoding or a trailing slash.
+
+Both methods return `200` with an opaque strong `ETag`, `Cache-Control: no-store`, and the complete JSON row.
+
+```json
+{"limit_count":1000,"window_seconds":3600,"enforce":true}
+```
+
+PUT requires all three fields. Use a positive signed 64-bit integer for
+`limit_count`, a positive signed 32-bit integer for `window_seconds`, and
+a boolean for `enforce`.
+
+- Send `If-None-Match: *` to create a row.
+- Send `If-Match` with the exact ETag from GET or PUT to replace that revision.
+- After an ambiguous PUT, read the quota and compare it with what you sent. If
+  the row differs, use the newly read precondition to deliberately reapply the
+  change. Each successful PUT advances the tag, including identical replacements.
+
+| Status | Meaning |
+|---|---|
+| `400` | A matched route has an invalid UUID, or the PUT body is malformed or incomplete. |
+| `403` | A tenant key, or a provision key addressing a path outside its scope. |
+| `404` | Tenant unknown or outside the caller's creator scope, quota absent on GET, or unmatched path or method. |
+| `412` | Create found an existing row, or replacement found an absent row or a different revision. |
+| `413` | PUT body exceeds `--max-body-size`. |
+| `428` | PUT needs exactly one supported precondition. Lists, weak tags, duplicate headers, and `If-Match: *` are refused. |
+| `501` | The worker is sharded or its quota capability is unavailable. |
+| `503` | A transient quota store failure. See `Retry-After`. |
+
+The creator comparison uses the same principal as suspend. Missing tenants,
+tenants created offline, and tenants created by another principal all return
+the same `404 {"error":"not found"}` to a provision key. On MySQL the tenant
+registry has no creator field. An admin key can manage the default tenant's
+quota, while provision keys receive the concealed 404.
+
+`cleatctl quota set` accepts resource names outside the HTTP spelling. On a
+case-insensitive collation, such a row can block an HTTP create with `412`.
+Use the canonical spelling for rows that HTTP clients manage. Direct SQL
+writers and older CLI versions must advance `updated_at` on every change for
+ETag preconditions to detect their writes. Keep the quota table co-located with
+tenant data for [complete tenant deletion](#dropping-a-tenant).
+
 ## Suspending and resuming a tenant
 
 `POST /api/admin/tenants/{tenant}/suspend` and `POST /api/admin/tenants/{tenant}/resume` set and clear a tenant's
@@ -368,7 +454,7 @@ will require, without removing anything (cleat#3552). It is `cleatctl drop-tenan
 service that provisioned the tenant. It answers `200` with counts only, never a row:
 
 ```json
-{"tenant_id": "...", "name": "acme", "suspended": true, "unsettled_runs": 0,
+{"tenant_id": "...", "name": "acme", "suspended": true, "unsettled_runs": 0, "unsettled_internal_runs": 0,
  "tables": [{"table": "workflow_instances", "rows": 12}, ...], "total_rows": 140,
  "plugin_tables": [{"table": "public.my_plugin_rows", "rows": 3}],
  "uncounted_plugin_tables": [], "skipped_plugin_tables": [],
@@ -379,6 +465,8 @@ service that provisioned the tenant. It answers `200` with counts only, never a 
 - `unsettled_runs` is the number of the tenant's runs that have not reached a terminal status (not `done`, `failed`,
   `dead_lettered`, `terminated` or `cancelled`). A drop will require it to be `0` and `suspended` to be `true`. Note that
   suspending a tenant does not make runs that were already started finish; it stops new ones.
+- `unsettled_internal_runs` counts runs in the same unsettled statuses whose exact definition version has internal
+  exposure. Updated workers include this field even when the count is zero. Older workers omit it.
 - `tables` lists every table counted, zeros included, so an empty table and an absent one do not look alike. On
   PostgreSQL the tenant's data is counted in the tenant's own scope and the `admin.*` tables on the admin
   connection; on SQL Server one list, derived from the catalogue, is counted in the tenant's scope.
@@ -407,26 +495,62 @@ of the provisioning API, so it is refused unless every one of these holds, check
 2. The **`X-Confirm` header is the tenant's id, typed back**, exactly as the lower-case canonical string (`400` otherwise).
    It is a header and not a query parameter because query strings are logged. It is checked before anything is read, so
    a malformed request reveals nothing about a tenant.
-3. The tenant exists and the caller has a claim to it: an admin-scoped key has one to any tenant, a provision-scoped key
+3. The request includes **`X-Audit-Loss: accepted`** (`400 audit_disposition_required` otherwise). The plain
+   DELETE binds to the tenant ID and rejects either checked header with `400`.
+4. The tenant exists and the caller has a claim to it: an admin-scoped key has one to any tenant, a provision-scoped key
    only to a tenant its own principal created. A tenant that does not exist, one the caller did not create and one made
    offline all answer the same `404`.
-4. The tenant is **suspended** (`409`, `"reason": "not_suspended"`), so no new work is arriving.
-5. The tenant has **no unsettled run** (`409`, `"reason": "unsettled_runs"`, with `"unsettled_runs": N`). Settle or
+5. The tenant is **suspended** (`409`, `"reason": "not_suspended"`), so no new work is arriving.
+6. The tenant has **no unsettled run** (`409`, `"reason": "unsettled_runs"`, with `"unsettled_runs": N`). Settle or
    cancel them first; `GET …/drop-plan` shows the count. A drop does not stop a run that is executing, because
    removing its rows makes its next heartbeat fail on a fence it no longer has.
 
-Steps 4 and 5 are checked in the same transaction as the drop, under a lock on the tenant's row, so a resume cannot slip
+Steps 5 and 6 are checked in the same transaction as the drop, under a lock on the tenant's row, so a resume cannot slip
 in between the check and the delete.
 
 **A drop deletes the tenant's audit trail** (`audit_events` and `audit_chain_heads`), with the rest of its data. If you
-need that history, run `cleatctl audit export` for the tenant **before** the drop; afterwards there is nothing to export
-(`docs/reference/audit-log.md`).
+need that history, run [`cleatctl audit export`](../reference/audit-log.md) for the tenant **before** the drop.
 
 ```json
 {"tenant_id": "...", "dropped": true, "already_dropped": false, "dropped_at": "2026-10-30T04:00:00.000000Z",
- "dropped_by": "clew-service", "audit_chain": {"seq": 41, "hash": "…"},
+ "dropped_by": "clew-service", "incarnation": 27, "audit_expectation": "none", "audit_chain": {"seq": 41, "hash": "…"},
  "audit_domain_chain": {"seq": 9, "hash": "…"}}
 ```
+
+### Checked drop
+
+Use `POST /api/admin/tenants/{tenant}/drop-checked` with `X-Confirm`, the positive
+`incarnation` returned by `GET …/drop-plan` as `X-Tenant-Incarnation`, and exactly
+one audit disposition:
+
+- **`X-Audit-Expect`** carries the coverage printed by [`cleatctl audit expect`](../reference/cli.md#cleatctl-audit-expect).
+  Export and verify both streams in every schema holding the tenant's audit data
+  before requesting the drop. The worker compares heads and event counts under
+  the writer's locks and verifies the audit relations used by the delete.
+  `409 audit_moved` means the comparison or relation check failed and the
+  transaction rolled back. `409 audit_unchained` requires explicit acceptance
+  of loss for rows outside the hash chain, which hashes cannot authenticate.
+- **`X-Audit-Loss: accepted`** binds the request to the plan's incarnation and
+  accepts loss of the audit trail. The plain DELETE and this checked form log the
+  same acceptance warning after commit. A repeat adds no acceptance warning.
+
+A match reports `audit_expectation: "matched"` and `audit_chains` in schema lock
+order, with access before domain. The match covers the heads and counts in the
+compared relations. A writer that waits out the drop can subsequently append to
+a new chain. The reply reports accepted unchained loss through the scalar
+`audit_unchained_loss` count. For either accepted-loss route the first reply
+reports `audit_expectation: "none"`.
+
+A checked request for an absent or concealed tenant returns
+`404 tenant_not_found`. A visible tenant or tombstone with a different
+incarnation returns `409 incarnation_moved` and identifies the requested
+incarnation. A worker from before S5k returns a reason-less `404` to an admin
+key or a scope-gate `403` to a provision key. In a mixed fleet, check which
+worker the request reached and whether the provision key reaches the new route.
+backendkit sends the checked request once and never falls back to DELETE.
+
+If a restore does not preserve the sequence history, re-baseline saved plans by
+fetching fresh drop plans and re-verifying exports before issuing any drop.
 
 **The tombstone.** The same transaction writes a row to `admin.tenant_tombstones` (`007_a_dropped_tenant_leaves_a_tombstone.sql`, PostgreSQL and SQL
 Server) holding the tenant's name, org, creator, who dropped it, when, and where **each** of its audit chains ended
@@ -454,8 +578,7 @@ holds for it is the egress allowlist, which is cached per tenant: a dropped tena
 (30 seconds by default) runs out, after which the lookup finds nothing and denies. Do not read the reply as "no worker is
 still acting for this tenant" within that window.
 
-Who may call it is the same as `suspend`, except that a provision-scoped key reaches it with `DELETE` and nothing
-else: an admin-scoped key for any tenant, a provision-scoped key only for a tenant its own principal created, a tenant
+Who may call it is the same as `suspend`, and allows both the plain and checked forms: an admin-scoped key for any tenant, a provision-scoped key only for a tenant its own principal created, a tenant
 key never. PostgreSQL and SQL Server only, and not on a sharded worker.
 
 **A provision-scoped key may drop the tenants its own principal created** (owner decision D54, 2026-10-30). This
@@ -478,6 +601,21 @@ because what the worker, its caches and the logs still hold under that id would 
 
 `X-Confirm` must be the tenant's id, typed back, in the canonical lower-case spelling. It is checked before anything
 is read.
+
+The route waits for any disposal holding the tombstone and checks every inventoried audit table for the id.
+If any rows remain, it answers `409` with `reason: audit_rows_remain`, `schema`, `table` and `count`.
+If the table identities cannot be confirmed, it answers `409` with `reason: audit_moved` and
+`phase: comparison_identity` (PostgreSQL) or `phase: release_inventory` (SQL Server).
+Both conflicts roll back the tombstone deletion.
+
+Release an id only after a held full stop began after the drop committed and every process that ran before
+the drop has exited. Verify the stop with a refused connection and review each graceful shutdown log for
+`AUDIT EVENT LOST`. Account for every plain tenant DELETE sent for the id. The sender must have exited or its
+call must have returned with its context ended, and any intervening proxy's request timeout must have elapsed.
+Under the stop, inventory and dispose of any audit rows using the procedure and operator commit checkpoint in
+[tenant provisioning, Q5](../design/tenant-provisioning-api.md#6-q5-deletion).
+After lifting the stop, run the inventory again immediately before calling the route. Every schema on the same
+DSNs must be empty for the id. A queued append can land on a new tenant's chain if an old process survives reuse.
 
 ```json
 {"tenant_id": "...", "tombstone_deleted": true,
@@ -574,7 +712,14 @@ that had been asked to drain, and a drain nobody polled never finished. What end
 
 ## Adding an admin route
 
-Register it in `registerRoutes` through `api.adminAPIOnly(...)`.
-`TestEveryAdminRouteIsAbsentUntilTheAdminAPIIsEnabled` reads the registrations and fails on a
-`/api/admin/` route that is not wrapped, and on one registered anywhere else. Say in the table above whether
-it is worker-level or tenant-scoped.
+Follow the [inventory procedure](../reference/openapi.md#adding-an-operation)
+and set `gate: gateAdminAPIOnly` on the route. Use `auth: authOperator` and
+`admin: true` on each operation, alongside its method, template, handler name,
+summary, and example path. For a single handler, use the same handler name on
+the route and operation. For a method walk or family, provide the operation
+`serve` closures in addition to the route's dispatcher. The registration loop
+applies the gate, and the document entry follows from the inventory.
+
+`TestEveryAdminRouteIsAbsentUntilTheAdminAPIIsEnabled` checks the gate and
+the admin metadata. Record whether the operation is worker-level or
+tenant-scoped in the scope table above.

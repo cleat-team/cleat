@@ -14,6 +14,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -445,6 +446,9 @@ func payloadKeyVersionsFromFlags() payloadKeyVersions {
 	}
 }
 
+// startupFetchDial is set only by the chaos test executable before main.
+var startupFetchDial fetchDialFunc
+
 func main() {
 	// The precompile child. Matched on os.Args[1] BEFORE flag parsing and before anything else main does, so no flag, workflow, HTTP route or environment reaches it: only an exec of this binary with
 	// exactly this first argument does, and the parent that does it is a worker with --component-precompile (see engine.ComponentPrecompile).
@@ -635,6 +639,29 @@ func main() {
 		logger.ErrorContext(context.Background(), "tenant isolation configuration refused",
 			"worker_id", workerID, "error", tiErr)
 		os.Exit(1)
+	}
+
+	if err := validateTenantRoleProvisionConfig(*tenantRoleProvisionDBFile, tenantMode, *apiAddr != "" && *enableAdminAPI); err != nil {
+		logger.ErrorContext(context.Background(), "tenant role provisioning configuration refused", "error", err)
+		os.Exit(1)
+	}
+
+	if err := validatePluginDatabase(*driver, *shardsFile, *pluginDBURL, *pluginMigrateDBURL, *schemaName,
+		*maxPluginConnections, *uninstallPlugin != ""); err != nil {
+		logger.ErrorContext(context.Background(), "plugin database configuration refused", "worker_id", workerID, "error", err)
+		os.Exit(1)
+	}
+	configuredPluginDSN := pluginDatabaseDSN(*pluginDBURL, *schemaName)
+	// pluginMigrateDB is the --plugin-migrate-db pool (cleat#4879 S3), opened in
+	// the plugin database block; nil when the flag is empty or --plugin-db is unset.
+	var pluginMigrateDB *sql.DB
+	// checkedMigrateDB is the --migrate-db pool when --plugin-db is set, opened
+	// and confirmed to name the engine database before its first use.
+	var checkedMigrateDB *sql.DB
+	// engineFlag names the engine database in every probe's message.
+	engineFlag := "--db"
+	if *shardsFile != "" {
+		engineFlag = "the admin shard of --shards-file"
 	}
 
 	// Handle --uninstall-plugin (standalone mode: reverse migrations and exit).
@@ -1196,10 +1223,14 @@ func main() {
 		if len(shardDBs) > 0 {
 			db = shardDBs[0]
 		}
-		// Create plugin-dedicated connection pool from the first shard's DSN.
+		// Default the plugin pool to the first shard.
 		if *maxPluginConnections > 0 && len(configs) > 0 {
-			pdb, pErr := sql.Open("postgres", configs[0].ConnStr)
+			pdb, pErr := sql.Open("postgres", cmp.Or(configuredPluginDSN, configs[0].ConnStr))
 			if pErr != nil {
+				if configuredPluginDSN != "" {
+					logger.ErrorContext(ctx, "--plugin-db: could not open the configured database pool", "worker_id", workerID)
+					os.Exit(1)
+				}
 				logger.WarnContext(context.Background(), "failed to open plugin connection pool", "worker_id", workerID, "error", pErr)
 			} else {
 				pluginDB = pdb
@@ -1262,17 +1293,44 @@ func main() {
 			if *migrateDBURL != "" {
 				chainDSN = dsnWithSchema(*migrateDBURL, *schemaName, *driver)
 			}
-			chainDB, cErr := sql.Open(sqlDriver, chainDSN)
-			if cErr != nil {
-				logger.ErrorContext(context.Background(), "failed to connect to database", "worker_id", workerID, "error", cErr)
-				os.Exit(1)
+			var chainDB *sql.DB
+			if configuredPluginDSN != "" && *migrateDBURL != "" {
+				// cleat#4879 S3: with a separate plugin database, --migrate-db
+				// must name the engine database, and that is confirmed BEFORE its
+				// first use -- this foreign-chain read is that first use, and it
+				// prints its error verbatim. The checked pool is the only
+				// --migrate-db pool the boot uses (migrateDB below).
+				ep, epErr := sql.Open(sqlDriver, dbDSN)
+				if epErr != nil {
+					logger.ErrorContext(context.Background(), "refusing to start (plugin database)", "worker_id", workerID, "error", "--db: could not open the database pool")
+					os.Exit(1)
+				}
+				ep.SetMaxOpenConns(1)
+				cdb, cErr := openCheckedEngineMigrateDB(ctx, sqlDriver, chainDSN, ep, engineFlag)
+				ep.Close()
+				if cErr != nil {
+					logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", cErr)
+					os.Exit(1)
+				}
+				checkedMigrateDB = cdb
+				defer checkedMigrateDB.Close()
+				chainDB = cdb
+			} else {
+				var cErr error
+				chainDB, cErr = sql.Open(sqlDriver, chainDSN)
+				if cErr != nil {
+					logger.ErrorContext(context.Background(), "failed to connect to database", "worker_id", workerID, "error", cErr)
+					os.Exit(1)
+				}
 			}
 			err := migration.NewRunner(chainDB, migration.Dialect(*driver), *migrationsDir).
 				WithFS(migrationsOverrideFS()).
 				WithLockTimeout(*migrationLockTimeout).
 				WithSchema(*schemaName).
 				CheckChain(ctx)
-			chainDB.Close()
+			if checkedMigrateDB == nil {
+				chainDB.Close()
+			}
 			if err != nil {
 				logger.ErrorContext(context.Background(), "refusing to start (database): "+err.Error(), "worker_id", workerID)
 				os.Exit(1)
@@ -1346,8 +1404,12 @@ func main() {
 
 			// Create plugin-dedicated connection pool.
 			if *maxPluginConnections > 0 {
-				pluginDB, err = sql.Open(sqlDriver, dbDSN)
+				pluginDB, err = sql.Open(sqlDriver, cmp.Or(configuredPluginDSN, dbDSN))
 				if err != nil {
+					if configuredPluginDSN != "" {
+						logger.ErrorContext(ctx, "--plugin-db: could not open the configured database pool", "worker_id", workerID)
+						os.Exit(1)
+					}
 					logger.ErrorContext(context.Background(), "failed to open plugin connection pool", "worker_id", workerID, "error", err)
 					os.Exit(1)
 				}
@@ -1580,6 +1642,47 @@ func main() {
 		// Server with nothing that ever removed a key (cleat#1256).
 		go idempotencyCleanupLoop(ctx, db, *driver, 1*time.Hour)
 
+	}
+
+	if configuredPluginDSN != "" {
+		// cleat#4879 S3: every probe reports the flag for the target it connects to.
+		if *pluginMigrateDBURL != "" {
+			var mErr error
+			pluginMigrateDB, mErr = openPluginMigrateDB(*pluginMigrateDBURL, *schemaName)
+			if mErr != nil {
+				logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", mErr)
+				os.Exit(1)
+			}
+		}
+		refusePluginDatabase := func(err error) {
+			logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", err)
+			os.Exit(1)
+		}
+		id, err := checkPluginDatabaseIdentity(ctx, db, pluginDB, pluginMigrateDB, engineFlag)
+		if err != nil {
+			refusePluginDatabase(err)
+		}
+		if err := checkPluginDatabaseNotAShard(ctx, id, shardMigrationTargets); err != nil {
+			refusePluginDatabase(err)
+		}
+		if pluginMigrateDB != nil && !*migrateOnly && !*migrateOnStart {
+			// A serving boot's last use of the privileged pool was the identity
+			// probe; an idle session would sit outside the connection budget.
+			pluginMigrateDB.Close()
+			pluginMigrateDB = nil
+		}
+		if *migrateOnly || *migrateOnStart {
+			if err := checkPluginRuntimeRole(ctx, pluginDB, *schemaName, productionRuntimeRoles, true); err != nil {
+				refusePluginDatabase(err)
+			}
+		} else if err := checkPluginRuntimeForServing(ctx, pluginDB, *schemaName, productionRuntimeRoles); err != nil {
+			// A boot that serves must not trust the history and registry
+			// grants: refuse before anything reads them (D9).
+			refusePluginDatabase(err)
+		}
+		logger.InfoContext(ctx, "plugin database configured and identity-verified",
+			"worker_id", workerID, "database", id.databaseName, "max_connections", *maxPluginConnections)
+		logger.WarnContext(ctx, "plugin migrations and verification target the plugin database; --plugin-db is not releasable yet (cleat#4879): tenant drop and operator tools do not cover it, and some plugins read engine objects through the plugin pool", "worker_id", workerID)
 	}
 
 	// ---- Plugin loading (always, regardless of --api-addr) ----
@@ -1919,8 +2022,22 @@ func main() {
 	// what makes it subject to row-level security, and such a role cannot
 	// run DDL. Falls back to db so an unsplit deployment behaves as before.
 	migrateDB := db
-	if *migrateDBURL != "" {
-		mdb, mErr := sql.Open(sqlDriverName(*driver), dsnWithSchema(*migrateDBURL, *schemaName, *driver))
+	if checkedMigrateDB != nil {
+		migrateDB = checkedMigrateDB
+	} else if *migrateDBURL != "" {
+		var mdb *sql.DB
+		var mErr error
+		if configuredPluginDSN != "" {
+			// The sharded path: confirm --migrate-db names the engine database
+			// (the admin shard) before its first use (cleat#4879 S3).
+			mdb, mErr = openCheckedEngineMigrateDB(ctx, sqlDriverName(*driver), dsnWithSchema(*migrateDBURL, *schemaName, *driver), db, engineFlag)
+			if mErr != nil {
+				logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", mErr)
+				os.Exit(1)
+			}
+		} else {
+			mdb, mErr = sql.Open(sqlDriverName(*driver), dsnWithSchema(*migrateDBURL, *schemaName, *driver))
+		}
 		if mErr != nil {
 			logger.ErrorContext(context.Background(), "failed to connect to the migration database (--migrate-db)", "worker_id", workerID, "error", mErr)
 			os.Exit(1)
@@ -2016,15 +2133,49 @@ func main() {
 	// migrate-at-every-start is the explicit opt-in `--migrate-on-start`, for a
 	// single node with no deploy step.
 	migrating := *migrateOnly || *migrateOnStart
+	// The plugin half of verification reads the plugin runtime pool when there is
+	// a separate plugin database, and the engine migration pool otherwise. pluginDB
+	// is non-nil in one-database mode too, so it is chosen explicitly.
+	pluginVerifyDB := migrateDB
+	var pluginSchemaDB *sql.DB
+	if configuredPluginDSN != "" {
+		pluginVerifyDB, pluginSchemaDB = pluginDB, pluginDB
+	}
+	pluginMigrateLabel := "--plugin-db"
+	if pluginMigrateDB != nil {
+		pluginMigrateLabel = "--plugin-migrate-db"
+	}
 	if migrating {
+		if configuredPluginDSN != "" {
+			// PREFLIGHT, before the core migrator changes anything, so a refusal
+			// leaves both databases as they were (cleat#4879 S3).
+			if err := pluginDatabasePreflight(ctx, logger, workerID, migrateDB, cmp.Or(pluginMigrateDB, pluginDB), pluginMigrateLabel,
+				plugList, *schemaName, *migrateOnly, *migrateOnStart, engineFlag); err != nil {
+				logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", err)
+				os.Exit(1)
+			}
+		}
 		if err := migrator.Run(ctx); err != nil {
 			logger.ErrorContext(context.Background(), "core database migrations failed — check that the database user has CREATE/ALTER privileges (see --migrate-db)", "worker_id", workerID, "error", err)
 			os.Exit(1)
 		}
-		// WithSchema, or plugin tables land in public while the runtime pool --
-		// opened through dsnWithSchema -- looks in --schema, and every plugin's
-		// first query fails with "relation ... does not exist". cleat#1287.
-		if err := plugin.RunMigrations(ctx, migrateDB, plugin.Dialect(factory.Dialect()), nil, plugList,
+		if configuredPluginDSN != "" {
+			// cleat#4879 S3: plugin migrations target the plugin database, and
+			// nothing plugin-related below runs against the engine database.
+			if err := plugin.RunMigrations(ctx, cmp.Or(pluginMigrateDB, pluginDB), plugin.DialectPostgres, nil, plugList,
+				plugin.WithSchema(*schemaName), plugin.WithPostgresPluginDatabase()); err != nil {
+				logger.ErrorContext(context.Background(), "plugin database migrations failed",
+					"worker_id", workerID, "error", describePluginMigrationFailure(err, pluginMigrateLabel))
+				os.Exit(1)
+			}
+			if pluginMigrateDB != nil {
+				// Its last use; the privileged pool must not outlive the migration.
+				pluginMigrateDB.Close()
+			}
+		} else if err := plugin.RunMigrations(ctx, migrateDB, plugin.Dialect(factory.Dialect()), nil, plugList,
+			// WithSchema, or plugin tables land in public while the runtime pool --
+			// opened through dsnWithSchema -- looks in --schema, and every plugin's
+			// first query fails with "relation ... does not exist". cleat#1287.
 			plugin.WithSchema(*schemaName)); err != nil {
 			logger.ErrorContext(context.Background(), "plugin database migrations failed — check plugin logs for details", "worker_id", workerID, "error", err)
 			os.Exit(1)
@@ -2036,7 +2187,7 @@ func main() {
 			}
 			logger.InfoContext(context.Background(), "shard migrated", "worker_id", workerID, "shard", sh.name)
 		}
-	} else if err := verifySchema(ctx, migrator, migrateDB, plugin.Dialect(factory.Dialect()), plugList,
+	} else if err := verifySchema(ctx, migrator, pluginVerifyDB, configuredPluginDSN != "", plugin.Dialect(factory.Dialect()), plugList,
 		*schemaName, func(msg string, args ...any) {
 			logger.WarnContext(context.Background(), msg, append([]any{"worker_id", workerID}, args...)...)
 		}); err != nil {
@@ -2060,7 +2211,7 @@ func main() {
 				logger.ErrorContext(context.Background(), "tenant plugin migrations failed", "worker_id", workerID, "error", terr)
 				os.Exit(1)
 			}
-		} else if terr = verifySchema(ctx, tenantMigrator, tenantDB, plugin.Dialect(factory.Dialect()), plugList,
+		} else if terr = verifySchema(ctx, tenantMigrator, tenantDB, false, plugin.Dialect(factory.Dialect()), plugList,
 			*schemaName, func(msg string, args ...any) {
 				logger.WarnContext(context.Background(), msg, append([]any{"worker_id", workerID}, args...)...)
 			}); terr != nil {
@@ -2078,7 +2229,25 @@ func main() {
 		os.Exit(0)
 	}
 
+	// A --migrate-on-start boot serves after its bootstrap and migrations, so it
+	// runs the serving check here, exactly once, before anything serves or any
+	// plugin Init. It is not in the pre-DDL block above because a migrating boot
+	// must be able to reconcile direct grants first. The bootstrap's own
+	// in-transaction check does not cover it: with no migrating plugin the
+	// bootstrap is skipped entirely.
+	if configuredPluginDSN != "" && *migrateOnStart {
+		if err := checkPluginRuntimeForServing(ctx, pluginDB, *schemaName, productionRuntimeRoles); err != nil {
+			logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", err)
+			os.Exit(1)
+		}
+	}
+
 	reportChangeFeedOnShards(ctx, logger, workerID, shardMigrationTargets)
+	if len(shardMigrationTargets) > 0 {
+		warnSortableStateIsolation(ctx, logger, shardMigrationTargets)
+	} else if *driver == "postgres" {
+		warnSortableStateIsolation(ctx, logger, []shardMigrationTarget{{db: db}})
+	}
 
 	// cleat#2324: now that the schema is current (migrated or verified
 	// above), ask whether this database has ever had payload encryption
@@ -2107,6 +2276,20 @@ func main() {
 	// specs/CleatKeyRotation.tla). See checkSecretsUsable for why an unreadable
 	// table refuses to start rather than passing.
 	workerRegistry := &engine.WorkerRegistry{DB: db, Dialect: engine.Dialect(*driver)}
+	// This process's served form as rows for the pool capability record (cleat#4946). It is
+	// computed here, before the Worker exists, and carried to the &Worker{} literal below; the
+	// SIGHUP re-registration reuses it rather than recomputing. An error is REFUSED, not
+	// logged and continued: this call performs the first real load of the embedded registry
+	// and advertisement, and an empty record would make the deploy check refuse every
+	// definition with tier-lacks-capability.
+	servedRows, err := servedCalls(store, factory, *enableWorkflowFetch)
+	if err != nil {
+		logger.ErrorContext(context.Background(),
+			"refusing to start: could not build this worker's served capability form",
+			"worker_id", workerID, "error", err)
+		os.Exit(1)
+	}
+	servedIDs := servedCallIDsFrom(servedRows)
 	// Before the call, not after it: the registry stamps last_heartbeat_at when the
 	// INSERT runs inside RegisterUnderKeyGate, which can first wait for the gate lock
 	// (up to 45s), and a clock started when the call returns would be short by all of
@@ -2120,6 +2303,7 @@ func main() {
 		Concurrency:      *concurrency,
 		ConnectionBudget: *clusterConnectionBudgetFlag,
 		Plugins:          loadedPluginNames(plugList),
+		Capabilities:     servedRows,
 	}, func(msg string) {
 		logger.WarnContext(context.Background(), msg, "worker_id", workerID)
 	}); err != nil {
@@ -2528,6 +2712,9 @@ func main() {
 	if *migrateDBURL != "" {
 		budget.Migrate = migratePoolMaxConns
 	}
+	if *tenantRoleProvisionDBFile != "" && *shardsFile == "" {
+		budget.TenantRoleProvision = tenantRoleProvisionMaxConns
+	}
 	// cleat#2195: a sharded deployment now opens one reserved heartbeat pool
 	// PER SHARD, so the term is shardPoolCount * the per-shard ceiling here --
 	// the same shape as budget.Shards two lines up -- rather than the single
@@ -2639,6 +2826,7 @@ func main() {
 	// The channel is created here so the Worker's nudger and its dispatch loop hold the same one (cleat#4491).
 	timerWakeCh := make(chan struct{}, 1)
 	w := &Worker{
+		fetchDial:        startupFetchDial,
 		Metrics:          metricsInstance,
 		id:               workerID,
 		logger:           logger,
@@ -2685,6 +2873,8 @@ func main() {
 		operatorEgress:                   operatorEgress,
 		workflowFetch:                    *enableWorkflowFetch,
 		workflowFetchMaxBody:             *workflowFetchMaxResponseBytes,
+		servedCapabilityRows:             servedRows,
+		servedCallIDs:                    servedIDs,
 		workerRegistry:                   workerRegistry,
 		internalAuthSecret:               os.Getenv("CLEAT_INTERNAL_AUTH_KEY"),
 		connectionShare:                  share,
@@ -2705,6 +2895,8 @@ func main() {
 		keyExpiryWindow:                  *keyExpiryWindow,
 		retentionInterval:                *retentionInterval,
 		schemaMigrator:                   migrator,
+		pluginSchemaDB:                   pluginSchemaDB,
+		pluginDatabase:                   configuredPluginDSN != "",
 		schemaCheckInterval:              *schemaCheckInterval,
 		versionGCInterval:                *versionGCInterval,
 		versionGCMinVersions:             *versionGCMinVersions,
@@ -2771,6 +2963,11 @@ func main() {
 		logger.Info("memory monitor", "source", mi.Source, "total_mib", mi.TotalBytes>>20, "used_mib", mi.UsedBytes>>20,
 			"soft_limit", *memorySoftLimit, "hard_limit", *memoryHardLimit)
 	}
+	// A host whose only readable source is the Go heap cannot see the memory a wasm guest allocates, so the two limits above are blind to workflow
+	// memory there. Say so rather than doing nothing (cleat#4196).
+	if msg := monitor.BlindWarning(); msg != "" {
+		logger.Warn(msg, "worker_id", workerID)
+	}
 	mc := NewMemoryController(monitor, store, workerID, *concurrency, *memorySoftLimit, *memoryHardLimit)
 	mc.logger = logger
 	// At most one COUNT(*) over the ready leases per --poll, however often the dispatch loop passes (cleat#4311).
@@ -2818,7 +3015,34 @@ func main() {
 		creationGuard = newTenantCreationGuard(db)
 	}
 
+	// cleat#4946 slice 1: validate the embedded capability advertisement against the
+	// embedded registry before serving anything. R1/R3/R4/R7/R10 refuse start (D6); R2
+	// is logged and start continues, because a tier under construction must be able
+	// to run.
+	if err := serveCapabilityAdvertisement(w, store, factory, *maxBodySize, *maxPriorityMagnitude); err != nil {
+		logger.ErrorContext(ctx, "the capability advertisement was refused; refusing to start", "error", err)
+		os.Exit(1)
+	}
+
 	if *apiAddr != "" {
+		provisioner := tenantProvisionerFor(*driver, store, authResolver)
+		var adminQuota adminQuotaStore
+		if *shardsFile == "" {
+			quotaDialect := plugin.Dialect(factory.Dialect())
+			adminQuota.metadata = getPluginDB(db, nil, quotaDialect)
+			for _, lp := range plugList {
+				if lp.Healthy && lp.Plugin.Info().Name == "tenant-quota" {
+					adminQuota.quota = getPluginDB(db, pluginDB, quotaDialect)
+					break
+				}
+			}
+		}
+		var roleCreate tenantRoleCreate
+		if tenantMode == isolationRole && provisioner != nil && *enableAdminAPI {
+			var closeRoleProvision func()
+			roleCreate, closeRoleProvision = configureTenantRoleCreate(ctx, db, *tenantRoleProvisionDBFile, *schemaName, tenantSecret)
+			defer closeRoleProvision()
+		}
 		subjectVerifier := subjectTokenVerifierFrom(plugList)
 		slog.Info("subject-token verifier", "available", subjectVerifier != nil)
 		api := &apiServer{
@@ -2833,9 +3057,13 @@ func main() {
 			taskQueues:             taskQueues,
 			requireAuth:            *requireAuth,
 			streamHub:              streamHub,
-			provisioner:            tenantProvisionerFor(*driver, store, authResolver),
+			tenantIsolation:        tenantMode,
+			provisioner:            provisioner,
+			adminQuota:             adminQuota,
+			roleCreate:             roleCreate,
 			tenantCreationGuard:    creationGuard,
 			schema:                 *schemaName,
+			readChangeFeedSwitch:   changeFeedSwitchReader(db, *schemaName),
 			keys:                   authResolver,
 			subjectVerifier:        subjectVerifier,
 
@@ -2849,29 +3077,7 @@ func main() {
 			mux = http.NewServeMux()
 		}
 
-		// Plugin discovery endpoint. Closes over the loaded plugin list, so it
-		// is built here and handed to the route table rather than declared in
-		// it.
-		api.plugins = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			type pluginStatus struct {
-				plugin.PluginInfo
-				Healthy bool   `json:"healthy"`
-				Error   string `json:"error,omitempty"`
-			}
-			var statuses []pluginStatus
-			for _, lp := range plugList {
-				ps := pluginStatus{
-					PluginInfo: lp.Plugin.Info(),
-					Healthy:    lp.Healthy,
-				}
-				if lp.Error != nil {
-					ps.Error = lp.Error.Error()
-				}
-				statuses = append(statuses, ps)
-			}
-			json.NewEncoder(w).Encode(statuses)
-		})
+		api.plugins = http.HandlerFunc(api.servePluginStatuses)
 
 		// Embedded SPA for non-API paths. registerRoutes wraps it so that an
 		// unmatched /api/ path is a JSON 404 instead of index.html.
@@ -3049,7 +3255,7 @@ func main() {
 
 		// Authentication, then the tenant resolver OUTSIDE it. One function, so the order a worker
 		// runs is the order the tests measure (cleat#3577); see composeRequestChain.
-		handler = composeRequestChain(handler, mux, chain, *tenantResolver)
+		handler = composeRequestChain(handler, mux, chain, *tenantResolver, api)
 
 		// Create rate limiters and wrap handler.
 		// A rate-limit of 0 disables IP-based rate limiting.

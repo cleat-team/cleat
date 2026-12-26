@@ -27,63 +27,27 @@ type eventWaiter interface {
 	WaitForEventResumable(ctx context.Context, m api.Module, pluginName, functionName, inputJSON, signalNames string, timeoutMs, deadlineMs, startAttempt int64, outPtr, outMaxLen uint32) int64
 }
 
-// eventRecheckMs is the FIRST re-claim's wait, and eventRecheckMaxMs is the longest
-// any later one waits. Between them the wait doubles each iteration (6 s, 12 s,
-// 24 s, ... capped at 300 s): see eventRecheckDelayMs.
-//
-// The wake is usually the signal the registration itself triggers, so this is
-// not the wait's expected duration -- it is how long the loop waits before
-// looking again UNPROMPTED. That unprompted look is a safety net, and for one
-// case only (cleat#3806): a spurious wake is handled by re-claiming after each
-// wake, and the register-versus-publish race is closed inside
-// eventtriggers.ClaimOrRegisterAwaiter, which claims a second time after it
-// registers. What neither covers is a publish whose INSERT committed and whose
-// signalAwaiters then failed: that logs a WARN, keeps the awaiter registered and
-// never signals that event again, so only a re-claim can find it -- or, since
-// cleat#3835, the event-triggers reconciler, which a worker runs every 30 s and
-// which delivers the missing signal for an awaiter whose event has sat unclaimed
-// for 15 s.
-//
-// It was a constant 6 s, and every iteration records a plugin_call and an
-// await_signals, so a wait with no event grew its history by about 950 events an
-// hour (measured: cleat#3806), roughly 52 hours from the default quota. The cost
-// of the doubling is that the WAIT can now take up to eventRecheckMaxMs to notice
-// a failed delivery by itself, not 6 s; the reconciler is what keeps that from
-// being the delivery's latency.
-//
-// IT DOES NOT NEED TO BE RECORDED FOR REPLAY: each iteration's wait goes through
-// DurableAwaitSignals, which writes its own TimeoutMs into the await_signals
-// record, so a replay uses the recorded value and a change here cannot move an
-// existing history's deadline. engine/testdata/wait_for_event_history_pre3806.json
-// is a history recorded by the 6 s code and replayed by this one.
+// Unprompted reclaims use seven slices (6, 12, 24, 48, 96, 192 and 300 s).
+// Thereafter a quiet wait parks until a signal or the remaining deadline.
+// Each recheck writes a claim and an await, so repeating the 300 s slice
+// indefinitely would keep increasing quota and checkpoint size.
 const (
-	eventRecheckMs    = 6000
-	eventRecheckMaxMs = 300_000
+	eventRecheckMs     = 6000
+	eventRecheckMaxMs  = 300_000
+	eventRecheckSlices = 7
 )
 
 // awaitDivergenceErrCode is the error byte the step dispatcher answers a replay divergence with (reportReplayDivergence packs a literal 1), in every result layout.
 // The await's other error bytes are about writing a delivery: callErrorOutputTruncated and callErrorOutputWriteFailed.
 const awaitDivergenceErrCode byte = 1
 
-// eventRecheckDelayMs is how long iteration `attempt` (0 for the first) waits
-// before re-claiming unprompted: eventRecheckMs doubled `attempt` times, capped at
-// eventRecheckMaxMs.
-//
-// A pure function of the iteration count, because the loop must make the same
-// choice on every replay. On a replay of a history written by the 6 s code the
-// early iterations are served from the recorded awaits and this value is not
-// consulted for them; a fresh iteration after them gets the schedule's value
-// for its position (iteration 3 waits 48 s, iteration 6 and later the cap), not
-// 6 s restarted.
+// eventRecheckDelayMs returns the ramp delay for a timed recheck.
 func eventRecheckDelayMs(attempt int) int64 {
 	d := int64(eventRecheckMs)
 	for i := 0; i < attempt && d < eventRecheckMaxMs; i++ {
 		d *= 2
 	}
-	if d > eventRecheckMaxMs {
-		d = eventRecheckMaxMs
-	}
-	return d
+	return min(d, eventRecheckMaxMs)
 }
 
 // WaitForEvent blocks until the workflow's claim on an external event
@@ -159,14 +123,15 @@ func (s *execSession) WaitForEvent(ctx context.Context, m api.Module,
 	pluginName, functionName, inputJSON, signalNames string, timeoutMs int64,
 	outPtr, outMaxLen uint32) int64 {
 	// The old export never passes resumable=true, so a guest built before cleat_wait_for_event_resumable existed is never handed callErrorUpdatePending.
-	return s.waitForEventLoop(ctx, m, pluginName, functionName, inputJSON, signalNames, timeoutMs, 0, 0, false, outPtr, outMaxLen)
+	return s.waitForEventCarried(ctx, m, pluginName, functionName, inputJSON, signalNames, timeoutMs, 0, 0, false, outPtr, outMaxLen)
 }
 
 // waitForEventLoop is the loop both imports run. resumable says the guest can be handed callErrorUpdatePending (check I, wait_for_event_interrupt.go); deadlineMs and
-// startAttempt are a resumed call's carried state, and zero for a first call.
+// startAttempt are a resumed call's carried state, and zero for a first call. boundMs > 0 says the call took a carried deadline (cleat#5050): every await it
+// makes is bounded by it. claimStampMs is that carried deadline, written on every claim as the decision a replay reads.
 func (s *execSession) waitForEventLoop(ctx context.Context, m api.Module,
 	pluginName, functionName, inputJSON, signalNames string, timeoutMs, deadlineMs int64, startAttempt int, resumable bool,
-	outPtr, outMaxLen uint32) int64 {
+	boundMs, claimStampMs int64, outPtr, outMaxLen uint32) int64 {
 
 	// A fresh WaitForEvent is new work, exactly as a fresh await is: it
 	// registers an awaiter and suspends. The guard is on the fresh path only,
@@ -191,7 +156,9 @@ func (s *execSession) waitForEventLoop(ctx context.Context, m api.Module,
 		// than either arm is what keeps the re-invocation policy in the one
 		// place that asks it. The output lands in the caller's own buffer, so
 		// the last successful attempt is already where the caller will read it.
+		s.claimStampMs = claimStampMs // read by freshPluginCall for THIS claim only (cleat#5050)
 		res := s.PluginCall(ctx, m, pluginName, functionName, inputJSON, outPtr, outMaxLen)
+		s.claimStampMs = 0
 		if res == callSuspendSentinel {
 			return res
 		}
@@ -237,11 +204,14 @@ func (s *execSession) waitForEventLoop(ctx context.Context, m api.Module,
 		// ---- 2. not claimed: register, then wait to be woken ----
 		remaining := deadline - s.nowMs
 		if timeoutMs <= 0 || remaining <= 0 {
-			return s.waitForEventTimeout(ctx, m, outPtr, outMaxLen, pluginName, functionName, timeoutMs)
+			return s.waitForEventTimeout(ctx, m, outPtr, outMaxLen, pluginName, functionName, timeoutMs, boundMs != 0)
 		}
-		waitMs := eventRecheckDelayMs(attempt)
-		if remaining < waitMs {
-			waitMs = remaining
+		// After the ramp, a failed signal delivery can leave the wait parked
+		// until expiry. The event-triggers reconciler retries missing signals
+		// (cleat#3835). Replay still uses the recorded duration of old slices.
+		waitMs := remaining
+		if attempt < eventRecheckSlices {
+			waitMs = min(eventRecheckDelayMs(attempt), remaining)
 		}
 		// Check I: between the claim that found nothing and the await that registers the wait (cleat#4539).
 		if resumable {
@@ -261,7 +231,7 @@ func (s *execSession) waitForEventLoop(ctx context.Context, m api.Module,
 		// buffer of none and logged "host call output truncated needed=13 capacity=0" once per replayed wake.
 		// durableAwaitSignals, not the public DurableAwaitSignals: `resumable` marks the await as a slice of THIS loop, whose hold may also be ended by a pending
 		// update (cleat#4750). The loop's check F is what takes that update at the next claim, so the marker is set here and nowhere else.
-		aw := s.durableAwaitSignals(ctx, m, signalNames, waitMs, outPtr, outMaxLen, outPtr, outMaxLen, resumable)
+		aw := s.durableAwaitSignals(ctx, m, signalNames, waitMs, outPtr, outMaxLen, outPtr, outMaxLen, resumable, boundMs)
 		if aw == callSuspendSentinel {
 			// DurableAwaitSignals refused the wait outright (a defer segment, or
 			// a session that has already suspended) or, since cleat#3378,
@@ -332,9 +302,11 @@ func (s *execSession) waitForEventFailure(ctx context.Context, m api.Module, out
 // contract. It is an error rather than a distinct packed flag; see
 // WaitForEvent's doc comment.
 func (s *execSession) waitForEventTimeout(ctx context.Context, m api.Module, outPtr, outMaxLen uint32,
-	pluginName, functionName string, timeoutMs int64) int64 {
-	written, _ := s.writeResult(ctx, m, outPtr,
-		fmt.Sprintf("wait_for_event: no event for %s/%s within %dms", pluginName, functionName, timeoutMs),
-		outMaxLen)
+	pluginName, functionName string, timeoutMs int64, carried bool) int64 {
+	msg := fmt.Sprintf("wait_for_event: no event for %s/%s within %dms", pluginName, functionName, timeoutMs)
+	if carried {
+		msg += " (deadline carried from the run this one continued)" // cleat#5050
+	}
+	written, _ := s.writeResult(ctx, m, outPtr, msg, outMaxLen)
 	return packDurableCallResult(int(written), callFailureCode, 1)
 }

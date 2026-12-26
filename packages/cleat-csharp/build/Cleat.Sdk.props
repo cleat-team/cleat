@@ -18,7 +18,7 @@
   </PropertyGroup>
 
   <!--
-    THE GC SEGMENT SIZE: ONE CONSTANT, AND IT IS THE WHOLE POINT OF THIS BLOCK (cleat#4378).
+    GC SEGMENT SIZE AND MEMORY CONSERVATION (cleat#4378, cleat#4440).
 
     A NativeAOT-LLVM guest on WASI starts a workstation GC with three 16 MiB heap segments (small-object, large-object, pinned: the 32-bit
     defaults, INITIAL_ALLOC and LHEAP_ALLOC in the runtime's gc.cpp), and the WASI layer's VirtualReserve is posix_memalign followed by
@@ -37,15 +37,21 @@
 
     THE TRADE-OFF, measured: a workflow that holds many large (large-object-heap) objects pays about 26% over its data, from segment rounding
     (16 MiB held in 1 MiB arrays moved the per-instance cost by 20.5 MiB at 8 MiB segments, against 16.2 MiB with the default segments).
-    Large allocations still work: 16, 64 and 128 MiB of 1 MiB arrays completed. Set CleatGcSegmentSizeHex in the project to choose another
-    value, and tests/csharp pins the start-up memory and the per-instance cost this default gives.
+    In those segment-size measurements, 16, 64 and 128 MiB of 1 MiB arrays completed. Set CleatGcSegmentSizeHex in the project to choose another
+    value. The startup memory tests in tests/csharp cover this default.
+
+    GCConserveMemory=9 reduced held Pss after the 256 MiB large-object churn probe from about 57 to 33 MiB on Linux arm64
+    with 8 MiB segments (cleat#4440). A smaller heap budget can cause more frequent collections and affect workflow latency.
+    Set CleatGcConserveMemoryHex to 0 in the workflow project to opt out.
   -->
   <PropertyGroup>
+    <CleatGcConserveMemoryHex Condition="'$(CleatGcConserveMemoryHex)' == ''">0x9</CleatGcConserveMemoryHex>
     <CleatGcSegmentSizeHex Condition="'$(CleatGcSegmentSizeHex)' == ''">0x800000</CleatGcSegmentSizeHex>
   </PropertyGroup>
 
   <ItemGroup>
     <IlcArg Include="--runtimeopt:GCSegmentSize=$(CleatGcSegmentSizeHex)" />
+    <IlcArg Include="--runtimeopt:GCConserveMemory=$(CleatGcConserveMemoryHex)" />
   </ItemGroup>
 
   <ItemGroup>

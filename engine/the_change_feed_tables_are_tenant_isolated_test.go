@@ -15,7 +15,7 @@ const defaultTenantRole = "cleat_tenant_00000000_0000_0000_0000_000000000000"
 // TestEachChangeFeedTableShowsATenantOnlyItsOwnRows (cleat#4553): row-level security on each of the feed's three tenant tables, with a known-positive beside every refusal
 // (the same read as the owning tenant sees the row, so a refusal is not a broken fixture), run as non-superuser roles on a scratch database.
 func TestEachChangeFeedTableShowsATenantOnlyItsOwnRows(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_change_feed_isolation_test")
+	db := bootstrapScratchDB(t)
 	const (
 		tenantA = "aaaaaaaa-0000-4000-8000-000000004553"
 		tenantB = "bbbbbbbb-0000-4000-8000-000000004553"

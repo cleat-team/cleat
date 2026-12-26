@@ -17,8 +17,8 @@ const migratePoolMaxConns = 2
 
 // connectionBudget is what a worker's pools may open, broken out by pool.
 //
-// IT EXISTS BECAUSE NOTHING SUMMED THEM. cleat#1486: a worker opens six
-// independent pools and no code anywhere added them up, so "how many
+// IT EXISTS BECAUSE NOTHING SUMMED THEM. cleat#1486: a worker opened
+// independent pools whose ceilings were never added together, so "how many
 // connections does a worker use" had no answer except a hand calculation from
 // flag defaults -- which is how the documented figure came to be `concurrency +
 // 5`, the CORE pool alone, understating a default worker by a factor of five.
@@ -28,12 +28,13 @@ const migratePoolMaxConns = 2
 // the sum below is what a worker may reach under load rather than what it costs
 // at rest. Anything that reports live cost must read Stats(), not this.
 type connectionBudget struct {
-	Core      int // --concurrency + 5
-	Plugin    int // --max-plugin-connections, 0 when no separate pool
-	Flusher   int // --batch-flush-max-connections, 0 when the flusher is off
-	Shards    int // shardPoolMaxConns per configured shard
-	Migrate   int // migratePoolMaxConns, only with --migrate-db
-	Heartbeat int // --heartbeat-max-connections, 0 when the reserved pool is off
+	Core                int // --concurrency + 5
+	Plugin              int // --max-plugin-connections, 0 when no separate pool
+	Flusher             int // --batch-flush-max-connections, 0 when the flusher is off
+	Shards              int // shardPoolMaxConns per configured shard
+	Migrate             int // migratePoolMaxConns, only with --migrate-db
+	TenantRoleProvision int // tenantRoleProvisionMaxConns with role provisioning configured
+	Heartbeat           int // --heartbeat-max-connections, 0 when the reserved pool is off
 
 	// TenantPerPool is --tenant-pool-max-conns: the ceiling for ONE tenant's
 	// pool. It is deliberately not part of Fixed(), because the number of
@@ -44,7 +45,7 @@ type connectionBudget struct {
 
 // Fixed is the ceiling of every pool whose count does not depend on traffic.
 func (b connectionBudget) Fixed() int {
-	return b.Core + b.Plugin + b.Flusher + b.Shards + b.Migrate + b.Heartbeat
+	return b.Core + b.Plugin + b.Flusher + b.Shards + b.Migrate + b.Heartbeat + b.TenantRoleProvision
 }
 
 // TenantHeadroom is how many tenant pools fit under a budget, at their ceiling.
@@ -74,7 +75,7 @@ func (b connectionBudget) TenantHeadroom(budget int) int {
 //
 // Written out rather than totalled because the total is what misled everyone:
 // `concurrency + 5` was quoted as a worker's cost for as long as nobody saw the
-// other five terms beside it.
+// other pool ceilings beside it.
 func (b connectionBudget) Describe() string {
 	var parts []string
 	add := func(name string, n int) {
@@ -88,6 +89,7 @@ func (b connectionBudget) Describe() string {
 	add("shards", b.Shards)
 	add("migrate", b.Migrate)
 	add("heartbeat", b.Heartbeat)
+	add("tenant-role-provision", b.TenantRoleProvision)
 	s := strings.Join(parts, " + ")
 	if s == "" {
 		s = "none"

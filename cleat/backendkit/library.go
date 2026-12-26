@@ -91,17 +91,14 @@ type InstallLibraryResult struct {
 
 // MissingPlugin is one unmet plugin dependency of a bundle.
 //
-// The tags are the keys the worker sends TODAY, which are the Go field names: the worker's
-// own type has no JSON tags. "DeclaredBy" is not "declared_by" under encoding/json's
-// case-insensitive match, so a lower-case snake_case tag here would decode to an empty
-// string and nothing would say so.
+// The worker sends snake_case keys in missing_plugins.
 type MissingPlugin struct {
-	Name string `json:"Name"`
+	Name string `json:"name"`
 	// Constraint is the version constraint as the member declared it. When two members
 	// declare the plugin differently, both appear ("a; b").
-	Constraint string `json:"Constraint"`
+	Constraint string `json:"constraint"`
 	// DeclaredBy names the member that declared the dependency.
-	DeclaredBy string `json:"DeclaredBy"`
+	DeclaredBy string `json:"declared_by"`
 }
 
 // UnmetLibraryPluginsError is the 422 an install answers when the bundle needs plugins no

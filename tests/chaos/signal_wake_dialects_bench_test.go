@@ -65,15 +65,8 @@ const (
 	swDriftBoundMax = time.Second
 )
 
-type swDialect struct {
-	name, envVar, sqlDriver, workerDriver, ph1, nowExpr, nowPlus2s, instances string
-	period                                                                    time.Duration // W: the top-rung period the settles are stratified over
-}
-
-var swAllDialects = []swDialect{
-	{"mysql", "CLEAT_TEST_MYSQL", "mysql", "mysql", "?", "NOW(6)", "NOW(6) + INTERVAL 2 SECOND", "`cleat_00000000_0000_0000_0000_000000000000`.workflow_instances", 3 * time.Second},
-	{"mssql", "CLEAT_TEST_MSSQL", "sqlserver", "mssql", "@p1", "SYSUTCDATETIME()", "DATEADD(second, 2, SYSUTCDATETIME())", "workflow_instances", 30 * time.Second},
-}
+// swDialect and swAllDialects are in residency_bench_dialects_units_test.go (tag `chaos` alone), together with the latency benchmark's own table
+// and the test that the two still agree: they are pure values, and the agreement test has to be compiled by a CI job (cleat#4493).
 
 func swDialects(t *testing.T) []swDialect {
 	t.Helper()
@@ -148,13 +141,17 @@ func swFreshDB(t *testing.T, d swDialect) (owner *sql.DB, workerDSN string) {
 // the shipped defaults are what is measured.
 func swLaunch(t *testing.T, d swDialect, bin, workerDSN, svcURL, addr string) *worker {
 	t.Helper()
+	return swLaunchWith(t, d, bin, workerDSN, svcURL, addr, "500ms", "--resident-max-runs", "0")
+}
+
+// swLaunchWith is swLaunch with a caller-chosen --poll and flags of the caller's own at the end of the command line, so a caller that names
+// --resident-max-runs itself gets the arm it asked for rather than swLaunch's hardcoded 0: this row measures the SUSPENDED path, and swLaunch's
+// 0 is what puts every wait there. The latency benchmark (residency_bench_dialects_test.go) passes CLEAT_BENCH_POLL and its arm's flags through
+// this, because it measures residency on and off, must not have 0 appended behind its back, and must run at the poll its header records.
+func swLaunchWith(t *testing.T, d swDialect, bin, workerDSN, svcURL, addr, poll string, extra ...string) *worker {
+	t.Helper()
 	w := &worker{log: &strings.Builder{}}
-	args := []string{
-		"--driver", d.workerDriver, "--db", workerDSN, "--migrate-on-start",
-		"--bench-svc-url", svcURL, "--api-addr", addr,
-		"--poll", "500ms", "--concurrency", "1", "--heartbeat", "1s", "--resident-max-runs", "0",
-	}
-	cmd := exec.Command(bin, args...)
+	cmd := exec.Command(bin, swWorkerArgs(d, workerDSN, svcURL, addr, poll, extra...)...)
 	cmd.Dir = tree(t)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout = &syncWriter{w: w.log, mu: &w.mu}
@@ -469,7 +466,7 @@ func swRun(t *testing.T, d swDialect, bin string, wasm []byte, sha string, seed 
 		t.Helper()
 		t.Fatalf(format+"\nworker log (last 40 lines):\n%s", append(a, swTailLines(w.output(), 40))...)
 	}
-	benchAwaitAPI(t, addr)
+	benchAwaitAPI(t, addr, w)
 	c := &swCtx{t: t, addr: addr, key: swAPIKey(t, d, bin, workerDSN, w), client: &http.Client{Timeout: 30 * time.Second}, svc: svc, d: d, owner: owner, w: w, tag: fmt.Sprintf("%d", time.Now().Unix())}
 	c.deploy(wasm)
 

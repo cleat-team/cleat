@@ -378,7 +378,8 @@ func (s *MSSQLStore) claimWorkflowsOnce(ctx context.Context, workerID string, li
 			trace_id nvarchar(255) NULL,
 			pending_status nvarchar(32) NOT NULL,
 			write_failure_suspends bigint NOT NULL,
-			plugin_check_releases bigint NOT NULL
+			plugin_check_releases bigint NOT NULL,
+			capability_check_releases bigint NOT NULL
 		);
 		UPDATE workflow_instances WITH (READPAST)
 		SET status = 'running',
@@ -399,14 +400,15 @@ func (s *MSSQLStore) claimWorkflowsOnce(ctx context.Context, workerID string, li
 		       INSERTED.trace_id,
 		       COALESCE(INSERTED.pending_terminal_status, ''),
 		       INSERTED.write_failure_suspends,
-		       INSERTED.plugin_check_releases
+		       INSERTED.plugin_check_releases,
+		       INSERTED.capability_check_releases
 		  INTO @claimed
 		WHERE id IN (SELECT value FROM STRING_SPLIT(@p2, ','))
 		  AND tenant_id = @p3
 		  AND %s;
 		SELECT id, def_name, def_version, status, input, assigned_to, next_wake_at,
 		       tenant_uuid_text, created_at, error_code, error_op, generation,
-		       priority, trace_id, pending_status, write_failure_suspends, plugin_check_releases
+		       priority, trace_id, pending_status, write_failure_suspends, plugin_check_releases, capability_check_releases
 		  FROM @claimed
 	`, mssqlClaimStep4Recheck), workerID, strings.Join(ids, ","), s.tenantID)
 	// Measured directly why the reset above cannot run inline here instead
@@ -439,11 +441,11 @@ func (s *MSSQLStore) claimWorkflowsOnce(ctx context.Context, workerID string, li
 		var errorCode, errorOp sql.NullString
 		var traceID sql.NullString
 		var pendingTerminal sql.NullString
-		var writeFailureSuspends, pluginCheckReleases int64
+		var writeFailureSuspends, pluginCheckReleases, capabilityCheckReleases int64
 
 		if err := rows2.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status,
 			&inputStr, &wf.AssignedTo, &nextWakeAt, &tenantID, &createdAt, &errorCode, &errorOp, &wf.Generation, &wf.Priority, &traceID,
-			&pendingTerminal, &writeFailureSuspends, &pluginCheckReleases); err != nil {
+			&pendingTerminal, &writeFailureSuspends, &pluginCheckReleases, &capabilityCheckReleases); err != nil {
 			return nil, fmt.Errorf("claim workflows scan: %w", err)
 		}
 		wf.TraceID = traceID.String
@@ -463,6 +465,7 @@ func (s *MSSQLStore) claimWorkflowsOnce(ctx context.Context, workerID string, li
 		wf.PendingTerminalStatus = pendingTerminal.String
 		wf.WriteFailureSuspends = &writeFailureSuspends
 		wf.PluginCheckReleases = &pluginCheckReleases
+		wf.CapabilityCheckReleases = &capabilityCheckReleases
 		wfs = append(wfs, &wf)
 	}
 	// A lock-timeout can also surface here rather than at QueryContext, if
@@ -795,7 +798,8 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 			trace_id nvarchar(255) NULL,
 			pending_status nvarchar(32) NOT NULL,
 			write_failure_suspends bigint NOT NULL,
-			plugin_check_releases bigint NOT NULL
+			plugin_check_releases bigint NOT NULL,
+			capability_check_releases bigint NOT NULL
 		);
 		UPDATE workflow_instances
 		SET status = 'running',
@@ -834,7 +838,8 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 		       INSERTED.trace_id,
 		       COALESCE(INSERTED.pending_terminal_status, ''),
 		       INSERTED.write_failure_suspends,
-		       INSERTED.plugin_check_releases
+		       INSERTED.plugin_check_releases,
+		       INSERTED.capability_check_releases
 		  INTO @sticky
 		WHERE id IN (
 			SELECT id
@@ -857,7 +862,7 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 		);
 		SELECT id, def_name, def_version, status, input, assigned_to, next_wake_at,
 		       tenant_uuid_text, created_at, error_code, error_op, generation,
-		       priority, trace_id, pending_status, write_failure_suspends, plugin_check_releases
+		       priority, trace_id, pending_status, write_failure_suspends, plugin_check_releases, capability_check_releases
 		  FROM @sticky
 	`, workerID, tqParam, limit, s.tenantID)
 	if err != nil {
@@ -875,11 +880,11 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 		var errorCode, errorOp sql.NullString
 		var traceID sql.NullString
 		var pendingTerminal sql.NullString
-		var writeFailureSuspends, pluginCheckReleases int64
+		var writeFailureSuspends, pluginCheckReleases, capabilityCheckReleases int64
 
 		if err := rows.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status,
 			&inputStr, &wf.AssignedTo, &nextWakeAt, &tenantID, &createdAt, &errorCode, &errorOp, &wf.Generation, &wf.Priority, &traceID,
-			&pendingTerminal, &writeFailureSuspends, &pluginCheckReleases); err != nil {
+			&pendingTerminal, &writeFailureSuspends, &pluginCheckReleases, &capabilityCheckReleases); err != nil {
 			return nil, fmt.Errorf("claim sticky workflows scan: %w", err)
 		}
 		wf.TraceID = traceID.String
@@ -899,6 +904,7 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 		wf.PendingTerminalStatus = pendingTerminal.String
 		wf.WriteFailureSuspends = &writeFailureSuspends
 		wf.PluginCheckReleases = &pluginCheckReleases
+		wf.CapabilityCheckReleases = &capabilityCheckReleases
 		wfs = append(wfs, &wf)
 	}
 	if err := rows.Err(); err != nil {
@@ -1341,6 +1347,7 @@ func (s *MSSQLStore) ContinueAsNew(ctx context.Context, currentRunID, workerID s
 }
 
 func (s *MSSQLStore) continueAsNewOnce(ctx context.Context, currentRunID, workerID string, generation int64, defName string, defVersion int, newInput json.RawMessage, newEvents []EventRecord, resultJSON string, queryState map[string]string, priority int) (string, error) {
+	seed := continueAsNewSeed(ctx, s.log(), currentRunID, newEvents) // cleat#5050: reads nothing, cannot fail
 	tx, err := s.beginTxWithContext(ctx)
 	if err != nil {
 		return "", fmt.Errorf("continue as new: begin: %w", err)
@@ -1413,6 +1420,14 @@ func (s *MSSQLStore) continueAsNewOnce(ctx context.Context, currentRunID, worker
 		WHERE n.id = @p2 AND n.tenant_id = @p3 AND o.cancellation_requested = 1
 	`, currentRunID, newRunID, s.tenantID); err != nil {
 		return "", fmt.Errorf("continue as new: carry the cancellation request: %w", err)
+	}
+
+	// cleat#5050: the successor's seed row, written in the transaction that creates it. newRunID was inserted by THIS transaction, so no event
+	// precedes step 0 and the chain starts at "" with no read (withRunCreatedInThisTx). It reads nothing, so it adds no new terminal failure.
+	if len(seed) > 0 {
+		if err := s.appendEventsInTx(withRunCreatedInThisTx(ctx, newRunID), tx, newRunID, seed); err != nil {
+			return "", fmt.Errorf("continue as new: write the successor's carried wait deadlines: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

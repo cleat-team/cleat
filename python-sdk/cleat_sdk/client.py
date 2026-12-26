@@ -592,37 +592,46 @@ class CleatClient:
         direction: str | None = None,
         cursor: str | None = None,
     ) -> ListPage:
-        """:meth:`list`, ordered and paged by a cursor, returning the cursor too.
+        """:meth:`list`, ordered with pagination and an optional next cursor.
 
         ``GET /api/workflows``. Takes every argument :meth:`list` takes, and:
 
         Parameters
         ----------
         order_by : str or None
-            ``"created_at"`` is the only order, and is the default. Anything else
-            is refused by the worker with a 400 naming it, including a published
-            state key: ordering by one scans every run and is not supported yet.
-            To order by a field the app published, fetch a filtered page and
-            order it yourself.
+            Defaults to ``"created_at"``. Use ``"state.<key>"`` for a key declared
+            with ``--sortable-state-key`` by a visible workflow version. State
+            ordering refuses redaction. On unsealed deployments it uses cursor
+            pagination, and sharded PostgreSQL requires eligible ID columns.
+            On a single PostgreSQL store with local sealing and the window
+            enabled, state ordering sorts the newest window and uses offsets.
         direction : str or None
-            ``"desc"`` (the default, newest first) or ``"asc"`` (oldest first).
-            Runs created at the same instant are ordered by id in the same
-            direction, so the order is total.
+            ``"desc"`` (default) or ``"asc"``. State values compare by up to 512
+            UTF-8 bytes with trailing zero bytes removed. Absent values sort last
+            in both directions. Ties break by run ID and then shard name in the
+            requested direction.
         cursor : str or None
             The ``next_cursor`` of the previous page: the page after it. A cursor
             is a position in the listing and does not shift when a run arrives at
             the front, which an ``offset`` does. It is for one listing: the same
-            filter and direction (a different ``limit`` is fine), and it cannot be
+            filter, order and direction (a different ``limit`` is fine), and it cannot be
             combined with ``offset``; the worker answers 400 for either.
 
+        A complete state-order cursor traversal returns continuously matching runs
+        with stable sort values once. Changes to a run's value or filter
+        membership can cause it to repeat or be missed. On sharded deployments
+        the run identity includes its shard.
+
         A worker that encrypts published state answers a state filter by
-        searching a window of recent runs, newest first, and answers 422 for
-        ``direction="asc"`` and for ``cursor`` there.
+        searching a window of recent runs. With the default created-at order,
+        the window is newest first and refuses ascending order and cursors.
+        With state order the window accepts both directions, answers 400
+        for a cursor, and returns an offset page with no next cursor.
 
         Returns
         -------
         ListPage
-            ``runs``, ``total`` and ``next_cursor``. Loop until ``next_cursor``
+            ``runs``, ``total`` and ``next_cursor``. On the cursor route, loop until ``next_cursor``
             is ``None``::
 
                 page = client.list_page(def_name="intake", order_by="created_at",

@@ -276,6 +276,7 @@ func TestFullstackTemplateRunStartsAWorkflow(t *testing.T) {
 		"PATH="+filepath.Dir(cleatBinary)+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"COMPOSE_PROJECT_NAME=cleat-template-test-"+suffix,
 		"CLEAT_WORKER_IMAGE="+image,
+		"CLEAT_POSTGRES_IMAGE="+sandboxPostgresImage,
 		"CLEAT_PG_PORT=0",
 		"CLEAT_API_PORT=0",
 	)
@@ -674,6 +675,9 @@ func buildWorkerBinaryOnce(t *testing.T) string {
 	return bin
 }
 
+// Use the same pinned PostgreSQL image as the CI database services.
+const sandboxPostgresImage = "mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b"
+
 // startSandboxPostgres starts a dedicated, disposable PostgreSQL container
 // and returns a DSN for it plus the container's name for cleanup. Not
 // docker-compose: this test needs exactly one dependency (a database) and
@@ -697,7 +701,7 @@ func startSandboxPostgres(t *testing.T) (dsn, containerName string) {
 		"-e", "POSTGRES_PASSWORD=cleat",
 		"-e", "POSTGRES_DB=cleat",
 		"-p", "0:5432", // let docker pick a free host port
-		"postgres:16",
+		sandboxPostgresImage,
 	)
 	if out, err := run.CombinedOutput(); err != nil {
 		t.Fatalf("docker run postgres: %v\n%s", err, out)

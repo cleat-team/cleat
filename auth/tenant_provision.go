@@ -180,6 +180,21 @@ type tenantRow struct {
 // ProvisionTenant creates a tenant and its provisional key, or replays an earlier create. See the
 // file comment for the handshake. It is safe to call concurrently for the same id.
 func (s *TenantStore) ProvisionTenant(ctx context.Context, req ProvisionRequest) (ProvisionResult, error) {
+	return s.provisionTenant(ctx, req, nil)
+}
+
+type tenantRoleEnsurer func(context.Context, *sql.Tx, uuid.UUID) error
+
+// ProvisionTenantWithRole provisions a PostgreSQL tenant and ensures its role
+// within the transaction that writes its provisional credential.
+func (s *TenantStore) ProvisionTenantWithRole(ctx context.Context, req ProvisionRequest, ensureRole func(context.Context, *sql.Tx, uuid.UUID) error) (ProvisionResult, error) {
+	if s.dialect != DialectPostgres || ensureRole == nil {
+		return ProvisionResult{}, errors.New("auth: role provisioning requires PostgreSQL and a role provisioner")
+	}
+	return s.provisionTenant(ctx, req, ensureRole)
+}
+
+func (s *TenantStore) provisionTenant(ctx context.Context, req ProvisionRequest, ensureRole tenantRoleEnsurer) (ProvisionResult, error) {
 	st, err := provisionStatements(s.dialect)
 	if err != nil {
 		return ProvisionResult{}, err
@@ -234,7 +249,7 @@ func (s *TenantStore) ProvisionTenant(ctx context.Context, req ProvisionRequest)
 	// which turns this call into a replay of it.
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		res, again, err := s.provisionOnce(ctx, st, req, want)
+		res, again, err := s.provisionOnce(ctx, st, req, want, ensureRole)
 		if !again {
 			return res, err
 		}
@@ -297,13 +312,13 @@ func (s *TenantStore) readTenant(ctx context.Context, st provisionStmts, id uuid
 
 // provisionOnce is one pass. again is true when the pass lost a race and a second read could
 // change the answer.
-func (s *TenantStore) provisionOnce(ctx context.Context, st provisionStmts, req ProvisionRequest, want ProvisionedTenant) (res ProvisionResult, again bool, err error) {
+func (s *TenantStore) provisionOnce(ctx context.Context, st provisionStmts, req ProvisionRequest, want ProvisionedTenant, ensureRole tenantRoleEnsurer) (res ProvisionResult, again bool, err error) {
 	existing, err := s.readTenant(ctx, st, want.ID)
 	if err != nil {
 		return ProvisionResult{}, false, err
 	}
 	if existing != nil {
-		res, err = s.replay(ctx, st, req, want, existing)
+		res, err = s.replay(ctx, st, req, want, existing, ensureRole)
 		return res, false, err
 	}
 
@@ -349,6 +364,11 @@ func (s *TenantStore) provisionOnce(ctx context.Context, st provisionStmts, req 
 	case !errors.Is(err, sql.ErrNoRows):
 		return ProvisionResult{}, false, err
 	}
+	if ensureRole != nil {
+		if err := ensureRole(ctx, tx, want.ID); err != nil {
+			return ProvisionResult{}, false, err
+		}
+	}
 	if err := insertProvisionalKey(ctx, tx, st, keyID, want.ID, secret, req.KeyDescription); err != nil {
 		return ProvisionResult{}, false, err
 	}
@@ -390,12 +410,11 @@ func insertProvisionalKey(ctx context.Context, tx *sql.Tx, st provisionStmts, ke
 	return err
 }
 
-// replay answers a create for an id that exists.
-func (s *TenantStore) replay(ctx context.Context, st provisionStmts, req ProvisionRequest, want ProvisionedTenant, row *tenantRow) (ProvisionResult, error) {
+func checkProvisionReplay(req ProvisionRequest, want ProvisionedTenant, row *tenantRow) error {
 	// The creator is checked FIRST, before anything about the tenant is compared or revealed: a
 	// principal that did not create this tenant learns only that the id is taken.
 	if row.createdBy != req.Creator {
-		return ProvisionResult{}, &ProvisionConflictError{Reason: ConflictTenantExists}
+		return &ProvisionConflictError{Reason: ConflictTenantExists}
 	}
 	var differs []string
 	if row.name != want.Name {
@@ -405,7 +424,16 @@ func (s *TenantStore) replay(ctx context.Context, st provisionStmts, req Provisi
 		differs = append(differs, "org_id")
 	}
 	if len(differs) > 0 {
-		return ProvisionResult{}, &ProvisionConflictError{Reason: ConflictTenantDiffers, Fields: differs}
+		return &ProvisionConflictError{Reason: ConflictTenantDiffers, Fields: differs}
+	}
+
+	return nil
+}
+
+// replay answers a create for an id that exists.
+func (s *TenantStore) replay(ctx context.Context, st provisionStmts, req ProvisionRequest, want ProvisionedTenant, row *tenantRow, ensureRole tenantRoleEnsurer) (ProvisionResult, error) {
+	if err := checkProvisionReplay(req, want, row); err != nil {
+		return ProvisionResult{}, err
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -415,9 +443,29 @@ func (s *TenantStore) replay(ctx context.Context, st provisionStmts, req Provisi
 	defer func() { _ = tx.Rollback() }()
 	// The row lock serialises replays and confirms of this tenant, so two of them cannot each
 	// decide there is no confirmed key and both mint one.
-	var locked string
-	if err := tx.QueryRowContext(ctx, st.lockTenant, want.ID.String()).Scan(&locked); err != nil {
-		return ProvisionResult{}, err
+	if ensureRole != nil {
+		// Recheck the identity under the lock before repairing a legacy role.
+		var locked tenantRow
+		err := tx.QueryRowContext(ctx, st.tenantByID+` FOR UPDATE`, want.ID.String()).
+			Scan(&locked.name, &locked.displayName, &locked.orgID, &locked.createdBy)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ProvisionResult{}, &ProvisionConflictError{Reason: ConflictTenantIDDropped}
+		}
+		if err != nil {
+			return ProvisionResult{}, err
+		}
+		if err := checkProvisionReplay(req, want, &locked); err != nil {
+			return ProvisionResult{}, err
+		}
+		row = &locked
+		if err := ensureRole(ctx, tx, want.ID); err != nil {
+			return ProvisionResult{}, err
+		}
+	} else {
+		var locked string
+		if err := tx.QueryRowContext(ctx, st.lockTenant, want.ID.String()).Scan(&locked); err != nil {
+			return ProvisionResult{}, err
+		}
 	}
 	var confirmed, provisional int64
 	if err := tx.QueryRowContext(ctx, st.liveKeys, want.ID.String()).Scan(&confirmed, &provisional); err != nil {

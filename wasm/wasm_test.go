@@ -891,8 +891,26 @@ func TestGenerateExportsEmitsTheDeferRunner(t *testing.T) {
 		t.Error("no __cleat_run_deferred export; the host has no way to run the " +
 			"defers of a workflow that was killed before it could run its own")
 	}
-	if !strings.Contains(code, "_cleatRunDeferred()") {
-		t.Error("the defer runner export does not call _cleatRunDeferred")
+	// Each pin reads one whole executable line, never a substring of the source, so a comment that spells the call
+	// cannot keep a pin green after the code changed (cleat#4183).
+	hasLine := func(want string) bool {
+		for _, l := range strings.Split(code, "\n") {
+			if strings.TrimSpace(l) == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasLine("ran = int64(_cleatRunDeferred(false))") {
+		t.Error("the host's defer runner does not call _cleatRunDeferred(false): a host-run drain must continue past a " +
+			"body that suspends (R2, ABI.md section 2.10c)")
+	}
+	if !hasLine("_cleatRunDeferred(true)") {
+		t.Error("the entry point wrapper does not call _cleatRunDeferred(true): a guest-run drain must stop at the first " +
+			"body that suspends (R1, ABI.md section 2.10c)")
+	}
+	if strings.Contains(code, "_cleatRunDeferred()") {
+		t.Error("a call with the old signature, _cleatRunDeferred(), is left in the emitted source (ABI.md section 2.10c)")
 	}
 	syntaxCheck(t, "GenerateExports", code)
 }

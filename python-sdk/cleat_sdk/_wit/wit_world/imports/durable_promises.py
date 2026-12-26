@@ -46,7 +46,16 @@ message, as if it were the resolved value.
 def durable_create_promise(name: str, ttl_ms: int) -> str:
     """
     Create a durable promise with the given name.
-    Returns the generated promise ID string.
+    
+    ``ok`` carries the generated promise ID. ``err(call-failure.suspended)``
+    is the engine stopping the workflow: the promise was not created, and the
+    guest must unwind. ``err(call-failure.failed)`` is a host refusal (for
+    example no promise store) or a replay divergence, not a promise ID.
+    Typed ``-> string`` this import could not say any of it (cleat#5170): a
+    defer-segment refusal arrived as an empty id and a divergence as the
+    divergence message used as the id, and the guest ran on.
+    
+    Raises: `componentize_py_types.Err(wit_world.imports.outcomes.CallFailure)`
     """
     raise NotImplementedError
 def durable_await_promise(id: str, timeout_ms: int) -> AwaitOutcome:

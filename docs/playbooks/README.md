@@ -26,9 +26,11 @@ A playbook that cannot draw that line clearly is describing a bad fit.
 
 ## The four hitch points
 
-Everything in these playbooks attaches through one of four plugin extension points. Knowing which
+Everything in these playbooks attaches through one of four plugin surfaces. Knowing which
 one you are using tells you what guarantees you get, and it is the single most useful thing to hold
-in your head while reading.
+in your head while reading. The plugins are [in-tree drivers](../contributor/plugins/plugin-developer-guide.md#plugins-are-part-of-the-os)
+compiled into the worker. The table's "Extension point" column shows where your
+application attaches.
 
 | Extension point | Interface | What it gets you |
 |---|---|---|
@@ -50,14 +52,13 @@ and `Handle` only — and it exists so the host can wrap every handler with a re
 cleat#2232, and the reason to know it is that `*http.ServeMux` satisfies `plugin.Router`
 structurally, so a mux you already have needs no adapter.
 
-The host-function point is the one that makes cleat different from a plugin system, and the
-distinction is worth stating precisely because it is easy to skim past. `plugin/plugin.go:200-206`:
+The comment on `plugin.HasHostFunctions` describes replay handling for host functions.
 
 > These functions are automatically recorded in event history and replayed deterministically —
 > plugin authors don't need to handle replay.
 
 Two separate properties govern whether a call re-runs on replay, and they are deliberately not one
-boolean (`FuncOptions`, `plugin/plugin.go:208-223`). *Idempotent* asks "is re-running this safe?";
+boolean (`plugin.FuncOptions`). *Idempotent* asks "is re-running this safe?";
 *replay* asks "should this run at all?". Seven functions were once registered against the weaker
 reading. An idempotent **write** reads as a yes and is still a live write issued while
 reconstructing a past execution.

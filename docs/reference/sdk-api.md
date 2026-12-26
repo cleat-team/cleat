@@ -285,6 +285,23 @@ orderID, _ := h.SideEffect(func() (string, error) {
 
 ---
 
+```go
+SideEffectWrite(value string) (string, error)
+```
+
+Dispatches the side-effect write and nothing else: no lookup and no closure
+(cleat#5169). The caller owns the lookup/replay pairing: Go has no public
+lookup, so the choice is between this method and `SideEffect`. On replay the
+host returns the **recorded** value whatever is passed, so use the return
+value, never `value`. The argument is still evaluated on every replay; a
+computation that must not run again belongs in `SideEffect`.
+
+```go
+held, _ := h.SideEffectWrite(orderRef) // orderRef is already deterministic
+```
+
+---
+
 ## Timer -- Durable Time
 
 ```go
@@ -747,9 +764,14 @@ PostgreSQL: 10 of 10 such reads with two updates in one wake, and 6 of 10 with o
   time. Treat it as "done, outcome unknown", and read the run's state (or ask for a `state_version` as below) before
   deciding. The rejection text starts `the update ran but its outcome could not be stored`; branch on that, not on
   the rest of the sentence, which carries the store's own error.
-- **An engine used as a library** (`engine.NewEngine` with no `engine.WithQueryStatePublisher`) keeps the old
-  behaviour: the state is stored when the segment ends and a promise may settle first. `cleat-worker` always installs
-  one.
+- **An engine constructed directly** with `engine.NewEngine` and no `engine.WithQueryStatePublisher` keeps the old
+  behaviour: the state is stored when the segment ends and a promise may settle first. This includes `cleatctl replay`,
+  `cleat run` and the `cleat/wasmtest` harness. `cleat-worker` always installs a publisher.
+
+  The `engine` package implements the worker and the CLI and carries no stability
+  guarantee for embedders. Its exported identifiers may change or disappear
+  between releases. The supported interfaces are the HTTP API, the WASM ABI
+  ([ABI.md](../../ABI.md)) and the SDKs. See [engine/doc.go](../../engine/doc.go).
 - **A settled promise says the handler returned and its outcome was stored; it does not say the run survives.** If the
   store permanently refuses a write the run needs (for example its event writes), the run fails at the end of its
   segment, after the caller was told the update resolved. A store that is only briefly unavailable loses nothing: the
@@ -890,6 +912,15 @@ wait goes on to its original deadline (cleat#4539 part 1). For Go this is **engi
 and `TestPythonAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline`, which run a real
 component built from `python-sdk/examples/update_during_wait_for_event_workflow.py`; the SDK's own
 loop is pinned by its unit tests with a faked binding (`python-sdk/tests/test_wait_for_event.py`).
+
+**A `WaitForEvent` across the event cap (cleat#5050).** When a run reaches `--max-quota-events` while a `WaitForEvent` is in flight, the run
+continues as new and its successor restarts the guest from the original input. The engine carries the wait's deadline across that
+continuation: the predecessor records it on its continuation, the store writes it as an engine row at step 0 of the successor's own history
+(never into the guest's input), and the successor's wait takes it, so the wait still times out at its original deadline (never later than
+its own timeout). **Limit: the wait is matched by its identity (plugin, function, signal names, claim input) and by the recorded path that
+reached it.** A guest whose path to the wait depends on data that differs between runs, such as a generated id or timestamp, or an earlier
+wait answered on a different slice, is not matched, and its wait keeps a restarting window as before. A wait that is shorter than the time to
+the cap is unchanged. A wait held by the scheduler still advances no quota counter, so this does not bound a held wait's rows.
 
 An update already pending when the workflow calls `WaitForEvent` is handled before the wait. For Go
 this is **measured for this SDK**

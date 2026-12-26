@@ -111,7 +111,13 @@ func (s *execSession) refuseIfSuspendedWith(call string, answer func() int64) (i
 // setDeferDrain brackets the host's own call to the guest's defer runner. It
 // is unexported and reached by interface assertion from the backend, so no
 // caller outside the engine can permit new work in a defer segment.
-func (s *execSession) setDeferDrain(on bool) { s.inDeferDrain = on }
+func (s *execSession) setDeferDrain(on bool) {
+	wasDraining := s.inDeferDrain
+	s.inDeferDrain = on
+	if tr := s.hostCallTrace; tr != nil && on && !wasDraining {
+		tr.publish(tr.enqueue(HostCallTraceEvent{Kind: "drain host"}))
+	}
+}
 
 // callRecordsNothing* name the paths on which a call answers WITHOUT recording the call's event, each by the reason its Fresh gives to RecordsNothing, so callStep
 // can list them (RecordsNothingOn) and a Fresh that records nothing for a reason that is not here is reported (cleat#4152, G3). The event cap is NOT one of them:
@@ -190,7 +196,8 @@ func callRequestIdentity(verb string, a stepArgs, rec *EventRecord) string {
 
 // atEventCap reports whether this session has recorded as many durable events as --max-quota-events allows.
 func (s *execSession) atEventCap() bool {
-	return s.engine.maxEventsPerWorkflow > 0 && s.eventCount >= s.engine.maxEventsPerWorkflow
+	// The seed row (cleat#5050) is the engine's, not the guest's, so it costs the guest no event budget.
+	return s.engine.maxEventsPerWorkflow > 0 && s.eventCount-s.seedRows >= s.engine.maxEventsPerWorkflow
 }
 
 // triggerEventCapContinueAsNew starts the continue-as-new that the event cap asks for. freshCall and the no-wait awaits share it, so
@@ -201,7 +208,7 @@ func (s *execSession) triggerEventCapContinueAsNew(ctx context.Context, m api.Mo
 	if s.engine.Metrics != nil {
 		s.engine.Metrics.RecordContinueAsNew(ctx, "event_cap")
 	}
-	s.engine.log().InfoContext(ctx, "auto-ContinueAsNew triggered", "workflow_id", s.workflowID, "tenant_id", s.tenantID, "event_count", s.eventCount, "max", s.engine.maxEventsPerWorkflow)
+	s.engine.log().InfoContext(ctx, "auto-ContinueAsNew triggered", "workflow_id", s.workflowID, "tenant_id", s.tenantID, "event_count", s.eventCount, "seed_rows", s.seedRows, "max", s.engine.maxEventsPerWorkflow)
 	s.ContinueAsNew(ctx, m, s.originalInput)
 }
 
@@ -283,7 +290,7 @@ func (s *execSession) freshCall(c *stepCtx) int64 {
 	// Check event cap: if the number of events has reached the limit, auto-trigger
 	// ContinueAsNew to start a fresh run with reset event_count. Events are
 	// tracked locally in the session (no DB query per call).
-	if s.engine.maxEventsPerWorkflow > 0 && s.eventCount >= s.engine.maxEventsPerWorkflow && !s.autoContinueAsNewTriggered {
+	if s.atEventCap() && !s.autoContinueAsNewTriggered {
 		c.ContinueAsNewAtEventCap()
 		// Refuse the call rather than closing the module.
 		//
@@ -1148,6 +1155,9 @@ func init() { registerStepSpec(&deferStep) }
 // applied to output rather than to effects -- and it is the one determinism
 // property this call does have.
 func (s *execSession) DurableLog(ctx context.Context, m api.Module, message string) int64 {
+	if tr := s.hostCallTrace; tr != nil {
+		tr.markLog(message)
+	}
 	if s.isReplay {
 		return 0
 	}

@@ -1,0 +1,10 @@
+# Existing exported raw SQL handles preserved for API compatibility.
+# Shrink-only: remove an entry when its declaration stops exposing the handle.
+plugin/field TenantPools.OwnerDB
+plugin/func NewTenantPools
+plugin/func ReconcileTenantRolePasswords
+plugin/func RegisterPluginTables
+plugin/func RunDownMigrations
+plugin/func RunMigrations
+plugin/func VerifyMigrations
+plugin/method TenantPools.For

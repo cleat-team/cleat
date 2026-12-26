@@ -167,16 +167,21 @@ func chainCalls(dir string, names ...string) ([]chainCall, error) {
 }
 
 // chainCallFindings is empty when the chain is built in exactly one way: main() calls composeRequestChain
-// once, and composeAuthChain and tenantResolverMiddleware are called only from composeRequestChain.
+// once, and composeRequestChain installs authentication, the header wrapper, and the role refusal.
 func chainCallFindings(calls []chainCall) []string {
 	var out []string
-	mainCalls := 0
+	mainCalls, refusalCalls := 0, 0
 	for _, c := range calls {
 		switch {
 		case c.callee == "composeRequestChain" && c.file == "main.go" && c.in == "main":
 			mainCalls++
 			if mainCalls > 1 {
 				out = append(out, "a SECOND call of composeRequestChain from main: "+c.String())
+			}
+		case c.callee == "routeRoleProvisionRefusal" && c.file == "auth_chain.go" && c.in == "composeRequestChain":
+			refusalCalls++
+			if refusalCalls > 1 {
+				out = append(out, "a SECOND call of routeRoleProvisionRefusal: "+c.String())
 			}
 		case (c.callee == "composeAuthChain" || c.callee == "tenantResolverMiddleware") && c.in == "composeRequestChain":
 			// the one place the order is written down
@@ -187,11 +192,14 @@ func chainCallFindings(calls []chainCall) []string {
 	if mainCalls == 0 {
 		out = append(out, "main() does not call composeRequestChain, so the chain a worker runs is not the chain the tests measure")
 	}
+	if refusalCalls == 0 {
+		out = append(out, "composeRequestChain does not call routeRoleProvisionRefusal")
+	}
 	return out
 }
 
 func TestTheChainAWorkerRunsIsTheChainTheTestsMeasure(t *testing.T) {
-	calls, err := chainCalls(".", "composeRequestChain", "composeAuthChain", "tenantResolverMiddleware")
+	calls, err := chainCalls(".", "composeRequestChain", "composeAuthChain", "tenantResolverMiddleware", "routeRoleProvisionRefusal")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +211,7 @@ func TestTheChainAWorkerRunsIsTheChainTheTestsMeasure(t *testing.T) {
 }
 
 func TestTheChainCallGuardSeesWhatItIsFor(t *testing.T) {
-	const chainFile = "package main\nfunc composeRequestChain() { composeAuthChain(); tenantResolverMiddleware() }\n"
+	const chainFile = "package main\nfunc composeRequestChain() { routeRoleProvisionRefusal(); composeAuthChain(); tenantResolverMiddleware() }\n"
 	const mainOK = "package main\nfunc main() { composeRequestChain() }\n"
 	for _, tc := range []struct {
 		name  string
@@ -215,6 +223,16 @@ func TestTheChainCallGuardSeesWhatItIsFor(t *testing.T) {
 			"auth_chain.go": chainFile,
 			"main.go":       "package main\nfunc main() { composeRequestChain(); tenantResolverMiddleware(); composeAuthChain() }\n",
 		}, "unexpected: main.go: main calls tenantResolverMiddleware"},
+		{"main calls the role refusal directly", map[string]string{
+			"auth_chain.go": chainFile,
+			"main.go":       "package main\nfunc main() { composeRequestChain(); routeRoleProvisionRefusal() }\n",
+		}, "unexpected: main.go: main calls routeRoleProvisionRefusal"},
+		{"the role refusal is missing", map[string]string{
+			"auth_chain.go": strings.Replace(chainFile, "routeRoleProvisionRefusal(); ", "", 1), "main.go": mainOK,
+		}, "does not call routeRoleProvisionRefusal"},
+		{"the role refusal is installed twice", map[string]string{
+			"auth_chain.go": strings.Replace(chainFile, "routeRoleProvisionRefusal(); ", "routeRoleProvisionRefusal(); routeRoleProvisionRefusal(); ", 1), "main.go": mainOK,
+		}, "a SECOND call of routeRoleProvisionRefusal"},
 		{"main calls composeAuthChain directly instead", map[string]string{
 			"auth_chain.go": chainFile,
 			"main.go":       "package main\nfunc main() { composeAuthChain() }\n",
@@ -244,7 +262,7 @@ func TestTheChainCallGuardSeesWhatItIsFor(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			calls, err := chainCalls(dir, "composeRequestChain", "composeAuthChain", "tenantResolverMiddleware")
+			calls, err := chainCalls(dir, "composeRequestChain", "composeAuthChain", "tenantResolverMiddleware", "routeRoleProvisionRefusal")
 			if err != nil {
 				t.Fatal(err)
 			}

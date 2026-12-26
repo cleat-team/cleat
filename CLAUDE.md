@@ -1843,7 +1843,7 @@ to check a PR against before asking for a review.
 - `wasmrw/` — WASM read/write helpers (small; production code duplicates this inline)
 - `plugin/` — Plugin runtime and interface
 - `auth/` — Tenant and auth stores
-- `pluginapi/` — Public re-exports for external plugin authors
+- `pluginapi/` — Compatibility aliases for the old in-tree plugin import path
 - `internal/` — Non-public support packages (analyzer, callgraph, closure, plugingen,
   telemetry, transform)
 - `cleat/` — Public Go API (cleattest, embedded, localdev, wasmtest, ai, backendkit)

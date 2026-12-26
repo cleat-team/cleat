@@ -18,6 +18,10 @@ var coreTables = []string{
 	"admin.orgs",
 	"admin.plugin_tables",
 	"admin.plugin_dep_overrides",
+	"admin.capability_admission_overrides",
+	"admin.registered_capabilities",
+	"admin.schedule_coverage_marks",
+	"admin.schedule_coverage_state",
 	"admin.registered_plugins",
 	"admin.operator_api_keys",
 	"admin.tenant_api_keys",
@@ -55,6 +59,7 @@ var coreTables = []string{
 	"workflow_memory_samples",
 	"workflow_memory_stats",
 	"workflow_payloads",
+	"workflow_state_sort",
 	"workflow_promises",
 	"workflow_routing",
 	"workflow_schedules",
@@ -110,18 +115,20 @@ var postgresOnlyTables = map[string]bool{
 // 005. The tenant tombstone is the same kind of table: dropping a tenant over the API is
 // PostgreSQL and SQL Server only (cleat#3552, 007_a_dropped_tenant_leaves_a_tombstone.sql
 // on both, and MySQL has none). The four change-feed tables (cleat#4553) joined them when
-// SQL Server got migration 026. A MySQL deployment lacking them is healthy, for the reason
-// postgresOnlyTables gives about its own members.
+// SQL Server got migration 026. Fleet schedule coverage evidence shares the PostgreSQL
+// and SQL Server footprint (cleat#5116). MySQL deployments can omit these tables.
 var notOnMySQLTables = map[string]bool{
-	"admin.tenant_tombstones": true,
-	"change_feed_meta":        true,
-	"library.bundle_members":  true,
-	"library.bundles":         true,
-	"library.members":         true,
-	"tenant_library_installs": true,
-	"workflow_change_heads":   true,
-	"workflow_change_marks":   true,
-	"workflow_changes":        true,
+	"admin.schedule_coverage_marks": true,
+	"admin.schedule_coverage_state": true,
+	"admin.tenant_tombstones":       true,
+	"change_feed_meta":              true,
+	"library.bundle_members":        true,
+	"library.bundles":               true,
+	"library.members":               true,
+	"tenant_library_installs":       true,
+	"workflow_change_heads":         true,
+	"workflow_change_marks":         true,
+	"workflow_changes":              true,
 }
 
 // absentByDesign reports whether a core table is not expected on the named dialect

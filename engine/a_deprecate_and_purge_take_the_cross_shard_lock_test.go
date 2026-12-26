@@ -26,7 +26,7 @@ func (rs *realShards) gcEligibleOn(t *testing.T, i int, name string, version int
 }
 
 func TestTwoDeprecationsOfOneVersionLeaveEveryShardHoldingTheSameFlag(t *testing.T) {
-	rs := newRealShards(t, "cleat_3547_depr", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	o := otherThan(d, 2)
 	ctx := context.Background()
@@ -102,7 +102,7 @@ func TestTwoDeprecationsOfOneVersionLeaveEveryShardHoldingTheSameFlag(t *testing
 }
 
 func TestADeployCannotLandBetweenThePurgesOfTwoShards(t *testing.T) {
-	rs := newRealShards(t, "cleat_3547_purge", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	o := otherThan(d, 2)
 	ctx := context.Background()
@@ -164,7 +164,7 @@ func TestADeployCannotLandBetweenThePurgesOfTwoShards(t *testing.T) {
 }
 
 func TestADeprecateOrPurgeThatCannotTakeTheLockInTimeNamesWhatHoldsItAndWritesNothing(t *testing.T) {
-	rs := newRealShards(t, "cleat_3547_dptimeout", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	ctx := context.Background()
 	if err := rs.deploy(ctx, raceDefName, 1, defBytesA, false); err != nil {
@@ -224,7 +224,7 @@ func TestADeprecateOrPurgeThatCannotTakeTheLockInTimeNamesWhatHoldsItAndWritesNo
 }
 
 func TestADeprecateOrPurgeIsRefusedWhenTheDesignatedShardCannotLockAndASingleShardIsNot(t *testing.T) {
-	rs := newRealShards(t, "cleat_3547_dpnolock", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	ctx := context.Background()
 	if err := rs.deploy(ctx, raceDefName, 1, defBytesA, false); err != nil {
 		t.Fatalf("UNMEASURED: deploy: %v", err)

@@ -241,3 +241,38 @@ func TestAnIdleDispatchLoopPollsAgainWhenAWorkerAcceptsASignal(t *testing.T) {
 		t.Fatal("the idle loop did not poll when this worker accepted a signal: handleSignal does not reach the loop's wake channel, so a suspended signal wait waits for the next rung of the ladder (cleat#4507)")
 	}
 }
+
+// checkUnsuccessfulSignalHints sends requests to a held run's worker through
+// fake receipt stores. The caller checks the read count before actual delivery.
+func checkUnsuccessfulSignalHints(t *testing.T, holder *Worker, id string) {
+	t.Helper()
+	for _, row := range []struct {
+		name   string
+		store  engine.WorkflowStore
+		key    string
+		status int
+	}{
+		{"replayed receipt with a recipient", &receiptStore{
+			mockStore: &mockStore{}, receipt: engine.SignalReceipt{Replay: true, DeliveredTo: id},
+		}, "used-key", http.StatusOK},
+		{"receipt without a recipient", &receiptStore{
+			mockStore: &mockStore{}, receipt: engine.SignalReceipt{SignalID: 42},
+		}, "", http.StatusOK},
+		{"refused delivery", &mockStore{
+			deliverSignalFn: func(context.Context, string, string, string) error {
+				return &engine.WorkflowNotOpenError{Status: "done"}
+			},
+		}, "", http.StatusConflict},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/workflows/"+id+"/signal", strings.NewReader(goodSignalBody))
+		if row.key != "" {
+			req.Header.Set("Idempotency-Key", row.key)
+		}
+		api := &apiServer{store: row.store, worker: holder, maxBodySize: 1 << 20}
+		rec := httptest.NewRecorder()
+		api.handleWorkflows(rec, req)
+		if rec.Code != row.status {
+			t.Fatalf("%s returned %d, want %d: %s", row.name, rec.Code, row.status, rec.Body)
+		}
+	}
+}

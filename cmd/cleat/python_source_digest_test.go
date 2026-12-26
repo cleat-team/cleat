@@ -250,7 +250,7 @@ func TestPythonBuildDigestOverTheRealExample(t *testing.T) {
 		return digestFixtureToolchain(), nil
 	}
 
-	d, err := pythonBuildDigest(example, "hello", "", sdkDir)
+	d, err := pythonBuildDigest(example, "hello", "", sdkDir, "")
 	if err != nil {
 		t.Fatalf("pythonBuildDigest: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestPythonBuildDigestOverTheRealExample(t *testing.T) {
 	if received != sdkDir {
 		t.Errorf("pythonToolchainLookup received sdkDir %q, want %q", received, sdkDir)
 	}
-	again, err := pythonBuildDigest(example, "hello", "", sdkDir)
+	again, err := pythonBuildDigest(example, "hello", "", sdkDir, "")
 	if err != nil {
 		t.Fatalf("pythonBuildDigest (second call): %v", err)
 	}
@@ -273,7 +273,7 @@ func TestPythonBuildDigestOverTheRealExample(t *testing.T) {
 	pythonToolchainLookup = func(string) (pythonToolchain, error) {
 		return pythonToolchain{SDK: "9.9.9", Python: "3.12.15", ComponentizePy: "0.25.1"}, nil
 	}
-	other, err := pythonBuildDigest(example, "hello", "", sdkDir)
+	other, err := pythonBuildDigest(example, "hello", "", sdkDir, "")
 	if err != nil {
 		t.Fatalf("pythonBuildDigest with a different SDK: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestPythonBuildDigestOverTheRealExample(t *testing.T) {
 	pythonToolchainLookup = func(string) (pythonToolchain, error) {
 		return pythonToolchain{}, errors.New("no componentize-py")
 	}
-	got, err := pythonBuildDigest(example, "hello", "", sdkDir)
+	got, err := pythonBuildDigest(example, "hello", "", sdkDir, "")
 	if err == nil {
 		t.Fatal("a failing toolchain lookup returned no error")
 	}
@@ -307,7 +307,7 @@ func TestPythonBuildDigestOverTheRealExample(t *testing.T) {
 		t.Fatalf("symlink entry: %v", err)
 	}
 	pythonToolchainLookup = func(string) (pythonToolchain, error) { return digestFixtureToolchain(), nil }
-	if got, err := pythonBuildDigest(entry, "hello", "", sdkDir); err == nil {
+	if got, err := pythonBuildDigest(entry, "hello", "", sdkDir, ""); err == nil {
 		t.Errorf("an entry file that resolves outside the *.py scan returned digest %q and no error", got)
 	}
 }

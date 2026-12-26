@@ -37,7 +37,14 @@ CI_FILE="${1:-$REPO_ROOT/.github/workflows/ci.yml}"
 #     three dialects, no -race, which this guard does not scan). Still run
 #     on every PR via Tier 1 Gate, and under -race on a 4-hour schedule --
 #     .github/workflows/engine-race.yml.
-EXEMPT="examples testdata benchmarks tests packages scripts engine"
+#   contract                      — Go-tested by the chained
+#     `GOWORK=off go test ./contract/ ./contract/validate ./deploy/capabilities/ -count=1`
+#     in scripts/check-doc-consistency.sh (Lint), cleat#4946 slices 1-2. The
+#     exemption is by top-level directory, so `contract/validate` is covered by it.
+#   deploy                        — deploy/capabilities/database_test.go loads the
+#     shipped file form through the startup gate; the same chained step runs it.
+#     The rest of deploy/ is shell scripts, not Go.
+EXEMPT="examples testdata benchmarks tests packages scripts engine contract deploy"
 
 cd "$REPO_ROOT"
 
@@ -136,7 +143,8 @@ echo "OK: all $count top-level Go package dirs are covered or exempt."
 # why here.
 # Adding a name here requires saying why, immediately below this line.
 #
-# Empty: every suite under tests/ is now run by a workflow (tests/chaos by chaos.yml, cleat#4169). Keep it that way.
+# (empty) hostcalls was the last entry: S7a (docs/design/cross-sdk-conformance.md) added
+# .github/workflows/hostcalls.yml, which runs `go test ./tests/hostcalls/...` in both legs and in the aggregate.
 UNWIRED_SUITES=""
 
 unreferenced=""

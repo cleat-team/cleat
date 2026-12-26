@@ -10,7 +10,7 @@ detects a pattern that would break workflow determinism during replay.
 `h.SideEffect(...)` or `cleat.SideEffectTyped(h, ...)` call** (cleat#4123): E003 (`time.Now`), E007 (`math/rand`), E018 (`math/rand/v2`),
 E017 (`crypto/rand`) and E021 (ranging over a map). That function runs **once**, on first execution, and its **value** is what is recorded
 and replayed, so it is exactly where a clock read or entropy is meant to go. **Nothing else is relaxed inside it:** a goroutine (E001), a
-channel (E002), a call through an interface (E008) or a function value (E009), `close` (E012), atomics (E013), sleeping and timers, `net/http`,
+channel (E002), a call through an interface (E008) or an unresolved function value (E009), `close` (E012), atomics (E013), sleeping and timers, `net/http`,
 `database/sql`, printing and `os` are still refused, because their effects are not the recorded value (a goroutine started in the literal can
 outlive it and make host calls on the first run only, so replay diverges). The same construct anywhere else in the workflow is still refused,
 including after the literal in the same function, and a `SideEffect` method on a type that is not `cleat.HostCalls` earns no exemption.
@@ -21,10 +21,8 @@ id, err := h.SideEffect(func() (string, error) {
 })
 ```
 
-A **named** function passed to `SideEffect` is outside the exemption. In practice the scan validates only functions in the durable closure,
-and a function that calls no host method is not in it, so a pure named function is not checked either way; this is pinned by
-`internal/closure/side_effect_nondeterminism_test.go` so a change to it is deliberate. The function must still make no host calls: each
-consumes a step of the history.
+A **named** function passed to `SideEffect` is reachable through the reference and follows the ordinary validation rules, even if it
+makes no host calls. The callback must make no host calls because each host call consumes a step of the history.
 
 ## Error Code Overview
 
@@ -38,7 +36,7 @@ consumes a step of the history.
 | [E006](#e006--databasesql) | `database/sql` | Error |
 | [E007](#e007--mathrand) | `math/rand` | Error |
 | [E008](#e008--interface-dispatch) | Interface dispatch | Warning |
-| [E009](#e009--function-value-calls) | Function-value calls | Warning |
+| [E009](#e009--function-value-calls) | Function-value calls | Error |
 | [E010](#e010--os-package) | `os` package usage | Error |
 | [E011](#e011--reflect-package) | `reflect` package | Error |
 | [E012](#e012--close-on-channels) | `close()` on channels | Error |
@@ -311,21 +309,28 @@ result := svc.DoWork(input)
 
 **Source:** `internal/closure` (static analyzer)
 
-**Cause:** The workflow function calls a function value stored in a
-variable. The analyzer cannot statically resolve the call target, so it
-cannot verify the callee is safe for workflow use.
+E009 fails `cleat build` with exit status 1 when the analyzer cannot verify
+every origin of an indirect call. Local function literals and named functions
+or concrete methods with validated bodies can be called through local variables.
+The analyzer checks referenced bodies for the usual workflow errors, even when
+the reference is passed as an argument or never called.
 
-**Fix:** Replace function-value calls with direct function calls or inline
-the logic.
+An external callback or an opaque origin still raises E009. This includes calls
+through function fields (`s.callback()`), indexed values (`fns[i]()`), pointers
+(`(*fp)()`), and function results (`getFn()()`). These forms could previously
+bypass E009. A target that would gain a HostCalls parameter during automatic
+threading also raises E009 because its function value would change signature.
 
-**Example:**
+Use a direct call to an allowed function or inline the logic when the analyzer
+cannot trace the origin. For an auto-threaded callback, declare and pass its
+HostCalls parameter explicitly.
+
 ```go
-// BAD -- function value call (unverifiable):
-fn := someFunc
-result := fn(input)
+double := func(n int) int { return n * 2 }
+result := double(input) // allowed
 
-// GOOD -- direct function call:
-result := someFunc(input)
+clock := time.Now
+stamp := clock() // E009: the referenced body is outside the analyzed packages
 ```
 
 ---

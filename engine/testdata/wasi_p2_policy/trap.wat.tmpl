@@ -1,0 +1,21 @@
+;; A guest that calls ONE WASI function and, if the call comes back, returns {"ok":true}. The policy test asserts the call does not come back.
+;; @MODULE@ / @FUNC@ / @SIG@ / @CALL@ are substituted by build.sh. cleat#1381.
+(module
+  (import "@MODULE@" "@FUNC@" (func $f @SIG@))
+  (memory (export "memory") 2)
+  (data (i32.const 512) "{\"ok\":true}")
+  (global $heap (mut i32) (i32.const 4096))
+  (func (export "cabi_realloc") (param $old i32) (param $oldsz i32) (param $align i32) (param $new i32) (result i32)
+    (local $p i32)
+    ;; aligned: wasmtime refuses a realloc result that is not a multiple of the requested alignment
+    (local.set $p (i32.and (i32.add (global.get $heap) (i32.sub (local.get $align) (i32.const 1)))
+                           (i32.xor (i32.sub (local.get $align) (i32.const 1)) (i32.const -1))))
+    (global.set $heap (i32.add (local.get $p) (local.get $new)))
+    (local.get $p))
+  (func (export "run") (param $ptr i32) (param $len i32) (result i32)
+    @CALL@
+    (i32.store8 (i32.const 32) (i32.const 0))
+    (i32.store (i32.const 36) (i32.const 512))
+    (i32.store (i32.const 40) (i32.const 11))
+    (i32.const 32))
+  (func (export "run-deferred") (result i32) (i32.const 0)))

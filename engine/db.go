@@ -365,7 +365,15 @@ func (s *PostgresStore) setRLSOnTx(tx *sql.Tx) error {
 // ensuring all subsequent queries in the transaction are scoped to the
 // current tenant. The caller must commit or rollback the returned tx.
 func (s *PostgresStore) beginTxWithRLS(ctx context.Context) (*sql.Tx, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	return s.beginTxWithRLSOptions(ctx, nil)
+}
+
+func (s *PostgresStore) beginReadCommittedTxWithRLS(ctx context.Context) (*sql.Tx, error) {
+	return s.beginTxWithRLSOptions(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+}
+
+func (s *PostgresStore) beginTxWithRLSOptions(ctx context.Context, options *sql.TxOptions) (*sql.Tx, error) {
+	tx, err := s.db.BeginTx(ctx, options)
 	if err != nil {
 		return nil, fmt.Errorf("beginTxWithRLS: begin tx: %w", err)
 	}
@@ -635,6 +643,12 @@ func (s *PostgresStore) ListWorkflows(ctx context.Context, filter WorkflowFilter
 	if err := s.queryStateFilterError(filter); err != nil {
 		return nil, err
 	}
+	if filter.OrderState != "" {
+		if s.SealsQueryState() {
+			return nil, ErrStateOrderUnavailableUnderEncryption
+		}
+		return s.stateListing().list(ctx, filter)
+	}
 	if err := listOrderError(filter); err != nil {
 		return nil, err
 	}
@@ -683,68 +697,80 @@ func (s *PostgresStore) scanListedWorkflows(ctx context.Context, rows *sql.Rows,
 	var workflows []WorkflowInstance
 	budget := listedStateBudget{limit: filter.MaxStateBytes}
 	for rows.Next() {
-		var wf WorkflowInstance
-		var nextWakeAt, createdAt sql.NullTime
-		var assignedTo, errorCode, errorOp, errorMsg, stateRaw sql.NullString
-		var stateVersion int64
-		dest := []any{&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
-			&assignedTo, &nextWakeAt, &errorCode, &errorOp, &errorMsg, &createdAt, &wf.Generation, &wf.Priority, &wf.TraceID, &wf.ReclaimCount,
-			&wf.CancellationRequested, &wf.CompletedBy}
-		if filter.IncludeState {
-			dest = append(dest, &stateRaw, &stateVersion)
+		wf, err := s.scanStateListRow(ctx, rows, filter)
+		if err != nil {
+			return nil, err
 		}
-		if err := rows.Scan(dest...); err != nil {
-			return nil, fmt.Errorf("scan workflow: %w", err)
+		if err := budget.charge(&wf); err != nil {
+			return nil, err
 		}
-		if filter.IncludeState {
-			wf.StateVersion = &stateVersion
-			// Opened with the store's own key, so a sealing deployment shows the state its caller could read
-			// from GET .../query one run at a time, and no more.
-			setListedState(&wf, stateRaw, s.openQueryState, filter.StateKeys)
-			if err := budget.charge(&wf); err != nil {
-				return nil, err
-			}
-		}
-		if nextWakeAt.Valid {
-			wf.NextWakeAt = nextWakeAt.Time
-		}
-		if createdAt.Valid {
-			wf.CreatedAt = createdAt.Time
-		}
-		wf.AssignedTo = assignedTo.String
-		// cleat#2312: decrypt what this listing reads. The guard above
-		// already refuses InputContains/ErrorContains under encryption, so
-		// this is purely for display -- there is no search result whose
-		// correctness depends on these values.
-		if decryptedInput, derr := s.decryptPayloadJSON(string(wf.Input)); derr == nil {
-			wf.Input = json.RawMessage(decryptedInput)
-		} else {
-			s.log().WarnContext(ctx, "decrypt listed workflow input failed", "workflow_id", wf.ID, "error", derr)
-		}
-		if decrypted, derr := s.decryptTextColumnFromStorage(errorCode.String, "error_code"); derr == nil {
-			wf.ErrorCode = decrypted
-		} else {
-			wf.ErrorCode = errorCode.String
-			s.log().WarnContext(ctx, "decrypt listed workflow error_code failed", "workflow_id", wf.ID, "error", derr)
-		}
-		if decrypted, derr := s.decryptTextColumnFromStorage(errorOp.String, "error_op"); derr == nil {
-			wf.ErrorOp = decrypted
-		} else {
-			wf.ErrorOp = errorOp.String
-			s.log().WarnContext(ctx, "decrypt listed workflow error_op failed", "workflow_id", wf.ID, "error", derr)
-		}
-		if decrypted, derr := s.decryptTextColumnFromStorage(errorMsg.String, "error_msg"); derr == nil {
-			wf.Error = decrypted
-		} else {
-			wf.Error = errorMsg.String
-			s.log().WarnContext(ctx, "decrypt listed workflow error_msg failed", "workflow_id", wf.ID, "error", derr)
-		}
+
 		workflows = append(workflows, wf)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return workflows, nil
+}
+
+func (s *PostgresStore) scanStateListRow(ctx context.Context, rows *sql.Rows, filter WorkflowFilter) (WorkflowInstance, error) {
+	var wf WorkflowInstance
+	var nextWakeAt, createdAt sql.NullTime
+	var assignedTo, errorCode, errorOp, errorMsg, stateRaw sql.NullString
+	var defName sql.NullString
+	var defVersion sql.NullInt32
+	var stateVersion int64
+	dest := []any{&wf.ID, &defName, &defVersion, &wf.Status, &wf.Input,
+		&assignedTo, &nextWakeAt, &errorCode, &errorOp, &errorMsg, &createdAt, &wf.Generation, &wf.Priority, &wf.TraceID, &wf.ReclaimCount,
+		&wf.CancellationRequested, &wf.CompletedBy}
+	if filter.IncludeState {
+		dest = append(dest, &stateRaw, &stateVersion)
+	}
+	if err := rows.Scan(dest...); err != nil {
+		return WorkflowInstance{}, fmt.Errorf("scan workflow: %w", err)
+	}
+	wf.DefName, wf.DefVersion = defName.String, int(defVersion.Int32)
+	if filter.IncludeState {
+		wf.StateVersion = &stateVersion
+		// Opened with the store's own key, so a sealing deployment shows the state its caller could read
+		// from GET .../query one run at a time, and no more.
+		setListedState(&wf, stateRaw, s.openQueryState, filter.StateKeys)
+	}
+	if nextWakeAt.Valid {
+		wf.NextWakeAt = nextWakeAt.Time
+	}
+	if createdAt.Valid {
+		wf.CreatedAt = createdAt.Time
+	}
+	wf.AssignedTo = assignedTo.String
+	// cleat#2312: decrypt what this listing reads. The guard above
+	// already refuses InputContains/ErrorContains under encryption, so
+	// this is purely for display -- there is no search result whose
+	// correctness depends on these values.
+	if decryptedInput, derr := s.decryptPayloadJSON(string(wf.Input)); derr == nil {
+		wf.Input = json.RawMessage(decryptedInput)
+	} else {
+		s.log().WarnContext(ctx, "decrypt listed workflow input failed", "workflow_id", wf.ID, "error", derr)
+	}
+	if decrypted, derr := s.decryptTextColumnFromStorage(errorCode.String, "error_code"); derr == nil {
+		wf.ErrorCode = decrypted
+	} else {
+		wf.ErrorCode = errorCode.String
+		s.log().WarnContext(ctx, "decrypt listed workflow error_code failed", "workflow_id", wf.ID, "error", derr)
+	}
+	if decrypted, derr := s.decryptTextColumnFromStorage(errorOp.String, "error_op"); derr == nil {
+		wf.ErrorOp = decrypted
+	} else {
+		wf.ErrorOp = errorOp.String
+		s.log().WarnContext(ctx, "decrypt listed workflow error_op failed", "workflow_id", wf.ID, "error", derr)
+	}
+	if decrypted, derr := s.decryptTextColumnFromStorage(errorMsg.String, "error_msg"); derr == nil {
+		wf.Error = decrypted
+	} else {
+		wf.Error = errorMsg.String
+		s.log().WarnContext(ctx, "decrypt listed workflow error_msg failed", "workflow_id", wf.ID, "error", derr)
+	}
+	return wf, nil
 }
 
 // GetWorkflowByID returns a single workflow instance by ID.

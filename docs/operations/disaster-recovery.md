@@ -185,6 +185,7 @@ each cycle, the reaper:
 3. Sets `status` to `ready` so the instances are picked up by the claim loop
 
 ```sql
+-- ILLUSTRATION: the reaper's recovery query.
 -- The reaper runs this query on each cycle (illustrative; the actual
 -- threshold is a Go-side duration passed as a parameter, not a literal):
 UPDATE workflow_instances

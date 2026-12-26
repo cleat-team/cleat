@@ -125,7 +125,7 @@ func TestADisabledWebhookDoesNotDeliver(t *testing.T) {
 				}
 			}
 			send := func(id uuid.UUID, n int) error {
-				cc := &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-3539", DB: be.DB}
+				cc := &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-3539"}
 				sendCtx := plugin.WithCallContext(auth.WithTenantID(context.Background(), tenantID), cc)
 				_, err := p.sendWebhook(sendCtx, fmt.Sprintf(`{"webhook_id":%q,"event_type":"test.event","payload":{"n":%d}}`, id, n))
 				return err

@@ -366,6 +366,28 @@ go install ./cmd/cleat-worker
 go install ./cmd/cleat-gen
 ```
 
+## Package stability and supported interfaces
+
+The `engine` package implements the worker and the CLI and carries no stability
+guarantee for embedders. Its exported identifiers may change or disappear
+between releases. The supported interfaces are the HTTP API, the WASM ABI
+([ABI.md](ABI.md)) and the [SDKs](docs/reference/sdk-api.md).
+The [plugin Go API](docs/contributor/plugins/plugin-developer-guide.md#plugins-are-part-of-the-os)
+is internal by intent, with no stability promise. It serves in-tree drivers (cleat#4940).
+
+Code in `cmd/`, the Go SDK module (`cleat/`), and the plugin harness
+(`tests/plugin-harness/`) imports `engine`, as do tests across the repository.
+When changing an exported engine identifier, update every in-repository
+consumer in the same pull request. Derive the set of names used by those
+consumers from current source when needed to avoid maintaining a stale list.
+
+In `cleat/wasmtest`, `Execute` and `Replay` use the SDK's `Event` type.
+`H()`, `Runtime()`, `WithPluginRegistry`, `Caller()`, and the in-memory stores
+and workflow state are documented as non-contract extensions.
+Where an SDK API exposes an engine type, support covers
+only the behavior documented by the SDK. See [#4938](https://github.com/cleat-team/cleat/issues/4938)
+and the package stability statement in [engine/doc.go](engine/doc.go).
+
 ## Test commands by category
 
 ```bash
@@ -376,9 +398,8 @@ go test -short ./...
 #
 # -p 1 is required, not tuning. Several packages are database-backed and share
 # one database; engine/testutil's CleanupPostgresTestData is an unqualified
-# DELETE across eleven tables, so packages run concurrently delete each other's
-# fixtures mid-test. The result looks like a flaky product defect and is not
-# one. See the header of scripts/skip-ledger.tsv.
+# DELETE across shared tables including workflow_instances, so concurrent
+# packages delete each other's fixtures mid-test. See the header of scripts/skip-ledger.tsv.
 go test -count=1 -p 1 ./...
 
 # Tests for a specific package

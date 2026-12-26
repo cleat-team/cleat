@@ -161,7 +161,6 @@ func TestAnIngestedEventIsListedAndAwaited(t *testing.T) {
 			cc := &plugin.CallContext{
 				TenantID:   tenantID.String(),
 				WorkflowID: "wf-test",
-				DB:         be.DB,
 			}
 			// auth.WithTenantID + plugin.WithCallContext, the same pairing this
 			// PR's sibling notifications test uses, for the same reason: RLS on

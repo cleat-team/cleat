@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/cleat-team/cleat/engine"
@@ -298,17 +299,54 @@ func TestTwoWorkflowsWhoseNamesSanitiseAlikeDoNotCollide(t *testing.T) {
 
 	seen := map[string]string{}
 	for p, v := range paths {
-		opID, _ := v.(map[string]any)["post"].(map[string]any)["operationId"].(string)
-		if prev, dup := seen[opID]; dup {
-			t.Errorf("operationId %q is used by both %q and %q; OpenAPI requires it to be unique", opID, prev, p)
+		item, ok := v.(map[string]any)
+		if !ok {
+			t.Fatalf("path item %q is %T, not an object", p, v)
 		}
-		seen[opID] = p
+		// EVERY method the path item carries, not just "post": the document now
+		// covers the whole HTTP API, and most of its path items are GET-only.
+		// The single-method assertion this replaces panicked on the first of
+		// them, which is why it was rewritten rather than extended.
+		for method, raw := range item {
+			op, ok := raw.(map[string]any)
+			if !ok {
+				continue // path-item fields such as "parameters" are not operations
+			}
+			opID, _ := op["operationId"].(string)
+			if opID == "" {
+				t.Errorf("%s %s carries no operationId", strings.ToUpper(method), p)
+				continue
+			}
+			if prev, dup := seen[opID]; dup {
+				t.Errorf("operationId %q is used by both %s and %s %s; OpenAPI requires it to be unique",
+					opID, prev, strings.ToUpper(method), p)
+			}
+			seen[opID] = strings.ToUpper(method) + " " + p
+		}
 	}
 
+	// A count is not the intent, and it breaks as soon as the document grows a
+	// shared schema. The intent is that neither workflow's result schema was
+	// overwritten by the other's, so count the schemas this test is ABOUT --
+	// the ones ending ".result" (resultSchemaName's shape). Everything else in
+	// the namespace (the shared Error, and the wire components child C1
+	// registers) is published for every tenant and is not a workflow's result.
+	//
+	// Filtering by the name SHAPE rather than by a hand-list of known shared
+	// names is deliberate: a hand-list would hide exactly the overwrite this
+	// test exists to catch, because a colliding result schema would simply be
+	// added to the list of names to skip.
 	schemas, _ := doc["components"].(map[string]any)["schemas"].(map[string]any)
-	if len(schemas) != 2 {
-		t.Errorf("components.schemas holds %d entries, want 2 -- one workflow's result schema was overwritten: %v",
-			len(schemas), schemas)
+	results := map[string]any{}
+	for name, schema := range schemas {
+		if !strings.HasSuffix(name, ".result") {
+			continue // shared by every operation, not a workflow's result
+		}
+		results[name] = schema
+	}
+	if len(results) != 2 {
+		t.Errorf("components.schemas holds %d result schema(s), want 2 -- one workflow's result schema was "+
+			"overwritten (the full set is %v)", len(results), schemas)
 	}
 }
 

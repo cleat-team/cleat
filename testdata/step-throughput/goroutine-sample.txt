@@ -1,0 +1,12 @@
+dumps taken: 80; dumps with a goroutine inside the flush path: 79; goroutines counted: 79
+top frame of those goroutines:
+   74  internal/poll.runtime_pollWait
+    3  syscall.syscalln
+    1  github.com/lib/pq.
+    1  database/sql.
+most common stacks (top 6 frames):
+   74  poll.runtime_pollWait <- poll. <- poll. <- poll. <- net. <- net.
+    2  syscall.syscalln <- syscall.syscall <- syscall.write <- syscall.Write <- poll.ignoringEINTRIO <- poll.
+    1  syscall.syscalln <- syscall.syscall <- syscall.read <- syscall.Read <- poll.ignoringEINTRIO <- poll.
+    1  pq. <- pq. <- pq. <- pq. <- sql. <- sql.withLock
+    1  sql. <- sql. <- sql. <- engine. <- engine. <- engine.

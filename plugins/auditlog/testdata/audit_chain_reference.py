@@ -9,6 +9,12 @@ agreeing is evidence; one implementation agreeing with its own output is not.
 
     python3 audit_chain_reference.py generate > chain_vectors.json
     python3 audit_chain_reference.py verify   < chain_vectors.json
+    python3 audit_chain_reference.py compare-deleted --tenant <id> --deleted <file> \
+        --kept access=<file> --kept domain=<file>
+
+The disposal comparer exits 0 when the deleted rows match the kept exports,
+1 with a row and rule (unchained, own_hash, or set) on mismatch, and 2 when
+an input cannot be read or decoded.
 
 The hash of a row is
 
@@ -20,10 +26,12 @@ Every field is text: integers are decimal, UUIDs are lowercase and hyphenated, t
 timestamp is UTC to the microsecond as YYYY-MM-DDTHH:MM:SS.ffffffZ, and metadata is
 canonical JSON (see canonical_json). prev_hash of a tenant's first row is 32 zero bytes.
 """
+import argparse
 import hashlib
 import json
 import re
 import sys
+import uuid
 from datetime import datetime, timedelta, timezone
 
 DOMAIN = b"cleat-audit-chain-v1\x00"
@@ -527,5 +535,77 @@ def verify_export():
     sys.exit(1 if breaks else 0)
 
 
+def json_lines(path):
+    with open(path, encoding="utf-8") as source:
+        for number, line in enumerate(source, 1):
+            try:
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    raise ValueError("expected a JSON object")
+                yield record
+            except (KeyError, TypeError, ValueError, OverflowError) as err:
+                raise ValueError(f"{path}:{number}: {err}") from err
+
+
+def normalized_event_id(value):
+    if not isinstance(value, str):
+        raise ValueError("expected a UUID string for the event id")
+    return str(uuid.UUID(value))
+
+
+def normalized_hash(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value.strip()):
+        raise ValueError("expected a 32-byte hexadecimal hash")
+    return value.strip().lower()
+
+
+def compare_deleted():
+    parser = argparse.ArgumentParser(prog="audit_chain_reference.py compare-deleted")
+    parser.add_argument("--tenant", required=True, type=uuid.UUID)
+    parser.add_argument("--deleted", required=True)
+    parser.add_argument("--kept", required=True, action="append", metavar="STREAM=FILE")
+    args = parser.parse_args(sys.argv[2:])
+    kept, deleted = set(), set()
+    try:
+        for arg in args.kept:
+            stream, _, path = arg.partition("=")
+            if not stream or not path:
+                parser.error("--kept requires STREAM=FILE")
+            for event in json_lines(path):
+                if event.get("type") != "checkpoint":
+                    kept.add((stream, normalized_event_id(event["id"]), normalized_hash(event["hash"])))
+
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        for row in json_lines(args.deleted):
+            stream, event_id = row["stream"], normalized_event_id(row["id"])
+            if not isinstance(stream, str):
+                raise ValueError("expected a stream name")
+            if row.get("seq") is None:
+                print(f"unchained: {stream}/{event_id}", file=sys.stderr)
+                return 1
+            if type(row["micros"]) is not int or type(row["seq"]) is not int:
+                raise ValueError("expected integer micros and seq")
+            row.update(tenant_id=str(args.tenant), id=event_id,
+                       timestamp=(epoch + timedelta(microseconds=row["micros"])).isoformat())
+            stored = normalized_hash(row["row_hash"])
+            previous = bytes.fromhex(normalized_hash(row["prev_hash"]))
+            if row_hash(previous, row).hex() != stored:
+                print(f"own_hash: {stream}/{event_id}", file=sys.stderr)
+                return 1
+            deleted.add((stream, event_id, stored))
+
+        if kept != deleted:
+            stream, event_id, digest = min(kept ^ deleted)
+            side = "kept" if (stream, event_id, digest) in kept else "deleted"
+            print(f"set: {stream}/{event_id} ({side} only)", file=sys.stderr)
+            return 1
+        return 0
+    except (OSError, KeyError, TypeError, ValueError, OverflowError) as err:
+        print(f"compare-deleted: {err}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "compare-deleted":
+        sys.exit(compare_deleted())
     {"generate": generate, "verify": verify, "verify-export": verify_export}[sys.argv[1]]()

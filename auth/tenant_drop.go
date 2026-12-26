@@ -6,11 +6,13 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cleat-team/cleat/internal/auditexpect"
 	"github.com/cleat-team/cleat/internal/tenantdrop"
 )
 
@@ -65,6 +67,14 @@ func (e *DropRefusedError) Error() string {
 type DropRequest struct {
 	TenantID uuid.UUID
 
+	// Incarnation binds a checked request to the tenant described by its plan.
+	// A nil value binds the drop by ID alone.
+	Incarnation *int64
+
+	// AuditExpectation requests a comparison under the audit writer's locks.
+	// A nil value accepts audit loss, with or without an incarnation binding.
+	AuditExpectation *auditexpect.Expectation
+
 	// DroppedBy is the principal making the request: the same string the tenant's created_by uses, so
 	// "clew-service" for a provision key and "operator:<KeyID>" for an admin key. Required.
 	DroppedBy string
@@ -91,6 +101,9 @@ type Tombstone struct {
 	DroppedBy string
 	DroppedAt time.Time
 
+	// Incarnation is absent for tombstones written before S5k.
+	Incarnation *int64
+
 	// AuditChainSeq and AuditChainHash are where the dropped tenant's ACCESS audit chain ended. Nil when
 	// the tenant had no chain in that stream: the audit plugin was not installed, or never recorded a row
 	// for it. The names are unchanged since cleat#3552 and now mean the access stream specifically;
@@ -115,7 +128,10 @@ const (
 
 // DropResult is the outcome of DropTenant.
 type DropResult struct {
-	Tombstone Tombstone
+	Tombstone          Tombstone
+	AuditCoverage      auditexpect.Expectation
+	AuditExpectation   string
+	AuditUnchainedLoss int64
 
 	// AlreadyDropped is true when the tenant was gone and its tombstone was found: a repeat of a drop that
 	// succeeded. Nothing was changed by this call.
@@ -134,19 +150,19 @@ func dropStatements(dialect string) (dropStmts, error) {
 	switch dialect {
 	case DialectPostgres:
 		return dropStmts{
-			lockTenant:    `SELECT name, org_id::text, COALESCE(created_by, ''), suspended FROM admin.tenants WHERE tenant_id = $1 FOR UPDATE`,
-			readTombstone: `SELECT name, org_id::text, COALESCE(created_by, ''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash FROM admin.tenant_tombstones WHERE dropped_tenant_id = $1`,
-			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash)
-				VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9) RETURNING dropped_at`,
+			lockTenant:    `SELECT name, org_id::text, COALESCE(created_by, ''), suspended, incarnation FROM admin.tenants WHERE tenant_id = $1 FOR UPDATE`,
+			readTombstone: `SELECT name, org_id::text, COALESCE(created_by, ''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation FROM admin.tenant_tombstones WHERE dropped_tenant_id = $1`,
+			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation)
+				VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9, $10) RETURNING dropped_at`,
 			unsettled: tenantdrop.UnsettledPostgres,
 		}, nil
 	case DialectMSSQL:
 		return dropStmts{
-			lockTenant:    `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), suspended FROM admin.tenants WITH (UPDLOCK, ROWLOCK) WHERE tenant_id = @p1`,
-			readTombstone: `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash FROM admin.tenant_tombstones WHERE dropped_tenant_id = @p1`,
-			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash)
+			lockTenant:    `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), suspended, incarnation FROM admin.tenants WITH (UPDLOCK, ROWLOCK) WHERE tenant_id = @p1`,
+			readTombstone: `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation FROM admin.tenant_tombstones WHERE dropped_tenant_id = @p1`,
+			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation)
 				OUTPUT INSERTED.dropped_at
-				VALUES (@p1, @p2, @p3, NULLIF(@p4, N''), @p5, @p6, @p7, @p8, @p9)`,
+				VALUES (@p1, @p2, @p3, NULLIF(@p4, N''), @p5, @p6, @p7, @p8, @p9, @p10)`,
 			unsettled: tenantdrop.UnsettledMSSQL,
 		}, nil
 	default:
@@ -175,6 +191,9 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 		return DropResult{}, errors.New("auth: a PostgreSQL drop needs the schema the cleat tables live in (the worker's --schema)")
 	}
 
+	if (req.Incarnation == nil && req.AuditExpectation != nil) || (req.Incarnation != nil && *req.Incarnation <= 0) {
+		return DropResult{}, errors.New("auth: a checked drop needs a positive incarnation")
+	}
 	tx, done, err := s.beginDropTx(ctx, req.TenantID)
 	if err != nil {
 		return DropResult{}, err
@@ -185,7 +204,8 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 	// 1. Lock the tenant.
 	var name, orgID, createdBy string
 	var suspended bool
-	switch err := tx.QueryRowContext(ctx, st.lockTenant, req.TenantID.String()).Scan(&name, &orgID, &createdBy, &suspended); {
+	var incarnation int64
+	switch err := tx.QueryRowContext(ctx, st.lockTenant, req.TenantID.String()).Scan(&name, &orgID, &createdBy, &suspended, &incarnation); {
 	case errors.Is(err, sql.ErrNoRows):
 		// No tenant. If a tombstone says it was dropped, this is a repeat.
 		tomb, found, terr := readTombstone(ctx, tx, st, req.TenantID)
@@ -195,6 +215,9 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 		if !found || !mayActOn(req.OnlyCreator, tomb.CreatedBy) {
 			return DropResult{}, ErrTenantNotFound
 		}
+		if err := compareDropIncarnation(req.Incarnation, tomb.Incarnation); err != nil {
+			return DropResult{}, err
+		}
 		return DropResult{Tombstone: tomb, AlreadyDropped: true}, nil
 	case err != nil:
 		return DropResult{}, err
@@ -203,6 +226,9 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 		return DropResult{}, ErrTenantNotFound
 	}
 
+	if err := compareDropIncarnation(req.Incarnation, &incarnation); err != nil {
+		return DropResult{}, err
+	}
 	// 2. Preconditions.
 	if !suspended {
 		return DropResult{}, &DropRefusedError{Reason: DropRefusedNotSuspended}
@@ -215,17 +241,31 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 		return DropResult{}, &DropRefusedError{Reason: DropRefusedUnsettledRuns, Unsettled: unsettled}
 	}
 
-	// 3. Where each of the tenant's audit chains ends. One read per stream: an unqualified read of a
-	// two-stream head table returns an arbitrary one of the two.
-	seq, hash, err := s.readChainHead(ctx, tx, req.TenantID, auditStreamAccess)
-	if err != nil {
-		return DropResult{}, err
-	}
-	domainSeq, domainHash, err := s.readChainHead(ctx, tx, req.TenantID, auditStreamDomain)
-	if err != nil {
-		return DropResult{}, err
-	}
+	// 3. Bind the expected coverage, or sample the legacy pair when loss was accepted.
+	res := DropResult{AuditExpectation: "none", Tombstone: Tombstone{Incarnation: &incarnation}}
+	var baseline []tenantdrop.AuditRelation
+	if req.AuditExpectation != nil {
+		baseline, err = s.compareDropAudit(ctx, tx, req, &res)
+		if err != nil {
+			return DropResult{}, err
+		}
+		if s.beforeDropDelete != nil {
+			s.beforeDropDelete()
+		}
+	} else {
+		seq, hash, err := s.readChainHead(ctx, tx, req.TenantID, auditStreamAccess)
+		if err != nil {
+			return DropResult{}, err
+		}
+		domainSeq, domainHash, err := s.readChainHead(ctx, tx, req.TenantID, auditStreamDomain)
+		if err != nil {
+			return DropResult{}, err
+		}
 
+		res.Tombstone.AuditChainSeq, res.Tombstone.AuditChainHash = seq, hash
+		res.Tombstone.AuditDomainChainSeq, res.Tombstone.AuditDomainChainHash = domainSeq, domainHash
+	}
+	tomb := &res.Tombstone
 	// 4. The tombstone.
 	oid, err := uuid.Parse(orgID)
 	if err != nil {
@@ -233,7 +273,7 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 	}
 	var droppedAt time.Time
 	if err := tx.QueryRowContext(ctx, st.insertTombstone,
-		req.TenantID.String(), name, oid.String(), createdBy, req.DroppedBy, seq, hash, domainSeq, domainHash).Scan(&droppedAt); err != nil {
+		req.TenantID.String(), name, oid.String(), createdBy, req.DroppedBy, tomb.AuditChainSeq, tomb.AuditChainHash, tomb.AuditDomainChainSeq, tomb.AuditDomainChainHash, incarnation).Scan(&droppedAt); err != nil {
 		return DropResult{}, fmt.Errorf("auth: write the tombstone: %w", err)
 	}
 
@@ -259,14 +299,23 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 	if err != nil {
 		return DropResult{}, fmt.Errorf("auth: admin.drop_tenant: %w", err)
 	}
+	if req.AuditExpectation != nil {
+		if s.afterDropRoutine != nil {
+			s.afterDropRoutine()
+		}
+		if err := tenantdrop.CheckAuditDeletion(ctx, tx, s.dialect, baseline); err != nil {
+			return DropResult{}, err
+		}
+		if s.beforeDropCommit != nil {
+			s.beforeDropCommit()
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return DropResult{}, err
 	}
-	return DropResult{Tombstone: Tombstone{
-		TenantID: req.TenantID, Name: name, OrgID: oid, CreatedBy: createdBy,
-		DroppedBy: req.DroppedBy, DroppedAt: droppedAt, AuditChainSeq: seq, AuditChainHash: hash,
-		AuditDomainChainSeq: domainSeq, AuditDomainChainHash: domainHash,
-	}}, nil
+	tomb.TenantID, tomb.Name, tomb.OrgID, tomb.CreatedBy = req.TenantID, name, oid, createdBy
+	tomb.DroppedBy, tomb.DroppedAt = req.DroppedBy, droppedAt
+	return res, nil
 }
 
 // mayActOn reports whether a caller limited to onlyCreator may act on a tenant created by createdBy.
@@ -420,7 +469,7 @@ func readTombstone(ctx context.Context, tx *sql.Tx, st dropStmts, tenantID uuid.
 
 // scanTombstone reads one tombstone row from a statement that selects, in this order, name, org_id, created_by,
 // dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq and
-// audit_domain_chain_hash. The read and the delete share it so that the row a caller was shown before a delete
+// audit_domain_chain_hash and incarnation. The read and the delete share it so that the row a caller was shown before a delete
 // and the row the delete returns are scanned the same way. It returns the driver's error as it is: each caller
 // says which statement failed, because "read the tombstone" on a failed DELETE sends whoever is debugging it to
 // the wrong statement.
@@ -429,7 +478,7 @@ func scanTombstone(scan func(dest ...any) error, tenantID uuid.UUID) (Tombstone,
 	var orgID string
 	var seq, domainSeq sql.NullInt64
 	var hash, domainHash sql.NullString
-	err := scan(&t.Name, &orgID, &t.CreatedBy, &t.DroppedBy, &t.DroppedAt, &seq, &hash, &domainSeq, &domainHash)
+	err := scan(&t.Name, &orgID, &t.CreatedBy, &t.DroppedBy, &t.DroppedAt, &seq, &hash, &domainSeq, &domainHash, &t.Incarnation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Tombstone{}, false, nil
 	}
@@ -459,4 +508,156 @@ func scanTombstone(scan func(dest ...any) error, tenantID uuid.UUID) (Tombstone,
 // quoteIdent renders a PostgreSQL identifier the way quote_ident does.
 func quoteIdent(ident string) string {
 	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
+}
+
+// IncarnationMovedError carries the caller's requested incarnation.
+type IncarnationMovedError struct {
+	Requested int64
+}
+
+func (e *IncarnationMovedError) Error() string {
+	return "the requested tenant incarnation has moved"
+}
+
+func compareDropIncarnation(requested, actual *int64) error {
+	if requested != nil && (actual == nil || *actual != *requested) {
+		return &IncarnationMovedError{Requested: *requested}
+	}
+	return nil
+}
+
+// DropAuditCoverageError reports the observed coverage when it differs from the request.
+type DropAuditCoverageError struct {
+	Observed auditexpect.Expectation
+}
+
+func (e *DropAuditCoverageError) Error() string { return "the tenant's audit coverage has moved" }
+
+// DropUnchainedCount is the number of unchained rows in one schema and stream.
+type DropUnchainedCount struct {
+	Schema    string `json:"schema"`
+	Stream    string `json:"stream"`
+	Unchained int64  `json:"unchained"`
+}
+
+// DropUnchainedError reports streams with unaccepted rows outside the hash chain.
+type DropUnchainedError struct {
+	Counts []DropUnchainedCount
+}
+
+func (e *DropUnchainedError) Error() string { return "the tenant has unchained audit rows" }
+
+func (s *TenantStore) compareDropAudit(ctx context.Context, tx *sql.Tx, req DropRequest, res *DropResult) ([]tenantdrop.AuditRelation, error) {
+	baseline, err := tenantdrop.InventoryAudit(ctx, tx, s.dialect)
+	if err != nil {
+		return nil, err
+	}
+	heads, err := tenantdrop.LockAuditHeads(ctx, tx, s.dialect, baseline, req.TenantID, s.afterDropHeadLock)
+	if err != nil {
+		return nil, err
+	}
+	if s.beforeDropCount != nil {
+		s.beforeDropCount()
+	}
+	counts, err := tenantdrop.CountAudit(ctx, tx, s.dialect, baseline, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, count := range counts {
+		if count.Stream != auditStreamAccess && count.Stream != auditStreamDomain {
+			return nil, fmt.Errorf("count tenant audit events in %s: unexpected stream", count.Schema)
+		}
+	}
+	res.AuditCoverage = dropAuditCoverage(baseline, heads, counts)
+	if !auditexpect.EqualCoverage(withEmptyAuditStreams(*req.AuditExpectation), res.AuditCoverage) {
+		return nil, &DropAuditCoverageError{Observed: res.AuditCoverage}
+	}
+	var unchained []DropUnchainedCount
+	for _, schema := range res.AuditCoverage.Schemas {
+		for _, stream := range schema.Streams {
+			if stream.Unchained > 0 {
+				unchained = append(unchained, DropUnchainedCount{schema.Schema, stream.Stream, stream.Unchained})
+				res.AuditUnchainedLoss += stream.Unchained
+			}
+		}
+	}
+	if len(unchained) > 0 && req.AuditExpectation.UnchainedLoss != "accepted" {
+		return nil, &DropUnchainedError{Counts: unchained}
+	}
+
+	tomb := &res.Tombstone
+	for _, head := range heads {
+		if head.Schema != baseline[0].Schema {
+			break
+		}
+		if head.Seq == 0 {
+			continue
+		}
+		switch head.Stream {
+		case auditStreamAccess:
+			tomb.AuditChainSeq, tomb.AuditChainHash = &head.Seq, &head.Hash
+		case auditStreamDomain:
+			tomb.AuditDomainChainSeq, tomb.AuditDomainChainHash = &head.Seq, &head.Hash
+		}
+	}
+	res.AuditExpectation = "matched"
+	return baseline, nil
+}
+
+func dropAuditCoverage(baseline []tenantdrop.AuditRelation, heads []tenantdrop.AuditHead, counts []tenantdrop.AuditCount) auditexpect.Expectation {
+	type streamKey struct{ schema, stream string }
+	byStream := make(map[streamKey]auditexpect.Stream, len(heads)+len(counts))
+	for _, head := range heads {
+		byStream[streamKey{head.Schema, head.Stream}] = auditexpect.Stream{Seq: head.Seq, Hash: head.Hash}
+	}
+	for _, count := range counts {
+		key := streamKey{count.Schema, count.Stream}
+		stream := byStream[key]
+		stream.Events, stream.Unchained = count.Events, count.Unchained
+		byStream[key] = stream
+	}
+
+	observed := auditexpect.Expectation{Schemas: []auditexpect.Schema{}}
+	seen := make(map[string]bool, len(baseline))
+	zero := strings.Repeat("0", 64)
+	for _, rel := range baseline {
+		if seen[rel.Schema] {
+			continue
+		}
+		seen[rel.Schema] = true
+		schema := auditexpect.Schema{Schema: rel.Schema}
+		holdsRows := false
+		for _, name := range []string{auditStreamAccess, auditStreamDomain} {
+			stream := byStream[streamKey{rel.Schema, name}]
+			stream.Stream = name
+			if stream.Seq == 0 {
+				stream.Hash = zero
+			}
+			holdsRows = holdsRows || stream.Seq != 0 || stream.Events > 0
+			schema.Streams = append(schema.Streams, stream)
+		}
+		if holdsRows {
+			observed.Schemas = append(observed.Schemas, schema)
+		}
+	}
+	return observed
+}
+
+// Export-derived expectations omit empty streams. Compare their implicit zero
+// checkpoint in every named schema so any newly nonempty stream still refuses.
+func withEmptyAuditStreams(expected auditexpect.Expectation) auditexpect.Expectation {
+	expected.Schemas = slices.Clone(expected.Schemas)
+	for i := range expected.Schemas {
+		schema := &expected.Schemas[i]
+		if len(schema.Streams) != 1 {
+			continue
+		}
+		missing := auditStreamDomain
+		if schema.Streams[0].Stream == auditStreamDomain {
+			missing = auditStreamAccess
+		}
+		schema.Streams = append(slices.Clone(schema.Streams), auditexpect.Stream{Stream: missing, Hash: strings.Repeat("0", 64)})
+	}
+	return expected
 }

@@ -3,19 +3,24 @@
 //!
 //! WHAT THE HOST DOES, which is not what "suspends" suggests. `engine/lifecycle.go` records a `continue_as_new` event, sets the
 //! segment's suspension reason to `continue_as_new` with the new input, and RETURNS SUCCESS to the guest. The guest is not stopped
-//! by the call: it runs on until it returns, and the worker then starts the new run. So a guest that carries on after the call keeps
-//! recording events for a run that has already been replaced. The TypeScript side therefore never lets the promise settle (see
-//! `groups/continuation.ts`), and this file only reports the host's answer.
+//! by the call: it runs on until it returns, and the worker then starts the new run. `groups/continuation.ts` therefore resolves
+//! the promise, as Go's and Python's calls return, and this file only reports the host's answer (cleat#5212).
 //!
 //! NEITHER IS A DISPATCH POINT. Neither the Go nor the Rust SDK dispatches updates before continuing as new, so this does not
 //! either; an update that arrives after the last dispatch point is not delivered to the run that is being replaced.
 //!
-//! BOTH MARK THE SEGMENT SUSPENDED when the host accepts the call. The host does not: its ContinueAsNew sets the suspension
-//! reason and returns 0, which is not the sentinel the SDK's other suspending wrappers see, and `HostCalls::continue_as_new` never
-//! calls `mark_suspended`. So without this an accepted continuation left the segment looking live, and a guarded call made after
-//! it (an unawaited `continueAsNew` followed by `await ctx.listCrons()`) reached the host and recorded an event for a run that had
-//! been replaced; a `scheduleCron` or a `send` there would be a real side effect (found by cleat-review on cleat#4043, measured as
-//! history `[continue_as_new, list_crons]`). `guarded` then reports `suspended` for this call itself and for everything after it.
+//! NEITHER MARKS THE SEGMENT SUSPENDED NOW, and both did until cleat#5212. The host does not either: its ContinueAsNew sets the
+//! suspension reason and returns 0, which is not the sentinel the SDK's other suspending wrappers see. The mark existed because
+//! an accepted continuation left the segment looking live, so a guarded call made after it (an unawaited `continueAsNew` followed
+//! by `await ctx.listCrons()`) reached the host and recorded an event for a run that had been replaced (found by cleat-review on
+//! cleat#4043, measured as history `[continue_as_new, list_crons]`). It also made the call's promise never settle, and made
+//! `__cleat_log` do nothing, so the step's close bracket was never reached where Go and Python reach it.
+//!
+//! TWO THINGS HOLD THE LINE INSTEAD. In the body, the host refuses a call after the continuation (cleat#4285, `suspendedAlready`
+//! in `engine/durablecalls.go`): a refusing step answers the stop word, which `stop_requested` turns into `suspend()`, and the
+//! calls that cannot refuse (`listCrons` among them) answer an ordinary error; neither records an event. In the guest's own drain
+//! after a continuation the host does not refuse, so `index.ts` refuses `defer` and `continueAsNew` there itself, as Go's and
+//! Rust's SDKs do.
 //!
 //! BOTH ARE GUARDED: each records an event, and a segment must record nothing past the call that suspended it. This one matters more
 //! than most: a continue_as_new made after the segment had suspended would OVERWRITE that suspension's reason, so the run would
@@ -38,10 +43,7 @@ pub(crate) fn install(g: &Object<'_>) {
         "__cleat_continue_as_new",
         Func::from(|input_json: String| -> String {
             guarded(|| match HostCalls.continue_as_new(&input_json) {
-                Ok(()) => {
-                    cleat_sdk::mark_suspended();
-                    json!({ "ok": null })
-                }
+                Ok(()) => json!({ "ok": null }),
                 Err(e) => json!({ "err": e }),
             })
         }),
@@ -56,10 +58,7 @@ pub(crate) fn install(g: &Object<'_>) {
                     return json!({ "err": "continueAsNew: options.version must be a whole number from 1 to 2147483647 (omit it to stay on the current version)" });
                 }
                 match HostCalls.continue_as_new_versioned(&input_json, version as i32) {
-                    Ok(()) => {
-                        cleat_sdk::mark_suspended();
-                        json!({ "ok": null })
-                    }
+                    Ok(()) => json!({ "ok": null }),
                     Err(e) => json!({ "err": e }),
                 }
             })

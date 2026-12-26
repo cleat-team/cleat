@@ -373,10 +373,11 @@ This is a true database-enforced security boundary.
    (`engine/db.go`, `setRLSOnTx`). This sets a session-local variable
    scoped to the current transaction.
 
-2. **RLS policies**: Migration `002_tenant_foundation.sql` enables RLS on all
+2. **RLS policies**: The PostgreSQL baseline `001_schema.sql` enables RLS on
    tenant-scoped tables and creates policies with `USING` clauses:
 
    ```sql
+   -- ILLUSTRATION: PostgreSQL row-level security policy shape.
    ALTER TABLE workflow_instances ENABLE ROW LEVEL SECURITY;
 
    CREATE POLICY tenant_isolation_instances ON workflow_instances

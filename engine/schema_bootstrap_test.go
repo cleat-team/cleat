@@ -2,15 +2,23 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/base32"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/cleat-team/cleat/engine/testutil"
+	"github.com/cleat-team/cleat/internal/pgclusterlock"
 	_ "github.com/lib/pq"
 )
 
@@ -47,6 +55,61 @@ func migrationsDir(t *testing.T) string {
 	return filepath.Join(wd, "..", "migrations", "postgres")
 }
 
+var scratchRunStarted = time.Now()
+
+var scratchRunTag = sync.OnceValues(func() (string, error) {
+	var tag [16]byte
+	_, err := rand.Read(tag[:])
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(tag[:])), err
+})
+var scratchSequence atomic.Uint64
+
+// scratchObjectName allocates a server-level identifier for a login.
+func scratchObjectName(t *testing.T) string {
+	t.Helper()
+	fullName := t.Name()
+	leaf := fullName[strings.LastIndexByte(fullName, '/')+1:]
+	prefix := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '_'
+	}, strings.ToLower(strings.TrimPrefix(leaf, "Test")))
+	if prefix == "" || prefix[0] < 'a' || prefix[0] > 'z' {
+		prefix = "t" + prefix
+	}
+	prefix = prefix[:min(len(prefix), 16)]
+	name := prefix + "_" + nextScratchSuffix(t)
+	if len(name) > 63 {
+		t.Fatalf("scratch identifier exceeds 63 bytes: %q", name)
+	}
+	return name
+}
+
+func nextScratchSuffix(t *testing.T) string {
+	t.Helper()
+	tag, err := scratchRunTag()
+	if err != nil {
+		t.Fatalf("allocate scratch run tag: %v", err)
+	}
+	seq := scratchSequence.Add(1)
+	if seq == 0 {
+		t.Fatal("scratch identifier sequence wrapped")
+	}
+	return tag + "_" + strconv.FormatUint(seq, 36)
+}
+
+// scratchDatabaseName uses a reserved prefix and a timestamp for the stale
+// database sweep. Even a full-width sequence fits PostgreSQL's 63-byte limit.
+func scratchDatabaseName(t *testing.T) string {
+	t.Helper()
+	name := fmt.Sprintf("cleat_scr_r%d_%s", scratchRunStarted.Unix(), nextScratchSuffix(t))
+	if len(name) > 63 {
+		t.Fatalf("scratch identifier exceeds 63 bytes: %q", name)
+	}
+	return name
+}
+
 // bootstrapScratchDB creates a fresh, empty database and applies every file in
 // migrations/postgres/ to it in lexical order -- exactly what
 // docker-entrypoint-initdb.d does with the mounted directory, and what
@@ -55,7 +118,7 @@ func migrationsDir(t *testing.T) string {
 // It deliberately does NOT use engine/testutil: the point is to exercise the
 // shipped path, so borrowing the test harness's schema setup would defeat the
 // test entirely.
-func bootstrapScratchDB(t *testing.T, dbName ...string) *sql.DB {
+func bootstrapScratchDB(t *testing.T) *sql.DB {
 	t.Helper()
 
 	adminDSN := testutilPostgresDSN(t)
@@ -84,28 +147,23 @@ func bootstrapScratchDB(t *testing.T, dbName ...string) *sql.DB {
 		t.Skipf("no postgres available (default DSN, none configured): %v", err)
 	}
 
-	// Callers that need their own database (so that what they assert about a
-	// fresh schema is not affected by another test's, or a live worker's,
-	// migrations) pass a name.
-	scratch := "cleat_schema_bootstrap_test"
-	if len(dbName) > 0 && dbName[0] != "" {
-		scratch = dbName[0]
-	}
-	// CREATE/DROP DATABASE cannot run inside a transaction, hence plain Exec.
-	if _, err := admin.Exec(`DROP DATABASE IF EXISTS ` + scratch); err != nil {
-		t.Fatalf("drop scratch database: %v", err)
-	}
+	testutil.SweepStaleTestDatabases(t, admin)
+	scratch := scratchDatabaseName(t)
 	if _, err := admin.Exec(`CREATE DATABASE ` + scratch); err != nil {
-		t.Fatalf("create scratch database: %v", err)
+		t.Fatalf("create scratch database %s: %v", scratch, err)
 	}
 	t.Cleanup(func() {
 		cleanup, err := sql.Open("postgres", adminDSN)
 		if err != nil {
+			t.Errorf("open connection to drop scratch database %s: %v", scratch, err)
 			return
 		}
 		defer cleanup.Close()
-		_, _ = cleanup.Exec(`DROP DATABASE IF EXISTS ` + scratch)
+		if _, err := cleanup.Exec(`DROP DATABASE ` + scratch); err != nil {
+			t.Errorf("drop scratch database %s: %v", scratch, err)
+		}
 	})
+	t.Logf("created scratch database %s", scratch)
 
 	scratchDSN, err := swapDatabase(adminDSN, scratch)
 	if err != nil {
@@ -165,18 +223,21 @@ func bootstrapScratchDB(t *testing.T, dbName ...string) *sql.DB {
 		t.Fatalf("pin search_path: %v", err)
 	}
 
-	for _, name := range files {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
+	// The shipped files modify cluster-wide role catalogs even on a fresh database.
+	pgclusterlock.WithClusterMigrationLock(adminDSN, func() {
+		for _, name := range files {
+			data, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			if _, err := conn.ExecContext(context.Background(), string(data)); err != nil {
+				t.Fatalf("applying shipped migration %s failed: %v\n\n"+
+					"These files are what docker-compose.cluster.yml mounts into "+
+					"initdb.d and what the docs tell operators to run. If this "+
+					"fails, a fresh deployment cannot be created at all.", name, err)
+			}
 		}
-		if _, err := conn.ExecContext(context.Background(), string(data)); err != nil {
-			t.Fatalf("applying shipped migration %s failed: %v\n\n"+
-				"These files are what docker-compose.cluster.yml mounts into "+
-				"initdb.d and what the docs tell operators to run. If this "+
-				"fails, a fresh deployment cannot be created at all.", name, err)
-		}
-	}
+	})
 	return db
 }
 
@@ -184,9 +245,9 @@ func bootstrapScratchDB(t *testing.T, dbName ...string) *sql.DB {
 // which cannot see unexported identifiers of package engine.
 // TestPluginMigrations_AllDialects uses it to get a database no other test and
 // no live worker has migrated; see the comment on the postgres backend there.
-func BootstrapScratchDB(t *testing.T, name string) *sql.DB {
+func BootstrapScratchDB(t *testing.T) *sql.DB {
 	t.Helper()
-	return bootstrapScratchDB(t, name)
+	return bootstrapScratchDB(t)
 }
 
 // testutilPostgresDSN resolves the Postgres DSN with the same env-var

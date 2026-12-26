@@ -81,6 +81,8 @@ var javaCallsTheHostCanRefuse = []sdkRefusableCall{
 	{"completeUpdate", "DurableCompleteUpdate"},
 	// The plain call goes through step, so its refusal is the dispatcher's and the host method is the site (cleat#4152, G3).
 	{"cleatCall", "DurableCall"},
+	// cleatDefer joined in cleat#5253: a registration after a suspension (a continue-as-new, cleat#4285) is refused, and read as error code 0 the stop word is an empty, successful id.
+	{"cleatDefer", "DurableDefer"},
 	// sideEffect(Supplier) asks cleat_side_effect_recorded first (cleat#4113); a fresh lookup in a stopped workflow is refused.
 	{"sideEffectOnce", "SideEffectRecorded"},
 	{"cleatCallWithRetry", "DurableCallWithRetry"},
@@ -358,10 +360,12 @@ func TestTheRequiredJavaGuardsCoverEveryHostStopSite(t *testing.T) {
 	// Memory.decodeSimpleErrCode, where a stop reads as errCode 0, a SUCCESSFUL delete. The audit's
 	// createPromise and setScope decoded straight through the same way. Each got a list entry above
 	// AND a Memory.throwIfStopped guard in HostCalls.java, not only this number, and so did Rust and
-	// the Go adapters. Python and TypeScript need nothing in code: durable-delete-cron has no return
-	// value, and the audit's two WIT functions return a plain string, so a component guest cannot
-	// receive the refusal (the refused call has no effect); see reasonWitReturnsNothing and
-	// reasonWitReturnsAPlainString.
+	// the Go adapters. Python and TypeScript needed nothing in code for delete_cron at the time: durable-delete-cron had no return
+	// value, so a component guest could not receive the refusal (the refused call has no effect).
+	// (create_promise was in this sentence too until cleat#5170 typed durable-create-promise as result<string, call-failure>,
+	// and set_scope until cleat#5145 did the same for set-scope, and delete_cron until cleat#5176 typed durable-delete-cron as
+	// result<_, call-failure>: their stops now ride in the result and the Python SDK's _call_or_raise (or _call_or_raise_unit)
+	// raises SuspendSentinel for them. No engine stopBeforeNewWork site was added, so this count does not move.)
 	//
 	// 23 since cleat#4079 (this change): ResolvePromise and RejectPromise consult it, because a defer segment's body settling a promise is an
 	// effect another run may be waiting on. Checked on the other side as for DeleteCron: Java's resolvePromise and rejectPromise went

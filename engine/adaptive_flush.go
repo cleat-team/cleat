@@ -303,15 +303,21 @@ func (af *AdaptiveFlusher) partitionFencedBatch(ctx context.Context, batch []bat
 	//
 	// A `WITH cfg AS (SELECT set_config(...))` CTE WAS TRIED FIRST AND DOES NOT
 	// WORK HERE, which is worth recording because the two other writes in this
-	// file use exactly that and do work (:382 and :596). Measured against the
+	// file used exactly that at the time and appeared to work. cleat#4919 later
+	// measured the batch INSERT refused the same way once its plan rescanned
+	// event_history, and both now set the tenant with setRLSOnFlushTx (#4923).
+	// Measured against the
 	// NOSUPERUSER app role, both ways:
 	//
 	//	cfg declared, never referenced   -> P0001, the CTE is not evaluated
 	//	cfg referenced via FROM ..., cfg -> P0001 ANYWAY
 	//
-	// The policy on the UPDATE's target is evaluated before the CTE's
-	// set_config has taken effect, so the idiom that carries an INSERT does not
-	// carry this. Preferring consistency with the neighbours over the mechanism
+	// The CTE did not establish the tenant for this UPDATE's target. It
+	// carried an INSERT only while the INSERT's plan did not rescan its target
+	// table, and it stopped carrying the batch INSERT once that INSERT's NOT
+	// EXISTS subquery was in the plan (cleat#4919). Whether the plan scans the
+	// target table is the likely deciding variable here (derived, not measured
+	// for the UPDATE). Preferring consistency with the neighbours over the mechanism
 	// the guard actually recommends was the wrong call and the test is what
 	// said so.
 	valuesSQL := make([]string, len(claims))
@@ -469,8 +475,9 @@ func (af *AdaptiveFlusher) flushAndNotify(ctx context.Context, batch []batchEntr
 	// set_config arrives too late for that scan was not measured.
 	//
 	// It stayed latent because batch mode starts above the 500 steps/s enter rate
-	// (DefaultBatchFlushEnterRate), and because every test of these statements ran
-	// on the RLS-exempt owner connection.
+	// (DefaultBatchFlushEnterRate), and because no test ran these statements on
+	// a non-superuser connection: the owner connection could not see the refusal
+	// either, since a superuser connection bypasses RLS even under FORCE.
 	//
 	// It calls setRLSOnFlushTx rather than an inline set_config because
 	// postgres_rls_reachability_test.go recognises tenant establishment by call.

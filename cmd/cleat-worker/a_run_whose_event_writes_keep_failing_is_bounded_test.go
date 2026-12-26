@@ -290,19 +290,24 @@ func (e *eventWriteBoundEnv) readState(t *testing.T, id string) (count int64, pe
 	return count, pending
 }
 
-func (e *eventWriteBoundEnv) sideEffects(t *testing.T, id string) int {
+// sideEffectTimes returns the persisted TimestampMs of every side effect in the run's history, in history order. It fails if the history is not in
+// step order, because "consecutive side effects" in wantSideEffects relies on it.
+func (e *eventWriteBoundEnv) sideEffectTimes(t *testing.T, id string) []int64 {
 	t.Helper()
 	history, err := e.store.LoadEventHistory(context.Background(), id)
 	if err != nil {
 		t.Fatalf("LoadEventHistory: %v", err)
 	}
-	n := 0
-	for _, ev := range history {
+	var times []int64
+	for i, ev := range history {
+		if i > 0 && ev.Step <= history[i-1].Step {
+			t.Fatalf("LoadEventHistory is not in step order: step %d follows step %d", ev.Step, history[i-1].Step)
+		}
 		if ev.EventType == engine.EventTypeSideEffect {
-			n++
+			times = append(times, ev.TimestampMs)
 		}
 	}
-	return n
+	return times
 }
 
 // worker builds a worker of its own, so its metrics registry starts at zero, with the egress floor lowered for the httptest service.
@@ -330,15 +335,17 @@ func (e *eventWriteBoundEnv) start(t *testing.T, name string, n int) string {
 // ---- the cycle driver ----------------------------------------------------------------------------------------------------------------------
 
 type cycleResult struct {
-	k              int
-	status         string
-	count          int64
-	pending        string
-	nextWake       time.Time
-	before, after  time.Time
-	sideEffects    int
-	refusedByTest  bool
-	claimedCounter *int64
+	k               int
+	status          string
+	count           int64
+	pending         string
+	nextWake        time.Time
+	before, after   time.Time
+	sideEffects     int     // len(seTimes)
+	prevSideEffects int     // the previous cycle's sideEffects; 0 for cycle 0
+	seTimes         []int64 // TimestampMs of every side effect in history order
+	refusedByTest   bool
+	claimedCounter  *int64
 }
 
 // runCycles drives the run one segment at a time until it is terminal, `terminating` (the bound fired), or maxCycles. refused(k) says whether
@@ -353,7 +360,10 @@ func (e *eventWriteBoundEnv) runCycles(t *testing.T, w *Worker, id string, n, ma
 	var last cycleResult
 	var prevAfter time.Time
 	for k := 0; k <= maxCycles; k++ {
-		r := cycleResult{k: k, refusedByTest: k > 0 && refused(k)}
+		// A refusal is only made while the guest has an iteration left: with none left a refused cycle would replay to completion, and the
+		// refusal would land on the cleanup call's event instead of a side effect. refused(k) is only consulted for a cycle that can be refused.
+		r := cycleResult{k: k, prevSideEffects: last.sideEffects}
+		r.refusedByTest = k > 0 && last.sideEffects < n && refused(k)
 		if r.refusedByTest {
 			e.refuse(t, id)
 		} else {
@@ -361,11 +371,22 @@ func (e *eventWriteBoundEnv) runCycles(t *testing.T, w *Worker, id string, n, ma
 		}
 		if k > 0 {
 			e.makeDue(t, id)
-			// The replayed sleep must have elapsed: its deadline is (the timestamp of the last recorded event) + 300 ms, and that event was recorded
-			// before the previous cycle ended. Real time past that end + 350 ms is therefore past the deadline; a fresh sleep starts within
-			// milliseconds of its own side effect, so its deadline is still ahead and it suspends.
+			// The replayed sleep's deadline is at most its anchor event's timestamp + 300 ms. That event was recorded before the previous
+			// cycle ended, so real time past that end + 350 ms is past the deadline: the replayed sleep has elapsed, which is all this cycle
+			// needs. (The first side effect's stamp can carry the database clock's offset, because the run row's created_at seeds the clock
+			// before any event; for it alone the guarantee rests on that offset being small.)
+			//
+			// A fresh sleep usually suspends, because it starts within milliseconds of its own side effect. A segment that stalls 300 ms or
+			// more after recording a side effect finds that sleep due as well and runs on into the next iteration. That schedule is legal,
+			// and wantSideEffects admits it instead of betting against it (cleat#4917).
 			time.Sleep(time.Until(prevAfter.Add(350 * time.Millisecond)))
 		}
+		// This worker has no heartbeat loop, so nothing advances lastHeartbeatOK, which is seeded at the worker's start. A run that outlasts
+		// reclaimAfter() would then be presumed lost, and the cleanup defer's DurableCall (a fresh call) would be refused and record nothing
+		// (callRecordsNothingHeartbeat): the finished run's total would read 1 short, by wall time and not by anything this test measures
+		// (MEASURED 2026-12-11 under CPU load: interleaved read 81 where an unloaded run read 82; with this line, see the PR body). The
+		// real heartbeat loop does this on every tick.
+		w.lastHeartbeatOK.Store(time.Now().UnixNano())
 		wf := claimOne(t, ctx, e.store, w.id, id)
 		if wf.WriteFailureSuspends == nil {
 			t.Fatalf("cycle %d: the claim did not read the counter", k)
@@ -383,7 +404,8 @@ func (e *eventWriteBoundEnv) runCycles(t *testing.T, w *Worker, id string, n, ma
 		}
 		r.status, r.nextWake = got.Status, got.NextWakeAt
 		r.count, r.pending = e.readState(t, id)
-		r.sideEffects = e.sideEffects(t, id)
+		r.seTimes = e.sideEffectTimes(t, id)
+		r.sideEffects = len(r.seTimes)
 		onCycle(r)
 		last = r
 		if r.status == "done" || r.status == "failed" || r.status == "terminating" || r.status == "terminated" {
@@ -393,12 +415,88 @@ func (e *eventWriteBoundEnv) runCycles(t *testing.T, w *Worker, id string, n, ma
 	return last
 }
 
-// wantSideEffects is the loop invariant: cycle k records exactly one more side effect, until the loop ends at cycle n.
+// maxGap is the largest gap between consecutive side-effect stamps in ms, 0 with fewer than two.
+func maxGap(times []int64) int64 {
+	var m int64
+	for i := 1; i < len(times); i++ {
+		if g := times[i] - times[i-1]; g > m {
+			m = g
+		}
+	}
+	return m
+}
+
+// cycleLog is the per-cycle line every scenario logs: it is the evidence of what a loaded run did.
+func cycleLog(t *testing.T, r cycleResult) {
+	t.Helper()
+	var last int64
+	if len(r.seTimes) > 0 {
+		last = r.seTimes[len(r.seTimes)-1]
+	}
+	t.Logf("cycle %d: status=%s refused=%v counter=%d (claimed %d) side_effects=%d->%d (d%d) max_gap=%dms last_se_ms=%d after_ms=%d",
+		r.k, r.status, r.refusedByTest, r.count, *r.claimedCounter, r.prevSideEffects, r.sideEffects, r.sideEffects-r.prevSideEffects, maxGap(r.seTimes), last, r.after.UnixMilli())
+}
+
+// wantSideEffects is the loop invariant, and every clause of it holds on every legal schedule (cleat#4917). A segment may be slow enough that its
+// own sleep has also elapsed, and then it runs on and records the next side effect too, so a clean cycle's count is NOT exactly one more. What a
+// schedule cannot change:
+//
+//  1. A refused cycle adds exactly one side effect: the refusal stops the guest at its next host call, so time cannot add a second.
+//  2. A clean cycle that ends ready adds at least one.
+//  3. The count never falls and never exceeds n.
+//  4. Consecutive side effects are stamped at least 300 ms apart (integer arithmetic on the persisted values: the sleep sets the clock to its
+//     anchor + 300, and the next event's stamp is clamped up to it).
+//  5. No side effect after the first is stamped later than the end of the cycle that observed it (a sleep only completes once real time has passed
+//     its deadline, so the stamp is at most real time at the recording, which is before the cycle ended). The first is exempt: before any event the
+//     clock is seeded from the run row's created_at, which is the DATABASE's clock.
+//
+// A cycle that ends the run (status done) is not read HERE: `done` deletes the run's event_history (MEASURED 2026-12-11, both dialects: every done
+// cycle read 0 side effects). What that cycle recorded is covered by the scenario's exact total, wantRunTotal, which reads workflow_instances.event_count
+// (done does not clear it). The clauses on the cycles before it, plus that total, bound every cycle.
 func wantSideEffects(t *testing.T, r cycleResult, n int) {
 	t.Helper()
+	if r.status == "done" {
+		return
+	}
+	d := r.sideEffects - r.prevSideEffects
 	switch {
-	case r.k < n && r.sideEffects != r.k+1:
-		t.Fatalf("cycle %d recorded %d side effects, want exactly %d: a count above means a sleep elapsed inside a segment (the machine is slower than a 300 ms sleep allows), a count below means the cycle recorded nothing", r.k, r.sideEffects, r.k+1)
+	case r.sideEffects > n:
+		t.Fatalf("cycle %d recorded %d side effects, more than the guest's %d iterations: a side effect served from history was recorded again", r.k, r.sideEffects, n)
+	case d < 0:
+		t.Fatalf("cycle %d: side effects fell from %d to %d: history lost an event", r.k, r.prevSideEffects, r.sideEffects)
+	case r.refusedByTest && d != 1:
+		t.Fatalf("cycle %d (refused): %d new side effects (%d->%d), want exactly 1: the refusal stops the guest at its next host call, so time cannot add a second", r.k, d, r.prevSideEffects, r.sideEffects)
+	case !r.refusedByTest && r.status == "ready" && d < 1:
+		t.Fatalf("cycle %d (clean, ready): no new side effect (%d->%d): the segment made no progress", r.k, r.prevSideEffects, r.sideEffects)
+	}
+	for i := 1; i < len(r.seTimes); i++ {
+		if g := r.seTimes[i] - r.seTimes[i-1]; g < 300 {
+			t.Fatalf("cycle %d: side effects %d and %d are %d ms apart, want >= 300: the sleep between them did not advance the clock by its duration", r.k, i-1, i, g)
+		}
+	}
+	// Every stamp, not only the last: they are increasing while clause 4 holds, and this stays true of each one when it does not.
+	for i := 1; i < len(r.seTimes); i++ {
+		if r.seTimes[i] > r.after.UnixMilli() {
+			t.Fatalf("cycle %d: side effect %d is stamped %d, after the cycle ended at %d: a sleep completed before its deadline", r.k, i, r.seTimes[i], r.after.UnixMilli())
+		}
+	}
+}
+
+// wantRunTotal asserts the exact number of events a run that finished `done` recorded. `done` deletes the run's event_history (finalize_workflow_status's
+// terminal branch: migrations/postgres/016_the_change_feed_is_written_by_triggers.sql:258, migrations/mysql/014_query_state_carries_a_version.sql:102, migrations/mssql/022_query_state_carries_a_version.sql:127), so the done cycle's
+// own side effects cannot be listed. workflow_instances.event_count is not touched by done, and every append sets it to the highest step plus one
+// (eventCountAfter), which is the run's total because steps are dense from 0. The total is the defer registration, one side effect per iteration, and the
+// cleanup defer's DurableCall: 2+n (MEASURED 2026-12-11, postgres and mysql, transient n=20 -> 22 and interleaved n=80 -> 82, unloaded; the guest's
+// entry point runs its defer bodies before the result is reported, so the cleanup call's event lands in the done finalize). It is n iterations
+// whatever the schedule: a stalled segment runs more iterations per cycle, never more in all, and replay records nothing twice.
+func (e *eventWriteBoundEnv) wantRunTotal(t *testing.T, id string, n int, logs *syncBuffer) {
+	t.Helper()
+	got, err := e.store.GetEventCount(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetEventCount(%s): %v", id, err)
+	}
+	if want := 2 + n; got != want {
+		t.Fatalf("the finished run recorded %d events, want exactly %d (the defer registration, %d side effects and the cleanup call): a step was lost or an extra one recorded (logs:\n%s)", got, want, n, logs.String())
 	}
 }
 
@@ -416,20 +514,23 @@ func backoffBracket(t *testing.T, r cycleResult) {
 
 func (e *eventWriteBoundEnv) persistent(t *testing.T) {
 	ctx := context.Background()
-	const n = 25
+	// n only enters through the input: the run is refused from cycle 1 and fails at cycle 20, however many iterations a stalled segment used.
+	const n = 1000
 	id := e.start(t, "persistent", n)
 	w, logs := e.worker(t, "persistent")
 
 	intervals := []time.Duration{}
+	c0 := 0 // cycle 0's side effects: 1, or more if cycle 0 itself stalled; the refused cycles then add exactly one each
 	end := e.runCycles(t, w, id, n, 30, func(k int) bool { return k <= 20 }, func(r cycleResult) {
-		t.Logf("cycle %d: status=%s counter=%d (claimed %d) next_wake_in=%s side_effects=%d", r.k, r.status, r.count, *r.claimedCounter, r.nextWake.Sub(r.before).Round(time.Second), r.sideEffects)
+		cycleLog(t, r)
+		wantSideEffects(t, r, n)
 		if r.k == 0 {
+			c0 = r.sideEffects
 			if r.status != "ready" || r.count != 0 {
 				t.Fatalf("cycle 0 (clean) ended %s with counter %d, want ready/0 (logs:\n%s)", r.status, r.count, logs.String())
 			}
 			return
 		}
-		wantSideEffects(t, r, n)
 		if r.k == 1 && r.status != "ready" {
 			// PRECONDITION, asserted: the first refused cycle must end ready with counter 1. `failed` with the finalize's error would mean the
 			// wrapper is not on the execution path (storeFor -> scopeToTenant returns an unknown type unchanged) and the refusal was never lifted.
@@ -444,12 +545,15 @@ func (e *eventWriteBoundEnv) persistent(t *testing.T) {
 		}
 	})
 
+	if end.status == "done" {
+		t.Fatalf("UNMEASURED: the run finished at cycle %d (cycle 0 recorded %d of %d) before 20 refusals", end.k, c0, n)
+	}
 	// Cycle 20: the 20th consecutive failed segment ends the run.
 	if end.k != 20 || end.status != "terminating" || end.pending != "failed" || end.count != 20 {
 		t.Fatalf("after cycle %d: status=%q pending=%q counter=%d, want cycle 20 / terminating / failed / 20 (logs:\n%s)", end.k, end.status, end.pending, end.count, logs.String())
 	}
-	if end.sideEffects != 21 {
-		t.Fatalf("the bound's mark persisted %d side effects, want 21: the refused event must land with the failure", end.sideEffects)
+	if end.sideEffects != c0+20 {
+		t.Fatalf("the bound's mark persisted %d side effects, want %d (cycle 0's %d plus one per refused cycle): the refused event must land with the failure", end.sideEffects, c0+20, c0)
 	}
 	want := []time.Duration{5, 10, 20, 40, 80, 160, 300, 300}
 	for i, d := range want {
@@ -502,37 +606,67 @@ func (e *eventWriteBoundEnv) persistent(t *testing.T) {
 }
 
 func (e *eventWriteBoundEnv) transient(t *testing.T) {
-	const n = 6
+	// n leaves room for stalled segments that consume more than one iteration each: the run must still be alive at cycle 4.
+	const n = 20
 	id := e.start(t, "transient", n)
 	w, logs := e.worker(t, "transient")
-	counts := map[int]int64{}
-	end := e.runCycles(t, w, id, n, 12, func(k int) bool { return k <= 3 }, func(r cycleResult) {
-		counts[r.k] = r.count
+	end := e.runCycles(t, w, id, n, n+2, func(k int) bool { return k <= 3 }, func(r cycleResult) {
+		cycleLog(t, r)
 		wantSideEffects(t, r, n)
-		if r.k >= 1 && r.k <= 3 {
+		switch {
+		case r.k == 0:
+			if r.count != 0 {
+				t.Fatalf("cycle 0: counter %d, want 0 (logs:\n%s)", r.count, logs.String())
+			}
+		case r.k <= 3 && r.refusedByTest:
+			if r.count != int64(r.k) {
+				t.Fatalf("cycle %d (refused): counter %d, want %d (logs:\n%s)", r.k, r.count, r.k, logs.String())
+			}
 			backoffBracket(t, r)
+		case r.k <= 3:
+			// runCycles refuses a cycle only while the guest has an iteration left. A stalled cycle 0 that records n-1 side effects leaves cycle 1's
+			// refusal to write the n-th, and cycle 2 then legally replays to done unrefused: not a failure of the counter, but a schedule on which the
+			// refused-counter protocol was never exercised (cleat#4917).
+			t.Fatalf("UNMEASURED: cycle %d was not refused (side effects already at %d), so the refused-counter protocol cannot be checked (logs:\n%s)", r.k, r.prevSideEffects, logs.String())
+		case r.k == 4:
+			if r.status != "ready" {
+				t.Fatalf("UNMEASURED: cycle 4 ended %q; the clear is only made by a clean segment that ends ready (clearEventWriteFailures)", r.status)
+			}
+			if *r.claimedCounter != 3 {
+				t.Fatalf("cycle 4 claimed counter %d, want 3 (logs:\n%s)", *r.claimedCounter, logs.String())
+			}
+			if r.count != 0 {
+				t.Fatalf("counter after cycle 4 = %d, want 0: the claim read 3 at cycle 4, so the first clean segment must clear it (logs:\n%s)", r.count, logs.String())
+			}
+		default:
+			if r.status == "ready" && r.count != 0 {
+				t.Fatalf("cycle %d (clean): counter %d, want 0 (logs:\n%s)", r.k, r.count, logs.String())
+			}
 		}
 	})
-	for k, want := range map[int]int64{0: 0, 1: 1, 2: 2, 3: 3, 4: 0, 5: 0} {
-		if counts[k] != want {
-			t.Fatalf("counter after cycle %d = %d, want %d: the claim read 3 at cycle 4, so the first clean segment must clear it (logs:\n%s)", k, counts[k], want, logs.String())
-		}
+	if end.k < 4 {
+		t.Fatalf("UNMEASURED: the run ended at cycle %d, before the clean cycle 4 that clears the counter (logs:\n%s)", end.k, logs.String())
 	}
-	// A finished run's events are not counted: the loop invariant above is what shows every cycle wrote exactly one.
 	if end.status != "done" {
 		t.Fatalf("the run ended %q, want done (logs:\n%s)", end.status, logs.String())
 	}
+	e.wantRunTotal(t, id, n, logs)
 	if !e.calls.has("cleanup/bound") {
 		t.Errorf("the run's cleanup defer did not run on completion (the service saw %v)", e.calls.all())
 	}
 }
 
 func (e *eventWriteBoundEnv) interleaved(t *testing.T) {
-	const n = 55
+	// 25 alternating refusals need at least 50 iterations: 25 refused plus 25 clean cycles. A segment that stalls past its sleep consumes an extra
+	// iteration. Under a sustained stall the schedule phase-locks and EVERY clean cycle can spend one: up to 25 of the 30 spare, leaving about 5
+	// (#4945 MEASURED 2026-12-11: all 26 clean interleaved cycles of a run recorded two side effects). n = 80 still covers that; if a heavier stall
+	// exhausts it, the UNMEASURED fatal on `refusals != 25` below reports it instead of a false red (cleat#4917).
+	const n = 80
 	id := e.start(t, "interleaved", n)
 	w, logs := e.worker(t, "interleaved")
 	refusals := 0
-	end := e.runCycles(t, w, id, n, n+1, func(k int) bool { return k%2 == 1 && k <= 49 }, func(r cycleResult) {
+	end := e.runCycles(t, w, id, n, n+1, func(k int) bool { return k%2 == 1 && refusals < 25 }, func(r cycleResult) {
+		cycleLog(t, r)
 		wantSideEffects(t, r, n)
 		if r.refusedByTest {
 			refusals++
@@ -540,7 +674,7 @@ func (e *eventWriteBoundEnv) interleaved(t *testing.T) {
 				t.Fatalf("cycle %d (refused): counter %d, want 1: the clean cycle before it must have reset it (logs:\n%s)", r.k, r.count, logs.String())
 			}
 			backoffBracket(t, r)
-		} else if r.k > 0 && r.count != 0 {
+		} else if r.k > 0 && r.status != "done" && r.count != 0 {
 			t.Fatalf("cycle %d (clean): counter %d, want 0 (logs:\n%s)", r.k, r.count, logs.String())
 		}
 		if r.status == "terminating" || r.status == "failed" {
@@ -548,11 +682,12 @@ func (e *eventWriteBoundEnv) interleaved(t *testing.T) {
 		}
 	})
 	if refusals != 25 {
-		t.Fatalf("UNMEASURED: only %d refusals were exercised, want 25 (more than the bound of 20)", refusals)
+		t.Fatalf("UNMEASURED: the run finished at cycle %d with %d of %d side effects after only %d refusals, want 25 (more than the bound of 20): in-segment stalls consumed the iterations the window needed", end.k, end.prevSideEffects, n, refusals)
 	}
 	if end.status != "done" {
 		t.Fatalf("the run ended %q, want done (logs:\n%s)", end.status, logs.String())
 	}
+	e.wantRunTotal(t, id, n, logs)
 }
 
 // stopped calls countEventWriteFailure directly, because a guest-driven cycle cannot reach it: execute's own shutdown release comes first. A stopped

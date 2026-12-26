@@ -5,7 +5,7 @@ package engine
 import (
 	"strings"
 
-	"github.com/bytecodealliance/wasmtime-go/v48"
+	"github.com/bytecodealliance/wasmtime-go/v51"
 )
 
 func (b *wasmtimeBackend) registerWasiStubs(linker *wasmtime.Linker) error {

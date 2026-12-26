@@ -69,8 +69,9 @@ func (e *Engine) backendForWasm(wasmBytes []byte) WasmBackend {
 //	Execute   returned a clean error, having been given a nil check the other
 //	          two never got.
 //
-// tiers.yaml grants no language outside WasmtimeLanguages (tier 1 is
-// [go, python], tier 2 adds rust, java), so failing closed here
+// tiers.yaml grants no language outside WasmtimeLanguages (compare its
+// tier1.languages and the tier-2 sdk-* components with that list; "javascript" is
+// the guest language TypeScript declares), so failing closed here
 // can only reject what was never claimed to work.
 func (e *Engine) resolveBackend(wasmBytes []byte) (WasmBackend, error) {
 	e.warnIfModuleWantsANewerABI(wasmBytes)
@@ -248,6 +249,24 @@ type workflowDeadlineError struct{ err error }
 func (e *workflowDeadlineError) Error() string { return e.err.Error() }
 func (e *workflowDeadlineError) Unwrap() error { return e.err }
 
+type guestLinearMemoryObserverKey struct{}
+
+type guestLinearMemoryObserver struct {
+	workflowName string
+	record       func(context.Context, string, string, uint64)
+}
+
+// WithGuestLinearMemoryObserver binds guest memory samples to the claimed workflow name.
+func WithGuestLinearMemoryObserver(ctx context.Context, workflowName string, record func(context.Context, string, string, uint64)) context.Context {
+	return context.WithValue(ctx, guestLinearMemoryObserverKey{}, guestLinearMemoryObserver{workflowName, record})
+}
+
+func observeGuestLinearMemory(ctx context.Context, language string, bytes uint64) {
+	if observer, ok := ctx.Value(guestLinearMemoryObserverKey{}).(guestLinearMemoryObserver); ok && observer.record != nil {
+		observer.record(ctx, observer.workflowName, language, bytes)
+	}
+}
+
 // executeWithBackend runs a workflow execution (fresh or replay) using the
 // given WasmBackend. The backend handles compilation and execution; the
 // Engine manages the execSession, history, timeouts, and result handling.
@@ -259,6 +278,19 @@ func (e *Engine) executeWithBackend(
 	input json.RawMessage,
 	history []EventRecord,
 ) (result string, resultHistory []EventRecord, suspended *SuspendResult, deferrals map[string]string, queryState map[string]string, err error) {
+	var trace *hostCallTrace
+	if e.hostCallTrace.Callback != nil {
+		trace = &hostCallTrace{options: e.hostCallTrace}
+		defer func() {
+			event := HostCallTraceEvent{Kind: "end", Status: "completed"}
+			if err != nil {
+				event.Status = "failed"
+			} else if suspended != nil {
+				event.Status, event.Reason = "suspended", suspended.Reason
+			}
+			trace.publish(trace.enqueue(event))
+		}()
+	}
 	// Before anything runs, and before the history is touched: an execution that
 	// cannot read the limits it must run under does not run. cleat#3565.
 	if lerr := e.ensureLimits(ctx); lerr != nil {
@@ -274,6 +306,7 @@ func (e *Engine) executeWithBackend(
 	now := e.seedNowMs(replayHistory)
 
 	session := &execSession{
+		hostCallTrace:    trace,
 		engine:           e,
 		history:          replayHistory,
 		unstampedRecords: unstampedRecords,
@@ -297,6 +330,7 @@ func (e *Engine) executeWithBackend(
 		originalInput: string(input),
 		eventCount:    e.initialEventCount,
 	}
+	session.bindCarriedWaits(replayHistory) // cleat#5050: this run's seed, if any; pure, no store
 	// A deferred tail on the NAMED results, not a branch at one kill site: every terminal error return of this function goes
 	// through it. It runs after every other deferred function registered below it (LIFO), and before the caller sees err.
 	defer session.flushUnflushedEvents(&err)
@@ -385,7 +419,7 @@ func (e *Engine) executeWithBackend(
 
 	// Use a per-execution backend instance to prevent data races on
 	// the handler/work-data fields when Execute is called concurrently.
-	execBackend := backend.PerExecution(e.perExecutionInstanceTimeout(execCtx))
+	execBackend := e.perExecutionBackend(execCtx, backend)
 
 	// A defer segment replays a workflow whose outcome is already decided,
 	// purely to run its outstanding cleanup (IMPROVEMENT-PLAN 3.35 phase 5).
@@ -451,7 +485,7 @@ func (e *Engine) executeWithBackend(
 	// expiry, rather than a guest that "failed". cleat#3746.
 	if (callErr == nil || errors.Is(callErr, errDeadlineBeforeGuest)) && execCtx.Err() == context.DeadlineExceeded {
 		if len(session.deferrals) > 0 {
-			e.runDefers(context.Background(), wasmBytes, session.deferrals)
+			e.runDefers(WithWorkflowMaxMemoryMB(context.Background(), workflowMaxMemoryMB(execCtx)), wasmBytes, session.deferrals)
 		}
 		session.releaseHeldScopes(context.Background())
 		// error_code "timeout" and not the "unknown" an unclassified error gets:
@@ -495,7 +529,7 @@ func (e *Engine) executeWithBackend(
 			if isComponentWasm(wasmBytes) {
 				e.killedWithDefersOwed.Store(true)
 			}
-			e.runDefers(context.Background(), wasmBytes, session.deferrals)
+			e.runDefers(WithWorkflowMaxMemoryMB(context.Background(), workflowMaxMemoryMB(execCtx)), wasmBytes, session.deferrals)
 		}
 		session.releaseHeldScopes(context.Background())
 		if guestCompleted {
@@ -638,6 +672,7 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 		stepCallback:     e.stepCallback,
 		chainAnchor:      e.chainAnchor(),
 	}
+	session.bindCarriedWaits(replayHistory) // cleat#5050
 
 	execCtx, stepCancel := context.WithCancel(ctx)
 	session.stepCancel = stepCancel
@@ -842,7 +877,7 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 			deferCtx := withHandler(context.Background(), session)
 			notInvoked := e.invokeDefersOnTrap(deferCtx, mod, session.deferrals)
 			if len(notInvoked) > 0 {
-				e.runDefers(deferCtx, wasmBytes, notInvoked)
+				e.runDefers(WithWorkflowMaxMemoryMB(deferCtx, workflowMaxMemoryMB(execCtx)), wasmBytes, notInvoked)
 			}
 		}
 		session.releaseHeldScopes(context.Background())
@@ -912,7 +947,7 @@ func (e *Engine) RunDefer(ctx context.Context, wasmBytes []byte, deferName strin
 		return "", err
 	}
 	if backend != nil {
-		res, err := backend.PerExecution(e.perExecutionInstanceTimeout(ctx)).Execute(ctx, wasmBytes, deferName, input, handlerFromContextOrNil(ctx))
+		res, err := e.perExecutionBackend(ctx, backend).Execute(ctx, wasmBytes, deferName, input, handlerFromContextOrNil(ctx))
 		if err != nil {
 			return "", err
 		}
@@ -1142,4 +1177,12 @@ func (e *Engine) replayHistoryFor(history []EventRecord) (replayHistory []EventR
 		return history, 0
 	}
 	return buildFullHistoryFromCompaction(history, e.compactionState), e.compactionState.CompactedStep
+}
+
+func (e *Engine) perExecutionBackend(ctx context.Context, backend WasmBackend) WasmBackend {
+	timeout := e.perExecutionInstanceTimeout(ctx)
+	if limited, ok := backend.(memoryLimitedBackend); ok {
+		return limited.PerExecutionWithMemoryLimit(timeout, workflowMaxMemoryMB(ctx))
+	}
+	return backend.PerExecution(timeout)
 }

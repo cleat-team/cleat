@@ -24,14 +24,18 @@ The client secret does not live in `oauth_config` -- it is a tenant secret,
 sealed the same way every other per-tenant credential is (cleat#1992).
 `set-secret` requires the tenant to already exist -- it writes a row with a
 foreign key to `admin.tenants`, and fails on a fresh database if that tenant
-was never created:
+was never created. For a new tenant, use the
+[tenant provisioning API](../operations/admin-api.md#creating-a-tenant) with an
+operator credential. The example below shows the tenant row involved.
 
 ```sql
+-- DIRECT DATABASE CHANGE: inserting a tenant row bypasses organization provisioning and first-key issuance.
+-- Use POST /api/admin/tenants with an operator credential.
 INSERT INTO admin.tenants (tenant_id, name)
 VALUES ('11111111-1111-1111-1111-111111111111', 'acme');
 ```
 
-(Skip this if you already have a tenant -- any existing `tenant_id` works.)
+Use the ID of the tenant you provisioned or an existing tenant ID in the steps below.
 
 Then set the secret and insert the rest of the row:
 

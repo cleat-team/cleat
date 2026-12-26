@@ -163,6 +163,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # cleat#5254: the BASE commit, so the gate script that decides whether a body edit may skip this
+          # workflow is not one the PR can edit. The default ref is the PR's own merge commit.
+          ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: scripts
       - name: Has this head already passed this workflow?
         id: gate

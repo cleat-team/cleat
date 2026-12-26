@@ -107,10 +107,14 @@ func (s *apiServer) handleTenantDropPlan(w http.ResponseWriter, r *http.Request,
 // admin.* and plugin tables, so on SQL Server there is nothing for the admin half to add.
 func buildDropPlan(ctx context.Context, counter engine.TenantRowCounter, store engine.WorkflowStore, tenant string, header auth.DropPlanHeader, facts auth.DropPlanFacts) (tenantdrop.Plan, error) {
 	plan := tenantdrop.Plan{TenantID: tenant, Name: header.Name, Suspended: header.Suspended}
+	if header.Incarnation > 0 {
+		plan.Incarnation = &header.Incarnation
+	}
 
 	var queries []tenantdrop.Table
 	var plugin []tenantdrop.PluginTable
 	unsettled := tenantdrop.Table{Label: "unsettled runs", Query: tenantdrop.UnsettledPostgres}
+	internal := tenantdrop.Table{Label: "unsettled internal runs", Query: tenantdrop.UnsettledInternalPostgres}
 	if d, ok := store.(interface {
 		DerivedTenantTables(context.Context) ([]tenantdrop.Table, error)
 	}); ok {
@@ -126,25 +130,28 @@ func buildDropPlan(ctx context.Context, counter engine.TenantRowCounter, store e
 			}
 		}
 		unsettled.Query = tenantdrop.UnsettledMSSQL
+		internal.Query = tenantdrop.UnsettledInternalMSSQL
 	} else {
 		queries = tenantdrop.PostgresDataTables()
 		plugin = facts.PluginTables
 	}
-	// The table counts and the unsettled count are read in one transaction, but at READ COMMITTED each
-	// statement still takes its own snapshot, so a run that starts or finishes while they are read can make
-	// the counts disagree with each other by one. The plan is a snapshot taken statement by statement, not a
-	// moment; a drop re-checks what it requires for itself.
-	queries = append(queries, unsettled)
+	// The inventory and both unsettled counts are read in one transaction. At READ COMMITTED each
+	// statement can see a different snapshot, so the counts can disagree during concurrent changes.
+	// A drop checks its own preconditions again.
+	inventoryCount := len(queries)
+	queries = append(queries, unsettled, internal)
 
 	counts, err := counter.CountTenantRows(ctx, queries)
 	if err != nil {
 		return plan, err
 	}
-	for i := 0; i < len(queries)-1; i++ {
+	for i := range inventoryCount {
 		plan.Tables = append(plan.Tables, tenantdrop.RowCount{Table: queries[i].Label, Rows: counts[i]})
 		plan.TotalRows += counts[i]
 	}
-	plan.UnsettledRuns = counts[len(counts)-1]
+	plan.UnsettledRuns = counts[inventoryCount]
+	internalCount := counts[inventoryCount+1]
+	plan.UnsettledInternalRuns = &internalCount
 	for _, a := range facts.AdminTables {
 		plan.Tables = append(plan.Tables, a)
 		plan.TotalRows += a.Rows

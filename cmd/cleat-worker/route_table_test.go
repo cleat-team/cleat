@@ -47,6 +47,8 @@ var apiRoutesTheBinaryMustServe = []struct{ method, path string }{
 	{http.MethodPost, "/api/definitions"},
 	{http.MethodPost, "/api/admin/drain"},
 	{http.MethodPost, "/api/admin/retention/sweep"},
+	// The tier capability advertisement (cleat#4946 slice 1).
+	{http.MethodGet, "/api/admin/capabilities"},
 	{http.MethodGet, "/api/keys"},
 	{http.MethodGet, "/api/tenant/policy"},
 	{http.MethodPut, "/api/tenant/policy"},
@@ -100,6 +102,55 @@ func TestEveryAPIRouteResolvesToAHandlerAndNotTheSPA(t *testing.T) {
 					rt.method, rt.path, pattern)
 			}
 		})
+	}
+}
+
+// TestEveryInventoriedOperationResolvesToAHandlerAndNotTheSPA is the
+// inventory-derived form of the sweep above: every documented operation of every
+// non-external route is probed with its documented method and its worked
+// example, and must resolve to its own route's pattern and must not reach the
+// SPA. The hand list above stays as the client-contract floor -- paths a client
+// may rely on -- while this one cannot fall behind a route added to the router,
+// because it reads the same inventory the router registers from.
+//
+// The external version entry is out of the population by construction: its
+// registrations live in engine.RegisterVersionHandler, so a probe here would
+// test engine code rather than this inventory. Its coverage is the version
+// guard (G3) in route_inventory_test.go.
+func TestEveryInventoriedOperationResolvesToAHandlerAndNotTheSPA(t *testing.T) {
+	mux := http.NewServeMux()
+	api := &apiServer{
+		store:  &mockStore{},
+		worker: newTestWorker(&mockStore{}),
+		spa: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(spaMarker))
+		}),
+	}
+	registerRoutes(mux, api)
+
+	for _, rt := range apiRouteInventory {
+		if rt.external || len(rt.ops) == 0 {
+			continue
+		}
+		for _, op := range rt.ops {
+			op := op
+			t.Run(rt.pattern+" "+op.method+" "+op.template, func(t *testing.T) {
+				// The documented method must be set: for the five method-prefixed
+				// patterns, mux.Handler without it returns ServeMux's own 405
+				// handler, which carries no route pattern.
+				req := httptest.NewRequest(op.method, op.examplePath, nil)
+				_, pattern := mux.Handler(req)
+				if pattern != rt.pattern {
+					t.Fatalf("%s %s resolves to pattern %q, want %q", op.method, op.examplePath, pattern, rt.pattern)
+				}
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				if strings.Contains(rec.Body.String(), spaMarker) {
+					t.Fatalf("%s %s reached the SPA catch-all despite matching pattern %q: no handler claimed it",
+						op.method, op.examplePath, pattern)
+				}
+			})
+		}
 	}
 }
 

@@ -1,0 +1,361 @@
+# The capability registry: the developer contract, as data (cleat#4946 slice 1).
+#
+# One `call.*` row per export of engine/imports.go, one to one; a `guarantee.*` row only
+# where contract text in API terms exists. Do not edit an anchor by hand — run
+# scripts/check-capabilities.py, which resolves every `spec:` with ABI.md's own slugger.
+schema_version: 1
+registry_version: 1
+abi_version: 1   # wasm.CurrentABIVersion
+capabilities:
+  - id: call.cleat_call
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#21-cleat_call
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-call#durable-call"]
+  - id: call.cleat_call_retry
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#22-cleat_call_retry
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-call#durable-call-retry"]
+  - id: call.cleat_call_heartbeat
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#23-cleat_call_heartbeat
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-call#durable-call-heartbeat"]
+  - id: call.cleat_sleep
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#24-cleat_sleep
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-sleep#durable-sleep"]
+  - id: call.cleat_now
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#25-cleat_now
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-sleep#durable-now"]
+  - id: call.cleat_random
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#26-cleat_random
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-sleep#durable-random"]
+  - id: call.cleat_log
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#27-cleat_log
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-sleep#durable-log"]
+  - id: call.cleat_version
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#28-cleat_version
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-version#durable-version"]
+  - id: call.cleat_min_version
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#29-cleat_min_version
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-version#durable-min-version"]
+  - id: call.cleat_defer
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#210-cleat_defer
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-lifecycle#durable-defer"]
+  - id: call.cleat_defer_phase
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#210a-cleat_defer_phase
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-lifecycle#durable-defer-phase"]
+  - id: call.cleat_interrupt_requested
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#210b-cleat_interrupt_requested
+    since_registry: 1
+  - id: call.cleat_poll_cancellation
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#211-cleat_poll_cancellation
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-lifecycle#durable-poll-cancellation"]
+  - id: call.cleat_poll_signal
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#212-cleat_poll_signal
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-signals#durable-poll-signal"]
+  - id: call.cleat_await_signals
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#213-cleat_await_signals
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-signals#durable-await-signals"]
+  - id: call.cleat_signal_workflow
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#216-cleat_signal_workflow
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-signals#durable-signal-workflow"]
+  - id: call.cleat_continue_as_new
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#217-cleat_continue_as_new
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-lifecycle#durable-continue-as-new"]
+  - id: call.cleat_continue_as_new_versioned
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#218-cleat_continue_as_new_versioned
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-extended-lifecycle#continue-as-new-versioned"]
+  - id: call.cleat_child_workflow
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#219-cleat_child_workflow
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-children#durable-child-workflow"]
+  - id: call.cleat_child_workflow_with_options
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#220-cleat_child_workflow_with_options
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-children#durable-child-workflow-with-options"]
+  - id: call.cleat_await_child
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#222-cleat_await_child
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-children#durable-await-child"]
+  - id: call.cleat_await_all_children
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#223-cleat_await_all_children
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-children#durable-await-all-children"]
+  - id: call.cleat_run_detached
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#224-cleat_run_detached
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-extended-lifecycle#durable-run-detached"]
+  - id: call.cleat_start_detached
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#224a-cleat_start_detached
+    since_registry: 1
+  - id: call.cleat_register_query_handler
+    kind: call
+    role: legacy-noop
+    spec: ABI.md#225-cleat_register_query_handler
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-handlers#durable-register-query-handler"]
+  - id: call.cleat_register_update_handler
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#226-cleat_register_update_handler
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-handlers#durable-register-update-handler"]
+  - id: call.cleat_poll_update
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#226a-cleat_poll_update
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-handlers#durable-poll-update"]
+  - id: call.cleat_complete_update
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#226b-cleat_complete_update
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-handlers#durable-complete-update"]
+  - id: call.set_query_state
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#227-set_query_state
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-state#set-query-state"]
+  - id: call.cleat_create_promise
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#234-cleat_create_promise
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-promises#durable-create-promise"]
+  - id: call.cleat_await_promise
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#235-cleat_await_promise
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-promises#durable-await-promise"]
+  - id: call.cleat_resolve_promise
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#236-cleat_resolve_promise
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-promises#durable-resolve-promise"]
+  - id: call.cleat_reject_promise
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#237-cleat_reject_promise
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-promises#durable-reject-promise"]
+  - id: call.cleat_set_scope
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#238-cleat_set_scope
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-scope#set-scope"]
+  - id: call.cleat_get_scope
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#239-cleat_get_scope
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-scope#get-scope"]
+  - id: call.cleat_uuid
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#240-cleat_uuid
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-scope#uuid"]
+  - id: call.cleat_acquire_lock
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#241-cleat_acquire_lock
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-lock#durable-acquire-lock"]
+  - id: call.cleat_release_lock
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#242-cleat_release_lock
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-lock#durable-release-lock"]
+  - id: call.cleat_side_effect
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#243-cleat_side_effect
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-extended-lifecycle#side-effect"]
+  - id: call.cleat_side_effect_recorded
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#243a-cleat_side_effect_recorded
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-extended-lifecycle#side-effect-recorded"]
+  - id: call.cleat_workflow_id
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#244-cleat_workflow_id
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-identity#durable-workflow-id"]
+  - id: call.cleat_run_id
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#245-cleat_run_id
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-identity#durable-run-id"]
+  - id: call.cleat_send
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#246-cleat_send
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-messaging#durable-send"]
+  - id: call.cleat_schedule_invoke
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#247-cleat_schedule_invoke
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-messaging#durable-schedule-invoke"]
+  - id: call.cleat_fetch
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#248-cleat_fetch
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-fetch#fetch"]
+  - id: call.cleat_json_parse
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#251-cleat_json_parse
+    since_registry: 1
+  - id: call.cleat_json_stringify
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#252-cleat_json_stringify
+    since_registry: 1
+  - id: call.plugin_call
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#249-plugin_call
+    since_registry: 1
+    wit: ["cleat:host-calls/plugin#plugin-call"]
+  - id: call.plugin_call_streaming
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#250-plugin_call_streaming
+    since_registry: 1
+    wit: ["cleat:host-calls/plugin#plugin-call-streaming"]
+  - id: call.cleat_await_any_child
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#253-cleat_await_any_child
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-children#durable-await-any-child"]
+  - id: call.cleat_poll_child
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#254-cleat_poll_child
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-children#durable-poll-child"]
+  - id: call.cleat_schedule_cron
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#255-cleat_schedule_cron
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-cron#durable-schedule-cron"]
+  - id: call.cleat_delete_cron
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#256-cleat_delete_cron
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-cron#durable-delete-cron"]
+  - id: call.cleat_list_crons
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#257-cleat_list_crons
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-cron#durable-list-crons"]
+  - id: call.cleat_poll_work
+    kind: call
+    role: plumbing
+    spec: ABI.md#258-cleat_poll_work-internal--go-wasip1-dispatch-protocol
+    since_registry: 1
+  - id: call.cleat_complete
+    kind: call
+    role: plumbing
+    spec: ABI.md#259-cleat_complete-internal--go-wasip1-dispatch-protocol
+    since_registry: 1
+  - id: call.cleat_wait_for_event
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#260-cleat_wait_for_event
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-wait#durable-wait-for-event"]
+  - id: call.cleat_wait_for_event_resumable
+    kind: call
+    role: workflow-facing
+    spec: ABI.md#261-cleat_wait_for_event_resumable
+    since_registry: 1
+    wit: ["cleat:host-calls/durable-wait#durable-wait-for-event-resumable"]
+  - id: guarantee.idempotency.start-key
+    kind: guarantee
+    role: workflow-facing
+    spec: docs/reference/workflow-lifecycle.md#duplicate-calls-one-policy-every-endpoint
+    since_registry: 1
+  - id: guarantee.change-feed.cursor-expiry
+    kind: guarantee
+    role: workflow-facing
+    spec: docs/reference/change-feed.md#the-cursor-and-what-next-is
+    since_registry: 1

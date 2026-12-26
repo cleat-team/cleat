@@ -197,6 +197,7 @@ What it buys, in order of value:
 The index-build pattern, which is the one that matters:
 
 ```sql
+-- ILLUSTRATION: partitioned index design sketch.
 CREATE INDEX ix_eh ON ONLY event_history (created_at);              -- 0.05s, invalid marker
 CREATE INDEX CONCURRENTLY ix_eh_pN ON event_history_pN (created_at); -- per partition
 ALTER INDEX ix_eh ATTACH PARTITION ix_eh_pN;                         -- 0.04-0.05s each

@@ -278,10 +278,10 @@ module_dir() {
   if [ -n "${WASMTIME_ARCHIVE_MODULE_DIR:-}" ]; then d=$WASMTIME_ARCHIVE_MODULE_DIR
   else
   # GOWORK=off: this runs BEFORE go.work's replace has anything to point at, and `go list -m` under it would fail on the missing directory.
-  d=$(cd "$root" && GOWORK=off go list -m -f '{{.Dir}}' github.com/bytecodealliance/wasmtime-go/v48 2>/dev/null) || d=""
+  d=$(cd "$root" && GOWORK=off go list -m -f '{{.Dir}}' github.com/bytecodealliance/wasmtime-go/v51 2>/dev/null) || d=""
   if [ -z "$d" ] || [ ! -d "$d" ]; then
-    (cd "$root" && GOWORK=off go mod download github.com/bytecodealliance/wasmtime-go/v48) >&2 || unmeasured "the wasmtime-go module is not in the module cache and could not be downloaded"
-    d=$(cd "$root" && GOWORK=off go list -m -f '{{.Dir}}' github.com/bytecodealliance/wasmtime-go/v48)
+    (cd "$root" && GOWORK=off go mod download github.com/bytecodealliance/wasmtime-go/v51) >&2 || unmeasured "the wasmtime-go module is not in the module cache and could not be downloaded"
+    d=$(cd "$root" && GOWORK=off go list -m -f '{{.Dir}}' github.com/bytecodealliance/wasmtime-go/v51)
   fi
   fi
   # A directory that is not the wasmtime-go module must stop here, before prepare touches anything: a `go` that is not the real one (a test's stand-in, a
@@ -292,7 +292,7 @@ module_dir() {
 
 module_version() {
   if [ -n "${WASMTIME_ARCHIVE_MODULE_DIR:-}" ]; then echo test; return 0; fi
-  (cd "$root" && GOWORK=off go list -m -f '{{.Version}}' github.com/bytecodealliance/wasmtime-go/v48)
+  (cd "$root" && GOWORK=off go list -m -f '{{.Version}}' github.com/bytecodealliance/wasmtime-go/v51)
 }
 
 # keep_other_platforms <dest> <stage> <version> <requested platforms...>: copies into the stage every library <dest> already holds for a platform NOT requested
@@ -561,7 +561,7 @@ self_test() {
   # the module the Go sources come from: Go files, stubs for every platform, an OLD header and OLD libraries that must not survive.
   local m=$work/mod q
   mkdir -p "$m/build/include/wasmtime"
-  printf 'module github.com/bytecodealliance/wasmtime-go/v48\n' > "$m/go.mod"
+  printf 'module github.com/bytecodealliance/wasmtime-go/v51\n' > "$m/go.mod"
   printf 'package wasmtime\n' > "$m/ffi.go"
   printf 'package wasmtime\n' > "$m/ffi_test.go"
   printf 'package include\n' > "$m/build/include/empty.go"

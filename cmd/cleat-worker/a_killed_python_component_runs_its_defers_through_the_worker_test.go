@@ -386,11 +386,12 @@ func TestAKilledPythonComponentRunsItsDefersThroughTheWorker(t *testing.T) {
 			t.Fatalf("status after the kill = %q, want terminating", st)
 		}
 		if n := len(history(t, id)); n != 7 {
-			t.Fatalf("the killed run recorded %d events, want 7 (defer, create_promise, call, resolve, 3 create_promise): the threshold below "+
+			t.Fatalf("the killed run recorded %d events, want 7 (defer, create_promise, call, resolve, 3 scope_acquired): the threshold below "+
 				"was chosen for exactly this history", n)
 		}
-		// threshold 4: 7 events (defer, create_promise, call, resolve, 3 create_promise) > 4, so the last 4/2 = 2 are kept and the first 5,
-		// which hold the settlement, are folded into the compaction state.
+		// threshold 4: 7 events (defer, create_promise, call, resolve, 3 scope_acquired) > 4, so the last 4/2 = 2 are kept and the first 5,
+		// which hold the settlement, are folded into the compaction state. The three trailing calls are set_scope since cleat#5170: they were
+		// create_promise, and a create is a stop point now, which would have moved the stop off the settlement.
 		if err := engine.CompactWorkflowHistory(ctx, store, id, 4, nil); err != nil {
 			t.Fatalf("CompactWorkflowHistory: %v", err)
 		}

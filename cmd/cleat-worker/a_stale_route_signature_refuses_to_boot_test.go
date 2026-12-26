@@ -102,6 +102,9 @@ func init() {
 // the subprocess this test launches can hand main() a plain worker argv
 // (--driver=..., --db=..., ...) with no `-test.*` flags in the way.
 func TestMain(m *testing.M) {
+	if os.Getenv("CLEAT_CHAOS_FETCH_WORKER") == "1" {
+		os.Exit(runChaosFetchWorker())
+	}
 	if os.Getenv(envBootRefusalSubprocess) == "1" {
 		main() // expected to os.Exit(1) via checkPluginRouteSignatures's refusal
 		// Reachable only if main() returned instead of exiting -- e.g. it

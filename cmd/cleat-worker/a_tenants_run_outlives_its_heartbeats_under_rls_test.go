@@ -194,6 +194,14 @@ func postgresHBRig(t *testing.T, owner, db *sql.DB, policyApplies bool, tenant s
 
 func mssqlHBRig(t *testing.T, tenant string) *hbRig {
 	t.Helper()
+	return mssqlHBRigWith(t, tenant, true)
+}
+
+// mssqlHBRigWith is mssqlHBRig. dropExisting false is for a caller that must not destroy a database it
+// did not create (the tenantscale harness, which names its database per invocation): an existing database
+// of the name fails the test and is left alone, and the teardown drops only a database this call created.
+func mssqlHBRigWith(t *testing.T, tenant string, dropExisting bool) *hbRig {
+	t.Helper()
 	base := os.Getenv("CLEAT_TEST_MSSQL")
 	adminDB, err := sql.Open("sqlserver", base)
 	if err != nil {
@@ -212,10 +220,12 @@ func mssqlHBRig(t *testing.T, tenant string) *hbRig {
 	// the same three tests). The tenants these tests pass are distinct, and so
 	// are their last twelve characters.
 	dbName := "cleat_hb_" + tenant[len(tenant)-12:] + "_test"
-	if _, err := adminDB.ExecContext(ctx, fmt.Sprintf(
-		"IF DB_ID('%s') IS NOT NULL BEGIN ALTER DATABASE %s SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE %s; END",
-		dbName, dbName, dbName)); err != nil {
-		t.Fatalf("drop stale test database: %v", err)
+	if dropExisting {
+		if _, err := adminDB.ExecContext(ctx, fmt.Sprintf(
+			"IF DB_ID('%s') IS NOT NULL BEGIN ALTER DATABASE %s SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE %s; END",
+			dbName, dbName, dbName)); err != nil {
+			t.Fatalf("drop stale test database: %v", err)
+		}
 	}
 	if _, err := adminDB.ExecContext(ctx, "CREATE DATABASE "+dbName); err != nil {
 		t.Fatalf("create test database: %v", err)

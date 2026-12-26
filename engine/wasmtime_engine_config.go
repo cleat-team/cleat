@@ -2,7 +2,7 @@
 
 package engine
 
-import "github.com/bytecodealliance/wasmtime-go/v48"
+import "github.com/bytecodealliance/wasmtime-go/v51"
 
 // newWasmtimeEngine builds the wasmtime engine the worker runs components on, from the settings that CHANGE WHAT IS COMPILED. It is the one place that decides them, and the worker and its
 // precompile child both call it, because an artifact one engine serializes is accepted only by an engine configured the same way (measured: fuel binds the artifact; parallel_compilation and

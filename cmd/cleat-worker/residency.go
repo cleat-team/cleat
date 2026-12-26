@@ -39,7 +39,7 @@ func residencyConfigFromFlags() (engine.ResidencyConfig, error) {
 	cfg.ReplayMultiplier = *residentReplayMultiplier
 	cfg.ReplayFixed = *residentReplayFixed
 	cfg.ReplayPerEvent = *residentReplayPerEvent
-	// A HELD signal wait asks the store whether its delivery has arrived at the worker's own poll interval, so on a dialect with no NOTIFY a held run waits at most one interval for its signal, where the same run with residency off waits for the next claim poll and then
+	// A HELD store-driven wait (a signal or a promise) asks the store whether what it waits for has arrived at the worker's own poll interval, so on a dialect with no NOTIFY a held run waits at most one interval for its signal, where the same run with residency off waits for the next claim poll and then
 	// replays. On Postgres the NOTIFY listener nudges the held waits instead (ResidentSet.Nudge), and the interval is only the backstop. Only a positive --poll overrides the engine's default (the same 500ms): a zero or negative value is not an interval, and it must
 	// not fail the boot of a worker that does not use residency at all, which Validate would do for a negative one.
 	if *pollInterval > 0 {
@@ -66,8 +66,8 @@ func deriveResidencyBudget(cfg *engine.ResidencyConfig) {
 	mem, err := probeAvailableMemory(residencyProbeRoot, residencyPhysical)
 	if err != nil {
 		cfg.MemoryBudgetBytes = engine.DearestResidentInstanceBytes() * fallbackResidentRuns
-		slog.Warn("residency memory budget: the worker's memory could not be read, so the budget is the fixed bound of "+fmt.Sprint(fallbackResidentRuns)+
-			" runs of the dearest language, not a share of memory; set --resident-memory-budget-mb to choose one",
+		slog.Warn("residency memory budget: the worker's memory could not be read, so the budget is the fixed figure of "+fmt.Sprint(fallbackResidentRuns)+
+			" runs at the dearest language's table charge (a Go core module that holds a lot can be charged more), not a share of memory; set --resident-memory-budget-mb to choose one",
 			"bytes", cfg.MemoryBudgetBytes, "mib", cfg.MemoryBudgetBytes>>20, "error", err)
 		return
 	}
