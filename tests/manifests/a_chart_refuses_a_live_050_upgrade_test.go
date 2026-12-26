@@ -120,7 +120,7 @@ func TestTheUpgradeGuardStaysSilentWhenItCannotKnowOrNeedNotCare(t *testing.T) {
 		{"no workers running", worker05, 0, worker06, false},
 		// The operator's explicit override.
 		{"the override is set", worker05, 3, worker06, true},
-		// The live version cannot be known, so the guard does not guess (the chart's own default tag is latest).
+		// The live version cannot be known, so the guard does not guess (an install made before cleat#3762 defaulted to latest).
 		{"live tag is latest", repoImage + ":latest", 3, worker06, false},
 		{"live image is a digest with no tag", repoImage + "@" + digest, 3, worker06, false},
 		{"live image is empty (no worker container found)", "", 3, worker06, false},
@@ -221,6 +221,7 @@ func TestTheUpgradeGuardIsDeclaredAndCarriesItsRemovalPointer(t *testing.T) {
 		"TEMPORARY",
 		"cleat#3759", // the issue that removes it: a temporary mechanism with no pointer is permanent
 		"cleat.upgradeRefusal",
+		`include "cleat.image"`, // newImage comes from the one helper that builds the image reference (cleat#3762)
 		"fail $msg",
 		"allowLiveWorkers",
 		`lookup "apps/v1" "Deployment"`,

@@ -282,7 +282,7 @@ later, that is a new decision.
   migration Job exists, with the commands above in the message. It fires only when the live
   worker image is identifiably 0.5.x (a `0.5`, `0.5.N` or `v0.5.N` tag) and has replicas above 0,
   and the image being deployed is not 0.5.x. **Limits:** it does not fire for the tag `latest`
-  (the chart's default, cleat#3762) or for a digest with no tag, because they carry no version;
+  (the chart's default before cleat#3762) or for a digest with no tag, because they carry no version;
   it reads replicas, not pods, so a Deployment scaled to 0 whose pods are still draining passes,
   which is why the `kubectl wait` step is there; and `lookup` returns nothing under `helm
   template`, `helm upgrade --dry-run` and renderers that do not talk to the cluster (Argo CD,

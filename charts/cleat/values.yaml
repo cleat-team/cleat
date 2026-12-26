@@ -7,7 +7,7 @@ replicaCount: 3
 # -- Image configuration for the cleat-worker container.
 image:
   repository: ghcr.io/cleat-team/cleat-worker
-  tag: latest
+  tag: ""  # empty = v<appVersion>, the tag the release publishes (cleat#3762); set it to pin another, `latest` restores the old default
   pullPolicy: IfNotPresent
 
 # -- Worker runtime configuration.
