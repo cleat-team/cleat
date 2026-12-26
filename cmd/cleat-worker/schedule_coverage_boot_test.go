@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,22 +94,43 @@ func newCoverageBootDB(t *testing.T, prefix string, migrate bool) *coverageBootD
 
 func (d *coverageBootDB) setWriterExecute(t *testing.T, allowed bool) {
 	t.Helper()
+	if err := d.setWriterExecuteErr(allowed); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setWriterExecuteErr is setWriterExecute for a goroutine that is not the test's: it
+// returns the failure instead of calling t.Fatal, which testing forbids off the test
+// goroutine.
+func (d *coverageBootDB) setWriterExecuteErr(allowed bool) error {
 	stmt := "REVOKE EXECUTE ON FUNCTION admin.record_schedule_coverage_mark(uuid, uuid, boolean, boolean, jsonb, jsonb, uuid) FROM cleat_coverage_mark_writer"
 	if allowed {
 		stmt = "GRANT EXECUTE ON FUNCTION admin.record_schedule_coverage_mark(uuid, uuid, boolean, boolean, jsonb, jsonb, uuid) TO cleat_coverage_mark_writer"
 	}
 	if _, err := d.owner.Exec(stmt); err != nil {
-		t.Fatalf("set mark-writer EXECUTE=%v: %v", allowed, err)
+		return fmt.Errorf("set mark-writer EXECUTE=%v: %w", allowed, err)
 	}
+	return nil
 }
 
 func (d *coverageBootDB) count(t *testing.T, query string, args ...any) int {
 	t.Helper()
-	var n int
-	if err := d.owner.QueryRow(query, args...).Scan(&n); err != nil {
-		t.Fatalf("%s: %v", query, err)
+	n, err := d.countErr(query, args...)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return n
+}
+
+// countErr is count for a goroutine that is not the test's (a controller hook runs on
+// the httptest server's handler goroutines): it returns the failure for the hook to
+// report as a violation.
+func (d *coverageBootDB) countErr(query string, args ...any) (int, error) {
+	var n int
+	if err := d.owner.QueryRow(query, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("%s: %w", query, err)
+	}
+	return n, nil
 }
 
 func (d *coverageBootDB) markCount(t *testing.T) int {
@@ -435,29 +457,43 @@ func TestCoverageMarkerRetryBeforeServingOnAShardedWorker(t *testing.T) {
 	probe := filepath.Join(t.TempDir(), "probe")
 	s1.setWriterExecute(t, false) // a real denial by the database
 	var restored sync.Once
-	incomplete := 0
+	// The hook runs on the httptest server's handler goroutines, a new one per connection
+	// (the client does not reuse a connection it did not read to EOF), so nothing it
+	// touches may be unsynchronised and nothing it calls may use t.
+	var incomplete atomic.Int32
 	ctl := newCoverageTestController(t, coverageRegistryJSON(s0, map[string]*coverageBootDB{"s1": s1}, uuid.New(), uuid.New()),
 		[]*coverageBootDB{s0, s1}, t.TempDir(), func(n int, req sc.EnrollRequest, code int) string {
 			if code != http.StatusServiceUnavailable {
 				return ""
 			}
-			incomplete++
-			if incomplete < 2 {
+			if incomplete.Add(1) < 2 {
 				return ""
 			}
 			// The second incomplete answer, before it is sent and before the grant returns:
 			// shard 0 is marked, shard 1 is not, and nothing is open.
 			var msgs []string
-			if s0.markCount(t) != 1 || s1.markCount(t) != 0 {
-				msgs = append(msgs, fmt.Sprintf("marks: shard 0 has %d, shard 1 has %d; want 1 and 0", s0.markCount(t), s1.markCount(t)))
+			m0, err0 := s0.countErr("SELECT count(*) FROM admin.schedule_coverage_marks")
+			m1, err1 := s1.countErr("SELECT count(*) FROM admin.schedule_coverage_marks")
+			w0, errW := s0.countErr("SELECT count(*) FROM admin.workers")
+			for _, err := range []error{err0, err1, errW} {
+				if err != nil {
+					msgs = append(msgs, err.Error())
+				}
 			}
-			if s0.workerCount(t) != 0 {
+			if err0 == nil && err1 == nil && (m0 != 1 || m1 != 0) {
+				msgs = append(msgs, fmt.Sprintf("marks: shard 0 has %d, shard 1 has %d; want 1 and 0", m0, m1))
+			}
+			if errW == nil && w0 != 0 {
 				msgs = append(msgs, "a worker row exists on shard 0 while the enrollment is incomplete")
 			}
 			if _, err := os.Stat(probe); err == nil {
 				msgs = append(msgs, "plugin Init ran while the enrollment is incomplete")
 			}
-			restored.Do(func() { s1.setWriterExecute(t, true) })
+			restored.Do(func() {
+				if err := s1.setWriterExecuteErr(true); err != nil {
+					msgs = append(msgs, err.Error())
+				}
+			})
 			return strings.Join(msgs, "; ")
 		})
 	shards := writeShardsFile(t, []string{"s0", "s1"}, []string{s0.appDSN, s1.appDSN})
@@ -466,8 +502,8 @@ func TestCoverageMarkerRetryBeforeServingOnAShardedWorker(t *testing.T) {
 	b.waitFor(t, "the admitted worker to listen", b.listening)
 	b.waitFor(t, "plugin Init", func() bool { _, err := os.Stat(probe); return err == nil })
 	ctl.noViolations(t)
-	if incomplete < 2 {
-		t.Fatalf("the controller answered incomplete %d times; the test needs 2", incomplete)
+	if n := incomplete.Load(); n < 2 {
+		t.Fatalf("the controller answered incomplete %d times; the test needs 2", n)
 	}
 	if reqs := ctl.requests(); len(reqs) < 3 || reqs[0].EnrollmentID != reqs[len(reqs)-1].EnrollmentID {
 		t.Fatalf("a retry must reuse one enrollment id: %+v", reqs)
@@ -526,6 +562,46 @@ func TestPluginIdentity42501CannotEnroll(t *testing.T) {
 	requireClosed(t, b, engine, probe)
 }
 
+// An unsharded split worker names its one engine database with --coverage-engine-alias.
+// No other test runs that branch of runCoverageStartup to the end.
+func TestAnUnshardedSplitWorkerMarksItsEngineBeforeThePluginStarts(t *testing.T) {
+	requireCoverageDB(t)
+	engine := newCoverageBootDB(t, "cleat_5142_u_", true)
+	plug := newCoverageBootDB(t, "cleat_5142_up_", false)
+	appRuntime := replaceDBName(t, engine.appDSN, plug.name)
+	if code, out := runBootSubprocess(t, []string{"--db=" + engine.ownerDSN, "--plugin-db=" + appRuntime, "--plugin-migrate-db=" + plug.ownerDSN, "--migrate-only"}, ""); code != 0 {
+		t.Fatalf("plugin database initialisation exited %d: %s", code, tailLines(out, 8))
+	}
+	pluginDest, sched := uuid.New(), uuid.New()
+	probe := filepath.Join(t.TempDir(), "probe")
+	probeExists := func() bool { _, err := os.Stat(probe); return err == nil }
+	ctl := newCoverageTestController(t, coverageRegistryJSON(engine, nil, pluginDest, sched), []*coverageBootDB{engine}, t.TempDir(),
+		func(n int, req sc.EnrollRequest, code int) string {
+			if probeExists() {
+				return fmt.Sprintf("request %d (%s): the plugin had started before its enrollment was answered", n, req.Kind)
+			}
+			return ""
+		})
+	b := startLiveBoot(t, []string{"--db=" + engine.appDSN, "--plugin-db=" + appRuntime, "--api-addr=127.0.0.1:0",
+		"--coverage-controller-url=" + ctl.srv.URL, "--coverage-engine-alias=s0", "--coverage-plugin-alias=plug"}, envPluginDBProbe+"="+probe)
+	b.waitFor(t, "plugin Init", probeExists)
+	b.waitFor(t, "the admitted worker to listen", b.listening)
+	ctl.noViolations(t)
+	reqs := ctl.requests()
+	if len(reqs) != 1 || reqs[0].Kind != sc.KindPlugin || reqs[0].Sharded || len(reqs[0].EngineAliases) != 1 || reqs[0].EngineAliases[0] != "s0" || reqs[0].PluginAlias != "plug" {
+		t.Fatalf("want one unsharded plugin request naming s0 and plug, got %+v", reqs)
+	}
+	// The mark row is the evidence: split and not sharded, the scheduler destination,
+	// and both the engine's and the plugin's destination ids.
+	if n := engine.count(t, "SELECT count(*) FROM admin.schedule_coverage_marks WHERE engine_lineage_id = $1 AND is_split AND NOT is_sharded AND scheduler_destination_id = $2 AND destination_ids @> jsonb_build_array($3::text) AND destination_ids @> jsonb_build_array($4::text)",
+		engine.lineage, sched, engine.dest.String(), pluginDest.String()); n != 1 {
+		t.Fatalf("%d marks carry is_split, not is_sharded, the scheduler destination and both destination ids; want 1", n)
+	}
+	if engine.markCount(t) != 1 {
+		t.Fatalf("the engine database has %d marks, want 1", engine.markCount(t))
+	}
+}
+
 func TestASplitWorkerMarksItsEnginesBeforeThePluginStarts(t *testing.T) {
 	requireCoverageDB(t)
 	s0 := newCoverageBootDB(t, "cleat_5142_x0_", true)
@@ -546,7 +622,11 @@ func TestASplitWorkerMarksItsEnginesBeforeThePluginStarts(t *testing.T) {
 			if req.Kind == sc.KindPlugin && probeExists() {
 				return fmt.Sprintf("request %d (%s): the plugin had started before its enrollment was answered", n, req.Kind)
 			}
-			if s0.workerCount(t) != 0 {
+			w, err := s0.countErr("SELECT count(*) FROM admin.workers")
+			if err != nil {
+				return fmt.Sprintf("request %d (%s): %v", n, req.Kind, err)
+			}
+			if w != 0 {
 				return fmt.Sprintf("request %d (%s): the worker had registered", n, req.Kind)
 			}
 			return ""

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -16,6 +17,8 @@ type stubWriter struct {
 	fail    map[uuid.UUID]bool
 	onFirst func()
 	first   sync.Once
+	// delay is how long each mark takes before it succeeds or fails.
+	delay time.Duration
 }
 
 type stubCall struct {
@@ -27,6 +30,7 @@ func (w *stubWriter) RecordMark(_ context.Context, lineage, eventID uuid.UUID, e
 	if w.onFirst != nil {
 		w.first.Do(w.onFirst)
 	}
+	time.Sleep(w.delay)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.calls = append(w.calls, stubCall{lineage, eventID, ev})

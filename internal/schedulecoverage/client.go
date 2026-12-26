@@ -18,6 +18,7 @@ import (
 
 // Client retry policy. All three are chosen bounds, not measurements.
 const (
+	// defaultRequestTimeout is the budget before the per-target allowance below.
 	defaultRequestTimeout = 10 * time.Second
 	defaultInitialBackoff = 250 * time.Millisecond
 	defaultMaxBackoff     = 5 * time.Second
@@ -49,6 +50,11 @@ type Client struct {
 	token          string
 	http           *http.Client
 	requestTimeout time.Duration
+	// perTarget is added to requestTimeout once per engine alias named in a request,
+	// because the controller writes the marks one after another and each may take up to
+	// DefaultMarkTimeout; a fixed budget would cancel a sharded request of three or more
+	// targets before its last mark whenever the marks are slow but succeed.
+	perTarget      time.Duration
 	initialBackoff time.Duration
 	maxBackoff     time.Duration
 }
@@ -80,7 +86,7 @@ func NewClient(rawURL, token string) (*Client, error) {
 	return &Client{
 		endpoint: u.String(), token: token,
 		http:           &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		requestTimeout: defaultRequestTimeout, initialBackoff: defaultInitialBackoff, maxBackoff: defaultMaxBackoff,
+		requestTimeout: defaultRequestTimeout, perTarget: DefaultMarkTimeout, initialBackoff: defaultInitialBackoff, maxBackoff: defaultMaxBackoff,
 	}, nil
 }
 
@@ -104,7 +110,7 @@ func (c *Client) Enroll(ctx context.Context, req EnrollRequest) (EnrollResponse,
 	if err != nil {
 		return EnrollResponse{}, 0, err
 	}
-	rctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	rctx, cancel := context.WithTimeout(ctx, c.requestTimeout+time.Duration(len(req.EngineAliases))*c.perTarget)
 	defer cancel()
 	hreq, err := http.NewRequestWithContext(rctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {

@@ -18,9 +18,17 @@ func TestARegistryAwareWorkerRefusesDuplicateShardNames(t *testing.T) {
 }
 
 func TestCoverageDialectNamesTheMarkRoutinesDialect(t *testing.T) {
-	for driver, want := range map[string]string{"postgres": "postgres", "mssql": "sqlserver", "": "postgres"} {
-		if got := coverageDialect(driver); got != want {
-			t.Errorf("coverageDialect(%q) = %q, want %q", driver, got, want)
+	for _, tc := range []struct {
+		driver  string
+		sharded bool
+		want    string
+	}{
+		{"postgres", false, "postgres"}, {"mssql", false, "sqlserver"}, {"", false, "postgres"},
+		// shards are PostgreSQL whatever --driver says
+		{"mssql", true, "postgres"}, {"postgres", true, "postgres"},
+	} {
+		if got := coverageDialect(tc.driver, tc.sharded); got != tc.want {
+			t.Errorf("coverageDialect(%q, sharded=%v) = %q, want %q", tc.driver, tc.sharded, got, tc.want)
 		}
 	}
 }

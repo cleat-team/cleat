@@ -295,3 +295,33 @@ func TestTheClientRefusesA200ThatIsNotACompleteCommit(t *testing.T) {
 		t.Fatal("a 200 that is not 'committed' was accepted")
 	}
 }
+
+// The request budget grows with the number of targets. Marks are written one after
+// another, so slow marks that all succeed must still fit one request: with a fixed
+// budget the client cancels the request before the last mark, every attempt does the
+// same, and enrollment never converges.
+func TestTheRequestBudgetCoversEveryTargetsMark(t *testing.T) {
+	f := newFixture(t)
+	f.writer.delay = 120 * time.Millisecond // 2 lineages: 240 ms of marks in one request
+	var hits atomic.Int32
+	inner := NewHandler(f.ctl, "tok")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		inner.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	c, err := NewClient(srv.URL, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A base budget below the marks' total, and an allowance per alias that lifts the
+	// three-alias request above it.
+	c.requestTimeout, c.perTarget = 100*time.Millisecond, 100*time.Millisecond
+	resp, err := c.EnrollUntilCommitted(context.Background(), shardsReq(uuid.NewString(), "shard-0", "shard-1", "db-a"), 5*time.Second, nil)
+	if err != nil || resp.Status != StatusCommitted {
+		t.Fatalf("%+v %v", resp, err)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("the enrollment took %d requests, want 1: the budget did not cover the marks", n)
+	}
+}

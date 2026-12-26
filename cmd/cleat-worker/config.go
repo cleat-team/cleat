@@ -684,7 +684,7 @@ var (
 	coverageControllerURL   = flag.String("coverage-controller-url", "", "Registry-aware mode (cleat#5142): the base URL of the schedule coverage admission controller. Empty (the default; env CLEAT_COVERAGE_CONTROLLER_URL when the flag is empty) leaves the worker unchanged. When set, the worker verifies the coverage evidence schema and that no core migration is pending on every shard, then enrolls its resolved shard set (and plugin target) and stays closed until the controller reports every mark committed. Needs CLEAT_COVERAGE_ENROLLMENT_TOKEN. Plain http is accepted only to a loopback host. PostgreSQL and SQL Server only.")
 	coverageEngineAlias     = flag.String("coverage-engine-alias", "", "The controller's alias for this worker's engine database. Required only with --plugin-db on an unsharded worker; a sharded worker's aliases are its shards-file names. Requires --coverage-controller-url.")
 	coveragePluginAlias     = flag.String("coverage-plugin-alias", "", "The controller's alias for this worker's plugin target. Required with --plugin-db when --coverage-controller-url is set; refused without --plugin-db.")
-	coverageEnrollTimeout   = flag.Duration("coverage-enrollment-timeout", 5*time.Minute, "How long the worker keeps retrying enrollment before exiting with status 1. Each restart is a new enrollment. Only used with --coverage-controller-url.")
+	coverageEnrollTimeout   = flag.Duration("coverage-enrollment-timeout", 5*time.Minute, "How long the worker keeps retrying ONE enrollment request before exiting with status 1; a sharded and split boot sends two requests (shards, then plugin), so it can wait up to twice this. Each restart is a new enrollment. Only used with --coverage-controller-url.")
 	heartbeatMaxConnections = flag.Int("heartbeat-max-connections", 3, "Maximum database connections reserved for heartbeat writes, isolated from the execution pool so a burst of long-held connections cannot queue a heartbeat behind them (0 = no separate pool, share the execution pool as before). cleat#2009 investigation. On a sharded deployment (--shards-file), this is a PER-SHARD ceiling: each shard gets its own reserved heartbeat pool of this size (cleat#2195).")
 	otelEndpoint            = flag.String("otel-endpoint", "", "OTLP HTTP endpoint for trace export (e.g., localhost:4318)")
 	otelDisabled            = flag.Bool("otel-disabled", false, "Disable OpenTelemetry trace export")
@@ -805,8 +805,10 @@ func resolveCoverageControllerURL() {
 const coverageEnrollmentTokenEnv = "CLEAT_COVERAGE_ENROLLMENT_TOKEN"
 
 // validateCoverageConfig refuses an inconsistent registry-aware configuration at boot.
-// An empty url is off: it accepts every combination except an alias or timeout that
-// names a mode that is not on. It never echoes the url or the token.
+// An empty url is off: it accepts every combination except an alias that names a mode
+// that is not on. The timeout is not checked while the url is empty: it carries a
+// non-zero default, so "was it set" is not observable (see the PR's Deviations). It
+// never echoes the url or the token.
 func validateCoverageConfig(driver, shardsFile, pluginDSN, url, token, engineAlias, pluginAlias string, timeout time.Duration) error {
 	if url == "" {
 		switch {

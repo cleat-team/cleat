@@ -152,6 +152,9 @@ func (l *FileLedger) replay(data []byte) error {
 		if err := dec.Decode(&e); err != nil {
 			return fmt.Errorf("ledger line %d is not a valid event", n)
 		}
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			return fmt.Errorf("ledger line %d carries data after its event", n)
+		}
 		if _, err := uuid.Parse(e.EventID); err != nil {
 			return fmt.Errorf("ledger line %d has no valid event_id", n)
 		}
@@ -168,6 +171,10 @@ func (l *FileLedger) replay(data []byte) error {
 			if first, dup := firstLine[e.Key]; dup {
 				return fmt.Errorf("ledger lines %d and %d both enroll one request identity (enrollment_id and kind); "+
 					"the controller never writes that, so the file was edited or two controllers share it", first, n)
+			}
+			if _, dup := l.byEvent[e.EventID]; dup {
+				return fmt.Errorf("ledger line %d: an enrolled event reuses the event_id of an earlier one under a different request identity; "+
+					"the controller never writes that, so the file was edited", n)
 			}
 			firstLine[e.Key] = n
 			l.index(e)

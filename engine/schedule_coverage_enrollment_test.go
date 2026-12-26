@@ -358,28 +358,40 @@ func TestCoverageEvidenceProbeRefusesAbsentOrDeniedSchema(t *testing.T) {
 		if err := sc.ProbeEvidenceReadable(t.Context(), e.f.runtime, d.scDialect); err != nil {
 			t.Fatalf("readable schema: %v", err)
 		}
-		const sentinel = "ProbeSentinelPassword"
-		check := func(label string, err error, wantCode string) {
+		check := func(label, table string, err error, wantCode string) {
 			t.Helper()
-			if err == nil || !strings.Contains(err.Error(), "admin.schedule_coverage_marks") || !strings.Contains(err.Error(), wantCode) {
-				t.Fatalf("%s: want an error naming the table and %q, got %v", label, wantCode, err)
+			if err == nil || !strings.Contains(err.Error(), "admin."+table) || !strings.Contains(err.Error(), wantCode) {
+				t.Fatalf("%s: want an error naming admin.%s and %q, got %v", label, table, wantCode, err)
 			}
-			if strings.Contains(err.Error(), sentinel) || strings.Contains(err.Error(), "@") {
-				t.Fatalf("%s: error carries connection detail: %v", label, err)
+			// The probe reduces a driver error to its code. Both drivers' own text for
+			// these two failures carries one of these phrases, so none may be passed on.
+			for _, driverText := range []string{"permission", "does not exist", "Invalid object", "@"} {
+				if strings.Contains(err.Error(), driverText) {
+					t.Fatalf("%s: the error carries driver text %q: %v", label, driverText, err)
+				}
 			}
 		}
-		// SELECT denied to the runtime role.
 		deniedCode, absentCode := "SQLSTATE 42501", "SQLSTATE 42P01"
-		if e.f.mssql {
-			coverageExec(t, e.f.owner, "DENY SELECT ON [admin].[schedule_coverage_marks] TO [cleat_app_role]")
-			deniedCode, absentCode = "SQL Server error 229", "SQL Server error 208"
-		} else {
-			coverageExec(t, e.f.owner, "REVOKE SELECT ON admin.schedule_coverage_marks FROM cleat_app")
+		deny := func(table string) string {
+			return "REVOKE SELECT ON admin." + table + " FROM cleat_app"
 		}
-		check("denied", sc.ProbeEvidenceReadable(t.Context(), e.f.runtime, d.scDialect), deniedCode)
+		if e.f.mssql {
+			deniedCode, absentCode = "SQL Server error 229", "SQL Server error 208"
+			deny = func(table string) string {
+				return "DENY SELECT ON [admin].[" + table + "] TO [cleat_app_role]"
+			}
+		}
+		// SELECT denied on the table the probe reads first, on a database of its own so the
+		// second table stays readable there.
+		st := newEnrollDB(t, d, "probe-state")
+		coverageExec(t, st.f.owner, deny("schedule_coverage_state"))
+		check("state denied", "schedule_coverage_state", sc.ProbeEvidenceReadable(t.Context(), st.f.runtime, d.scDialect), deniedCode)
+		// SELECT denied to the runtime role on the marks table.
+		coverageExec(t, e.f.owner, deny("schedule_coverage_marks"))
+		check("marks denied", "schedule_coverage_marks", sc.ProbeEvidenceReadable(t.Context(), e.f.runtime, d.scDialect), deniedCode)
 		// The table absent altogether.
 		coverageExec(t, e.f.owner, "DROP TABLE admin.schedule_coverage_marks")
-		check("absent", sc.ProbeEvidenceReadable(t.Context(), e.f.runtime, d.scDialect), absentCode)
+		check("marks absent", "schedule_coverage_marks", sc.ProbeEvidenceReadable(t.Context(), e.f.runtime, d.scDialect), absentCode)
 	})
 }
 

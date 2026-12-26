@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/google/uuid"
@@ -66,6 +67,9 @@ func parseRegistry(data []byte) (*Registry, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&r); err != nil {
 		return nil, fmt.Errorf("registry is not valid: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("registry is not valid: data follows the registry object")
 	}
 	r.engineByAlias, r.pluginByAlias = map[string]*EngineTarget{}, map[string]*PluginTarget{}
 	lineages := map[uuid.UUID]bool{}

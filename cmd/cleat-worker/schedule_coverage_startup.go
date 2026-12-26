@@ -71,8 +71,14 @@ func runCoverageStartup(ctx context.Context, in coverageStartupInput) error {
 			}
 			seen[s.name] = true
 		}
-		for _, s := range in.Shards {
-			if err := checkCoverageShard(ctx, s, in.Dialect, in.Warn); err != nil {
+		for i, s := range in.Shards {
+			// Shard 0's schema-ahead warning is the ordinary startup path's (verifySchema
+			// has already logged it), so it is not repeated here.
+			warn := in.Warn
+			if i == 0 {
+				warn = nil
+			}
+			if err := checkCoverageShard(ctx, s, in.Dialect, warn); err != nil {
 				return err
 			}
 		}
@@ -110,11 +116,15 @@ func runCoverageStartup(ctx context.Context, in coverageStartupInput) error {
 		}
 		// The controller's registry is never sent to the worker, so this read-back is the
 		// only thing tying an alias to the database this worker actually opened.
+		lineages := make([]string, 0, len(resp.Marks))
 		for _, m := range resp.Marks {
 			db, ok := dbs[m.Alias]
-			lineage, perr := uuid.Parse(m.LineageID)
-			if !ok || perr != nil {
+			if !ok {
 				return fmt.Errorf("enrollment (%s): the controller answered for an alias this worker did not name", req.Kind)
+			}
+			lineage, perr := uuid.Parse(m.LineageID)
+			if perr != nil {
+				return fmt.Errorf("enrollment (%s): shard %s: the controller's lineage id is not a UUID", req.Kind, m.Alias)
 			}
 			present, err := sc.MarkPresent(ctx, db, in.Dialect, lineage, eventID)
 			if err != nil {
@@ -123,9 +133,10 @@ func runCoverageStartup(ctx context.Context, in coverageStartupInput) error {
 			if !present {
 				return fmt.Errorf("enrollment (%s): shard %s: the controller reported a mark this database does not show", req.Kind, m.Alias)
 			}
+			lineages = append(lineages, m.LineageID)
 		}
 		if in.Info != nil {
-			in.Info("schedule coverage enrollment committed", "kind", req.Kind, "event_id", resp.EventID, "marks", len(resp.Marks))
+			in.Info("schedule coverage enrollment committed", "kind", req.Kind, "event_id", resp.EventID, "marks", len(resp.Marks), "lineage_ids", lineages)
 		}
 		return nil
 	}
@@ -166,9 +177,11 @@ func checkCoverageShard(ctx context.Context, s coverageShard, dialect string, wa
 }
 
 // coverageDialect names the mark routine's dialect for a --driver value. Shards are
-// always PostgreSQL, whatever else is set.
-func coverageDialect(driver string) string {
-	if driver == "mssql" {
+// always PostgreSQL, so a sharded worker is PostgreSQL whatever --driver says; without
+// this, --driver=mssql with a shards file (which the base does not refuse) would run the
+// SQL Server read-back against PostgreSQL shards and refuse with a misleading SQLSTATE.
+func coverageDialect(driver string, sharded bool) string {
+	if driver == "mssql" && !sharded {
 		return sc.DialectSQLServer
 	}
 	return sc.DialectPostgres

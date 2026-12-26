@@ -654,10 +654,15 @@ func main() {
 		os.Exit(1)
 	}
 	coverageToken := os.Getenv(coverageEnrollmentTokenEnv)
-	if err := validateCoverageConfig(*driver, *shardsFile, *pluginDBURL, *coverageControllerURL, coverageToken,
-		*coverageEngineAlias, *coveragePluginAlias, *coverageEnrollTimeout); err != nil {
-		logger.ErrorContext(context.Background(), "schedule coverage configuration refused", "worker_id", workerID, "error", err)
-		os.Exit(1)
+	// A --migrate-only job exits before the gate and never enrolls, so a deploy job that
+	// carries the controller's environment is not refused for a registry-aware
+	// configuration it will not use.
+	if !*migrateOnly {
+		if err := validateCoverageConfig(*driver, *shardsFile, *pluginDBURL, *coverageControllerURL, coverageToken,
+			*coverageEngineAlias, *coveragePluginAlias, *coverageEnrollTimeout); err != nil {
+			logger.ErrorContext(context.Background(), "schedule coverage configuration refused", "worker_id", workerID, "error", err)
+			os.Exit(1)
+		}
 	}
 	configuredPluginDSN := pluginDatabaseDSN(*pluginDBURL, *schemaName)
 	// pluginMigrateDB is the --plugin-migrate-db pool (cleat#4879 S3), opened in
@@ -2258,7 +2263,7 @@ func main() {
 	// continues.
 	if *coverageControllerURL != "" {
 		in := coverageStartupInput{
-			DB: db, Dialect: coverageDialect(*driver),
+			DB: db, Dialect: coverageDialect(*driver, len(shardMigrationTargets) > 0),
 			Split: configuredPluginDSN != "", EngineAlias: *coverageEngineAlias, PluginAlias: *coveragePluginAlias,
 			EnrollmentID: uuid.NewString(), WorkerID: workerID, Hostname: hostnameOrEmpty(),
 			Timeout: *coverageEnrollTimeout,

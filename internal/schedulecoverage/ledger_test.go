@@ -219,3 +219,35 @@ func TestALedgerRefusesAnEnrolledEventWhoseLineageIsNotAUUID(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestALedgerRefusesTwoEnrolledEventsSharingAnEventIDAndData(t *testing.T) {
+	dir := t.TempDir()
+	l, err := OpenFileLedger(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.NewString()
+	if err := l.Append(enrolledEvent(t, id)); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	path := filepath.Join(dir, LedgerFileName)
+	raw, _ := os.ReadFile(path)
+	// A second line with the same event_id under a different request identity: replaying
+	// it would attach later mark_committed lines to the wrong record.
+	sameEvent := strings.ReplaceAll(string(raw), id, uuid.NewString())
+	if err := os.WriteFile(path, []byte(string(raw)+sameEvent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenFileLedger(dir); err == nil || !strings.Contains(err.Error(), "reuses the event_id") {
+		t.Fatalf("want a refusal naming the reused event_id, got %v", err)
+	}
+	// Data after the one JSON object on a line.
+	trailing := strings.TrimSuffix(string(raw), "\n") + ` {"x":1}` + "\n"
+	if err := os.WriteFile(path, []byte(trailing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenFileLedger(dir); err == nil || !strings.Contains(err.Error(), "data after its event") {
+		t.Fatalf("want a refusal for data after the event, got %v", err)
+	}
+}

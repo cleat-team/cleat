@@ -30,6 +30,7 @@ func TestTheRegistryRefusesAmbiguityWithoutQuotingAConnectionString(t *testing.T
 		"no engine targets":       registryJSON("", ""),
 		"a bad dialect":           strings.Replace(registryJSON(engineJSON("a", l1), ""), `"postgres"`, `"oracle"`, 1),
 		"a plugin without a uuid": registryJSON(engineJSON("a", l1), `{"alias":"p","destination_id":"x","scheduler_destination_id":"y"}`),
+		"data after the object":   registryJSON(engineJSON("a", l1), "") + ` {"engine_targets":[]}`,
 	} {
 		if _, err := parseRegistry([]byte(body)); err == nil {
 			t.Errorf("%s: accepted", name)
