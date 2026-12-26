@@ -883,7 +883,7 @@
         },
         "core:cleat_call_retry": {
           "status": "listed",
-          "reason": "pending: only RetryPolicyTooLong carries a code, so a case that states another failure code departs at outcome@0.code #5197, and a retry call refused in a defer segment runs on past the stop (close 1 where the template has drain host) #5198"
+          "reason": "pending: only RetryPolicyTooLong carries a code, so a case that states another failure code departs at outcome@0.code #5197"
         },
         "core:cleat_child_workflow": {
           "status": "covered"

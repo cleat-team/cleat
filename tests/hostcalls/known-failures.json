@@ -1018,19 +1018,6 @@
     },
     {
       "sdk": "rust",
-      "call": "durable-call-retry",
-      "case": "retry/refused-in-a-defer-segment",
-      "mode": "d0",
-      "issue": 5198,
-      "departures": [
-        {
-          "assertion": "trace",
-          "observed": "`close 1` where the template has `drain host`"
-        }
-      ]
-    },
-    {
-      "sdk": "rust",
       "call": "durable-call",
       "case": "call/payload-over",
       "mode": "fresh",

@@ -2620,6 +2620,12 @@ impl HostCalls {
                 memory::out_buf_cap(),
             )
         };
+        // The host refuses new work in a defer segment and marks the refusal with bit 31 (cleat#5198). Ask BEFORE decoding,
+        // as `cleat_call` does: a stop read field-first is an ordinary failure, and the workflow would run on in a segment
+        // that exists to prevent new work. `cleat_call_with_retry` delegates here, so it inherits the test.
+        if stop_requested(result) {
+            return Err(CallError::Suspended);
+        }
         let (response_len, call_error_code, err_code) = memory::decode_cleat_call_result(result);
         if err_code != 0 {
             // The host refuses a policy too long for one segment with this
