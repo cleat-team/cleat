@@ -2,6 +2,7 @@ package backendkit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,15 @@ const realUnmetPluginsBody = `{"error":"plugin dependencies are not met; no work
 const (
 	realBundleNotFoundBody   = `{"detail":"library_bundle_not_found","error":"library \"acme\" bundle \"9\" is not published"}`
 	realUnmatchedAPIPathBody = "{\"error\":\"not found\"}\n"
+)
+
+// The bodies the worker writes for the capability refusals (cleat#5260), as the handler's map encoding
+// orders them: "detail" first, because the keys of a Go map are sorted. cmd/cleat-worker's own test
+// (an_install_checks_capability_admission_test.go) pins the same prefix through its real route table.
+const (
+	realUnmetCapabilitiesBody    = `{"detail":"library_capabilities_unmet","error":"capability requirements are not met; \"call.cleat_x\" (tier-lacks-capability) required by member \"acme.wf\" version 3 of library \"acme\"; there is no override on an install: start a worker that serves these calls, then install again","missing_capabilities":[{"id":"call.cleat_x","code":"tier-lacks-capability","detail":"no worker in the pool has ever served this call","required_by":"member \"acme.wf\" version 3 of library \"acme\""}]}`
+	realAdmissionUnavailableBody = `{"detail":"capability_admission_unavailable","error":"the install was not admitted because the pool capability record could not be read; try again"}`
+	realSetUnderivableBody       = `{"detail":"capability_required_set_unavailable","error":"the install was not admitted because member \"acme.wf\" version 3's required capability set could not be derived by this server"}`
 )
 
 func installServer(t *testing.T, status int, body string) (*httptest.Server, *int) {
@@ -125,13 +135,16 @@ func TestATenantCanInstallALibrary(t *testing.T) {
 // passes a client that returns every sentinel joined together for every refusal.
 func TestAnInstallRefusalIsMatchableAndOnlyAsItself(t *testing.T) {
 	sentinels := map[string]error{
-		"bundle not found":     ErrLibraryBundleNotFound,
-		"definition collision": ErrLibraryDefinitionCollision,
-		"plugins unmet":        ErrLibraryPluginsUnmet,
-		"bad request":          ErrLibraryInstallBadRequest,
-		"forbidden":            ErrLibraryInstallForbidden,
-		"unsupported":          ErrLibraryInstallUnsupported,
-		"route missing":        ErrLibraryRouteMissing,
+		"bundle not found":      ErrLibraryBundleNotFound,
+		"definition collision":  ErrLibraryDefinitionCollision,
+		"plugins unmet":         ErrLibraryPluginsUnmet,
+		"bad request":           ErrLibraryInstallBadRequest,
+		"forbidden":             ErrLibraryInstallForbidden,
+		"unsupported":           ErrLibraryInstallUnsupported,
+		"route missing":         ErrLibraryRouteMissing,
+		"capabilities unmet":    ErrLibraryCapabilitiesUnmet,
+		"admission unavailable": ErrLibraryCapabilityAdmissionUnavailable,
+		"set underivable":       ErrLibraryCapabilitySetUnderivable,
 	}
 	for _, tc := range []struct {
 		name   string
@@ -145,6 +158,9 @@ func TestAnInstallRefusalIsMatchableAndOnlyAsItself(t *testing.T) {
 		{"a plain-text 404 is a worker without the route", 404, "404 page not found\n", "route missing"},
 		{"409 is a definition collision", 409, `{"error":"the tenant already has a definition"}`, "definition collision"},
 		{"422 is unmet plugins", 422, realUnmetPluginsBody, "plugins unmet"},
+		{"422 with the capability detail is unmet capabilities, not unmet plugins", 422, realUnmetCapabilitiesBody, "capabilities unmet"},
+		{"501 with the admission detail is a record that could not be read, not unsupported", 501, realAdmissionUnavailableBody, "admission unavailable"},
+		{"501 with the set detail is a worker fault, not unsupported", 501, realSetUnderivableBody, "set underivable"},
 		{"400 is a bad request", 400, `{"error":"bundle version \"\" is not valid"}`, "bad request"},
 		{"403 is forbidden", 403, `{"error":"not entitled"}`, "forbidden"},
 		{"501 is unsupported by design", 501, `{"error":"this deployment's store cannot install workflow libraries"}`, "unsupported"},
@@ -235,6 +251,98 @@ func TestUnmetPluginsAreReachableThroughErrorsAs(t *testing.T) {
 		}
 		if unmet.Truncated || len(unmet.Missing) != 0 {
 			t.Errorf("Truncated=%v Missing=%v for a 20-byte body; 'cut off' would be a false claim", unmet.Truncated, unmet.Missing)
+		}
+	})
+}
+
+func TestAnInstallThatNeedsUnservedCallsSaysWhichAndWhoNeedsThem(t *testing.T) {
+	t.Run("the list the worker sent, with every field including the member", func(t *testing.T) {
+		srv, _ := installServer(t, 422, realUnmetCapabilitiesBody)
+		_, err := New(srv.URL).InstallLibrary(context.Background(), "acme", "1.0.0")
+		var unmet *UnmetLibraryCapabilitiesError
+		if !errors.As(err, &unmet) {
+			t.Fatalf("errors.As *UnmetLibraryCapabilitiesError failed on %v", err)
+		}
+		if errors.Is(err, ErrLibraryPluginsUnmet) {
+			t.Errorf("a capability refusal read as a plugin refusal: %v", err)
+		}
+		if unmet.Truncated {
+			t.Error("a complete reply was reported as truncated")
+		}
+		want := MissingLibraryCapability{ID: "call.cleat_x", Code: "tier-lacks-capability",
+			Detail: "no worker in the pool has ever served this call", RequiredBy: `member "acme.wf" version 3 of library "acme"`}
+		if len(unmet.Missing) != 1 || unmet.Missing[0] != want {
+			t.Errorf("Missing = %+v, want [%+v]", unmet.Missing, want)
+		}
+	})
+
+	t.Run("a plugin refusal is still the plugin error", func(t *testing.T) {
+		srv, _ := installServer(t, 422, realUnmetPluginsBody)
+		_, err := New(srv.URL).InstallLibrary(context.Background(), "acme", "1.0.0")
+		var plugins *UnmetLibraryPluginsError
+		if !errors.As(err, &plugins) || errors.Is(err, ErrLibraryCapabilitiesUnmet) {
+			t.Fatalf("a plugin refusal was classified as %v", err)
+		}
+	})
+
+	t.Run("a 501 with no detail is still unsupported", func(t *testing.T) {
+		srv, _ := installServer(t, 501, `{"error":"this deployment's store cannot install workflow libraries"}`)
+		_, err := New(srv.URL).InstallLibrary(context.Background(), "acme", "1.0.0")
+		if !errors.Is(err, ErrLibraryInstallUnsupported) || errors.Is(err, ErrLibraryCapabilityAdmissionUnavailable) || errors.Is(err, ErrLibraryCapabilitySetUnderivable) {
+			t.Fatalf("a plain 501 was classified as %v", err)
+		}
+	})
+
+	// The known positive for the read limit: a body built the way the handler builds it (a marshalled
+	// map, so the keys come out sorted) whose list lies past the 4096 bytes doRequest keeps. A
+	// classification that read only missing_capabilities would call this a plugin refusal.
+	t.Run("a list longer than the read limit is still a capability refusal, and says it was cut", func(t *testing.T) {
+		missing := make([]map[string]string, 60)
+		for i := range missing {
+			missing[i] = map[string]string{
+				"id": fmt.Sprintf("call.cleat_unserved_%03d", i), "code": "tier-lacks-capability",
+				"detail": "no worker in the pool has ever served this call", "required_by": `member "acme.wf" version 3 of library "acme"`,
+			}
+		}
+		raw, err := json.Marshal(map[string]any{
+			"detail": "library_capabilities_unmet", "error": "capability requirements are not met", "missing_capabilities": missing,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) <= doRequestErrorBodyLimit {
+			t.Fatalf("UNMEASURED: the fixture is %d bytes, not over the %d-byte limit", len(raw), doRequestErrorBodyLimit)
+		}
+		if i, j := strings.Index(string(raw), `"missing_capabilities"`), strings.Index(string(raw), `"detail"`); j > i || i < 0 {
+			t.Fatalf("UNMEASURED: the fixture does not put detail ahead of the list (detail at %d, list at %d)", j, i)
+		}
+		srv, _ := installServer(t, 422, string(raw))
+		_, err = New(srv.URL).InstallLibrary(context.Background(), "acme", "1.0.0")
+		var unmet *UnmetLibraryCapabilitiesError
+		if !errors.As(err, &unmet) || !errors.Is(err, ErrLibraryCapabilitiesUnmet) || errors.Is(err, ErrLibraryPluginsUnmet) {
+			t.Fatalf("a cut capability refusal was classified as %v", err)
+		}
+		if !unmet.Truncated {
+			t.Error("a cut reply was not reported as truncated")
+		}
+	})
+
+	t.Run("a result carries the unmeasured payload", func(t *testing.T) {
+		srv, _ := installServer(t, 200, `{"library":"acme","bundle_version":"1.0.0","members":[{"name":"acme.wf","version":3,"exposure":"auth"}],"capability_check":{"status":"unmeasured","reason":"member \"acme.wf\" version 3: component import listing not implemented"}}`)
+		res, err := New(srv.URL).InstallLibrary(context.Background(), "acme", "1.0.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.CapabilityCheck == nil || res.CapabilityCheck.Status != "unmeasured" || !strings.Contains(res.CapabilityCheck.Reason, "acme.wf") {
+			t.Errorf("CapabilityCheck = %+v", res.CapabilityCheck)
+		}
+	})
+
+	t.Run("a result with no payload has none", func(t *testing.T) {
+		srv, _ := installServer(t, 200, `{"library":"acme","bundle_version":"1.0.0","members":[]}`)
+		res, err := New(srv.URL).InstallLibrary(context.Background(), "acme", "1.0.0")
+		if err != nil || res.CapabilityCheck != nil {
+			t.Errorf("got %+v, %v", res, err)
 		}
 	})
 }

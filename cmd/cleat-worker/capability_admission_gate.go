@@ -16,11 +16,10 @@ import (
 
 // UnmeasuredCapabilitySet is the declared wire payload of §9.10: an artefact whose required set
 // cannot be judged is admitted and says so. The json tags are the declared body (cleat#4935):
-// status is "unmeasured" and reason is the sentence the derivation gave.
-type UnmeasuredCapabilitySet struct {
-	Status string `json:"status"`
-	Reason string `json:"reason"`
-}
+// status is "unmeasured" and reason is the sentence the derivation gave. It is an alias of
+// engine.CapabilityCheckPayload, so the deploy and the library install (cleat#5260) share the
+// one definition of the body.
+type UnmeasuredCapabilitySet = engine.CapabilityCheckPayload
 
 // Fixed sentences for the 501 arms. The body is the declared, operator-facing sentence; the
 // driver text an error carries is logged, never echoed, because it can name the database.
@@ -75,7 +74,7 @@ func (s *apiServer) capabilityAdmission(w http.ResponseWriter, r *http.Request, 
 	}
 	if reason != "" {
 		slog.WarnContext(r.Context(), "deploy admitted with an unmeasured capability set", "definition", name, "version", version, "reason", reason)
-		return &UnmeasuredCapabilitySet{Status: "unmeasured", Reason: reason}, false
+		return &UnmeasuredCapabilitySet{Status: engine.CapabilityCheckUnmeasured, Reason: reason}, false
 	}
 	if len(ids) == 0 {
 		return nil, false

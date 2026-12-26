@@ -232,6 +232,7 @@ func installLibraryResultWireFrom(res engine.InstallLibraryResult) InstallLibrar
 		BundleVersion:         res.BundleVersion,
 		PreviousBundleVersion: res.PreviousBundleVersion,
 		Members:               members,
+		CapabilityCheck:       res.CapabilityCheck,
 	}
 }
 

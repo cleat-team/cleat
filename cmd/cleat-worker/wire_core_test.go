@@ -538,6 +538,10 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		{"UnchangedReplyWire", "capability_check", map[string]any{"anyOf": []any{
 			refSchema("CapabilityCheckWire"), map[string]any{"type": "null"},
 		}}},
+		// cleat#5260: an install says the same thing when a member's required set was not judged.
+		{"InstallLibraryResultWire", "capability_check", map[string]any{"anyOf": []any{
+			refSchema("CapabilityCheckWire"), map[string]any{"type": "null"},
+		}}},
 		{"KeyListWire", "live_only", map[string]any{"type": "boolean"}},
 		{"KeyListWire", "keys", map[string]any{"type": []any{"array", "null"}, "items": refSchema("TenantKeyWire")}},
 		{"MintKeyReplyWire", "key", refSchema("TenantKeyWire")},
