@@ -60,13 +60,12 @@ struct GreetInput { name: String }
 #[cleat_entry]
 fn greet_workflow(h: &HostCalls, input: GreetInput) -> Result<serde_json::Value, String> {
     h.cleat_log(&format!("Hello workflow started for {}", input.name));
-    let (resp, err) = h.cleat_call("greeter", "Greet",
-        &serde_json::json!({"name": input.name}).to_string());
-    match err {
-        Some(e) => Err(e),
-        None if resp.is_empty() => Ok(serde_json::Value::Null),
-        None => serde_json::from_str(&resp).map_err(|e| format!("greeter.Greet returned non-JSON: {e}")),
+    let resp = h.cleat_call("greeter", "Greet",
+        &serde_json::json!({"name": input.name}).to_string())?;
+    if resp.is_empty() {
+        return Ok(serde_json::Value::Null);
     }
+    serde_json::from_str(&resp).map_err(|e| format!("greeter.Greet returned non-JSON: {e}"))
 }
 ```
 
@@ -74,15 +73,19 @@ fn greet_workflow(h: &HostCalls, input: GreetInput) -> Result<serde_json::Value,
 serialised yourself (`Ok(resp)` above, before this sample parsed it) is stored as a JSON string, which decodes to
 text, not an object. Return a `serde_json::Value` or a struct that derives `Serialize`.
 
-`cleat_call` returns `(String, Option<String>)`, not `(Option<String>, Option<String>)`
--- `resp` is always a `String` (empty on error), so match on `err` rather than
-calling `Option` methods on `resp`.
+`cleat_call` returns `Result<String, CallError>`. `?` carries the error into a workflow that returns
+`Result<_, String>`, with the host's message as its text. To act on the failure, match the `CallError`:
+`code()` is the host's wire call-error code (`None` for `Suspended` and for a failure that has none),
+`retryable()` is true for code 1 (timeout) and 2 (unavailable), the same rule as the Go and TypeScript SDKs,
+and a stop is `Err(CallError::Suspended)`. Code 7 is `CallError::OutputTruncated` and code 6 is
+`CallError::RetryPolicyTooLong`. A `code()` outside 0 to 9 means the host refused the call's parameters
+before running it.
 
 `"greeter"` is a service name the worker resolves, from a `--service-endpoints` entry or a declared service in a
 `--services-file` ([schema](../../docs/reference/worker-config.md#--services-file),
 [grants](../../docs/operations/egress-policy.md#per-tenant-service-grants)); the workflow never supplies an address,
 and `cleat_call` is the same either way. A call the declaration refuses, such as one from a tenant not granted a
-`"grants": "required"` service, returns `Some` in `err` (`tenant is not granted service "greeter"`) before any request
+`"grants": "required"` service, returns `Err` (`tenant is not granted service "greeter"`) before any request
 is sent. `cleat_call_with_host_retry` does not retry it. `cleat_call_with_retry` does not either, unless the host
 refuses its policy as too long and it falls back to its own loop, which retries any error that none of
 `non_retryable_errors` appears in.
@@ -157,10 +160,12 @@ The `HostCalls` struct wraps all WASM imports from the `"env"` module.
 
 | Method | Description |
 |--------|-------------|
-| `call` / `cleat_call` | Recorded API call, returns `(String, Option<String>)` |
+| `call` / `cleat_call` | Recorded API call, returns `Result<String, CallError>` |
 | `cleat_call_typed` | Typed variant: `(service, op, &T) -> Result<R, String>` |
-| `cleat_call_with_retry` | Server-side retry with `RetryPolicy` |
-| `cleat_call_heartbeat` | Long-running call with progress heartbeats |
+| `cleat_call_with_retry` / `cleat_call_with_host_retry` | Retry with `RetryPolicy`: SDK-level fallback, or the host's loop. Return `Result<R, CallError>` |
+| `cleat_call_with_retry_json` / `cleat_call_with_host_retry_json` | The same, taking the request as JSON text, passed to the host byte for byte |
+| `cleat_call_heartbeat` | Long-running call with progress heartbeats, returns `Result<String, CallError>` |
+| `interrupt_requested` | Whether the host has asked this run to stop (a time or fuel limit). A read, not recorded: never gate a durable call on it |
 | `cleat_sleep` / `cleat_sleep_ms` | Suspend for a duration (survives restarts) |
 | `cleat_log` | Emit a log message to the worker's logger, suppressed on replay (NOT recorded in event history -- cleat#1308) |
 | `cleat_fetch` | Durable HTTP fetch, returns `Result<FetchResult, String>` |
@@ -221,8 +226,8 @@ Published state is how an app finds a run: see [Find a run by a value it publish
 
 | Method | Description |
 |--------|-------------|
-| `plugin_call` / `plugin_call_typed` | Call host plugin function |
-| `plugin_call_streaming` | Streaming plugin call |
+| `plugin_call` / `plugin_call_typed` | Call host plugin function, returns `Result<String, CallError>` |
+| `plugin_call_streaming` | Streaming plugin call, returns `Result<String, CallError>` |
 | `json_parse` / `json_stringify` | Validate/canonicalize JSON via host (WASM only) |
 
 ### RetryPolicy

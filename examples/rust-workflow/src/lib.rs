@@ -58,10 +58,9 @@ fn place_order(h: &HostCalls, input: PlaceOrderInput) -> Result<Tracking, String
         "user_id": input.user_id,
         "cart": input.cart,
     });
-    let (reservation_json, err) = h.cleat_call("inventory", "Reserve", &reserve_input.to_string());
-    if let Some(e) = err {
-        return Err(format!("inventory reserve failed: {}", e));
-    }
+    let reservation_json = h
+        .cleat_call("inventory", "Reserve", &reserve_input.to_string())
+        .map_err(|e| format!("inventory reserve failed: {}", e))?;
     let reservation: Reservation = serde_json::from_str(&reservation_json)
         .map_err(|e| format!("bad reservation response: {}", e))?;
     h.cleat_log(&format!(
@@ -74,16 +73,20 @@ fn place_order(h: &HostCalls, input: PlaceOrderInput) -> Result<Tracking, String
         "user_id": input.user_id,
         "amount_cents": reservation.total_cents,
     });
-    let (charge_json, err) = h.cleat_call("payments", "Charge", &payment_input.to_string());
-    if let Some(e) = err {
-        // Compensate: release reservation
-        h.cleat_call(
-            "inventory",
-            "Release",
-            &serde_json::json!({"reservation_id": &reservation.reservation_id}).to_string(),
-        );
-        return Err(format!("payment failed: {}", e));
-    }
+    let charge_json = match h.cleat_call("payments", "Charge", &payment_input.to_string()) {
+        Ok(v) => v,
+        // A suspension is not a payment failure: end the segment, do not compensate.
+        Err(cleat_sdk::CallError::Suspended) => return Err("suspended".to_string()),
+        Err(e) => {
+            // Compensate: release reservation
+            let _ = h.cleat_call(
+                "inventory",
+                "Release",
+                &serde_json::json!({"reservation_id": &reservation.reservation_id}).to_string(),
+            );
+            return Err(format!("payment failed: {}", e));
+        }
+    };
     let charge: Charge =
         serde_json::from_str(&charge_json).map_err(|e| format!("bad charge response: {}", e))?;
     h.cleat_log(&format!("Payment processed: {}", charge.charge_id));
@@ -93,28 +96,31 @@ fn place_order(h: &HostCalls, input: PlaceOrderInput) -> Result<Tracking, String
         "reservation_id": reservation.reservation_id,
         "charge_id": charge.charge_id,
     });
-    let (tracking_json, err) =
-        h.cleat_call("shipping", "CreateShipment", &fulfillment_input.to_string());
-    if let Some(e) = err {
-        // Compensate: refund + release
-        h.cleat_call(
-            "payments",
-            "Refund",
-            &serde_json::json!({"charge_id": &charge.charge_id}).to_string(),
-        );
-        h.cleat_call(
-            "inventory",
-            "Release",
-            &serde_json::json!({"reservation_id": &reservation.reservation_id}).to_string(),
-        );
-        return Err(format!("fulfillment failed: {}", e));
-    }
+    let tracking_json =
+        match h.cleat_call("shipping", "CreateShipment", &fulfillment_input.to_string()) {
+            Ok(v) => v,
+            Err(cleat_sdk::CallError::Suspended) => return Err("suspended".to_string()),
+            Err(e) => {
+                // Compensate: refund + release
+                let _ = h.cleat_call(
+                    "payments",
+                    "Refund",
+                    &serde_json::json!({"charge_id": &charge.charge_id}).to_string(),
+                );
+                let _ = h.cleat_call(
+                    "inventory",
+                    "Release",
+                    &serde_json::json!({"reservation_id": &reservation.reservation_id}).to_string(),
+                );
+                return Err(format!("fulfillment failed: {}", e));
+            }
+        };
 
     let tracking: Tracking = serde_json::from_str(&tracking_json)
         .map_err(|e| format!("bad tracking response: {}", e))?;
 
     // Step 4: Notify customer (best-effort)
-    h.cleat_call(
+    let _ = h.cleat_call(
         "notifications",
         "SendEmail",
         &serde_json::json!({"user_id": input.user_id, "tracking_id": tracking.tracking_id})
@@ -155,14 +161,13 @@ fn cancel_order(h: &HostCalls, input: PlaceOrderInput) -> Result<serde_json::Val
     }
 
     h.cleat_log("Cancelable order processing...");
-    let (res_json, err) = h.cleat_call(
-        "inventory",
-        "Reserve",
-        &serde_json::json!({"user_id": input.user_id, "cart": input.cart}).to_string(),
-    );
-    if let Some(e) = err {
-        return Err(format!("failed: {}", e));
-    }
+    let res_json = h
+        .cleat_call(
+            "inventory",
+            "Reserve",
+            &serde_json::json!({"user_id": input.user_id, "cart": input.cart}).to_string(),
+        )
+        .map_err(|e| format!("failed: {}", e))?;
     // An empty successful body maps to null, not to an error: the old code returned Ok("") there.
     if res_json.is_empty() {
         return Ok(serde_json::Value::Null);
@@ -223,7 +228,7 @@ mod tests {
 fn defer_order(h: &HostCalls, input: PlaceOrderInput) -> Result<serde_json::Value, String> {
     let user = input.user_id.clone();
     h.defer_func(move || {
-        HostCalls.cleat_call(
+        let _ = HostCalls.cleat_call(
             "notifications",
             "first",
             &format!("{{\"user\":\"{}\"}}", user),
@@ -231,25 +236,12 @@ fn defer_order(h: &HostCalls, input: PlaceOrderInput) -> Result<serde_json::Valu
         Ok(())
     });
     h.defer_func(|| {
-        HostCalls.cleat_call("notifications", "second", "{}");
+        let _ = HostCalls.cleat_call("notifications", "second", "{}");
         Ok(())
     });
 
-    h.cleat_call("inventory", "body", "{}");
+    let _ = h.cleat_call("inventory", "body", "{}");
     Ok(serde_json::json!({"deferred": true}))
-}
-
-/// Turns a plain call's `(response, error)` pair into a `Result`, so `?` ends the
-/// body that saw a refusal. A suspension is `CallError::Suspended`, anything else
-/// `Failed`. The suspended flag is sticky for the whole segment, so it may have
-/// been set by an earlier refusal rather than by this call; the fixture has no
-/// failing call, so that cannot change what it measures.
-fn checked(r: (String, Option<String>)) -> Result<String, cleat_sdk::CallError> {
-    match r {
-        (resp, None) => Ok(resp),
-        (_, Some(_)) if cleat_sdk::is_suspended() => Err(cleat_sdk::CallError::Suspended),
-        (_, Some(e)) => Err(cleat_sdk::CallError::Failed(e)),
-    }
 }
 
 /// cleat#4183: the cross-SDK defer-suspension fixture (ABI.md section 2.10c).
@@ -261,16 +253,16 @@ fn defer_suspends_in_drain(
     _input: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     h.defer_func(|| {
-        checked(HostCalls.call("cleanup", "older", "{}"))?;
+        HostCalls.call("cleanup", "older", "{}")?;
         Ok(())
     });
     h.defer_func(|| {
-        checked(HostCalls.call("cleanup", "newer_before", "{}"))?;
+        HostCalls.call("cleanup", "newer_before", "{}")?;
         HostCalls.cleat_sleep_ms(60_000)?;
-        checked(HostCalls.call("cleanup", "newer_after", "{}"))?;
+        HostCalls.call("cleanup", "newer_after", "{}")?;
         Ok(())
     });
-    checked(h.call("work", "body", "{}"))?;
+    h.call("work", "body", "{}")?;
     Ok(serde_json::json!({"result": "done"}))
 }
 
@@ -412,14 +404,16 @@ fn retry_long_probe(h: &HostCalls, _input: PlaceOrderInput) -> Result<String, St
 /// Keep this entry point: it has no other caller.
 #[cleat_entry]
 fn big_response_probe(h: &HostCalls, _input: PlaceOrderInput) -> Result<String, String> {
-    let (first, e1) = h.cleat_call("big", "op", "{}");
-    let (second, e2) = h.cleat_call("big", "op", "{}");
+    let first = h.cleat_call("big", "op", "{}");
+    let second = h.cleat_call("big", "op", "{}");
+    // A failed call's length is 0, as the empty string the tuple form gave it. The first call's failure is code 7, `OutputTruncated`.
+    let len = |r: &Result<String, cleat_sdk::CallError>| r.as_ref().map_or(0, String::len);
     Ok(format!(
         "{{\"first_failed\":{},\"first_len\":{},\"second_failed\":{},\"second_len\":{}}}",
-        e1.is_some(),
-        first.len(),
-        e2.is_some(),
-        second.len()
+        first.is_err(),
+        len(&first),
+        second.is_err(),
+        len(&second)
     ))
 }
 

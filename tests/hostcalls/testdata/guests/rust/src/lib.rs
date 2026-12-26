@@ -76,18 +76,19 @@ impl From<String> for Fail {
 }
 
 impl From<CallError> for Fail {
-    /// Only `RetryPolicyTooLong` (6) carries a call-error code that a binding returns; `OutputTruncated` (7) is a public variant that no binding
-    /// constructs, so its arm here is a defensive mapping (cleat#5197). Every other failure reaches the guest as text.
+    /// A failure that carries a wire call-error code (`CallError::code`) is `raised` with that code, `retryable` from
+    /// `CallError::retryable` and the SDK's own text, so a case that states any of the three is checked against what the binding
+    /// returns (cleat#5197). A failure with no code (`Failed`) is text only.
     fn from(err: CallError) -> Fail {
         match err {
             CallError::Suspended => Fail::Stop,
-            CallError::RetryPolicyTooLong => {
-                Fail::Raised(json!({"kind": "raised", "code": 6, "text": err.to_string()}))
-            }
-            CallError::OutputTruncated => {
-                Fail::Raised(json!({"kind": "raised", "code": 7, "text": err.to_string()}))
-            }
             CallError::Failed(text) => Fail::Raised(raised(text)),
+            err => Fail::Raised(json!({
+                "kind": "raised",
+                "code": err.code(),
+                "retryable": err.retryable(),
+                "text": err.to_string(),
+            })),
         }
     }
 }
@@ -385,19 +386,19 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
             Ok(ok(Value::String(h.side_effect_with(move || value)?)))
         }
         "call" => {
-            let response = tuple(h.call(
+            let response = h.call(
                 &a.string("svc", "svc")?,
                 &a.string("operation", "op")?,
                 &a.string("request", "{}")?,
-            ))?;
+            )?;
             Ok(ok_document(response))
         }
         "service" => {
-            let response = tuple(h.call(
+            let response = h.call(
                 &a.string("svc", "svc")?,
                 &a.string("operation", "op")?,
                 &a.string("request", "{}")?,
-            ))?;
+            )?;
             Ok(ok_document(response))
         }
         "call_retry" => {
@@ -426,12 +427,12 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
             Ok(ok(response))
         }
         "call_heartbeat" => {
-            let response = tuple(h.cleat_call_heartbeat(
+            let response = h.cleat_call_heartbeat(
                 &a.string("svc", "svc")?,
                 &a.string("operation", "op")?,
                 &a.string("request", "{}")?,
                 a.int("heartbeat_interval_ms", 1000)?,
-            ))?;
+            )?;
             Ok(ok_document(response))
         }
         "send" => {
@@ -513,19 +514,19 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
         }
         "cron_list" => Ok(ok_document(h.list_crons()?)),
         "plugin_call" => {
-            let response = tuple(h.plugin_call(
+            let response = h.plugin_call(
                 &a.string("plugin", "")?,
                 &a.string("function", "")?,
                 &a.string("input", "")?,
-            ))?;
+            )?;
             Ok(ok_document(response))
         }
         "plugin_call_streaming" => {
-            let response = tuple(h.plugin_call_streaming(
+            let response = h.plugin_call_streaming(
                 &a.string("plugin", "")?,
                 &a.string("function", "")?,
                 &a.string("input", "")?,
-            ))?;
+            )?;
             Ok(ok_document(response))
         }
         "defer" => {

@@ -588,14 +588,28 @@ pub fn set_defer_phase(on: bool) {
 #[doc(hidden)]
 pub fn set_defer_phase(_on: bool) {}
 
-// The durable-call bindings that keep the host's call-error code (cleat#5196).
+/// The one place a wire call-error code becomes a [`CallError`] (cleat#5197): 6 is `RetryPolicyTooLong`, 7 is `OutputTruncated`,
+/// and every other value, 0 included, is `Host` with the code and the host's message.
+///
+/// Column 0 and `pub(crate)` on purpose: `scripts/sdk-host-call-coverage.py` counts only the `    pub fn` methods of `HostCalls`,
+/// so this is not a binding, and a test in `lib.rs` can call it. Code 7 drops the message (the variant's text says what to do);
+/// code 6 drops it too, since nothing was called.
+pub(crate) fn call_error_from_host(code: u32, message: String) -> CallError {
+    match code {
+        CALL_ERROR_RETRY_POLICY_TOO_LONG => CallError::RetryPolicyTooLong,
+        CALL_ERROR_OUTPUT_TRUNCATED => CallError::OutputTruncated,
+        _ => CallError::Host { code, message },
+    }
+}
+
+// The durable-call bindings that keep the host's call-error code, as free functions (cleat#5196).
 //
-// `HostCalls::cleat_call`, `cleat_call_heartbeat` and `cleat_call_with_host_retry` decode the host's word and then drop the
-// code from what they return (the first two bind it as `_call_error_code`; the third keeps only the one value 6). The Rust
-// SDK's surface is text only for them, and its conformance rows say so (cleat#5197, cleat#5198), so those methods are left
-// exactly as they are. A bridge whose guest language exposes a code (cleat-js-plugin, for TypeScript) needs the code, and
-// these free functions are how it gets it: `#[doc(hidden)] pub`, like `set_defer_phase` above, and free rather than methods so
-// the Rust SDK's own method surface does not move.
+// `HostCalls::cleat_call`, `cleat_call_heartbeat`, `plugin_call` and `plugin_call_streaming` used to drop the code and return
+// text; since cleat#5197 they return `Result<String, CallError>` and the code is `CallError::code()`. These free functions
+// remain for a bridge whose guest language wants the host's TEXT unchanged for every code (cleat-js-plugin, for TypeScript):
+// `CallError::OutputTruncated` has a fixed sentence of its own where the host wrote its message, and the TypeScript envelope
+// is pinned to the host's message. `#[doc(hidden)] pub`, like `set_defer_phase` above, and free rather than methods so the
+// Rust SDK's own method surface does not move.
 //
 // `CodedCallError::Failed` carries the decoded call-error code, INCLUDING 0: the host answers a failure with call-error 0 when it
 // has no classification for it (a call cancelled before it was dispatched is one), and "failed with code 0" is a different
@@ -749,6 +763,70 @@ pub fn coded_call_with_host_retry(
     })
 }
 
+/// `HostCalls::plugin_call`, keeping the host's call-error code and its message for every code (cleat#5197: the method itself
+/// returns a `CallError`, whose code-7 text is fixed). The fallback string is the method's, byte for byte.
+#[doc(hidden)]
+pub fn coded_plugin_call(
+    plugin_name: &str,
+    function_name: &str,
+    input_json: &str,
+) -> Result<String, CodedCallError> {
+    let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
+    let result = unsafe {
+        imports::cleat_plugin_call(
+            plugin_name.as_ptr(),
+            plugin_name.len() as u32,
+            function_name.as_ptr(),
+            function_name.len() as u32,
+            input_json.as_ptr(),
+            input_json.len() as u32,
+            resp_buf.as_mut_ptr(),
+            memory::out_buf_cap(),
+        )
+    };
+    coded_outcome(result, &resp_buf, || {
+        plugin_call_fallback("plugin_call", plugin_name, function_name, result)
+    })
+}
+
+/// `HostCalls::plugin_call_streaming`, keeping the host's call-error code and its message for every code. See
+/// [`coded_plugin_call`].
+#[doc(hidden)]
+pub fn coded_plugin_call_streaming(
+    plugin_name: &str,
+    function_name: &str,
+    input_json: &str,
+) -> Result<String, CodedCallError> {
+    let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
+    let result = unsafe {
+        imports::cleat_plugin_call_streaming(
+            plugin_name.as_ptr(),
+            plugin_name.len() as u32,
+            function_name.as_ptr(),
+            function_name.len() as u32,
+            input_json.as_ptr(),
+            input_json.len() as u32,
+            resp_buf.as_mut_ptr(),
+            memory::out_buf_cap(),
+        )
+    };
+    coded_outcome(result, &resp_buf, || {
+        plugin_call_fallback("plugin_call_streaming", plugin_name, function_name, result)
+    })
+}
+
+/// The text a plugin binding gives when the host wrote no message: the same for the method and its coded twin, so a unit test
+/// can compare them.
+fn plugin_call_fallback(name: &str, plugin_name: &str, function_name: &str, result: i64) -> String {
+    format!(
+        "{}(plugin=\"{}\", function=\"{}\") failed: host error code {}.",
+        name,
+        plugin_name,
+        function_name,
+        (result as u64) & 0xFF
+    )
+}
+
 /// Options for starting a child workflow with version control.
 /// `version = 0` means default resolution (parent's version or latest).
 #[derive(Default)]
@@ -776,12 +854,13 @@ impl HostCalls {
         service: &str,
         operation: &str,
         request_json: &str,
-    ) -> (String, Option<String>) {
+    ) -> Result<String, CallError> {
         self.cleat_call(service, operation, request_json)
     }
 
     /// Make a durable API call. Mirrors Go's DurableCall.
-    /// Returns (response_json, error_message).
+    /// Returns the response JSON, or the failure as a [`CallError`]: `Suspended` for a stop, otherwise the host's call-error
+    /// code via [`CallError::code`] and [`CallError::retryable`].
     ///
     /// Deprecated: Use `call` instead.
     pub fn cleat_call(
@@ -789,7 +868,7 @@ impl HostCalls {
         service: &str,
         operation: &str,
         request_json: &str,
-    ) -> (String, Option<String>) {
+    ) -> Result<String, CallError> {
         let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_call(
@@ -808,16 +887,10 @@ impl HostCalls {
         // await-signals layout that bit overlaps a real field, so decoding
         // first would read a stop as an ordinary result.
         if stop_requested(result) {
-            return (
-                String::new(),
-                Some(
-                    "cleat: host refused this call -- the workflow is running its defer phase"
-                        .to_string(),
-                ),
-            );
+            return Err(CallError::Suspended);
         }
 
-        let (response_len, _call_error_code, err_code) = memory::decode_cleat_call_result(result);
+        let (response_len, call_error_code, err_code) = memory::decode_cleat_call_result(result);
         if err_code != 0 {
             let err_msg = memory::host_message_or(
                 &resp_buf,
@@ -827,10 +900,9 @@ impl HostCalls {
                     service, operation, err_code
                 ),
             );
-            return (String::new(), Some(err_msg));
+            return Err(call_error_from_host(call_error_code, err_msg));
         }
-        let resp = memory::read_result(&resp_buf, response_len);
-        (resp, None)
+        Ok(memory::read_result(&resp_buf, response_len))
     }
 
     /// Sleep for a duration. Preferred over cleat_sleep_ms.
@@ -1597,7 +1669,8 @@ impl HostCalls {
     }
 
     /// Call a plugin host function. Mirrors Go's PluginCall (ABI 2.19).
-    /// Returns (response_json, error_message).
+    /// Returns the response JSON, or the failure as a [`CallError`]: `Suspended` for a stop, otherwise the host's call-error
+    /// code via [`CallError::code`] and [`CallError::retryable`].
     ///
     /// Plugin calls target Go host plugins rather than external services.
     /// They are journaled for deterministic replay, same as [`call`](Self::call).
@@ -1606,7 +1679,7 @@ impl HostCalls {
         plugin_name: &str,
         function_name: &str,
         input_json: &str,
-    ) -> (String, Option<String>) {
+    ) -> Result<String, CallError> {
         let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_plugin_call(
@@ -1625,29 +1698,19 @@ impl HostCalls {
         // await-signals layout that bit overlaps a real field, so decoding
         // first would read a stop as an ordinary result.
         if stop_requested(result) {
-            return (
-                String::new(),
-                Some(
-                    "cleat: host refused this call -- the workflow is running its defer phase"
-                        .to_string(),
-                ),
-            );
+            return Err(CallError::Suspended);
         }
 
-        let (response_len, _call_error_code, err_code) = memory::decode_cleat_call_result(result);
+        let (response_len, call_error_code, err_code) = memory::decode_cleat_call_result(result);
         if err_code != 0 {
             let err_msg = memory::host_message_or(
                 &resp_buf,
                 response_len,
-                format!(
-                    "plugin_call(plugin=\"{}\", function=\"{}\") failed: host error code {}.",
-                    plugin_name, function_name, err_code
-                ),
+                plugin_call_fallback("plugin_call", plugin_name, function_name, result),
             );
-            return (String::new(), Some(err_msg));
+            return Err(call_error_from_host(call_error_code, err_msg));
         }
-        let resp = memory::read_result(&resp_buf, response_len);
-        (resp, None)
+        Ok(memory::read_result(&resp_buf, response_len))
     }
 
     /// Typed variant of [`plugin_call`](Self::plugin_call).
@@ -1658,10 +1721,9 @@ impl HostCalls {
         function_name: &str,
         input_json: &str,
     ) -> Result<T, String> {
-        let (resp, err) = self.plugin_call(plugin_name, function_name, input_json);
-        if let Some(e) = err {
-            return Err(e);
-        }
+        let resp = self
+            .plugin_call(plugin_name, function_name, input_json)
+            .map_err(String::from)?;
         serde_json::from_str(&resp).map_err(|e| format!("deserializing plugin response: {}", e))
     }
 
@@ -2518,10 +2580,9 @@ impl HostCalls {
     ) -> Result<R, String> {
         let request_json =
             serde_json::to_string(request).map_err(|e| format!("serialize request: {}", e))?;
-        let (resp_json, err) = self.cleat_call(service, operation, &request_json);
-        if let Some(e) = err {
-            return Err(e);
-        }
+        let resp_json = self
+            .cleat_call(service, operation, &request_json)
+            .map_err(String::from)?;
         serde_json::from_str(&resp_json).map_err(|e| format!("deserialize response: {}", e))
     }
 
@@ -2628,13 +2689,10 @@ impl HostCalls {
         }
         let (response_len, call_error_code, err_code) = memory::decode_cleat_call_result(result);
         if err_code != 0 {
-            // The host refuses a policy too long for one segment with this
-            // classification. It is not a call failure: nothing was called.
-            if call_error_code == CALL_ERROR_RETRY_POLICY_TOO_LONG {
-                return Err(CallError::RetryPolicyTooLong);
-            }
+            // `call_error_from_host` turns code 6, the host's refusal of a policy too long for one segment, into
+            // `RetryPolicyTooLong`. It is not a call failure: nothing was called.
             let err_msg = memory::host_message_or(&resp_buf, response_len, format!("cleat_call_with_retry(service=\"{}\", operation=\"{}\") failed: host error code {}.", service, operation, err_code));
-            return Err(CallError::Failed(err_msg));
+            return Err(call_error_from_host(call_error_code, err_msg));
         }
         let resp = memory::read_result(&resp_buf, response_len);
         serde_json::from_str(&resp)
@@ -2672,22 +2730,29 @@ impl HostCalls {
             .map_err(|e| CallError::Failed(format!("serialize request: {}", e)))?;
         let mut last_err = String::new();
 
+        // The last attempt's code, kept so the exhausted error carries it (`None`: the last failure had none).
+        let mut last_code: Option<u32> = None;
+
         for attempt in 1..=retry_policy.max_attempts {
-            let (resp_json, err) = self.cleat_call(service, operation, &request_json);
-            match err {
-                None => {
+            match self.cleat_call(service, operation, &request_json) {
+                Ok(resp_json) => {
                     return serde_json::from_str(&resp_json)
                         .map_err(|e| CallError::Failed(format!("deserialize response: {}", e)))
                 }
-                Some(e) => {
+                // A stop ends the loop: the segment is suspending and a sleep and a second attempt would run new work in it.
+                Err(CallError::Suspended) => return Err(CallError::Suspended),
+                Err(err) => {
+                    let text = err.to_string();
                     if retry_policy
                         .non_retryable_errors
                         .iter()
-                        .any(|substr| e.contains(substr.as_str()))
+                        .any(|substr| text.contains(substr.as_str()))
                     {
-                        return Err(CallError::Failed(e));
+                        // The original error, so `code()` and `retryable()` survive.
+                        return Err(err);
                     }
-                    last_err = e;
+                    last_code = err.code();
+                    last_err = text;
                 }
             }
 
@@ -2703,10 +2768,14 @@ impl HostCalls {
             }
         }
 
-        Err(CallError::Failed(format!(
+        let message = format!(
             "durable: call {}.{} retry exhausted after {} attempts: {}",
             service, operation, retry_policy.max_attempts, last_err
-        )))
+        );
+        Err(match last_code {
+            Some(code) => call_error_from_host(code, message),
+            None => CallError::Failed(message),
+        })
     }
 
     /// Make an HTTP fetch request to an external endpoint.
@@ -2855,14 +2924,15 @@ impl HostCalls {
     // ── R1.2: cleat_call_heartbeat ────────────────────────────────────────
 
     /// Durable call with heartbeat. Mirrors Go's DurableCallWithHeartbeat.
-    /// Returns (response_json, error_message).
+    /// Returns the response JSON, or the failure as a [`CallError`]: `Suspended` for a stop, otherwise the host's call-error
+    /// code via [`CallError::code`] and [`CallError::retryable`].
     pub fn cleat_call_heartbeat(
         &self,
         service: &str,
         operation: &str,
         request_json: &str,
         heartbeat_interval_ms: i64,
-    ) -> (String, Option<String>) {
+    ) -> Result<String, CallError> {
         let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_call_heartbeat(
@@ -2882,22 +2952,15 @@ impl HostCalls {
         // await-signals layout that bit overlaps a real field, so decoding
         // first would read a stop as an ordinary result.
         if stop_requested(result) {
-            return (
-                String::new(),
-                Some(
-                    "cleat: host refused this call -- the workflow is running its defer phase"
-                        .to_string(),
-                ),
-            );
+            return Err(CallError::Suspended);
         }
 
-        let (response_len, _call_error_code, err_code) = memory::decode_cleat_call_result(result);
+        let (response_len, call_error_code, err_code) = memory::decode_cleat_call_result(result);
         if err_code != 0 {
             let err_msg = memory::host_message_or(&resp_buf, response_len, format!("cleat_call_heartbeat(service=\"{}\", operation=\"{}\") failed: host error code {}.", service, operation, err_code));
-            return (String::new(), Some(err_msg));
+            return Err(call_error_from_host(call_error_code, err_msg));
         }
-        let resp = memory::read_result(&resp_buf, response_len);
-        (resp, None)
+        Ok(memory::read_result(&resp_buf, response_len))
     }
 
     /// Typed version of cleat_call_heartbeat using serde for serialization/deserialization.
@@ -2910,11 +2973,9 @@ impl HostCalls {
     ) -> Result<R, String> {
         let request_json =
             serde_json::to_string(request).map_err(|e| format!("serialize request: {}", e))?;
-        let (resp_json, err) =
-            self.cleat_call_heartbeat(service, operation, &request_json, heartbeat_interval_ms);
-        if let Some(e) = err {
-            return Err(e);
-        }
+        let resp_json = self
+            .cleat_call_heartbeat(service, operation, &request_json, heartbeat_interval_ms)
+            .map_err(String::from)?;
         serde_json::from_str(&resp_json).map_err(|e| format!("deserialize response: {}", e))
     }
 
@@ -3025,13 +3086,14 @@ impl HostCalls {
     // ── R1.4: plugin_call_streaming ──────────────────────────────────────
 
     /// Call a plugin function with streaming support. Mirrors Go's PluginCallStreaming.
-    /// Returns (response_json, error_message).
+    /// Returns the response JSON, or the failure as a [`CallError`]: `Suspended` for a stop, otherwise the host's call-error
+    /// code via [`CallError::code`] and [`CallError::retryable`].
     pub fn plugin_call_streaming(
         &self,
         plugin_name: &str,
         function_name: &str,
         input_json: &str,
-    ) -> (String, Option<String>) {
+    ) -> Result<String, CallError> {
         let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_plugin_call_streaming(
@@ -3050,22 +3112,19 @@ impl HostCalls {
         // await-signals layout that bit overlaps a real field, so decoding
         // first would read a stop as an ordinary result.
         if stop_requested(result) {
-            return (
-                String::new(),
-                Some(
-                    "cleat: host refused this call -- the workflow is running its defer phase"
-                        .to_string(),
-                ),
-            );
+            return Err(CallError::Suspended);
         }
 
-        let (response_len, _call_error_code, err_code) = memory::decode_cleat_call_result(result);
+        let (response_len, call_error_code, err_code) = memory::decode_cleat_call_result(result);
         if err_code != 0 {
-            let err_msg = memory::host_message_or(&resp_buf, response_len, format!("plugin_call_streaming(plugin=\"{}\", function=\"{}\") failed: host error code {}.", plugin_name, function_name, err_code));
-            return (String::new(), Some(err_msg));
+            let err_msg = memory::host_message_or(
+                &resp_buf,
+                response_len,
+                plugin_call_fallback("plugin_call_streaming", plugin_name, function_name, result),
+            );
+            return Err(call_error_from_host(call_error_code, err_msg));
         }
-        let resp = memory::read_result(&resp_buf, response_len);
-        (resp, None)
+        Ok(memory::read_result(&resp_buf, response_len))
     }
 
     /// Typed version of plugin_call_streaming using serde for serialization/deserialization.
@@ -3077,11 +3136,9 @@ impl HostCalls {
     ) -> Result<R, String> {
         let request_json =
             serde_json::to_string(request).map_err(|e| format!("serialize request: {}", e))?;
-        let (resp_json, err) =
-            self.plugin_call_streaming(plugin_name, function_name, &request_json);
-        if let Some(e) = err {
-            return Err(e);
-        }
+        let resp_json = self
+            .plugin_call_streaming(plugin_name, function_name, &request_json)
+            .map_err(String::from)?;
         serde_json::from_str(&resp_json).map_err(|e| format!("deserialize response: {}", e))
     }
 
@@ -3606,6 +3663,22 @@ mod refused_parameter_tests {
         ERR_BAD_PARAM
     }
 
+    /// The message of a refused call, asserting the failure kept the host's word: errBadParam's call-error field is
+    /// `0xFF00_0000` (`(0xFFFFFFFF_00000001 >> 8) & 0xFFFF_FFFF`), a value outside the engine's table, passed through as it is
+    /// (cleat#5197) rather than classified.
+    fn refused_message<T: std::fmt::Debug>(r: Result<T, CallError>) -> String {
+        match r {
+            Err(CallError::Host { code, message }) => {
+                assert_eq!(
+                    code, 0xFF00_0000,
+                    "a parameter refusal keeps the host's word"
+                );
+                message
+            }
+            other => panic!("refused: expected Err(Host), got {other:?}"),
+        }
+    }
+
     /// Every call site that decoded the error payload by hand before cleat#4035.
     /// Each entry returns the wrapper's error text.
     #[test]
@@ -3626,7 +3699,7 @@ mod refused_parameter_tests {
             ),
             (
                 "cleat_call",
-                Box::new(|| HostCalls.cleat_call("", "", "{}").1.expect("refused")),
+                Box::new(|| refused_message(HostCalls.cleat_call("", "", "{}"))),
             ),
             (
                 "cleat_call_with_retry",
@@ -3645,33 +3718,20 @@ mod refused_parameter_tests {
                     );
                     // The MESSAGE, not the Debug form: `{:?}` escapes a NUL as `\0`, which
                     // would slip past the NUL count this table is built on.
-                    match r {
-                        Err(CallError::Failed(m)) => m,
-                        _ => panic!("refused"),
-                    }
+                    refused_message(r)
                 }),
             ),
             (
                 "cleat_call_heartbeat",
-                Box::new(|| {
-                    HostCalls
-                        .cleat_call_heartbeat("", "", "{}", 1000)
-                        .1
-                        .expect("refused")
-                }),
+                Box::new(|| refused_message(HostCalls.cleat_call_heartbeat("", "", "{}", 1000))),
             ),
             (
                 "plugin_call",
-                Box::new(|| HostCalls.plugin_call("", "", "{}").1.expect("refused")),
+                Box::new(|| refused_message(HostCalls.plugin_call("", "", "{}"))),
             ),
             (
                 "plugin_call_streaming",
-                Box::new(|| {
-                    HostCalls
-                        .plugin_call_streaming("", "", "{}")
-                        .1
-                        .expect("refused")
-                }),
+                Box::new(|| refused_message(HostCalls.plugin_call_streaming("", "", "{}"))),
             ),
             (
                 "cleat_fetch",
@@ -3749,6 +3809,51 @@ mod wait_ms_tests {
         for bad in ["", "5", "a,b", "1,2,3", " 1,2", "1,"] {
             assert_eq!(parse_wait_interruption(bad), None, "{:?}", bad);
         }
+    }
+}
+
+#[cfg(test)]
+mod call_error_from_host_tests {
+    use super::*;
+
+    #[test]
+    fn code_6_and_7_become_their_named_variants() {
+        assert_eq!(
+            call_error_from_host(6, "m".into()),
+            CallError::RetryPolicyTooLong
+        );
+        assert_eq!(
+            call_error_from_host(7, "m".into()),
+            CallError::OutputTruncated
+        );
+        assert_eq!(
+            call_error_from_host(0, "m".into()),
+            CallError::Host {
+                code: 0,
+                message: "m".into()
+            }
+        );
+        assert_eq!(call_error_from_host(2, "m".into()).code(), Some(2));
+    }
+
+    /// The method and its coded twin give a stop, a code and a message the same way, and the twin keeps the host's text for code
+    /// 7 where the method's `OutputTruncated` has a fixed sentence (the TypeScript envelope depends on the text).
+    #[test]
+    fn the_plugin_fallback_is_one_text_for_the_method_and_its_twin() {
+        let w = (3u64 << 8) | 1; // code 3, errCode 1
+        let t = plugin_call_fallback("plugin_call", "p", "f", w as i64);
+        assert_eq!(
+            t,
+            "plugin_call(plugin=\"p\", function=\"f\") failed: host error code 1."
+        );
+        let twin = coded_outcome(w as i64, &[0u8; 8], || t.clone());
+        assert_eq!(
+            twin,
+            Err(CodedCallError::Failed {
+                code: 3,
+                message: t
+            })
+        );
     }
 }
 
