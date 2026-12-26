@@ -133,7 +133,11 @@ type coverageTestController struct {
 
 func newCoverageTestController(t *testing.T, regJSON string, dbs []*coverageBootDB, ledgerDir string, hook func(int, sc.EnrollRequest, int) string) *coverageTestController {
 	t.Helper()
-	reg, err := sc.ParseRegistry([]byte(regJSON))
+	regPath := filepath.Join(t.TempDir(), "registry.json")
+	if err := os.WriteFile(regPath, []byte(regJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := sc.LoadRegistry(regPath)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -59,7 +59,7 @@ func ProbeEvidenceReadable(ctx context.Context, db *sql.DB, dialect string) erro
 	for _, t := range coverageTables {
 		var n int
 		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM admin."+t).Scan(&n); err != nil {
-			return fmt.Errorf("admin.%s: %s", t, DescribeDBError(err))
+			return fmt.Errorf("admin.%s: %s", t, describeDBError(err))
 		}
 	}
 	return nil
@@ -78,14 +78,14 @@ func MarkPresent(ctx context.Context, db *sql.DB, dialect string, lineage, event
 	}
 	var n int
 	if err := db.QueryRowContext(ctx, q, lineage.String(), eventID.String()).Scan(&n); err != nil {
-		return false, fmt.Errorf("admin.schedule_coverage_marks: %s", DescribeDBError(err))
+		return false, fmt.Errorf("admin.schedule_coverage_marks: %s", describeDBError(err))
 	}
 	return n > 0, nil
 }
 
-// DescribeDBError reduces a driver error to its code. Driver messages can carry host
+// describeDBError reduces a driver error to its code. Driver messages can carry host
 // names and role names, so the text is never passed on.
-func DescribeDBError(err error) string {
+func describeDBError(err error) string {
 	var pg interface{ SQLState() string }
 	var ms interface{ SQLErrorNumber() int32 }
 	switch {
@@ -107,5 +107,5 @@ func sanitize(what string, err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%s: %s", what, DescribeDBError(err))
+	return fmt.Errorf("%s: %s", what, describeDBError(err))
 }

@@ -56,11 +56,11 @@ func LoadRegistry(path string) (*Registry, error) {
 	if err != nil {
 		return nil, errors.New("registry file is not readable")
 	}
-	return ParseRegistry(data)
+	return parseRegistry(data)
 }
 
-// ParseRegistry validates registry JSON. Errors never quote a connection string.
-func ParseRegistry(data []byte) (*Registry, error) {
+// parseRegistry validates registry JSON. Errors never quote a connection string.
+func parseRegistry(data []byte) (*Registry, error) {
 	var r Registry
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

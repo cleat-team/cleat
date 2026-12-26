@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -147,8 +148,12 @@ func newEnrollHarness(t *testing.T, d enrollDialect, n int) (*enrollHarness, *br
 		engines = append(engines, fmt.Sprintf(`{"aliases": [%s], "lineage_id": %q, "destination_id": %q, "dialect": %q, "mark_writer_dsn_env": "UNUSED"}`,
 			aliases, e.lineage, e.dest, d.scDialect))
 	}
-	reg, err := sc.ParseRegistry([]byte(fmt.Sprintf(`{"engine_targets": [%s], "plugin_targets": [{"alias": "plug", "destination_id": %q, "scheduler_destination_id": %q}]}`,
-		strings.Join(engines, ","), h.plugin, h.sched)))
+	regPath := filepath.Join(t.TempDir(), "registry.json")
+	if err := os.WriteFile(regPath, []byte(fmt.Sprintf(`{"engine_targets": [%s], "plugin_targets": [{"alias": "plug", "destination_id": %q, "scheduler_destination_id": %q}]}`,
+		strings.Join(engines, ","), h.plugin, h.sched)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := sc.LoadRegistry(regPath)
 	if err != nil {
 		t.Fatal(err)
 	}

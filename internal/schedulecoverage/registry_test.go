@@ -31,7 +31,7 @@ func TestTheRegistryRefusesAmbiguityWithoutQuotingAConnectionString(t *testing.T
 		"a bad dialect":           strings.Replace(registryJSON(engineJSON("a", l1), ""), `"postgres"`, `"oracle"`, 1),
 		"a plugin without a uuid": registryJSON(engineJSON("a", l1), `{"alias":"p","destination_id":"x","scheduler_destination_id":"y"}`),
 	} {
-		if _, err := ParseRegistry([]byte(body)); err == nil {
+		if _, err := parseRegistry([]byte(body)); err == nil {
 			t.Errorf("%s: accepted", name)
 		} else if strings.Contains(err.Error(), "pw@") {
 			t.Errorf("%s: the error quotes the input: %v", name, err)
@@ -77,7 +77,7 @@ func TestADatabaseErrorIsReducedToItsCode(t *testing.T) {
 		{context.Canceled, "cancelled"},
 		{errors.New("dial tcp 10.0.0.1:5432: refused"), "connection or driver error"},
 	} {
-		got := DescribeDBError(tc.err)
+		got := describeDBError(tc.err)
 		if got != tc.want || strings.Contains(got, "db.internal") || strings.Contains(got, "10.0.0.1") {
 			t.Errorf("%v -> %q, want %q", tc.err, got, tc.want)
 		}

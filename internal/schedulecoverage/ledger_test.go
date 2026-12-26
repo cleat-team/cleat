@@ -206,3 +206,16 @@ func TestALedgerRefusesAMarkCommittedForAnUnknownEvent(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestALedgerRefusesAnEnrolledEventWhoseLineageIsNotAUUID(t *testing.T) {
+	dir := t.TempDir()
+	line := `{"type":"enrolled","at":"x","key":"k/shards","event_id":"` + uuid.NewString() +
+		`","request":{"enrollment_id":"e","kind":"shards","worker_id":"","hostname":"","engine_aliases":["a"],"sharded":true},` +
+		`"targets":[{"aliases":["a"],"lineage":"not-a-uuid"}],"evidence":{"is_sharded":true,"is_split":false,"affected_engine_lineage_ids":"[]","destination_ids":"[]"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, LedgerFileName), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenFileLedger(dir); err == nil || !strings.Contains(err.Error(), "ledger line 1") || !strings.Contains(err.Error(), "UUID") {
+		t.Fatalf("got %v", err)
+	}
+}

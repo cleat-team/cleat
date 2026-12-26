@@ -59,7 +59,7 @@ func newFixture(t *testing.T) *fixture {
 		f.lineages = append(f.lineages, uuid.New())
 		f.dests = append(f.dests, uuid.New())
 	}
-	reg, err := ParseRegistry([]byte(`{
+	reg, err := parseRegistry([]byte(`{
 	  "engine_targets": [
 	    {"aliases": ["shard-0"], "lineage_id": "` + f.lineages[0].String() + `", "destination_id": "` + f.dests[0].String() + `", "dialect": "postgres", "mark_writer_dsn_env": "X0"},
 	    {"aliases": ["shard-1", "db-a"], "lineage_id": "` + f.lineages[1].String() + `", "destination_id": "` + f.dests[1].String() + `", "dialect": "sqlserver", "mark_writer_dsn_env": "X1"}

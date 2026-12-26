@@ -160,6 +160,11 @@ func (l *FileLedger) replay(data []byte) error {
 			if e.Key == "" || e.Request == nil || e.Evidence == nil {
 				return fmt.Errorf("ledger line %d: an enrolled event is missing its key, request or evidence", n)
 			}
+			for _, t := range e.Targets {
+				if _, err := uuid.Parse(t.Lineage); err != nil {
+					return fmt.Errorf("ledger line %d: an enrolled event names a lineage that is not a UUID", n)
+				}
+			}
 			if first, dup := firstLine[e.Key]; dup {
 				return fmt.Errorf("ledger lines %d and %d both enroll one request identity (enrollment_id and kind); "+
 					"the controller never writes that, so the file was edited or two controllers share it", first, n)
