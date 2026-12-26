@@ -19,17 +19,20 @@ import (
 
 func TestPayloadEncryptionEverEnabled_StartsFalseAndBecomesTrueOnceMarked(t *testing.T) {
 	adminDB := testutil.TestDB(t, testutil.DialectPostgres)
-	defer adminDB.Close()
+	// t.Cleanup, not defer: unmarkSortableStateForTest restores the marker in
+	// its own t.Cleanup, which runs after defers. Registered first, this close
+	// runs last (LIFO), so the restore still has an open connection.
+	t.Cleanup(func() { _ = adminDB.Close() })
 	testutil.SetupFullSchema(t, adminDB, testutil.DialectPostgres)
 	testutil.CleanupPostgresTestData(t, adminDB)
 	defer testutil.CleanupPostgresTestData(t, adminDB)
 	// payload_encryption_ever_enabled is a singleton table with no tenant
 	// scoping, so CleanupPostgresTestData's blanket DELETE does not reach it
-	// -- clear it explicitly so this test does not inherit a mark some
-	// earlier test in the same run left behind.
-	if _, err := adminDB.Exec(`DELETE FROM payload_encryption_ever_enabled`); err != nil {
-		t.Fatal(err)
-	}
+	// -- clear it so this test does not inherit a mark some earlier test in
+	// the same run left behind, and put it back as found afterwards. Until
+	// cleat#5012 this test cleared it and left it marked, which made the
+	// state-order listing test fail on every run of the whole package.
+	unmarkSortableStateForTest(t, adminDB)
 
 	ctx := context.Background()
 	s := NewPostgresStore(adminDB)
@@ -57,13 +60,14 @@ func TestPayloadEncryptionEverEnabled_StartsFalseAndBecomesTrueOnceMarked(t *tes
 
 func TestMarkPayloadEncryptionEnabled_IsIdempotent(t *testing.T) {
 	adminDB := testutil.TestDB(t, testutil.DialectPostgres)
-	defer adminDB.Close()
+	// t.Cleanup, not defer: unmarkSortableStateForTest restores the marker in
+	// its own t.Cleanup, which runs after defers. Registered first, this close
+	// runs last (LIFO), so the restore still has an open connection.
+	t.Cleanup(func() { _ = adminDB.Close() })
 	testutil.SetupFullSchema(t, adminDB, testutil.DialectPostgres)
 	testutil.CleanupPostgresTestData(t, adminDB)
 	defer testutil.CleanupPostgresTestData(t, adminDB)
-	if _, err := adminDB.Exec(`DELETE FROM payload_encryption_ever_enabled`); err != nil {
-		t.Fatal(err)
-	}
+	unmarkSortableStateForTest(t, adminDB)
 
 	ctx := context.Background()
 	s := NewPostgresStore(adminDB)
