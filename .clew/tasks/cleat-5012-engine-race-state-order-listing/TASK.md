@@ -1,0 +1,17 @@
+cleat#5012: Engine Race Detector fails every run on TestStateOrderListing/postgres ("projection-only first page")
+
+Read cleat#5012 and the failing runs (run 51972792620 at b4f9e7d5, 2026-12-26T16:07Z; 51945616858, 51919781988, 51869906779, 51894668924 all fail the same way). No `WARNING: DATA RACE` — the failure is the assertion in `engine/workflow_list_state_integration_test.go:30-32`:
+
+    projection-only first page: [<some id not the empty-state run>]
+
+after `listIDsInOrder(t, store, WorkflowFilter{OrderState: key, OrderAsc: true, Limit: 1})` on PostgreSQL under `-race`. Read the test, `engine/a_listing_orders_by_created_at_and_pages_by_a_keyset_test.go` (`listIDsInOrder`, the keyset listing tests), `engine/workflow_list_state.go`, `engine/workflow_list_state_sharded.go`, `engine/workflow_list_query.go`, `engine/store_events.go` (the state projection), and `engine/store_backends_test.go` (what `backend.Setup(t)` gives each test and whether the database is shared across tests in a `-race` package run). One PR:
+
+**1. Establish the cause with evidence.** Which run is the unexpected id — a row from another test in the same database (test isolation broken for this filter: the projection-only filter has no `DefName`, so a run another test left behind with the same `key` or a smaller/absent sort value can come first), or a bug in the projection-only listing path (an ordering or projection miss that only shows when the state projection is consulted without `IncludeState`, and whose timing differs under `-race`)? Reproduce it: `go test -race ./engine -run 'TestStateOrderListing' -count=N` against a Postgres DSN alone (the test header's env var), with the package's other tests before it in the same database if that is what the nightly run does — and say exactly what reproduces it and what does not.
+
+**2. Fix the cause, not the assertion.** If it is test isolation, make the test (or the harness) own its rows — do not weaken what the test proves: the four runs ordered empty, long, last, absent (ascending) and last, long, empty, absent (descending), Limit 1 pages walking all four, the MaxStateBytes budget arm, and the ErrStateKeyNotDeclared arms stay. If it is a real listing/projection bug, fix the query and add the failing case as a regression test (red before the fix). State which kind it was.
+
+**3. Verify.** Run the race-detector leg for the package as the workflow does (`go test -race ./engine/...` with the workload the workflow uses; run at least the `TestStateOrderListing` test and its neighbours under `-race` against PostgreSQL only, and the other dialect if your change touches shared code) — the exact commands and result lines, the skips read, and a skip-ledger fragment only if a new skip needs one (name the exact fragment file if so). Mutants where practical (e.g. a change that restores the wrong order or removes the projection filter must red the test). Say why the nightly Engine Race Detector run will pass at your head.
+
+Not in scope: unrelated Engine Race Detector failures (the Java gradle build failures seen in earlier runs — say if they still appear in the latest run and are separate), other flaky tests, a redesign of the filter API.
+
+PR: READY; `Closes #5012` on its own line; body Summary, Verification (commands and result lines), Deviations (or none), Not done; commits end with trailers contiguous and last; branch `feature/cleat-5012-engine-race-state-order-listing`; merge by the agent; never merge on red.
