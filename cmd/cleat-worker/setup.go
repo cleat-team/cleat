@@ -4650,7 +4650,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	}
 
 	// ---- Load event history ----
-	history, err := execStore.LoadEventHistory(w.ctx, wf.ID)
+	history, histElapsed, err := loadEventHistoryTimed(w.ctx, execStore, wf.ID, engine.DebugTiming)
 	if err != nil {
 		if isConnectionError(err) {
 			w.logger.WarnContext(context.Background(), "DB down loading history", "worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID)
@@ -4680,7 +4680,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	}
 
 	if engine.DebugTiming {
-		w.logger.InfoContext(context.Background(), "loaded history events", "worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID, "count", len(history))
+		logHistoryLoaded(w.logger, w.id, wf, len(history), histElapsed)
 	}
 
 	// ---- Determine entry point ----
