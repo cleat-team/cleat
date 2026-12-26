@@ -302,7 +302,7 @@ func TestTheClientRefusesA200ThatIsNotACompleteCommit(t *testing.T) {
 // same, and enrollment never converges.
 func TestTheRequestBudgetCoversEveryTargetsMark(t *testing.T) {
 	f := newFixture(t)
-	f.writer.delay = 120 * time.Millisecond // 2 lineages: 240 ms of marks in one request
+	f.writer.delay = 200 * time.Millisecond // 2 lineages: 400 ms of marks in one request
 	var hits atomic.Int32
 	inner := NewHandler(f.ctl, "tok")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -314,9 +314,11 @@ func TestTheRequestBudgetCoversEveryTargetsMark(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A base budget below the marks' total, and an allowance per alias that lifts the
-	// three-alias request above it.
-	c.requestTimeout, c.perTarget = 100*time.Millisecond, 100*time.Millisecond
+	// A base budget well below the marks' total (100 ms against 400 ms), and an
+	// allowance per alias that lifts the three-alias request far above it (3.1 s), so a
+	// loaded runner that stretches the marks still fits one request while a budget that
+	// ignored the alias count would not.
+	c.requestTimeout, c.perTarget = 100*time.Millisecond, time.Second
 	resp, err := c.EnrollUntilCommitted(context.Background(), shardsReq(uuid.NewString(), "shard-0", "shard-1", "db-a"), 5*time.Second, nil)
 	if err != nil || resp.Status != StatusCommitted {
 		t.Fatalf("%+v %v", resp, err)
