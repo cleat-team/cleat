@@ -201,6 +201,12 @@ Compiling WASM module (go/wasip1)...
 Wrote workflow.wasm/my-workflow.wasm ...
 ```
 
+`cleat build` also prints a `W003` warning on stderr for the scaffold's `Hello` function, whose only
+parameter is a single `string`. That is expected here: the warning says such an entry point receives the
+whole input JSON as that string, which is what the scaffold wants, and it stays visible rather than being
+silenced. It goes away when the entry point takes a second parameter or a struct instead (see
+[W003 in the troubleshooting guide](../troubleshooting.md#61-determinism-violation-codes-e001--e021)).
+
 The `-o` flag names an output *directory*. The file inside it is named after the `name:` in
 `cleat.yaml`, which `cleat init` sets to the project name, so here it is `my-workflow.wasm`.
 

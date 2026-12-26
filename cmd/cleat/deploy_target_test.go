@@ -177,6 +177,8 @@ func TestDeployOutputIsPinned(t *testing.T) {
 			"Deployed workflow \"wf\" version 2 (5 bytes) to queue \"gpu\"\n  Metadata: wf v2 (ABI: 1, min ver: 1, plugins: " + formatPluginDeps(metaDigest) + ")\n  Source digest: d1\n", ""},
 		{"success with metadata, no digest", req(meta), deployResult{Version: 2, Outcome: deployUpdated}, nil, 0,
 			"Deployed workflow \"wf\" version 2 (5 bytes) to queue \"gpu\"\n  Metadata: wf v2 (ABI: 1, min ver: 1, plugins: " + formatPluginDeps(meta) + ")\n", ""},
+		{"success replaced", req(meta), deployResult{Version: 2, Outcome: deployUpdated, Replaced: true}, nil, 0,
+			"Deployed workflow \"wf\" version 2 (5 bytes) to queue \"gpu\"\n  Replaced the existing definition: version 2 held different bytes.\n  Metadata: wf v2 (ABI: 1, min ver: 1, plugins: " + formatPluginDeps(meta) + ")\n", ""},
 		{"success without metadata", req(nil), deployResult{Version: 1, Outcome: deployCreated}, nil, 0,
 			"Deployed workflow \"wf\" version 1 (5 bytes) to queue \"gpu\"\n", ""},
 		{"unchanged", req(meta), deployResult{Version: 2, Outcome: deployUnchanged, NoOp: unchanged}, nil, 0,

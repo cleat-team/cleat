@@ -378,7 +378,7 @@ func (c *prefixCase) deployInTx(t *testing.T, tx *sql.Tx, tenant, name string, v
 		err = store.checkWorkflowDefReplacement(c.ctx, tx, def, nil)
 		ins = `INSERT INTO workflow_defs (tenant_id, name, version, wasm_bytes, abi_version) VALUES (@p1, @p2, @p3, @p4, 2)`
 	} else {
-		err = CheckWorkflowDefReplacementPostgres(c.ctx, tx, tenant, name, version, def.WASMBytes, false)
+		_, err = CheckWorkflowDefReplacementPostgres(c.ctx, tx, tenant, name, version, def.WASMBytes, false)
 	}
 	if err != nil {
 		return err
