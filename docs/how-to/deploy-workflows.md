@@ -359,23 +359,36 @@ A workflow's module requires a set of `call.*` capability ids: the `env.cleat_*`
 core-module guest an SDK builds imports at least one (`cleat_complete` from the Go codegen, `cleat_defer_phase`
 from the Rust and Java SDKs), so this applies to every core-module workflow, not only ones that use a plugin.
 
-**This check runs at `POST /api/definitions`.** Worker-targeted `cleat deploy`
-uses that endpoint and is subject to capability admission. Direct `cleat deploy`,
-`cleatctl deploy workflow`, `deploy-workflow` and library install
-(`POST /api/libraries/{library}/install`) bypass the endpoint and its gate.
+**This check runs at `POST /api/definitions` and at library install** (`POST /api/libraries/{library}/install`,
+cleat#5260). Worker-targeted `cleat deploy` uses the definitions endpoint and is subject to capability admission.
+Direct `cleat deploy`, `cleatctl deploy workflow` and `deploy-workflow` bypass that endpoint and its gate.
 
-**Library install is a bypass with bounds, and 0.8.0 ships it as an owner waiver** (cleat#5258). The install writes
-a tenant's definitions from the bundle's members and runs no capability admission. What still stands behind it:
+**A library install runs the same check, for the whole bundle, before it writes anything.** It derives each member's
+required `call.*` ids from the member's published bytes and checks them against the pool's capability record, read
+inside the install's own transaction. The answers follow the deploy's, with these differences:
 
-- a **core-module** member is caught at claim time, by the backstop behind this check: a worker that does not
-  serve a required id releases the run, up to `MaxConsecutiveCapabilityCheckReleases` (60) times, and the next
-  claim fails it (`failed`, not dead-lettered);
-- a **component** member is checked at **neither** layer, because a component is exempt from claim-time
-  derivation, as it is unmeasured at deploy (see "A component's required set is not judged yet" below).
+- a **core-module** member that needs an id no worker has served refuses the **whole bundle** with `422`, and no
+  definition row is written. Every missing id is listed, one entry per member that needs it, and each entry names that
+  member in `required_by`: `{"id", "code", "detail", "required_by"}`. The body also carries `"detail":
+  "library_capabilities_unmet"`, so a client can tell this refusal from the plugin-dependency `422`;
+- a pool record that cannot be read while there is something to check is `501` with `"detail":
+  "capability_admission_unavailable"`, which is worth retrying; a member whose required set could not be derived at
+  all is `501` with `"detail": "capability_required_set_unavailable"`, which is a fault in the worker and is not;
+- a **component** member is admitted **unmeasured**, because a component's required set is not judged yet (see "A
+  component's required set is not judged yet" below). The `200` carries the deploy's
+  `capability_check: {"status": "unmeasured", "reason": …}`, whose reason names each such member, and the worker
+  logs one `WARN` per member. Nothing is recorded. A component is still exempt from claim-time derivation, so it is
+  checked at **no** layer;
+- there is **no override on an install**: `allow_missing_capabilities` on an install body is ignored, and the
+  install is refused all the same. An install goes into a running system, as the plugin-dependency check on an
+  install has no override either. Start a worker that serves the calls, then install again;
+- the check runs on **every** install, a reinstall of the bundle you already hold included, so it can refuse an
+  install that an earlier worker pool accepted.
 
-Admission on install is cleat#5260.
+The refusal order is: not found `404`, exposure `400`, definition collision `409`, plugin dependencies `422`,
+capabilities `422` or `501`, and then the write.
 
-At that endpoint, each required id is checked against the pool's capability record, which workers write when
+At the definitions endpoint, each required id is checked against the pool's capability record, which workers write when
 they register (and which nothing deletes from):
 
 - some worker has recorded the id as **served** → met;
@@ -463,9 +476,9 @@ member of the bundle, naming the member it came from and holding no bytes of its
 
 Every published library is installable by every tenant. A `404` means that library has no such bundle.
 
-An install runs **no capability admission**: a member's required `call.*` ids are not checked against the pool
-record. See [Capabilities are checked at deploy](#capabilities-are-checked-at-deploy) for what catches it
-later, and for the 0.8.0 waiver.
+An install runs **capability admission** (cleat#5260): a core member's required `call.*` ids are checked against the
+pool record before anything is written, a component member is admitted as unmeasured, and there is no override. See
+[Capabilities are checked at deploy](#capabilities-are-checked-at-deploy) for the answers.
 
 > A **sharded** deployment answers `501` to an install: serving many tenants on a sharded worker is not
 > supported yet. A library can still be **published to every shard**, ready for when it is; see

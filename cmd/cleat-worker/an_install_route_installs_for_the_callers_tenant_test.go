@@ -189,6 +189,10 @@ func TestInstallRouteMapsEachRefusalToItsStatus(t *testing.T) {
 		{"a collision the store wrapped", fmt.Errorf("install library: %w", engine.ErrLibraryDefinitionCollision), http.StatusConflict},
 		{"a public member for a tenant that has not opted in", fmt.Errorf("member x: %w", &engine.ErrExposurePublicNotOptedIn{TenantID: "t"}), http.StatusBadRequest},
 		{"a store with no library support", engine.ErrLibrariesUnsupported, http.StatusNotImplemented},
+		// cleat#5260: the three capability-admission refusals.
+		{"a core member needing a call no worker serves", fmt.Errorf("install library: %w", &engine.UnmetLibraryCapabilitiesError{Library: "lib", BundleVersion: "1", Missing: []engine.MissingLibraryCapability{{ID: "call.x", Code: engine.CapabilityCodeTierLacks, Detail: "d", RequiredBy: "member m"}}}), http.StatusUnprocessableEntity},
+		{"a pool record that cannot be read", fmt.Errorf("install library: %w", engine.ErrCapabilityRecordUnavailable), http.StatusNotImplemented},
+		{"a member whose required set cannot be derived", fmt.Errorf("install library: %w", &engine.LibraryMemberRequiredSetError{Name: "m", Version: 1, Err: errors.New("boom")}), http.StatusNotImplemented},
 		{"anything else", errors.New("connection reset"), http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

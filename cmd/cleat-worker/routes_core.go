@@ -410,7 +410,7 @@ var installLibraryRoute = &apiRoute{
 		summary:     "Install a published workflow library bundle",
 		requestBody: jsonRequestBody("LibraryInstallRequest", true),
 		responses: map[string]any{
-			"2XX": jsonBodyResponse("The bundle is installed, and these are its members.",
+			"2XX": jsonBodyResponse("The bundle is installed, and these are its members. capability_check is present when a member's required capability set could not be judged and the member was admitted without that check.",
 				refSchema("InstallLibraryResultWire"), nil),
 		},
 	}},
