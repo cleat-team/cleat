@@ -113,6 +113,14 @@ func (s *PostgresStore) InstallLibraryBundle(ctx context.Context, req InstallLib
 		return InstallLibraryResult{}, fmt.Errorf("install library %q bundle %q: %w", req.Library, req.BundleVersion, err)
 	}
 
+	// cleat#5260: refused for the whole bundle, before any write, when a core member requires a
+	// call no worker in the pool has served. No override. A member whose required set cannot
+	// be judged is admitted and reported. Read on this transaction.
+	capCheck, unmeasured, err := checkMemberCapabilities(ctx, tx, DialectPostgres, req)
+	if err != nil {
+		return InstallLibraryResult{}, fmt.Errorf("install library %q bundle %q: %w", req.Library, req.BundleVersion, err)
+	}
+
 	// One statement copies every non-bytes column. wasm_bytes stays NULL and library
 	// is set, which is what the table's CHECK requires. On a row this library already
 	// installed, the metadata is refreshed from the member and disabled_at and
@@ -171,5 +179,7 @@ func (s *PostgresStore) InstallLibraryBundle(ctx context.Context, req InstallLib
 		BundleVersion:         req.BundleVersion,
 		PreviousBundleVersion: previous.String,
 		Members:               members,
+		CapabilityCheck:       capCheck,
+		UnmeasuredMembers:     unmeasured,
 	}, nil
 }

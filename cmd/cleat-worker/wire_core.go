@@ -144,6 +144,9 @@ type InstallLibraryResultWire struct {
 	BundleVersion         string                       `json:"bundle_version"`
 	PreviousBundleVersion string                       `json:"previous_bundle_version,omitempty"`
 	Members               []InstalledLibraryMemberWire `json:"members"`
+	// CapabilityCheck is present when a member's required capability set could not be
+	// judged and it was admitted without that check (cleat#5260, the deploy's §9.10 body).
+	CapabilityCheck *UnmeasuredCapabilitySet `json:"capability_check,omitempty"`
 }
 
 // LibraryBundleSummaryWire is the wire shape of engine.LibraryBundleSummary.

@@ -120,6 +120,14 @@ func (s *MSSQLStore) InstallLibraryBundle(ctx context.Context, req InstallLibrar
 		return InstallLibraryResult{}, fmt.Errorf("install library %q bundle %q: %w", req.Library, req.BundleVersion, err)
 	}
 
+	// cleat#5260: refused for the whole bundle, before any write, when a core member requires a
+	// call no worker in the pool has served. No override. A member whose required set cannot
+	// be judged is admitted and reported. Read on this transaction.
+	capCheck, unmeasured, err := checkMemberCapabilities(ctx, tx, DialectMSSQL, req)
+	if err != nil {
+		return InstallLibraryResult{}, fmt.Errorf("install library %q bundle %q: %w", req.Library, req.BundleVersion, err)
+	}
+
 	// See PostgresStore.InstallLibraryBundle for what each part of this does. The
 	// WHEN MATCHED AND target.library = src.library is the guard that keeps the
 	// refresh off a row that is not this library's.
@@ -181,5 +189,7 @@ func (s *MSSQLStore) InstallLibraryBundle(ctx context.Context, req InstallLibrar
 		BundleVersion:         req.BundleVersion,
 		PreviousBundleVersion: previous.String,
 		Members:               members,
+		CapabilityCheck:       capCheck,
+		UnmeasuredMembers:     unmeasured,
 	}, nil
 }
