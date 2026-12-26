@@ -32,14 +32,13 @@ func (c *capStub) on(m libMember, ids ...string) { c.ids[string(m.wasm())] = ids
 
 func (c *capStub) derive(wasm []byte) ([]string, string, error) {
 	c.seen = append(c.seen, append([]byte(nil), wasm...))
-	k := string(wasm)
-	if err := c.fail[k]; err != nil {
+	if err := c.fail[string(wasm)]; err != nil {
 		return nil, "", err
 	}
-	if r := c.unmeasured[k]; r != "" {
+	if r := c.unmeasured[string(wasm)]; r != "" {
 		return nil, r, nil
 	}
-	return c.ids[k], "", nil
+	return c.ids[string(wasm)], "", nil
 }
 
 func newCapStub() *capStub {
