@@ -177,8 +177,8 @@ const dbtsStableRounds = 3
 
 // mssqlDBTSMoveEvidence says, as one string, what could have moved @@DBTS in the rig's database: its updateability, @@DBTS, MIN_ACTIVE_ROWVERSION(), every transaction the database
 // holds (sys.dm_tran_database_transactions, with the session that owns it when there is one: a transaction with no user session is listed too) and every other session that has
-// an open transaction, with the first 120 characters of its last statement. It is diagnostic only, so it never calls Fatal: a query's error is folded into the string, so READ THE
-// STRING, a clean-looking one with "error" in it measured nothing. It reads through rig.admin only and prints no DSN or credential.
+// an open transaction, with the first 120 characters of its last statement. It is diagnostic only, so it never calls Fatal: a query's error is folded into the string (as "query error:", "scan error:" or "rows error:"), so READ
+// THE STRING, a clean-looking one with such a marker in it measured nothing. It reads through rig.admin only and prints no DSN or credential.
 func mssqlDBTSMoveEvidence(ctx context.Context, rig *mssqlFeedRig) string {
 	var b strings.Builder
 	var upd sql.NullString
@@ -246,24 +246,41 @@ func TestAnIdleSQLServerFeedAnswersItsOwnLatestCursorAndOneAboveIsExpired(t *tes
 		// The control for mssqlDBTSMoveEvidence, run BEFORE the database is made read-only: a helper that prints nothing for a real holder and nothing for no holder can never
 		// disagree with anything. An emitter is held open, and the evidence must name its session. Rolled back at the end, so nothing is left for the reads below.
 		t.Run("the move evidence names an open writer", func(t *testing.T) {
+			// emitOpenMS opens its connection through rig.t, which here is the PARENT test: point it at this subtest so a failure to open or tag the connection fails
+			// the subtest that is running, and the connection is closed when the subtest ends.
+			parentT := rig.t
+			rig.t = t
+			defer func() { rig.t = parentT }()
 			tx, spid, _ := emitOpenMS(t, rig, rig.tenantA, "r1")
 			ev := mssqlDBTSMoveEvidence(ctx, rig)
 			_ = tx.Rollback()
 			t.Logf("%s", ev)
-			// Not at a fixed index: server-internal sessions with an open transaction are listed too (seen 2026-12-26, program name empty, login sa), and may sort first.
-			if want := fmt.Sprintf("]: %d | go-mssqldb | ", spid); !strings.Contains(ev, want) {
-				t.Fatalf("the evidence does not list the open emitter's session %d, so it could not name a writer: %s", spid, ev)
+			// The two listings are proved SEPARATELY: the database-transactions one is the only one that can show a transaction with no session, and a wrong WHERE or a join
+			// that drops rows would print "none" there while the sessions one still named the writer. Each is matched inside its own part of the string, and not at a fixed
+			// index: server-internal sessions with an open transaction are listed too (seen 2026-12-26, program name empty, login sa), and may sort first.
+			const sessionsLabel = "sessions with an open transaction"
+			dbPart, sessPart, _ := strings.Cut(ev, sessionsLabel)
+			if want := fmt.Sprintf(" | %d; ", spid); !strings.Contains(dbPart, want) {
+				t.Fatalf("the database-transactions listing does not show the open emitter's transaction (session %d), so a \"none\" from it would prove nothing: %s", spid, ev)
 			}
-			if strings.Contains(ev, "error") {
-				t.Fatalf("the evidence folded a query error into its string, so it measured nothing: %s", ev)
+			if want := fmt.Sprintf("]: %d | ", spid); !strings.Contains(sessPart, want) {
+				t.Fatalf("the sessions listing does not show the open emitter's session %d, so it could not name a writer: %s", spid, ev)
+			}
+			// The helper's own error markers, not the bare word: a listed statement may contain @@ERROR or RAISERROR.
+			for _, marker := range []string{"query error:", "scan error:", "rows error:"} {
+				if strings.Contains(ev, marker) {
+					t.Fatalf("the evidence folded a query error (%q) into its string, so it measured nothing: %s", marker, ev)
+				}
 			}
 		})
 		// Stop writes to the scratch database after setup so @@DBTS stays fixed while the reads exercise both sides of the same high-water mark. cleat#5019 (2026-12-13/14, both
-		// before this ALTER arrived on 2026-12-17) failed with "@@DBTS moved from 2009 to 2010 between the reads". MEASURED 2026-12-26 (SQL Server 2022 container, no test code
-		// running): in 17 of 52 fixtures of an IDLE private database @@DBTS rose by 1 to 8 inside the first second after the fixture (mostly within 0.2 s), with no workflow_changes
-		// row carrying the new value and, at those instants, transactions in sys.dm_tran_database_transactions that belonged to no session: a server-internal writer, not named
-		// further. READ_ONLY also makes @@DBTS jump ONCE, at the ALTER, to about 10000 above where it was (2014 -> 12000, 12012 -> 22000), so a hi such as 12000 in the log
-		// below is expected and is not a defect. The rounds below are the bound on anything that still moves it.
+		// before this ALTER arrived on 2026-12-17) failed with "@@DBTS moved from 2009 to 2010 between the reads". MEASURED 2026-12-26 with a scratch probe that was not kept
+		// (SQL Server 2022 container, no test code running, the fixture's database left read-write): in an IDLE private database @@DBTS sometimes rose, by a few, inside the
+		// first second after the fixture, with no workflow_changes row carrying the new value, and at those instants sys.dm_tran_database_transactions listed transactions that
+		// no session owned. INFERENCE, not shown: a server-internal writer (a rolled-back transaction of a disconnected session would also have no session row). It is not
+		// named further, and no count is given because the probe cannot be re-run from the tree. READ_ONLY also makes @@DBTS jump ONCE, at the ALTER, by about 10000: re-derive
+		// it from this test's own log (go test -v -run <this test> prints "precondition: round 1: hi (@@DBTS) = ...", e.g. 12000), so a hi that large is expected and is not a
+		// defect. The rounds below are the bound on anything that still moves it.
 		if _, err := rig.admin.ExecContext(ctx, `ALTER DATABASE CURRENT SET READ_ONLY WITH ROLLBACK IMMEDIATE`); err != nil {
 			t.Fatalf("make the idle feed database read-only: %v", err)
 		}
@@ -287,7 +304,7 @@ func TestAnIdleSQLServerFeedAnswersItsOwnLatestCursorAndOneAboveIsExpired(t *tes
 		var hi uint64
 		for round := 1; round <= dbtsStableRounds && !confirmed; round++ {
 			// On an idle database MIN_ACTIVE_ROWVERSION()-1 is sometimes BELOW @@DBTS by one or two (observed: latest 2008 or 2009 against hi 2010), and only a cursor AT hi
-			// distinguishes `>` from `>=`. So take `latest` until the feed's own cursor is exactly at hi, and say UNMEASURED if it never is. This inner loop is not retried by the rounds.
+			// distinguishes `>` from `>=`. So take `latest` until the feed's own cursor is exactly at hi, and say UNMEASURED if it never is. Each round re-enters this loop from attempt 0; the 30-attempt cap is per round, and a round does not retry it.
 			var probe pageProbe
 			for attempt := 0; ; attempt++ {
 				if attempt == 30 {
