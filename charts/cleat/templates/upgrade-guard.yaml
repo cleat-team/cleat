@@ -15,8 +15,9 @@
   WHAT IT DOES NOT DO.
     - `lookup` returns nothing under `helm template`, `helm upgrade --dry-run` and GitOps renderers
       that do not talk to the cluster (Argo CD, Flux): the guard is silent there.
-    - It reads the image TAG. The chart's default tag is "latest" (cleat#3762) and a digest-only
-      image has no version, so for those it cannot know and does not fire.
+    - It reads the image TAG. Before cleat#3762 the chart's default tag was "latest", so a Deployment
+      installed then can still carry it; a digest-only image has no version either. For those it cannot
+      know and does not fire.
     - It reads replicas, not pods: a Deployment scaled to 0 whose pods are still draining passes.
     - It protects Helm users only; the other deployment shapes are in docs/operations/upgrading.md,
       and a guard in the binary is cleat#3760.
@@ -31,7 +32,7 @@
 {{- $msg := include "cleat.upgradeRefusal" (dict
       "liveImage" $liveImage
       "liveReplicas" (int (default 0 $live.spec.replicas))
-      "newImage" (printf "%s:%s" .Values.image.repository (toString .Values.image.tag))
+      "newImage" (include "cleat.image" .)
       "allow" (default false $up.allowLiveWorkers)
       "fullname" (include "cleat.fullname" .)
       "namespace" .Release.Namespace

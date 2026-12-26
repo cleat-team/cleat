@@ -47,3 +47,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $password := default .Values.postgres.password .Values.migration.password -}}
 {{- printf "postgres://%s:%s@%s:%v/%s?sslmode=%s" $username $password .Values.postgres.host .Values.postgres.port .Values.postgres.database .Values.postgres.sslmode -}}
 {{- end }}
+
+{{- /* The worker image reference, the one place it is built (cleat#3762): the Deployment, the migration Job and the upgrade guard all include it, so they cannot name different images.
+       An empty image.tag defaults to "v" + the chart's appVersion. The "v" is not decoration: release.yml pushes the image as vX.Y.Z (the VERSION it tags with) and strips the "v" from the chart's
+       appVersion, so the bare appVersion names a tag that is never published (measured 404 for cleat-worker:0.8.0 on ghcr.io, 2026-12-26). If the chart is ever packaged with --app-version vX.Y.Z, this renders "vvX.Y.Z". */ -}}
+{{- define "cleat.image" -}}
+{{- printf "%s:%v" .Values.image.repository (.Values.image.tag | default (printf "v%s" .Chart.AppVersion)) -}}
+{{- end }}

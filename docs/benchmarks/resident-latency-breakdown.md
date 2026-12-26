@@ -47,7 +47,7 @@ observations. `GET /api/workflows/<id>` (the harness's `done`) is one store quer
 | events loaded | count | `len(history)` from that call | at park | the same gate |
 | dispatch (not a component) | ms | `cleat_dispatch_latency_seconds` delta | S0→S2 | one observation per claimed run; published as **creation→wake-claim, i.e. the whole wait**, never as a wake cost |
 | instantiation | **UNMEASURED** | none reachable | — | see below |
-| history load (worker path) | **UNMEASURED** | none exists | — | see below |
+| history load (worker path) | **UNMEASURED** | none existed when measured; `elapsed_ms` since cleat#5172 | — | see below |
 
 `_sum`/`_count` rather than buckets: with a delta of exactly one observation the histogram's mean **is** the observation, with no bucket
 interpolation and no quantile. That is also what makes the replay/finalize agreement check able to refuse — a tolerance built on the top
@@ -61,8 +61,8 @@ preemption over the tolerance loses a trial (the safe direction) and the row pri
 
 ## The store-side history proxy, and why its gate is the event count
 
-The worker's own history read (`execStore.LoadEventHistory(w.ctx, wf.ID)`, `setup.go:4653`) has **no duration instrument** — only a count,
-and only under `CLEAT_DEBUG_TIMING`. Rather than estimate it, the row times the same method on the same rows through the store **the worker
+The worker's own history read (`execStore.LoadEventHistory(w.ctx, wf.ID)`, `setup.go:4653`) had **no duration instrument** when these rows were measured; cleat#5172 later added `elapsed_ms`
+to its `CLEAT_DEBUG_TIMING` line, and no published row has run with it. Rather than estimate it, the row times the same method on the same rows through the store **the worker
 itself would use**:
 
 - **PostgreSQL**: `NewPostgresStoreFactory(cleat_app handle, "public")`, so the read runs through the RLS path the worker's role takes
@@ -129,8 +129,8 @@ On the held arm (`on`, `on2`) three of the components mean something different, 
   opened at `:1017`; the `TIMING-WASMTIME` print is at `:1288-1296`, reachable only from the non-Go fall-through opened at `:1263`. The
   component path returns even earlier, at `:930` into `ExecuteComponentCGo`, which emits no timing at all. No campaign guest reaches the
   print, and no production edit is allowed for this child.
-- **history load on the worker path, every cell.** `execStore.LoadEventHistory(w.ctx, wf.ID)` at `setup.go:4653` has no duration instrument;
-  the only trace is a count under `DebugTiming` (`:4682-4684`).
+- **history load on the worker path, every cell.** `execStore.LoadEventHistory(w.ctx, wf.ID)` at `setup.go:4653` had no duration instrument when measured;
+  cleat#5172 added `elapsed_ms` to the `DebugTiming` line (`:4682-4684`), and no published row has run with it.
 
 **Replay is not a leaf component, and must not be read as one.** `cleat_replay_duration_seconds` is `time.Since(engineStart)` around the whole
 `eng.Replay(...)` call (`setup.go:5149`, `:5164`), and `Engine.Replay` (`engine/replayer.go:14`) compiles, links, instantiates, replays history
@@ -251,8 +251,8 @@ The two UNMEASURED columns are cheap to make measurable without touching what th
 
 1. Move the existing `t0..t3` `TIMING-WASMTIME` print above the `if lang == "go"` branch (`engine/backend_wasmtime.go:1017`, print at
    `:1288`) so instantiation is measured for every core-module guest, and bracket `componentInstantiate` for the component path.
-2. Add an elapsed around `execStore.LoadEventHistory` at `cmd/cleat-worker/setup.go:4653` and record it on a histogram (or on the existing
-   `workflow completed` line) so the worker-path history load is measured where it actually happens, rather than proxied.
+2. **Built in cleat#5172, as `elapsed_ms` on the `loaded history events` line (`setup.go:4683`) under `CLEAT_DEBUG_TIMING`, not a histogram.** The cell stays
+   UNMEASURED until a campaign runs with the flag; the instrument measures the worker-path history load where it happens, rather than proxied.
 3. The `CLEAT_DEBUG_TIMING`-gated `TIMING:` lines the engine already writes per durable call are not a substitute for either: they are off
    in every published row because enabling them writes into the same process the rows are measured from.
 

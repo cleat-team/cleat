@@ -719,7 +719,7 @@ after `goreleaser` on every `v*` tag push:
    which overrides `Chart.yaml` at package time — the tracked file's
    `0.1.0` is never edited for a release.
 2. Rewrites `charts/cleat/values.yaml`'s `image.tag` (also only in this
-   ephemeral checkout, never committed) from `latest` to the release tag —
+   ephemeral checkout, never committed) from `""` (which renders `v<appVersion>`) to the release tag —
    `vX.Y.Z`, matching the tag the `cleat-worker` image was just pushed
    under in the `goreleaser` job. A bare `helm install` then deploys the
    worker this chart was tested against, not whatever `latest` resolves to
