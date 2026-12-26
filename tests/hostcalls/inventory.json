@@ -1035,7 +1035,7 @@
         }
       },
       "method_surface": {
-        "count": 77,
+        "count": 80,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
       },
