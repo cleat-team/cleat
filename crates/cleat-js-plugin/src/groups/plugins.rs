@@ -6,11 +6,25 @@
 //! `packages/cleat-ts/groups/README.md`.
 
 use cleat_sdk::HostCalls;
-use cleat_sdk::host_calls::WaitForEventOutcome;
+use cleat_sdk::host_calls::{
+    CodedCallError, WaitForEventOutcome, coded_plugin_call, coded_plugin_call_streaming,
+};
 use javy_plugin_api::javy::quickjs::{Object, prelude::Func};
 use serde_json::json;
 
 use crate::{guarded, pair};
+
+/// The envelope of `plugin_call` and `plugin_call_streaming`: `{"ok":<text>}`, or `{"err":<host message>}` with no `code`
+/// field, as before cleat#5197 gave `HostCalls::plugin_call` a `Result` (whose code-7 text is a fixed sentence, where the
+/// TypeScript layer has always been handed the host's own message, so these bindings use the coded twins). A stop is
+/// `{"err":"suspended"}`, which `guarded` replaces with the suspend envelope because the flag is up.
+fn text_pair(r: Result<String, CodedCallError>) -> serde_json::Value {
+    match r {
+        Ok(v) => pair((v, None)),
+        Err(CodedCallError::Failed { message, .. }) => pair((String::new(), Some(message))),
+        Err(CodedCallError::Suspended) => pair((String::new(), Some("suspended".into()))),
+    }
+}
 
 pub(crate) fn install(g: &Object<'_>) {
     // plugin_call and plugin_call_streaming are the two unprefixed exports, so their globals cannot follow the
@@ -19,7 +33,7 @@ pub(crate) fn install(g: &Object<'_>) {
         "__cleat_plugin_call",
         Func::from(
             |plugin: String, function: String, input: String| -> String {
-                guarded(|| pair(HostCalls.plugin_call(&plugin, &function, &input)))
+                guarded(|| text_pair(coded_plugin_call(&plugin, &function, &input)))
             },
         ),
     )
@@ -29,7 +43,7 @@ pub(crate) fn install(g: &Object<'_>) {
         "__cleat_plugin_call_streaming",
         Func::from(
             |plugin: String, function: String, input: String| -> String {
-                guarded(|| pair(HostCalls.plugin_call_streaming(&plugin, &function, &input)))
+                guarded(|| text_pair(coded_plugin_call_streaming(&plugin, &function, &input)))
             },
         ),
     )

@@ -299,10 +299,11 @@ var notWorkflowFacing = map[string]bool{
 // was the only SDK at full parity -- which is the sort of thing nobody would have
 // guessed, and the reason this direction is worth checking at all.
 var sdkUnreachedBaseline = map[string][]string{
-	// cleat_interrupt_requested (cleat#3922) is bound by ONE guest: the
+	// cleat_interrupt_requested (cleat#3922) is bound by TWO guests: the
 	// TypeScript plugin, which polls it from the JavaScript engine's interrupt
 	// handler so a kill can unwind the guest cleanly and the host can then run
-	// its defers.
+	// its defers, and the Rust SDK (cleat#5199), whose interrupt_requested is
+	// a method for a guest's own loop to call. Java is the entry left below.
 	//
 	// It is workflow-facing, not a runtime handshake, so it is recorded here
 	// rather than in notWorkflowFacing above -- it widens the gap, which is
@@ -316,7 +317,6 @@ var sdkUnreachedBaseline = map[string][]string{
 	// cleat_wait_for_event_resumable left this baseline for every SDK with a
 	// wait: Go, Rust and Java first, and Python with cleat#4539 (the last half,
 	// apart from C#).
-	"rust": {"cleat_interrupt_requested"},
 	"java": {"cleat_interrupt_requested"},
 
 	// rust and java: the cron trio is deliberately absent from their entries above, because both

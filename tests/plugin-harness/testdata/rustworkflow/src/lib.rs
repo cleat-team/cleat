@@ -11,7 +11,7 @@ fn call_plugin(
     input: &str,
 ) {
     match h.plugin_call(plugin, func, input) {
-        (resp, None) => match serde_json::from_str::<Value>(&resp) {
+        Ok(resp) => match serde_json::from_str::<Value>(&resp) {
             Ok(v) => {
                 results.insert(key.to_string(), v);
             }
@@ -19,8 +19,8 @@ fn call_plugin(
                 results.insert(key.to_string(), json!(resp));
             }
         },
-        (_, Some(err)) => {
-            results.insert(key.to_string(), json!({"error": err}));
+        Err(err) => {
+            results.insert(key.to_string(), json!({"error": err.to_string()}));
         }
     }
 }
@@ -160,14 +160,14 @@ fn call_all_plugins(h: &HostCalls, _input: Value) -> Result<String, String> {
 
     // llm.chat_stream — streaming call (returns buffered response like plugin_call)
     match h.plugin_call_streaming("llm", "chat_stream", r#"{"provider":"openai","model":"mock-model","messages":[{"role":"user","content":"hello"}]}"#) {
-        (resp, None) => {
+        Ok(resp) => {
             match serde_json::from_str::<Value>(&resp) {
                 Ok(v) => { results.insert("llm.chat_stream".to_string(), v); }
                 Err(_) => { results.insert("llm.chat_stream".to_string(), json!(resp)); }
             }
         }
-        (_, Some(err)) => {
-            results.insert("llm.chat_stream".to_string(), json!({"error": err}));
+        Err(err) => {
+            results.insert("llm.chat_stream".to_string(), json!({"error": err.to_string()}));
         }
     }
 

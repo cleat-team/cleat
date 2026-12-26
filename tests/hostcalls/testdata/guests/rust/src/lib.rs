@@ -17,10 +17,6 @@
 //! of public methods of `HostCalls`; the op table records the same names and section 6.6 checks them. A
 //! generic method's type goes on the `let` binding, never as a turbofish, which that scan cannot read.
 //!
-//! There is deliberately NO arm for `interrupt_requested`: the Rust SDK declares no `cleat_interrupt_requested`
-//! import, so the op has no binding and an arm would be a fabricated `ok` rather than a conformance result
-//! (the leg answers `unsupported`, declared in the inventory's `expected_unsupported`, cleat#5199).
-//!
 //! The stop. Go and Python never catch the stop: it unwinds through the entry wrapper, so no outcome and no
 //! close bracket are written for the stopped step. Rust has no unwinding (`panic=abort`), so a stop is
 //! `Err(CallError::Suspended)` plus the thread-local flag `cleat_sdk::mark_suspended` sets, and several
@@ -76,18 +72,19 @@ impl From<String> for Fail {
 }
 
 impl From<CallError> for Fail {
-    /// Only `RetryPolicyTooLong` (6) carries a call-error code that a binding returns; `OutputTruncated` (7) is a public variant that no binding
-    /// constructs, so its arm here is a defensive mapping (cleat#5197). Every other failure reaches the guest as text.
+    /// A failure that carries a wire call-error code (`CallError::code`) is `raised` with that code, `retryable` from
+    /// `CallError::retryable` and the SDK's own text, so a case that states any of the three is checked against what the binding
+    /// returns (cleat#5197). A failure with no code (`Failed`) is text only.
     fn from(err: CallError) -> Fail {
         match err {
             CallError::Suspended => Fail::Stop,
-            CallError::RetryPolicyTooLong => {
-                Fail::Raised(json!({"kind": "raised", "code": 6, "text": err.to_string()}))
-            }
-            CallError::OutputTruncated => {
-                Fail::Raised(json!({"kind": "raised", "code": 7, "text": err.to_string()}))
-            }
             CallError::Failed(text) => Fail::Raised(raised(text)),
+            err => Fail::Raised(json!({
+                "kind": "raised",
+                "code": err.code(),
+                "retryable": err.retryable(),
+                "text": err.to_string(),
+            })),
         }
     }
 }
@@ -307,6 +304,8 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
             Ok(bare())
         }
         "now" => Ok(number(h.now())),
+        // A read of the host's cooperative-stop request (ABI.md 2.10b, cleat#5199). The runner's runs are fenced by neither the epoch nor the fuel margin, so the case wants 0.
+        "interrupt_requested" => Ok(number(i64::from(h.interrupt_requested()))),
         "random" => Ok(number(h.random())),
         "version" => Ok(number(i64::from(h.version()))),
         "min_version" => Ok(number(i64::from(h.min_version()))),
@@ -385,19 +384,19 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
             Ok(ok(Value::String(h.side_effect_with(move || value)?)))
         }
         "call" => {
-            let response = tuple(h.call(
+            let response = h.call(
                 &a.string("svc", "svc")?,
                 &a.string("operation", "op")?,
                 &a.string("request", "{}")?,
-            ))?;
+            )?;
             Ok(ok_document(response))
         }
         "service" => {
-            let response = tuple(h.call(
+            let response = h.call(
                 &a.string("svc", "svc")?,
                 &a.string("operation", "op")?,
                 &a.string("request", "{}")?,
-            ))?;
+            )?;
             Ok(ok_document(response))
         }
         "call_retry" => {
@@ -413,25 +412,23 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
                     non_retryable.split(',').map(str::to_string).collect()
                 },
             };
-            // The SDK serialises its request argument, so the case's request STRING is parsed first: handing it over as a
-            // Value::String would put a quoted string on the wire where Go and Python send the string unchanged.
-            let request: Value = serde_json::from_str(&a.string("request", "{}")?)
-                .map_err(|e| format!("cleat-hostcalls: the request is not JSON: {}", e))?;
-            let response: Value = h.cleat_call_with_host_retry(
+            // The request STRING goes to the host as it is (cleat#5235), as Go and Python send it: the serde form would parse it and
+            // serialise it again, which is not the same bytes.
+            let response = h.cleat_call_with_host_retry_json(
                 &a.string("svc", "svc")?,
                 &a.string("operation", "op")?,
-                &request,
+                &a.string("request", "{}")?,
                 &policy,
             )?;
-            Ok(ok(response))
+            Ok(ok_document(response))
         }
         "call_heartbeat" => {
-            let response = tuple(h.cleat_call_heartbeat(
+            let response = h.cleat_call_heartbeat(
                 &a.string("svc", "svc")?,
                 &a.string("operation", "op")?,
                 &a.string("request", "{}")?,
                 a.int("heartbeat_interval_ms", 1000)?,
-            ))?;
+            )?;
             Ok(ok_document(response))
         }
         "send" => {
@@ -513,19 +510,19 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
         }
         "cron_list" => Ok(ok_document(h.list_crons()?)),
         "plugin_call" => {
-            let response = tuple(h.plugin_call(
+            let response = h.plugin_call(
                 &a.string("plugin", "")?,
                 &a.string("function", "")?,
                 &a.string("input", "")?,
-            ))?;
+            )?;
             Ok(ok_document(response))
         }
         "plugin_call_streaming" => {
-            let response = tuple(h.plugin_call_streaming(
+            let response = h.plugin_call_streaming(
                 &a.string("plugin", "")?,
                 &a.string("function", "")?,
                 &a.string("input", "")?,
-            ))?;
+            )?;
             Ok(ok_document(response))
         }
         "defer" => {

@@ -200,16 +200,16 @@ fn exercise_host_call(h: &HostCalls, input: Request) -> Result<Outcome, String> 
 
         // ---- durable calls ----
         "DurableCall" => match h.call("harness-service", "harness-op", "{}") {
-            (r, None) => ok(call, r),
-            (_, Some(e)) => bad(call, e),
+            Ok(r) => ok(call, r),
+            Err(e) => bad(call, e.to_string()),
         },
 
         "DurableCallWithHeartbeat" => {
             // Go passes a progress callback; the Rust binding takes none, so
             // the two rows prove different amounts. Recorded in the table.
             match h.cleat_call_heartbeat("harness-service", "harness-op", "{}", 1000) {
-                (r, None) => ok(call, r),
-                (_, Some(e)) => bad(call, e),
+                Ok(r) => ok(call, r),
+                Err(e) => bad(call, e.to_string()),
             }
         }
 
@@ -221,18 +221,10 @@ fn exercise_host_call(h: &HostCalls, input: Request) -> Result<Outcome, String> 
                 maximum_interval_ms: 1,
                 non_retryable_errors: vec![],
             };
-            // Typed on both ends: the Rust binding is generic and there is no
-            // string-in/string-out form. serde_json::Value is the closest
-            // thing to Go's raw string, and the round trip through it is part
-            // of what this row exercises.
-            let req = serde_json::json!({});
-            match h.cleat_call_with_retry::<serde_json::Value, serde_json::Value>(
-                "harness-service",
-                "harness-op",
-                &req,
-                &policy,
-            ) {
-                Ok(v) => ok(call, v.to_string()),
+            // String in, string out, as Go's binding is (cleat#5235): the request text goes to the host as written. The serde form
+            // (`cleat_call_with_retry`) round-trips through a type and delegates to this one.
+            match h.cleat_call_with_retry_json("harness-service", "harness-op", "{}", &policy) {
+                Ok(v) => ok(call, v),
                 Err(e) => bad(call, e.to_string()),
             }
         }
@@ -284,13 +276,13 @@ fn exercise_host_call(h: &HostCalls, input: Request) -> Result<Outcome, String> 
         // tenant, so on its own it exercises the success path only, and
         // §3.200 lived entirely on the error path.
         "PluginCall" => {
-            let (r, err) = h.plugin_call("llm", "list_models", "{}");
-            if let Some(e) = err {
-                return bad(call, e);
-            }
+            let r = match h.plugin_call("llm", "list_models", "{}") {
+                Ok(r) => r,
+                Err(e) => return bad(call, e.to_string()),
+            };
             match h.plugin_call("blobstore", "put", r#"{"key":"k","data":"aGk="}"#) {
-                (_, Some(e)) => ok(call, format!("ok={r} err={e}")),
-                (_, None) => ok(
+                Err(e) => ok(call, format!("ok={r} err={e}")),
+                Ok(_) => ok(
                     call,
                     format!("ok={r} err=<none: blobstore.put unexpectedly succeeded>"),
                 ),
@@ -306,8 +298,8 @@ fn exercise_host_call(h: &HostCalls, input: Request) -> Result<Outcome, String> 
             "chat_stream",
             r#"{"messages":[{"role":"user","content":"hi"}]}"#,
         ) {
-            (r, None) => ok(call, r),
-            (_, Some(e)) => bad(call, e),
+            Ok(r) => ok(call, r),
+            Err(e) => bad(call, e.to_string()),
         },
 
         // ---- locks ----

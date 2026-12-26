@@ -21,9 +21,7 @@ fn fetch_replay(h: &HostCalls, input: Input) -> Result<Value, String> {
         "name": "fetch_checkpoint",
         "held": response.body,
     });
-    let (_, error) = h.call("chaos", "fetch_checkpoint", &checkpoint.to_string());
-    if let Some(error) = error {
-        return Err(error);
-    }
+    h.call("chaos", "fetch_checkpoint", &checkpoint.to_string())
+        .map_err(|e| e.to_string())?;
     Ok(json!(response.body))
 }

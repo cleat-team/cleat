@@ -93,6 +93,7 @@ func MergeDeclared(declared map[string]string, scanned Result) map[string]string
 var Methods = map[string][]string{
 	"rust": {
 		"plugin_call", "plugin_call_streaming", "plugin_call_typed", "plugin_call_streaming_typed",
+		"coded_plugin_call", "coded_plugin_call_streaming",
 		"wait_for_event", "wait_for_event_ms", "wait_for_event_resumable_ms",
 	},
 	"java": {
