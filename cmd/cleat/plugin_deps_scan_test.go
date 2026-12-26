@@ -237,8 +237,10 @@ func TestPluginMethodTablesMatchTheSDK(t *testing.T) {
 		minimum  []string
 	}{
 		{"rust", read("crates/cleat-sdk/src/host_calls.rs"),
-			// `pub fn name<T..>(` or `pub fn name(`, whose first non-self parameter is named plugin / plugin_name.
-			regexp.MustCompile(`(?s)\bpub fn (\w+)\s*(?:<[^()]*>)?\s*\(\s*&?(?:self|mut self)\s*,\s*plugin(?:_name)?\s*:`),
+			// `pub fn name<T..>(` or `pub fn name(`, whose first non-self parameter is named plugin / plugin_name. A
+			// free function (the `coded_plugin_call` pair, which has no receiver) is read too: it reaches the raw
+			// import and takes the plugin name first, so a workflow can call it.
+			regexp.MustCompile(`(?s)\bpub fn (\w+)\s*(?:<[^()]*>)?\s*\(\s*(?:&?(?:self|mut self)\s*,\s*)?plugin(?:_name)?\s*:`),
 			nil, []string{"plugin_call", "plugin_call_streaming", "plugin_call_typed", "wait_for_event"}},
 		{"java", read("crates/cleat-java/src/main/java/cleat/HostCalls.java"),
 			regexp.MustCompile(`(?s)\bpublic\s+(?:<[^>]*>\s+)?[\w<>\[\], .?]+?\s+(\w+)\s*\(\s*String\s+pluginName\b`),
