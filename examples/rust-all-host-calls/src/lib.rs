@@ -23,7 +23,7 @@
 //! tests build it with `cargo build --target wasm32-wasip1 --release`.
 
 use cleat_macro::cleat_entry;
-use cleat_sdk::{ChildWorkflowOptions, HostCalls};
+use cleat_sdk::{ChildWorkflowOptions, HostCalls, RetryPolicy};
 use std::time::Duration;
 
 /// Calls every `HostCalls` method. Never invoked unless the input asks for it.
@@ -35,6 +35,15 @@ fn exercise_every_host_call(h: &HostCalls) {
     let _ = h.call("svc", "op", "{}");
     let _ = h.cleat_call("svc", "op", "{}");
     let _ = h.cleat_call_heartbeat("svc", "op", "{}", 1000);
+    let policy = RetryPolicy {
+        max_attempts: 1,
+        initial_interval_ms: 1,
+        backoff_multiplier: 1.0,
+        maximum_interval_ms: 1,
+        non_retryable_errors: vec![],
+    };
+    let _ = h.cleat_call_with_retry_json("svc", "op", "{}", &policy);
+    let _ = h.cleat_call_with_host_retry_json("svc", "op", "{}", &policy);
     let _ = h.cleat_send("svc", "op", "{}");
     let _ = h.schedule_invoke("svc", "op", "{}", d);
     let _ = h.schedule_invoke_ms("svc", "op", "{}", 1000);
@@ -66,6 +75,7 @@ fn exercise_every_host_call(h: &HostCalls) {
 
     // ---- signals ----
     let _ = h.poll_cancellation();
+    let _ = h.interrupt_requested();
     let _ = h.poll_signal("s");
     let _ = h.await_signals(&["s"], d);
     let _ = h.await_signals_ms(&["s"], 1000);

@@ -849,7 +849,6 @@
       ],
       "expected_unsupported": {
         "core:cleat_defer_phase": "pending: Rust binds it only as the module function set_defer_phase, the SDK's own drain bracket, which the defer drain calls around each drain and a workflow does not call; the guest deliberately has no arm #5242",
-        "core:cleat_interrupt_requested": "pending: the Rust SDK declares no cleat_interrupt_requested import, so the op has no binding #5199",
         "core:cleat_side_effect": "pending: Rust's HostCalls::side_effect(&str) is the direct write, but its script guest has no side_effect arm yet #5243"
       },
       "identities": {
@@ -919,8 +918,7 @@
           "status": "covered"
         },
         "core:cleat_interrupt_requested": {
-          "status": "listed",
-          "reason": "pending: the Rust SDK declares no cleat_interrupt_requested import, so the op has no binding #5199"
+          "status": "covered"
         },
         "core:cleat_json_parse": {
           "status": "covered"

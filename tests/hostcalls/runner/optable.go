@@ -321,8 +321,8 @@ var OpTable = map[string][]OpRow{
 	// side_effect_recorded is side_effect_with, which asks the host's recorded lookup first and writes the value only on a fresh run (cleat#4113); it is
 	// not composite-only (see python). `defer_phase` has no row (the SDK's set_defer_phase is a module function the drain calls, cleat#5242); `fetch`
 	// is cleat_fetch, whose FetchResult the arm re-serialises into the worker's document (FetchAnswer, cleat#5233); `side_effect` (cleat#5169, #5243) is a
-	// required case with no arm yet (see NoArm); the wait_for_event pair has no row because its cases are pending (#5181, #5183). `interrupt_requested` has no arm: the SDK declares no
-	// import for it (NoArm).
+	// required case with no arm yet (see NoArm); the wait_for_event pair has no row because its cases are pending (#5181, #5183). `interrupt_requested` is the method of the same name (cleat#5199); it answers a bool the arm
+	// reports as 0 or 1.
 	"rust": {
 		{Op: "log", Method: "cleat_log"},
 		{Op: "now", Method: "now"},
@@ -337,6 +337,7 @@ var OpTable = map[string][]OpRow{
 		{Op: "json_stringify", Method: "json_stringify"},
 		{Op: "fetch", Method: "cleat_fetch"},
 		{Op: "poll_cancellation", Method: "poll_cancellation"},
+		{Op: "interrupt_requested", Method: "interrupt_requested"},
 		{Op: "poll_signal", Method: "poll_signal"},
 		{Op: "poll_update", Method: "poll_update"},
 		{Op: "poll_child", Method: "poll_child"},
@@ -387,9 +388,8 @@ var OpTable = map[string][]OpRow{
 // until cleat#5233 and #5223, when their arms began re-serialising the typed reply into the worker's document; no SDK lists it now.
 var NoArm = map[string][]string{
 	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested"},
-	// Rust's `interrupt_requested` has no binding at all (the SDK declares no cleat_interrupt_requested import, cleat#5199).
 	// `defer_phase` is the drain-bracket case (cleat#5242): Rust binds the call as the module function set_defer_phase, the SDK's own bracket, which the defer drain calls and a workflow does not; the guest has no arm for it.
-	"rust": {"interrupt_requested", "defer_phase", "side_effect"},
+	"rust": {"defer_phase", "side_effect"},
 	// TypeScript: no public member dispatches the op's own identity alone. `ctx.child` starts a child AND awaits it (so neither child_workflow nor
 	// await_child has a member that is only that call), `dispatchUpdates` polls AND completes an update (poll_update and complete_update likewise), and
 	// the plugin's interrupt handler polls the interrupt flag without any `__cleat_*` global (packages/cleat-ts/host-calls.json names none). Each is

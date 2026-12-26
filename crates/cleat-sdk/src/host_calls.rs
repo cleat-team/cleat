@@ -141,6 +141,9 @@ mod imports {
         #[allow(dead_code)]
         pub fn cleat_defer_phase(on: u32) -> i64;
 
+        // cleat_interrupt_requested - no params; 1 when the host asks the guest to stop (ABI.md 2.10b), 0 otherwise.
+        pub fn cleat_interrupt_requested() -> i32;
+
         // cleatpoll_cancellation - one string out
         pub fn cleat_poll_cancellation(reason_ptr: *mut u8, reason_max_len: u32) -> i64;
 
@@ -1034,6 +1037,27 @@ impl HostCalls {
         }
         crate::defer::register_defer(id.clone(), Box::new(f));
         (id, None)
+    }
+
+    /// Whether the host is asking this run to stop now (ABI.md 2.10b, cleat#3922, cleat#5199).
+    ///
+    /// The host answers `true` only when the run's time or fuel budget is nearly spent, and a guest that stops on it gets to end
+    /// before the hard trap does. Read the rest of this before using it, because what the guest does on `true` decides what the
+    /// run reports (READ, not measured: `engine/backend_wasmtime.go` `interruptError`, `runGuestDefersAfterKill`):
+    ///
+    /// - **`std::process::abort()`** is the one way to end the run as the host's kill. On `wasm32` it is a trap in which this SDK
+    ///   holds no borrow; the host reports the run as failed with its time (or fuel) limit error, and runs the workflow's defers
+    ///   in the host drain (ABI.md 2.10c, R2). That is the kill with the cleanup kept, which is what this call exists for. This
+    ///   SDK's targets have no unwinding (`panic=abort`), so a panic is an abort too, but one that reports a panic where the
+    ///   limit error was due.
+    /// - **Returning `Err(..)` or `Ok(..)`** is not a trap. The run ends with the workflow's own result, and the defers run in the
+    ///   guest drain (R1), so a timeout kill becomes an ordinary failed or completed run.
+    ///
+    /// The answer is not deterministic: it depends on wall-clock time and fuel, and nothing is recorded, so a replay may answer
+    /// differently. Never gate a durable call on it, and never let it decide which durable call a workflow makes next. It starts
+    /// nothing, so it has no stop test (ABI.md 2.10c) and answers inside a defer segment.
+    pub fn interrupt_requested(&self) -> bool {
+        unsafe { imports::cleat_interrupt_requested() != 0 }
     }
 
     /// Check for cancellation. Mirrors Go's PollCancellation.

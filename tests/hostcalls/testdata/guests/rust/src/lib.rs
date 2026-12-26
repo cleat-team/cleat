@@ -17,10 +17,6 @@
 //! of public methods of `HostCalls`; the op table records the same names and section 6.6 checks them. A
 //! generic method's type goes on the `let` binding, never as a turbofish, which that scan cannot read.
 //!
-//! There is deliberately NO arm for `interrupt_requested`: the Rust SDK declares no `cleat_interrupt_requested`
-//! import, so the op has no binding and an arm would be a fabricated `ok` rather than a conformance result
-//! (the leg answers `unsupported`, declared in the inventory's `expected_unsupported`, cleat#5199).
-//!
 //! The stop. Go and Python never catch the stop: it unwinds through the entry wrapper, so no outcome and no
 //! close bracket are written for the stopped step. Rust has no unwinding (`panic=abort`), so a stop is
 //! `Err(CallError::Suspended)` plus the thread-local flag `cleat_sdk::mark_suspended` sets, and several
@@ -308,6 +304,8 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
             Ok(bare())
         }
         "now" => Ok(number(h.now())),
+        // A read of the host's cooperative-stop request (ABI.md 2.10b, cleat#5199). The runner's runs are fenced by neither the epoch nor the fuel margin, so the case wants 0.
+        "interrupt_requested" => Ok(number(i64::from(h.interrupt_requested()))),
         "random" => Ok(number(h.random())),
         "version" => Ok(number(i64::from(h.version()))),
         "min_version" => Ok(number(i64::from(h.min_version()))),
