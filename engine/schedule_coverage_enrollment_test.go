@@ -389,8 +389,24 @@ func TestCoverageEvidenceProbeRefusesAbsentOrDeniedSchema(t *testing.T) {
 		// SELECT denied to the runtime role on the marks table.
 		coverageExec(t, e.f.owner, deny("schedule_coverage_marks"))
 		check("marks denied", "schedule_coverage_marks", sc.ProbeEvidenceReadable(t.Context(), e.f.runtime, d.scDialect), deniedCode)
-		// The table absent altogether.
-		coverageExec(t, e.f.owner, "DROP TABLE admin.schedule_coverage_marks")
+		// The table absent altogether. It is renamed away rather than dropped, and the restore is
+		// registered BEFORE the rename: nothing recreates a migrated table, so a test that ended
+		// with it gone would break the next run on a persistent database
+		// (TestATestThatDropsAMigratedObjectRestoresIt). The error the probe sees is the same --
+		// the name the probe reads does not resolve.
+		const parked = "schedule_coverage_marks_parked"
+		rename := func(from, to string) string {
+			if e.f.mssql {
+				return "EXEC sp_rename 'admin." + from + "', '" + to + "'"
+			}
+			return "ALTER TABLE admin." + from + " RENAME TO " + to
+		}
+		t.Cleanup(func() {
+			if _, err := e.f.owner.Exec(rename(parked, "schedule_coverage_marks")); err != nil {
+				t.Errorf("restoring admin.schedule_coverage_marks: %v", err)
+			}
+		})
+		coverageExec(t, e.f.owner, rename("schedule_coverage_marks", parked))
 		check("marks absent", "schedule_coverage_marks", sc.ProbeEvidenceReadable(t.Context(), e.f.runtime, d.scDialect), absentCode)
 	})
 }
