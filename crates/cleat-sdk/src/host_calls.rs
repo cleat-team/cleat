@@ -2700,10 +2700,15 @@ impl HostCalls {
     ///
     /// One history event for the whole logical call, and the only path that
     /// produces the `retries exhausted` prefix the worker dead-letters on.
-    /// It never suspends -- the host loop backs off in-process and returns once
-    /// -- but its error type is `CallError` too, so that the two retry entry
-    /// points are substitutable and a caller can switch between them without
-    /// rewriting its error handling.
+    /// The host loop backs off in-process and returns once, so this call does
+    /// not suspend BETWEEN attempts. It can still return
+    /// `Err(CallError::Suspended)`: the host refuses new work in a defer
+    /// segment, and the refusal is read through
+    /// [`cleat_call_with_host_retry_json`](Self::cleat_call_with_host_retry_json)
+    /// before anything is decoded (cleat#5198). Treat that `Err` as the end of
+    /// the segment, as every other durable call here. The error type is
+    /// `CallError` so that the two retry entry points are substitutable and a
+    /// caller can switch between them without rewriting its error handling.
     pub fn cleat_call_with_host_retry<T: serde::Serialize, R: serde::de::DeserializeOwned>(
         &self,
         service: &str,
@@ -3935,6 +3940,52 @@ mod call_error_from_host_tests {
                 message: t
             })
         );
+    }
+
+    /// The four REAL bindings, not the helpers under them (cleat#5197). The `plugin_call` and `plugin_call_streaming` test
+    /// stubs in `refused_parameter_tests` answer errBadParam and write nothing, so every binding falls back to its own text:
+    /// the method and its coded twin must give the same one, and the host's call-error code must reach both. Pointing a
+    /// binding at the wrong name, or giving one a text of its own, makes a pair disagree here.
+    #[test]
+    fn the_plugin_bindings_and_their_twins_fall_back_to_the_same_text() {
+        // errBadParam's call-error field, as `refused_message` in `refused_parameter_tests` derives it.
+        const BAD_PARAM_CODE: u32 = 0xFF00_0000;
+        type Pair = (
+            &'static str,
+            Result<String, CallError>,
+            Result<String, CodedCallError>,
+        );
+        let pairs: Vec<Pair> = vec![
+            (
+                "plugin_call",
+                HostCalls.plugin_call("p", "f", "{}"),
+                coded_plugin_call("p", "f", "{}"),
+            ),
+            (
+                "plugin_call_streaming",
+                HostCalls.plugin_call_streaming("p", "f", "{}"),
+                coded_plugin_call_streaming("p", "f", "{}"),
+            ),
+        ];
+        for (name, method, twin) in pairs {
+            let want = format!("{name}(plugin=\"p\", function=\"f\") failed: host error code 1.");
+            assert_eq!(
+                method,
+                Err(CallError::Host {
+                    code: BAD_PARAM_CODE,
+                    message: want.clone()
+                }),
+                "{name}: the method"
+            );
+            assert_eq!(
+                twin,
+                Err(CodedCallError::Failed {
+                    code: BAD_PARAM_CODE,
+                    message: want
+                }),
+                "{name}: the coded twin"
+            );
+        }
     }
 }
 
