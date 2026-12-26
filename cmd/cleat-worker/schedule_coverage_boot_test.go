@@ -71,7 +71,7 @@ func newCoverageBootDB(t *testing.T, prefix string, migrate bool) *coverageBootD
 	}
 	t.Cleanup(func() { _, _ = owner.Exec("DROP ROLE IF EXISTS " + login) })
 	if _, err := owner.Exec("GRANT cleat_coverage_mark_writer TO " + login); err != nil {
-		t.Fatalf("grant cleat_coverage_mark_writer (is migration 034 applied?): %v", err)
+		t.Fatalf("grant cleat_coverage_mark_writer (is migration 034_schedule_coverage_evidence.sql applied?): %v", err)
 	}
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -343,7 +343,7 @@ func TestCoverageMigrationMissingOnSecondaryPreventsStartup(t *testing.T) {
 	probe := filepath.Join(t.TempDir(), "probe")
 	env := []string{envPluginDBProbe + "=" + probe}
 
-	// Shard 1 lacks migration 034 although shard 0 is current. The migration ledger no
+	// Shard 1 lacks migration 034_schedule_coverage_evidence.sql although shard 0 is current. The migration ledger no
 	// longer records it, and its tables are gone with it.
 	if _, err := s1.owner.Exec("CREATE TABLE zz_saved_migration AS SELECT * FROM schema_migrations WHERE version::int = 34"); err != nil {
 		t.Fatal(err)
