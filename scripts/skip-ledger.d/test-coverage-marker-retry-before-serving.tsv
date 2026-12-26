@@ -1,0 +1,3 @@
+test-go/engine	1	^TestCoverageMarkerRetryBeforeServing/sqlserver$	cleat#5142: SQL Server DSN is absent in the PostgreSQL engine job.
+multi-db/mysql	2	^TestCoverageMarkerRetryBeforeServing/(postgresql|sqlserver)$	cleat#5142: the mark routine exists on PostgreSQL and SQL Server, whose DSNs are absent in the MySQL job.
+multi-db/mssql	1	^TestCoverageMarkerRetryBeforeServing/postgresql$	cleat#5142: PostgreSQL DSN is absent in the SQL Server job.

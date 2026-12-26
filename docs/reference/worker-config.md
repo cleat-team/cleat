@@ -989,6 +989,78 @@ fallback. Command-line credentials can appear in process listings.
 
 ---
 
+### --coverage-controller-url
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | Base URL of the schedule coverage admission controller |
+
+**Registry-aware mode** (cleat#5142). Empty, the default, leaves the worker
+unchanged: none of the checks below run and nothing contacts a controller.
+Set, it also reads `CLEAT_COVERAGE_CONTROLLER_URL` when the flag is empty, and
+requires `CLEAT_COVERAGE_ENROLLMENT_TOKEN` in the environment (never a flag, so
+it stays out of process listings; it is not `CLEAT_INTERNAL_AUTH_KEY`). Plain
+`http://` is accepted only to a loopback host; use `https://`, or a TLS
+terminator in front of the controller, otherwise. `--driver=mysql` is refused.
+
+Before the worker registers, starts a scheduler, opens a listener or reports
+ready, it verifies that `admin.schedule_coverage_state` and
+`admin.schedule_coverage_marks` are readable by the runtime role, and that no
+core migration is pending on **every** shard, including a secondary whose
+shard 0 is current. A failure exits with status 1 naming the shard, the table
+and the SQLSTATE or the pending migrations. A sharded worker then sends its
+shard names (shard 0 first) to the controller, and a worker with `--plugin-db`
+sends its plugin target after the existing plugin identity checks pass. The
+worker stays closed until the controller reports a committed mark for every
+engine database named, and then reads each mark back from its own database. An
+alias the controller cannot resolve, a bad token, or any answer other than a
+retryable 502, 503 or 504 exits with status 1; retryable answers and network
+errors are retried until `--coverage-enrollment-timeout`.
+
+Marks are permanent. A database that has been marked stays marked if it is
+later run unsharded or returned to co-location, and there is no supported way
+to clear one. The controller is described in `internal/schedulecoverage`; the
+one in this repository is a reference implementation, not a production
+profile.
+
+---
+
+### --coverage-engine-alias
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | The controller's alias for this worker's engine database |
+
+Requires `--coverage-controller-url`, and is used only by an unsharded worker
+with `--plugin-db`, where it is required. A sharded worker's aliases are the
+`name` fields of its shards file, so the flag is refused there.
+
+---
+
+### --coverage-plugin-alias
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | The controller's alias for this worker's plugin target |
+
+Requires `--coverage-controller-url`. Required with `--plugin-db`, and refused
+without it.
+
+---
+
+### --coverage-enrollment-timeout
+
+| Type | Default | Description |
+|------|---------|-------------|
+| duration | `5m` | How long to retry enrollment before exiting with status 1 |
+
+Applies to each enrollment request separately (a sharded worker with
+`--plugin-db` sends two) and only with `--coverage-controller-url`. Each
+restart is a new enrollment and adds mark rows, so prefer a supervisor backoff
+to a short timeout.
+
+---
+
 ## Tenant role provisioning
 
 Set `--tenant-role-provision-db-file` with `--tenant-isolation=role`,
@@ -2614,6 +2686,10 @@ The sections above carry the full description of each flag that has one.
 | `--concurrency-key-expiry-window` | duration | `5m0s` | How far ahead cleat_concurrency_keys_expiring_soon looks. A key inside this window is one the sweep owes shortly; a rising count is the leading indicator of a sweep falling behind. |
 | `--connection-budget` | int | `0` | Total database connections this worker may open across ALL its pools (0 = unset, no check). The census includes core, plugin, adaptive flusher, shard, migration, heartbeat, tenant role provisioning and per-tenant pools where configured. When set, the worker logs the breakdown at startup and refuses to start if its fixed pools alone exceed it. cleat#1486 |
 | `--cors-allowed-origins` | string | `""` | Comma-separated list of exact origins (e.g. https://app.example.com) allowed to make cross-origin requests to this worker's HTTP API. Empty (default) disables CORS entirely -- no preflight handling, no Access-Control-* response headers. Never "*"; origins are matched by exact string equality. See docs/reference/worker-config.md before enabling this on a deployment that is not behind the recommended same-origin proxy (#2344) |
+| `--coverage-controller-url` | string | `""` | Registry-aware mode (cleat#5142): the base URL of the schedule coverage admission controller. Empty (the default; env CLEAT_COVERAGE_CONTROLLER_URL when the flag is empty) leaves the worker unchanged. When set, the worker verifies the coverage evidence schema and that no core migration is pending on every shard, then enrolls its resolved shard set (and plugin target) and stays closed until the controller reports every mark committed. Needs CLEAT_COVERAGE_ENROLLMENT_TOKEN. Plain http is accepted only to a loopback host. PostgreSQL and SQL Server only. |
+| `--coverage-engine-alias` | string | `""` | The controller's alias for this worker's engine database. Required only with --plugin-db on an unsharded worker; a sharded worker's aliases are its shards-file names. Requires --coverage-controller-url. |
+| `--coverage-enrollment-timeout` | duration | `5m0s` | How long the worker keeps retrying enrollment before exiting with status 1. Each restart is a new enrollment. Only used with --coverage-controller-url. |
+| `--coverage-plugin-alias` | string | `""` | The controller's alias for this worker's plugin target. Required with --plugin-db when --coverage-controller-url is set; refused without --plugin-db. |
 | `--create-org` | string | `""` | Create an org with the given name, print its UUID, and exit (PostgreSQL and SQL Server; MySQL is single-tenant) |
 | `--create-tenant` | string | `""` | Create a tenant with the given name, print its UUID, and exit (PostgreSQL and SQL Server; MySQL is single-tenant). Requires --org |
 | `--db` | string | `""` | Database connection URL (required). For Postgres: postgres://... For MySQL: user:pass@tcp(host:port)/dbname?parseTime=true For MSSQL: sqlserver://user:pass@host:port?database=dbname |

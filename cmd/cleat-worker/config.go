@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/cleat-team/cleat/engine"
 
+	"github.com/cleat-team/cleat/internal/schedulecoverage"
 	"github.com/cleat-team/cleat/migration"
 )
 
@@ -679,6 +681,10 @@ var (
 	maxPluginConnections    = flag.Int("max-plugin-connections", 10, "Maximum database connections across all plugins (0 = no separate pool)")
 	pluginDBURL             = flag.String("plugin-db", "", "Plugin runtime database as a postgres:// or postgresql:// URL with a database name. Must be distinct on the same cluster as --db or the admin shard, and requires --max-plugin-connections > 0. Empty uses the engine/admin database. Startup checks require EXECUTE on pg_catalog.pg_control_system() in each target database. Credentials can appear in process listings. No environment fallback. Not releasable yet (cleat#4879). --migrate-only initialises it. The login must be cleat_app itself; --schema must be a lowercase name.")
 	pluginMigrateDBURL      = flag.String("plugin-migrate-db", "", "Migration owner's postgres:// or postgresql:// URL with the same database name as --plugin-db. Use an owner distinct from the runtime role, which lacks DDL rights. Empty defaults to the runtime connection; requires --plugin-db when set. Startup probes the override using its own credentials. Initialisation and every later plugin migration, including each --migrate-on-start boot, need an owner distinct from cleat_app that can SET ROLE cleat_sweep; without this flag such a boot refuses. Credentials can appear in process listings. No environment fallback.")
+	coverageControllerURL   = flag.String("coverage-controller-url", "", "Registry-aware mode (cleat#5142): the base URL of the schedule coverage admission controller. Empty (the default; env CLEAT_COVERAGE_CONTROLLER_URL when the flag is empty) leaves the worker unchanged. When set, the worker verifies the coverage evidence schema and that no core migration is pending on every shard, then enrolls its resolved shard set (and plugin target) and stays closed until the controller reports every mark committed. Needs CLEAT_COVERAGE_ENROLLMENT_TOKEN. Plain http is accepted only to a loopback host. PostgreSQL and SQL Server only.")
+	coverageEngineAlias     = flag.String("coverage-engine-alias", "", "The controller's alias for this worker's engine database. Required only with --plugin-db on an unsharded worker; a sharded worker's aliases are its shards-file names. Requires --coverage-controller-url.")
+	coveragePluginAlias     = flag.String("coverage-plugin-alias", "", "The controller's alias for this worker's plugin target. Required with --plugin-db when --coverage-controller-url is set; refused without --plugin-db.")
+	coverageEnrollTimeout   = flag.Duration("coverage-enrollment-timeout", 5*time.Minute, "How long the worker keeps retrying enrollment before exiting with status 1. Each restart is a new enrollment. Only used with --coverage-controller-url.")
 	heartbeatMaxConnections = flag.Int("heartbeat-max-connections", 3, "Maximum database connections reserved for heartbeat writes, isolated from the execution pool so a burst of long-held connections cannot queue a heartbeat behind them (0 = no separate pool, share the execution pool as before). cleat#2009 investigation. On a sharded deployment (--shards-file), this is a PER-SHARD ceiling: each shard gets its own reserved heartbeat pool of this size (cleat#2195).")
 	otelEndpoint            = flag.String("otel-endpoint", "", "OTLP HTTP endpoint for trace export (e.g., localhost:4318)")
 	otelDisabled            = flag.Bool("otel-disabled", false, "Disable OpenTelemetry trace export")
@@ -781,6 +787,60 @@ func parseWriteAheadIntentOps(v *string) []string {
 func validateIdlePassPeriod(d time.Duration) error {
 	if d < 0 {
 		return fmt.Errorf("--idle-pass-period %v is negative; use 0 for the per-tick idle backoff or a positive duration", d)
+	}
+	return nil
+}
+
+// resolveCoverageControllerURL fills --coverage-controller-url from its environment
+// variable when the flag is empty, as resolveDBURL does for the database URL.
+func resolveCoverageControllerURL() {
+	if *coverageControllerURL == "" {
+		*coverageControllerURL = os.Getenv("CLEAT_COVERAGE_CONTROLLER_URL")
+	}
+}
+
+// coverageEnrollmentTokenEnv names the bearer the worker presents to the controller. It
+// is environment only, so it never appears in a process listing, and it is not
+// CLEAT_INTERNAL_AUTH_KEY, which is the hold-veto secret.
+const coverageEnrollmentTokenEnv = "CLEAT_COVERAGE_ENROLLMENT_TOKEN"
+
+// validateCoverageConfig refuses an inconsistent registry-aware configuration at boot.
+// An empty url is off: it accepts every combination except an alias or timeout that
+// names a mode that is not on. It never echoes the url or the token.
+func validateCoverageConfig(driver, shardsFile, pluginDSN, url, token, engineAlias, pluginAlias string, timeout time.Duration) error {
+	if url == "" {
+		switch {
+		case engineAlias != "":
+			return errors.New("--coverage-engine-alias requires --coverage-controller-url")
+		case pluginAlias != "":
+			return errors.New("--coverage-plugin-alias requires --coverage-controller-url")
+		}
+		return nil
+	}
+	if timeout <= 0 {
+		return errors.New("--coverage-enrollment-timeout must be positive")
+	}
+	if driver == "mysql" {
+		return errors.New("--coverage-controller-url is not supported with --driver=mysql: there is no coverage evidence schema for MySQL")
+	}
+	if _, err := schedulecoverage.NewClient(url, token); err != nil {
+		if token == "" {
+			return fmt.Errorf("--coverage-controller-url requires %s", coverageEnrollmentTokenEnv)
+		}
+		return fmt.Errorf("--coverage-controller-url: %w", err)
+	}
+	split := pluginDSN != ""
+	switch {
+	case split && pluginAlias == "":
+		return errors.New("--plugin-db with --coverage-controller-url requires --coverage-plugin-alias")
+	case !split && pluginAlias != "":
+		return errors.New("--coverage-plugin-alias requires --plugin-db")
+	case split && shardsFile == "" && engineAlias == "":
+		return errors.New("an unsharded --plugin-db worker with --coverage-controller-url requires --coverage-engine-alias")
+	case shardsFile != "" && engineAlias != "":
+		return errors.New("--coverage-engine-alias is for an unsharded worker: a sharded worker's aliases are its shards-file names")
+	case !split && engineAlias != "":
+		return errors.New("--coverage-engine-alias is only used with --plugin-db")
 	}
 	return nil
 }

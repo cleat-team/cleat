@@ -177,6 +177,7 @@ cmd/cleat-worker	newSignalAuthStore	1
 cmd/cleat-worker	newUpdateStateEnv	1
 cmd/cleat-worker	privateMSSQLWorkerRig	1
 cmd/cleat-worker	privateMySQLWorkerDB	1
+cmd/cleat-worker	requireCoverageDB	2
 cmd/cleat-worker	requireShutdownTestDB	1
 cmd/cleatctl	TestAPythonFixtureWorkflowDeploysWithASchema	2
 cmd/cleatctl	TestAuditVerifyExitStatusesAreDistinct	1
@@ -386,6 +387,7 @@ engine	buildStaleComponent	1
 engine	eachRealStore	1
 engine	emptyScratchDB	1
 engine	forEachBackend	1
+engine	forEachEnrollDialect	1
 engine	mssqlDropTenantDB	2
 engine	mssqlFeedRequire	1
 engine	mssqlTenantTestPool	2

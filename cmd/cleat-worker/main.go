@@ -54,6 +54,7 @@ import (
 
 	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/internal/schedulecoverage"
 	"github.com/cleat-team/cleat/internal/tenantctx"
 	"github.com/cleat-team/cleat/migration"
 	"github.com/cleat-team/cleat/migrations"
@@ -579,6 +580,7 @@ func main() {
 
 	// Fall back to CLEAT_DATABASE_URL env var if --db is empty.
 	resolveDBURL()
+	resolveCoverageControllerURL()
 
 	// Set WASM output buffer size before any Runtime is created.
 	applyEngineGlobalsFromFlags()
@@ -649,6 +651,12 @@ func main() {
 	if err := validatePluginDatabase(*driver, *shardsFile, *pluginDBURL, *pluginMigrateDBURL, *schemaName,
 		*maxPluginConnections, *uninstallPlugin != ""); err != nil {
 		logger.ErrorContext(context.Background(), "plugin database configuration refused", "worker_id", workerID, "error", err)
+		os.Exit(1)
+	}
+	coverageToken := os.Getenv(coverageEnrollmentTokenEnv)
+	if err := validateCoverageConfig(*driver, *shardsFile, *pluginDBURL, *coverageControllerURL, coverageToken,
+		*coverageEngineAlias, *coveragePluginAlias, *coverageEnrollTimeout); err != nil {
+		logger.ErrorContext(context.Background(), "schedule coverage configuration refused", "worker_id", workerID, "error", err)
 		os.Exit(1)
 	}
 	configuredPluginDSN := pluginDatabaseDSN(*pluginDBURL, *schemaName)
@@ -2238,6 +2246,44 @@ func main() {
 	if configuredPluginDSN != "" && *migrateOnStart {
 		if err := checkPluginRuntimeForServing(ctx, pluginDB, *schemaName, productionRuntimeRoles); err != nil {
 			logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", err)
+			os.Exit(1)
+		}
+	}
+
+	// REGISTRY-AWARE GATE (cleat#5142 D-I task 3, docs/design/schedule-coverage-guard.md).
+	// Off unless --coverage-controller-url is set. It sits after every schema and plugin
+	// identity check above and BEFORE reportChangeFeedOnShards, worker registration, plugin
+	// Init (which starts the scheduler) and every listener below, so a worker that is not
+	// admitted has registered nothing and serves nothing. It exits; it never logs and
+	// continues.
+	if *coverageControllerURL != "" {
+		in := coverageStartupInput{
+			DB: db, Dialect: coverageDialect(*driver),
+			Split: configuredPluginDSN != "", EngineAlias: *coverageEngineAlias, PluginAlias: *coveragePluginAlias,
+			EnrollmentID: uuid.NewString(), WorkerID: workerID, Hostname: hostnameOrEmpty(),
+			Timeout: *coverageEnrollTimeout,
+			Info: func(msg string, args ...any) {
+				logger.InfoContext(ctx, msg, append([]any{"worker_id", workerID}, args...)...)
+			},
+			Warn: func(msg string, args ...any) {
+				logger.WarnContext(ctx, msg, append([]any{"worker_id", workerID}, args...)...)
+			},
+		}
+		for i, t := range shardMigrationTargets {
+			r := migrator
+			if i > 0 {
+				r = otherShards[i-1].r
+			}
+			in.Shards = append(in.Shards, coverageShard{name: t.name, db: t.db, runner: r})
+		}
+		client, cerr := schedulecoverage.NewClient(*coverageControllerURL, coverageToken)
+		if cerr != nil {
+			logger.ErrorContext(ctx, "refusing to start (schedule coverage)", "worker_id", workerID, "error", cerr)
+			os.Exit(1)
+		}
+		in.Client = client
+		if err := runCoverageStartup(ctx, in); err != nil {
+			logger.ErrorContext(ctx, "refusing to start (schedule coverage): "+err.Error(), "worker_id", workerID)
 			os.Exit(1)
 		}
 	}
