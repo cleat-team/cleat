@@ -71,11 +71,12 @@ func TestTheRustSDKAgreesOnTheStopBit(t *testing.T) {
 // Same rule and same reason for being a list rather than "every host call" as
 // the Java and AssemblyScript versions: bit 31 is REACHABLE in packSleepResult,
 // so a guard on the sleep path would be a defect.
-//
-// No call_with_retry entry: this SDK has none (see its sdkStopSiteExemptions entry).
 var rustCallsTheHostCanRefuse = []sdkRefusableCall{
 	// The plain call goes through step, so its refusal is the dispatcher's and the host method is the site (cleat#4152, G3).
 	{"cleat_call", "DurableCall"},
+	// The host retry loop (cleat#5198): the _json form is the binding, and the serde form and cleat_call_with_retry delegate to it, so this is the one Rust site. Java lists its pair the same way.
+	{"cleat_call_with_host_retry_json", "DurableCallWithRetry"},
+	{"cleat_call_with_host_retry_json", "freshCallWithRetry"},
 	// cleat_defer joined in cleat#5253: a registration after a suspension (a continue-as-new, cleat#4285) is refused, and read as error code 0 the stop word is an empty, successful id.
 	{"cleat_defer", "DurableDefer"},
 	// side_effect_recorded joined in cleat#4113: a fresh lookup in a stopped workflow is refused so the function never runs.
@@ -84,6 +85,8 @@ var rustCallsTheHostCanRefuse = []sdkRefusableCall{
 	// host_calls.rs. The simple layout reads a stop as error code 0, which is a
 	// successful delete.
 	{"delete_cron", "DeleteCron"},
+	// schedule_cron joined here when the exemption that said it did not exist was found false (cleat#5197 review): the binding is in host_calls.rs and tests the stop bit.
+	{"schedule_cron", "ScheduleCron"},
 	// continue_as_new and continue_as_new_versioned joined in cleat#4159, with the stop_requested guards in host_calls.rs. The simple layout
 	// reads a stop as error code 0, a success, so the continuation went on and the defer segment's cleanup was consumed.
 	{"continue_as_new", "ContinueAsNew"},

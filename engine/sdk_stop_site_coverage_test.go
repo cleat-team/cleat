@@ -45,26 +45,6 @@ type sdkCoverageExemption struct {
 }
 
 var sdkStopSiteExemptions = map[string][]sdkCoverageExemption{
-	"rust": {
-		{
-			hostSite: "DurableCallWithRetry",
-			why: "the Rust SDK has no call_with_retry: a Rust guest reaches the host's " +
-				"retry path through cleat_call, which is covered above. There is no " +
-				"import to guard, so this is an absence rather than a gap.",
-		},
-		{
-			hostSite: "freshCallWithRetry",
-			why: "the attempt loop of DurableCallWithRetry (cleat#4210), whose exemption is above: the Rust SDK has no " +
-				"call_with_retry, so its guest never reaches this site through a retry import.",
-		},
-		{
-			hostSite: "ScheduleCron",
-			why: "the Rust SDK declares no cleat_schedule_cron import and has no " +
-				"schedule_cron method: `grep -c schedule_cron crates/cleat-sdk/src/host_calls.rs` " +
-				"is 0 on 2026-09-04. A Rust guest cannot register a cron trigger at all, " +
-				"so there is no decoder to guard. An absence, not a gap.",
-		},
-	},
 	"java": {
 		{
 			hostSite: "ScheduleCron",

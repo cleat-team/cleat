@@ -844,14 +844,11 @@
       "leg": "required",
       "failure_surface": [
         "code",
+        "retryable",
         "text"
       ],
-      "failure_gaps": {
-        "retryable": "pending: no Rust binding exposes a retryable flag; a failed call reaches the workflow as text, or as RetryPolicyTooLong/OutputTruncated with a code only #5197"
-      },
       "expected_unsupported": {
         "core:cleat_defer_phase": "pending: Rust binds it only as the module function set_defer_phase, the SDK's own drain bracket, which the defer drain calls around each drain and a workflow does not call; the guest deliberately has no arm #5242",
-        "core:cleat_interrupt_requested": "pending: the Rust SDK declares no cleat_interrupt_requested import, so the op has no binding #5199",
         "core:cleat_side_effect": "pending: Rust's HostCalls::side_effect(&str) is the direct write, but its script guest has no side_effect arm yet #5243"
       },
       "identities": {
@@ -874,16 +871,13 @@
           "status": "covered"
         },
         "core:cleat_call": {
-          "status": "listed",
-          "reason": "pending: the Rust binding drops the call-error code and returns the failure as message text, so a case that states the failure code departs at outcome@0.code #5197"
+          "status": "covered"
         },
         "core:cleat_call_heartbeat": {
-          "status": "listed",
-          "reason": "pending: the Rust binding drops the call-error code and returns the failure as message text, so a case that states the failure code departs at outcome@0.code #5197"
+          "status": "covered"
         },
         "core:cleat_call_retry": {
-          "status": "listed",
-          "reason": "pending: only RetryPolicyTooLong carries a code, so a case that states another failure code departs at outcome@0.code #5197, and a retry call refused in a defer segment runs on past the stop (close 1 where the template has drain host) #5198"
+          "status": "covered"
         },
         "core:cleat_child_workflow": {
           "status": "covered"
@@ -924,8 +918,7 @@
           "status": "covered"
         },
         "core:cleat_interrupt_requested": {
-          "status": "listed",
-          "reason": "pending: the Rust SDK declares no cleat_interrupt_requested import, so the op has no binding #5199"
+          "status": "covered"
         },
         "core:cleat_json_parse": {
           "status": "covered"
@@ -1042,7 +1035,7 @@
         }
       },
       "method_surface": {
-        "count": 77,
+        "count": 80,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
       },

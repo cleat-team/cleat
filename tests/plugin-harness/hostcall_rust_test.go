@@ -75,7 +75,7 @@ var rustHostCallOutcomes = map[string]expectedOutcome{
 	},
 	"DurableCallWithRetry": {
 		status: statusOK, detailContains: "{}",
-		why: "matches Go, and proves something slightly different: the Rust binding is generic over serde types with no string-in/string-out form, so the request and response round-trip through serde_json::Value. The first attempt succeeds in both languages, so neither exercises the retry policy",
+		why: "matches Go: the row calls cleat_call_with_retry_json, the string-in/string-out form (cleat#5235), so the request text reaches the host as written. The first attempt succeeds in both languages, so neither exercises the retry policy",
 	},
 	"DurableDefer": {
 		status: statusOK, detailContains: "defer-0",

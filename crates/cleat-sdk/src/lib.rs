@@ -116,8 +116,42 @@ pub enum CallError {
     /// case was indistinguishable from a genuinely short response -- which
     /// usually surfaced as a JSON parse error blamed on the service.
     OutputTruncated,
-    /// The host refused or failed the call.
+    /// The host answered a failure and the call-error code travelled with it.
+    ///
+    /// `code` is the decoded wire call-error code, INCLUDING 0: the host answers a failure with code 0 when it has no
+    /// classification for it (a call cancelled before it was dispatched is one), and "failed with code 0" is a different
+    /// statement from "failed, code unknown" (that is [`CallError::Failed`]). `message` is the host's text when it wrote one.
+    ///
+    /// Codes 6 and 7 never arrive here: they become [`CallError::RetryPolicyTooLong`] and [`CallError::OutputTruncated`].
+    /// A code outside the engine's table (0 to 9) means the host refused the call's parameters before it ran it, and the
+    /// value is the host's marker for that, not a classification. Read it with [`CallError::code`].
+    Host { code: u32, message: String },
+    /// A failure that carries no wire call-error code: a request or response this SDK could not serialize, or a binding
+    /// (`await_child`, `poll_child`, ...) that still returns the host's text alone.
     Failed(String),
+}
+
+impl CallError {
+    /// The wire call-error code of this failure, when it has one.
+    ///
+    /// `RetryPolicyTooLong` is 6 and `OutputTruncated` is 7. `Suspended` and `Failed` carry none. A value outside 0 to 9 is
+    /// the host refusing the call's parameters before it ran it (for example `4278190080`, `0xFF00_0000`), not a code the
+    /// engine's table defines.
+    pub fn code(&self) -> Option<u32> {
+        match self {
+            CallError::RetryPolicyTooLong => Some(6),
+            CallError::OutputTruncated => Some(7),
+            CallError::Host { code, .. } => Some(*code),
+            CallError::Suspended | CallError::Failed(_) => None,
+        }
+    }
+
+    /// Whether the host classifies this failure as transient: code 1 (timeout) or 2 (unavailable), the only two rows of the
+    /// engine's call-error table that are retryable (`engine/callerrors.go`), and the same rule as Go's
+    /// `CallError.Retryable()` and the TypeScript SDK's. A failure with no code is not retryable.
+    pub fn retryable(&self) -> bool {
+        matches!(self.code(), Some(1) | Some(2))
+    }
 }
 
 impl std::fmt::Display for CallError {
@@ -132,6 +166,7 @@ impl std::fmt::Display for CallError {
                 f,
                 "output truncated: the host had more to write than this guest's buffer could hold"
             ),
+            CallError::Host { message, .. } => write!(f, "{message}"),
             CallError::Failed(msg) => write!(f, "{msg}"),
         }
     }
@@ -209,5 +244,48 @@ pub fn format_cleat_result<T: serde::Serialize, E: std::fmt::Display>(
             serde_json::to_string(&val).map_err(|e| format!("serialize workflow result: {}", e))
         }
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod call_error_tests {
+    use super::CallError;
+
+    /// Every code of the engine's table (`engine/callerrors.go`), as the variant a host failure becomes. The retryable column
+    /// is the table's: 1 and 2 only.
+    #[test]
+    fn call_error_codes_match_the_engine_table() {
+        for c in 0u32..=8 {
+            let e = match c {
+                6 => CallError::RetryPolicyTooLong,
+                7 => CallError::OutputTruncated,
+                _ => CallError::Host {
+                    code: c,
+                    message: "m".into(),
+                },
+            };
+            assert_eq!(e.code(), Some(c), "code {c}");
+            assert_eq!(e.retryable(), c == 1 || c == 2, "retryable for code {c}");
+        }
+        // Outside the table: a parameter refusal. Not retryable.
+        let e = CallError::Host {
+            code: 9,
+            message: "m".into(),
+        };
+        assert_eq!((e.code(), e.retryable()), (Some(9), false));
+        assert_eq!(CallError::Suspended.code(), None);
+        assert!(!CallError::Suspended.retryable());
+        assert_eq!(CallError::Failed("x".into()).code(), None);
+        assert!(!CallError::Failed("x".into()).retryable());
+    }
+
+    #[test]
+    fn host_variant_displays_the_host_message() {
+        let e = CallError::Host {
+            code: 2,
+            message: "boom".into(),
+        };
+        assert_eq!(e.to_string(), "boom");
+        assert_eq!(String::from(e), "boom");
     }
 }
