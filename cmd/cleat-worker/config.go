@@ -802,7 +802,7 @@ func resolveCoverageControllerURL() {
 // coverageEnrollmentTokenEnv names the bearer the worker presents to the controller. It
 // is environment only, so it never appears in a process listing, and it is not
 // CLEAT_INTERNAL_AUTH_KEY, which is the hold-veto secret.
-const coverageEnrollmentTokenEnv = "CLEAT_COVERAGE_ENROLLMENT_TOKEN"
+const coverageEnrollmentTokenEnv = "CLEAT_COVERAGE_ENROLLMENT_TOKEN" //nolint:gosec // G101: the NAME of an environment variable, not a credential; the token is read from the environment at run time and is never held in source.
 
 // validateCoverageConfig refuses an inconsistent registry-aware configuration at boot.
 // An empty url is off: it accepts every combination except an alias that names a mode
