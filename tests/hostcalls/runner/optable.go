@@ -317,7 +317,7 @@ var OpTable = map[string][]OpRow{
 	// has two spellings of one host call the row names the one whose arm reaches it with the argument as the case states it: cleat_sleep_ms and not
 	// cleat_sleep(Duration), await_signals_ms and await_promise_ms and acquire_lock_ms and schedule_invoke_ms and not their Duration forms (which only
 	// convert). `call` is the public name and cleat_call forwards to it; the two ops `call` and `service` are separate arms so each is checked on its own.
-	// call_retry is cleat_call_with_host_retry, the binding that dispatches core:cleat_call_retry (cleat_call_with_retry loops in the SDK on code 6).
+	// call_retry is cleat_call_with_host_retry_json, the binding that dispatches core:cleat_call_retry and takes the request as the text the case gives (cleat#5235; cleat_call_with_retry_json loops in the SDK on code 6).
 	// side_effect_recorded is side_effect_with, which asks the host's recorded lookup first and writes the value only on a fresh run (cleat#4113); it is
 	// not composite-only (see python). `defer_phase` has no row (the SDK's set_defer_phase is a module function the drain calls, cleat#5242); `fetch`
 	// is cleat_fetch, whose FetchResult the arm re-serialises into the worker's document (FetchAnswer, cleat#5233); `side_effect` (cleat#5169, #5243) is a
@@ -342,7 +342,7 @@ var OpTable = map[string][]OpRow{
 		{Op: "poll_child", Method: "poll_child"},
 		{Op: "side_effect_recorded", Method: "side_effect_with"},
 		{Op: "call", Method: "call"},
-		{Op: "call_retry", Method: "cleat_call_with_host_retry"},
+		{Op: "call_retry", Method: "cleat_call_with_host_retry_json"},
 		{Op: "call_heartbeat", Method: "cleat_call_heartbeat"},
 		{Op: "send", Method: "cleat_send"},
 		{Op: "schedule_invoke", Method: "schedule_invoke_ms"},

@@ -240,8 +240,7 @@
           "status": "covered"
         },
         "core:cleat_call_retry": {
-          "status": "listed",
-          "reason": "pending: the retry binding takes a serde request and serialises it again, so a request near the payload cap departs from the conformance trace (close 0 where the sequence has 0 call_retry) #5232"
+          "status": "covered"
         },
         "core:cleat_child_workflow": {
           "status": "covered"
@@ -879,8 +878,7 @@
           "status": "covered"
         },
         "core:cleat_call_retry": {
-          "status": "listed",
-          "reason": "pending: the retry binding takes a serde request and serialises it again, so a request near the payload cap departs from the conformance trace (close 0 where the sequence has 0 call_retry) #5232"
+          "status": "covered"
         },
         "core:cleat_child_workflow": {
           "status": "covered"
@@ -1121,8 +1119,7 @@
           "status": "covered"
         },
         "core:cleat_call_retry": {
-          "status": "listed",
-          "reason": "pending: the retry binding takes a serde request and serialises it again, so a request near the payload cap departs from the conformance trace (close 0 where the sequence has 0 call_retry) #5232"
+          "status": "covered"
         },
         "core:cleat_child_workflow": {
           "status": "listed",

@@ -588,6 +588,18 @@ pub fn set_defer_phase(on: bool) {
 #[doc(hidden)]
 pub fn set_defer_phase(_on: bool) {}
 
+/// The request of a retry binding as JSON text, or the `Failed` that says it would not serialize.
+fn serialize_request<T: serde::Serialize>(request: &T) -> Result<String, CallError> {
+    serde_json::to_string(request)
+        .map_err(|e| CallError::Failed(format!("serialize request: {}", e)))
+}
+
+/// A retry binding's response text as `R`, or the `Failed` that says it would not deserialize.
+fn deserialize_response<R: serde::de::DeserializeOwned>(response: &str) -> Result<R, CallError> {
+    serde_json::from_str(response)
+        .map_err(|e| CallError::Failed(format!("deserialize response: {}", e)))
+}
+
 /// The one place a wire call-error code becomes a [`CallError`] (cleat#5197): 6 is `RetryPolicyTooLong`, 7 is `OutputTruncated`,
 /// and every other value, 0 included, is `Host` with the code and the host's message.
 ///
@@ -2620,11 +2632,29 @@ impl HostCalls {
         request: &T,
         retry_policy: &RetryPolicy,
     ) -> Result<R, CallError> {
-        match self.cleat_call_with_host_retry(service, operation, request, retry_policy) {
+        let request_json = serialize_request(request)?;
+        let response =
+            self.cleat_call_with_retry_json(service, operation, &request_json, retry_policy)?;
+        deserialize_response(&response)
+    }
+
+    /// [`cleat_call_with_retry`](Self::cleat_call_with_retry) taking the request as JSON text, and returning the response text.
+    ///
+    /// The text goes to the host byte for byte, with no serde round trip in between (cleat#5235): a caller that already holds
+    /// the request as text (a request near the host's payload cap, or one whose key order or number formatting matters) gets
+    /// exactly what it passed, as the Go and Python SDKs do. The SDK-level fallback sends the same bytes.
+    pub fn cleat_call_with_retry_json(
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+        retry_policy: &RetryPolicy,
+    ) -> Result<String, CallError> {
+        match self.cleat_call_with_host_retry_json(service, operation, request_json, retry_policy) {
             // Refused as too long for one segment. Nothing was called and no
             // attempt was consumed, so the SDK loop starts from attempt 1.
             Err(CallError::RetryPolicyTooLong) => {
-                self.sdk_level_retry(service, operation, request, retry_policy)
+                self.sdk_level_retry_json(service, operation, request_json, retry_policy)
             }
             other => other,
         }
@@ -2657,8 +2687,23 @@ impl HostCalls {
         request: &T,
         retry_policy: &RetryPolicy,
     ) -> Result<R, CallError> {
-        let request_json = serde_json::to_string(request)
-            .map_err(|e| CallError::Failed(format!("serialize request: {}", e)))?;
+        let request_json = serialize_request(request)?;
+        let response =
+            self.cleat_call_with_host_retry_json(service, operation, &request_json, retry_policy)?;
+        deserialize_response(&response)
+    }
+
+    /// [`cleat_call_with_host_retry`](Self::cleat_call_with_host_retry) taking the request as JSON text, and returning the
+    /// response text. The text goes to the host byte for byte (cleat#5235), as the Go and Python SDKs send it.
+    ///
+    /// This is the binding: the stop-bit test (cleat#5198) and the decode live here, and the serde form wraps it.
+    pub fn cleat_call_with_host_retry_json(
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+        retry_policy: &RetryPolicy,
+    ) -> Result<String, CallError> {
         let non_retryable_json = serde_json::to_string(&retry_policy.non_retryable_errors)
             .map_err(|e| CallError::Failed(format!("serialize non-retryable errors: {}", e)))?;
         let backoff_coefficient_100x = (retry_policy.backoff_multiplier * 100.0) as i64;
@@ -2694,9 +2739,7 @@ impl HostCalls {
             let err_msg = memory::host_message_or(&resp_buf, response_len, format!("cleat_call_with_retry(service=\"{}\", operation=\"{}\") failed: host error code {}.", service, operation, err_code));
             return Err(call_error_from_host(call_error_code, err_msg));
         }
-        let resp = memory::read_result(&resp_buf, response_len);
-        serde_json::from_str(&resp)
-            .map_err(|e| CallError::Failed(format!("deserialize response: {}", e)))
+        Ok(memory::read_result(&resp_buf, response_len))
     }
 
     /// The SDK-level retry loop: one attempt per segment, suspending in between.
@@ -2719,26 +2762,21 @@ impl HostCalls {
     /// `#[must_use]` on `Result` flagged a bare `self.cleat_sleep_ms(..);` --
     /// which the panic version could not, because a panic left the loop by
     /// aborting the instance.
-    fn sdk_level_retry<T: serde::Serialize, R: serde::de::DeserializeOwned>(
+    fn sdk_level_retry_json(
         &self,
         service: &str,
         operation: &str,
-        request: &T,
+        request_json: &str,
         retry_policy: &RetryPolicy,
-    ) -> Result<R, CallError> {
-        let request_json = serde_json::to_string(request)
-            .map_err(|e| CallError::Failed(format!("serialize request: {}", e)))?;
+    ) -> Result<String, CallError> {
         let mut last_err = String::new();
 
         // The last attempt's code, kept so the exhausted error carries it (`None`: the last failure had none).
         let mut last_code: Option<u32> = None;
 
         for attempt in 1..=retry_policy.max_attempts {
-            match self.cleat_call(service, operation, &request_json) {
-                Ok(resp_json) => {
-                    return serde_json::from_str(&resp_json)
-                        .map_err(|e| CallError::Failed(format!("deserialize response: {}", e)))
-                }
+            match self.cleat_call(service, operation, request_json) {
+                Ok(resp_json) => return Ok(resp_json),
                 // A stop ends the loop: the segment is suspending and a sleep and a second attempt would run new work in it.
                 Err(CallError::Suspended) => return Err(CallError::Suspended),
                 Err(err) => {
@@ -3702,6 +3740,23 @@ mod refused_parameter_tests {
                 Box::new(|| refused_message(HostCalls.cleat_call("", "", "{}"))),
             ),
             (
+                "cleat_call_with_host_retry_json",
+                Box::new(|| {
+                    refused_message(HostCalls.cleat_call_with_host_retry_json(
+                        "",
+                        "",
+                        "{}",
+                        &RetryPolicy {
+                            max_attempts: 1,
+                            initial_interval_ms: 1,
+                            backoff_multiplier: 1.0,
+                            maximum_interval_ms: 1,
+                            non_retryable_errors: vec![],
+                        },
+                    ))
+                }),
+            ),
+            (
                 "cleat_call_with_retry",
                 Box::new(|| {
                     let r: Result<serde_json::Value, _> = HostCalls.cleat_call_with_host_retry(
@@ -3746,6 +3801,7 @@ mod refused_parameter_tests {
         // Collect every case rather than stopping at the first: a mutation that reverts
         // one call site must name THAT call, and a table that panics on the first failure
         // cannot tell a reader which of the eight came back.
+        let total = cases.len();
         let mut failures = Vec::new();
         for (name, call) in cases {
             let err = call();
@@ -3765,8 +3821,9 @@ mod refused_parameter_tests {
         }
         assert!(
             failures.is_empty(),
-            "{} of 8 call sites still read the unwritten buffer:\n  {}",
+            "{} of {} call sites still read the unwritten buffer:\n  {}",
             failures.len(),
+            total,
             failures.join("\n  ")
         );
     }

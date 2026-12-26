@@ -74,9 +74,9 @@ func TestTheRustSDKAgreesOnTheStopBit(t *testing.T) {
 var rustCallsTheHostCanRefuse = []sdkRefusableCall{
 	// The plain call goes through step, so its refusal is the dispatcher's and the host method is the site (cleat#4152, G3).
 	{"cleat_call", "DurableCall"},
-	// The host retry loop (cleat#5198): cleat_call_with_retry delegates here, so this is the one Rust site. Java lists its pair the same way.
-	{"cleat_call_with_host_retry", "DurableCallWithRetry"},
-	{"cleat_call_with_host_retry", "freshCallWithRetry"},
+	// The host retry loop (cleat#5198): the _json form is the binding, and the serde form and cleat_call_with_retry delegate to it, so this is the one Rust site. Java lists its pair the same way.
+	{"cleat_call_with_host_retry_json", "DurableCallWithRetry"},
+	{"cleat_call_with_host_retry_json", "freshCallWithRetry"},
 	// cleat_defer joined in cleat#5253: a registration after a suspension (a continue-as-new, cleat#4285) is refused, and read as error code 0 the stop word is an empty, successful id.
 	{"cleat_defer", "DurableDefer"},
 	// side_effect_recorded joined in cleat#4113: a fresh lookup in a stopped workflow is refused so the function never runs.

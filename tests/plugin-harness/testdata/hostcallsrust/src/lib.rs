@@ -221,18 +221,10 @@ fn exercise_host_call(h: &HostCalls, input: Request) -> Result<Outcome, String> 
                 maximum_interval_ms: 1,
                 non_retryable_errors: vec![],
             };
-            // Typed on both ends: the Rust binding is generic and there is no
-            // string-in/string-out form. serde_json::Value is the closest
-            // thing to Go's raw string, and the round trip through it is part
-            // of what this row exercises.
-            let req = serde_json::json!({});
-            match h.cleat_call_with_retry::<serde_json::Value, serde_json::Value>(
-                "harness-service",
-                "harness-op",
-                &req,
-                &policy,
-            ) {
-                Ok(v) => ok(call, v.to_string()),
+            // String in, string out, as Go's binding is (cleat#5235): the request text goes to the host as written. The serde form
+            // (`cleat_call_with_retry`) round-trips through a type and delegates to this one.
+            match h.cleat_call_with_retry_json("harness-service", "harness-op", "{}", &policy) {
+                Ok(v) => ok(call, v),
                 Err(e) => bad(call, e.to_string()),
             }
         }

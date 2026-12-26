@@ -414,17 +414,15 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
                     non_retryable.split(',').map(str::to_string).collect()
                 },
             };
-            // The SDK serialises its request argument, so the case's request STRING is parsed first: handing it over as a
-            // Value::String would put a quoted string on the wire where Go and Python send the string unchanged.
-            let request: Value = serde_json::from_str(&a.string("request", "{}")?)
-                .map_err(|e| format!("cleat-hostcalls: the request is not JSON: {}", e))?;
-            let response: Value = h.cleat_call_with_host_retry(
+            // The request STRING goes to the host as it is (cleat#5235), as Go and Python send it: the serde form would parse it and
+            // serialise it again, which is not the same bytes.
+            let response = h.cleat_call_with_host_retry_json(
                 &a.string("svc", "svc")?,
                 &a.string("operation", "op")?,
-                &request,
+                &a.string("request", "{}")?,
                 &policy,
             )?;
-            Ok(ok(response))
+            Ok(ok_document(response))
         }
         "call_heartbeat" => {
             let response = h.cleat_call_heartbeat(
