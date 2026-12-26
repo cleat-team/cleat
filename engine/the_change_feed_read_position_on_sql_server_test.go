@@ -8,7 +8,10 @@ package engine
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"math"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -167,56 +170,174 @@ func TestOneRunsChangesArriveInPositionOrderOnSQLServer(t *testing.T) {
 	})
 }
 
+// dbtsStableRounds bounds how many times TestAnIdleSQLServerFeedAnswersItsOwnLatestCursorAndOneAboveIsExpired re-takes its two reads when @@DBTS moves between them. It is chosen,
+// not measured: under READ_ONLY no write can land, so one move is already anomalous, and three rounds absorb a single transient (a state transition that jumps @@DBTS) while a
+// mover that persists still ends the test as UNMEASURED.
+const dbtsStableRounds = 3
+
+// mssqlDBTSMoveEvidence says, as one string, what could have moved @@DBTS in the rig's database: its updateability, @@DBTS, MIN_ACTIVE_ROWVERSION(), every transaction the database
+// holds (sys.dm_tran_database_transactions, with the session that owns it when there is one: a transaction with no user session is listed too) and every other session that has
+// an open transaction, with the first 120 characters of its last statement. It is diagnostic only, so it never calls Fatal: a query's error is folded into the string, so READ THE
+// STRING, a clean-looking one with "error" in it measured nothing. It reads through rig.admin only and prints no DSN or credential.
+func mssqlDBTSMoveEvidence(ctx context.Context, rig *mssqlFeedRig) string {
+	var b strings.Builder
+	var upd sql.NullString
+	var dbts, minact sql.NullInt64
+	if err := rig.admin.QueryRowContext(ctx, `SELECT CONVERT(nvarchar(20), DATABASEPROPERTYEX(DB_NAME(), 'Updateability')), CONVERT(bigint, @@DBTS), CONVERT(bigint, MIN_ACTIVE_ROWVERSION())`).Scan(&upd, &dbts, &minact); err != nil {
+		fmt.Fprintf(&b, "evidence: state query error: %v; ", err)
+	} else {
+		fmt.Fprintf(&b, "evidence: updateability=%s @@DBTS=%d MIN_ACTIVE_ROWVERSION=%d; ", upd.String, dbts.Int64, minact.Int64)
+	}
+	listing := func(label, query string, cols int) {
+		rows, err := rig.admin.QueryContext(ctx, query)
+		if err != nil {
+			fmt.Fprintf(&b, "%s: query error: %v; ", label, err)
+			return
+		}
+		defer rows.Close()
+		n := 0
+		for rows.Next() {
+			f := make([]sql.NullString, cols)
+			ptrs := make([]any, cols)
+			for i := range f {
+				ptrs[i] = &f[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				fmt.Fprintf(&b, "%s: scan error: %v; ", label, err)
+				return
+			}
+			vals := make([]string, cols)
+			for i := range f {
+				vals[i] = f[i].String
+			}
+			fmt.Fprintf(&b, "%s[%d]: %s; ", label, n, strings.Join(vals, " | "))
+			n++
+		}
+		if err := rows.Err(); err != nil {
+			fmt.Fprintf(&b, "%s: rows error: %v; ", label, err)
+			return
+		}
+		if n == 0 {
+			fmt.Fprintf(&b, "%s: none; ", label)
+		}
+	}
+	listing("database transactions (id | type | state | begun | session)", `
+		SELECT CONVERT(nvarchar(30), dt.transaction_id), CONVERT(nvarchar(10), dt.database_transaction_type), CONVERT(nvarchar(10), dt.database_transaction_state),
+		       CONVERT(nvarchar(30), dt.database_transaction_begin_time, 126), ISNULL(CONVERT(nvarchar(10), st.session_id), N'none')
+		FROM sys.dm_tran_database_transactions dt
+		LEFT JOIN sys.dm_tran_session_transactions st ON st.transaction_id = dt.transaction_id
+		WHERE dt.database_id = DB_ID() ORDER BY dt.database_transaction_begin_time`, 5)
+	listing("sessions with an open transaction (spid | program | login | open | last statement)", `
+		SELECT CONVERT(nvarchar(10), s.session_id), ISNULL(s.program_name, N''), ISNULL(s.login_name, N''), CONVERT(nvarchar(10), s.open_transaction_count),
+		       ISNULL(LEFT(REPLACE(REPLACE(x.text, CHAR(13), N' '), CHAR(10), N' '), 120), N'')
+		FROM sys.dm_exec_sessions s
+		LEFT JOIN sys.dm_exec_connections c ON c.session_id = s.session_id
+		OUTER APPLY sys.dm_exec_sql_text(c.most_recent_sql_handle) x
+		WHERE s.database_id = DB_ID() AND s.session_id <> @@SPID AND s.open_transaction_count > 0 ORDER BY s.session_id`, 5)
+	return strings.TrimSuffix(b.String(), "; ")
+}
+
 func TestAnIdleSQLServerFeedAnswersItsOwnLatestCursorAndOneAboveIsExpired(t *testing.T) {
 	mssqlFeedRequire(t)
 	bothRCSIModes(t, "rdp4", func(t *testing.T, rig *mssqlFeedRig, rcsi bool) {
 		st := newReadFixtureMS(t, rig, "r1")
 		ctx, cancel := context.WithTimeout(context.Background(), 3*mssqlReadDeadlineMS)
 		defer cancel()
-		// Stop writes to the scratch database after setup so @@DBTS stays fixed
-		// while the reads exercise both sides of the same high-water mark.
+		// The control for mssqlDBTSMoveEvidence, run BEFORE the database is made read-only: a helper that prints nothing for a real holder and nothing for no holder can never
+		// disagree with anything. An emitter is held open, and the evidence must name its session. Rolled back at the end, so nothing is left for the reads below.
+		t.Run("the move evidence names an open writer", func(t *testing.T) {
+			tx, spid, _ := emitOpenMS(t, rig, rig.tenantA, "r1")
+			ev := mssqlDBTSMoveEvidence(ctx, rig)
+			_ = tx.Rollback()
+			t.Logf("%s", ev)
+			// Not at a fixed index: server-internal sessions with an open transaction are listed too (seen 2026-12-26, program name empty, login sa), and may sort first.
+			if want := fmt.Sprintf("]: %d | go-mssqldb | ", spid); !strings.Contains(ev, want) {
+				t.Fatalf("the evidence does not list the open emitter's session %d, so it could not name a writer: %s", spid, ev)
+			}
+			if strings.Contains(ev, "error") {
+				t.Fatalf("the evidence folded a query error into its string, so it measured nothing: %s", ev)
+			}
+		})
+		// Stop writes to the scratch database after setup so @@DBTS stays fixed while the reads exercise both sides of the same high-water mark. cleat#5019 (2026-12-13/14, both
+		// before this ALTER arrived on 2026-12-17) failed with "@@DBTS moved from 2009 to 2010 between the reads". MEASURED 2026-12-26 (SQL Server 2022 container, no test code
+		// running): in 17 of 52 fixtures of an IDLE private database @@DBTS rose by 1 to 8 inside the first second after the fixture (mostly within 0.2 s), with no workflow_changes
+		// row carrying the new value and, at those instants, transactions in sys.dm_tran_database_transactions that belonged to no session: a server-internal writer, not named
+		// further. READ_ONLY also makes @@DBTS jump ONCE, at the ALTER, to about 10000 above where it was (2014 -> 12000, 12012 -> 22000), so a hi such as 12000 in the log
+		// below is expected and is not a defect. The rounds below are the bound on anything that still moves it.
 		if _, err := rig.admin.ExecContext(ctx, `ALTER DATABASE CURRENT SET READ_ONLY WITH ROLLBACK IMMEDIATE`); err != nil {
 			t.Fatalf("make the idle feed database read-only: %v", err)
 		}
-		// On an idle database MIN_ACTIVE_ROWVERSION()-1 is sometimes BELOW @@DBTS by one or two (observed: latest 2008 or 2009 against hi 2010), and only a cursor AT hi
-		// distinguishes `>` from `>=`. So take `latest` until the feed's own cursor is exactly at hi, and say UNMEASURED if it never is.
+		// The ALTER ended every other session of the database, the admin pool's idle ones included: refresh them, as the harness does after its own ALTERs.
+		rig.admin.SetMaxIdleConns(0)
+		rig.admin.SetMaxIdleConns(2)
+		var dbName, upd string
+		if err := rig.admin.QueryRowContext(ctx, `SELECT DB_NAME(), CONVERT(nvarchar(20), DATABASEPROPERTYEX(DB_NAME(), 'Updateability'))`).Scan(&dbName, &upd); err != nil {
+			t.Fatalf("UNMEASURED: read the database's updateability: %v", err)
+		}
+		if !strings.HasPrefix(dbName, "cleat_test_4553_feed_rdp4_") || upd != "READ_ONLY" {
+			t.Fatalf("PRECONDITION FAILED: %s Updateability = %s, want READ_ONLY on a cleat_test_4553_feed_rdp4_ database", dbName, upd)
+		}
+		t.Logf("precondition: %s is READ_ONLY", dbName)
+
+		// Each round takes the feed's own latest cursor, reads at it, and reads one above. A round whose @@DBTS moved between those reads is not a measurement and is retried, up to
+		// dbtsStableRounds; a round that held still decides the test, and the proof is unchanged: a cursor AT hi is accepted with no rows, hi+1 is expired.
+		var moves []string
+		confirmed := false
 		var latest ChangeFeedCursor
-		var probe pageProbe
-		for attempt := 0; ; attempt++ {
-			if attempt == 30 {
-				t.Fatalf("UNMEASURED: in 30 reads the feed's own latest cursor was never exactly at @@DBTS, so a strict-versus-inclusive high-water check was not exercised")
+		var hi uint64
+		for round := 1; round <= dbtsStableRounds && !confirmed; round++ {
+			// On an idle database MIN_ACTIVE_ROWVERSION()-1 is sometimes BELOW @@DBTS by one or two (observed: latest 2008 or 2009 against hi 2010), and only a cursor AT hi
+			// distinguishes `>` from `>=`. So take `latest` until the feed's own cursor is exactly at hi, and say UNMEASURED if it never is. This inner loop is not retried by the rounds.
+			var probe pageProbe
+			for attempt := 0; ; attempt++ {
+				if attempt == 30 {
+					t.Fatalf("UNMEASURED: in 30 reads the feed's own latest cursor was never exactly at @@DBTS, so a strict-versus-inclusive high-water check was not exercised")
+				}
+				probe = pageProbe{}
+				p, err := st.ReadChanges(ctx, ChangeFeedRead{DefName: readDef, Latest: true, afterPage: probe.hook()})
+				if err != nil {
+					t.Fatalf("read latest: %v", err)
+				}
+				if probe.bound-1 == probe.hi {
+					latest = p.Next
+					break
+				}
 			}
-			probe = pageProbe{}
-			p, err := st.ReadChanges(ctx, ChangeFeedRead{DefName: readDef, Latest: true, afterPage: probe.hook()})
+			var atLatest pageProbe
+			page, err := st.ReadChanges(ctx, ChangeFeedRead{DefName: readDef, After: &latest, Limit: 100, afterPage: atLatest.hook()})
 			if err != nil {
-				t.Fatalf("read latest: %v", err)
+				t.Fatalf("the feed refused its own latest cursor (at @@DBTS %d) on an idle database: %v", latest.Pos.XID, err)
 			}
-			if probe.bound-1 == probe.hi {
-				latest = p.Next
-				break
+			hi = atLatest.hi
+			// The move check comes BEFORE the no-rows check: with hi moved, a row above latest is legitimate, and only with hi unmoved is a row a finding.
+			if latest.Pos.XID != hi {
+				moves = append(moves, fmt.Sprintf("round %d: %d -> %d before the cursor at latest was read back", round, latest.Pos.XID, hi))
+				t.Logf("round %d of %d: @@DBTS moved from %d to %d between the reads; %s", round, dbtsStableRounds, latest.Pos.XID, hi, mssqlMoveEvidenceNow(rig))
+				continue
 			}
+			if len(page.Rows) != 0 {
+				t.Fatalf("an idle feed returned rows: %v", positions(page))
+			}
+			t.Logf("precondition: round %d: hi (@@DBTS) = %d, latest = %d", round, hi, latest.Pos.XID)
+			above := latest
+			above.Pos.XID = hi + 1
+			var probe2 pageProbe
+			_, err = st.ReadChanges(ctx, ChangeFeedRead{DefName: readDef, After: &above, Limit: 100, afterPage: probe2.hook()})
+			if probe2.calls.Load() == 0 { // the read failed before it reported a high-water mark: a finding about the read, not a moved mark
+				t.Fatalf("the read at hi+1 (%d) failed before it reported a high-water mark: %v", hi+1, err)
+			}
+			if probe2.hi != hi {
+				moves = append(moves, fmt.Sprintf("round %d: %d -> %d between the at-latest and hi+1 reads", round, hi, probe2.hi))
+				t.Logf("round %d of %d: @@DBTS moved from %d to %d between the reads; %s", round, dbtsStableRounds, hi, probe2.hi, mssqlMoveEvidenceNow(rig))
+				continue
+			}
+			if err != ErrChangeFeedCursorExpired {
+				t.Fatalf("a cursor one above @@DBTS (%d): err = %v, want ErrChangeFeedCursorExpired", hi+1, err)
+			}
+			confirmed = true
 		}
-		page, err := st.ReadChanges(ctx, ChangeFeedRead{DefName: readDef, After: &latest, Limit: 100, afterPage: probe.hook()})
-		if err != nil {
-			t.Fatalf("the feed refused its own latest cursor (at @@DBTS %d) on an idle database: %v", latest.Pos.XID, err)
-		}
-		if len(page.Rows) != 0 {
-			t.Fatalf("an idle feed returned rows: %v", positions(page))
-		}
-		hi := probe.hi
-		if latest.Pos.XID != hi {
-			t.Fatalf("UNMEASURED: the feed's latest cursor %d was not at @@DBTS %d when read back", latest.Pos.XID, hi)
-		}
-		t.Logf("precondition: hi (@@DBTS) = %d, latest = %d", hi, latest.Pos.XID)
-		above := latest
-		above.Pos.XID = hi + 1
-		var probe2 pageProbe
-		_, err = st.ReadChanges(ctx, ChangeFeedRead{DefName: readDef, After: &above, Limit: 100, afterPage: probe2.hook()})
-		if probe2.hi != hi {
-			t.Fatalf("UNMEASURED: @@DBTS moved from %d to %d between the reads, so the cursor above it proves nothing", hi, probe2.hi)
-		}
-		if err != ErrChangeFeedCursorExpired {
-			t.Fatalf("a cursor one above @@DBTS (%d): err = %v, want ErrChangeFeedCursorExpired", hi+1, err)
+		if !confirmed {
+			t.Fatalf("UNMEASURED: in %d rounds @@DBTS never held still across the reads, so a cursor above it proves nothing (%s); %s", dbtsStableRounds, strings.Join(moves, "; "), mssqlMoveEvidenceNow(rig))
 		}
 		huge := latest
 		huge.Pos.XID = math.MaxUint64
@@ -224,6 +345,13 @@ func TestAnIdleSQLServerFeedAnswersItsOwnLatestCursorAndOneAboveIsExpired(t *tes
 			t.Fatalf("a cursor above MaxInt64: err = %v, want ErrChangeFeedCursorExpired", err)
 		}
 	})
+}
+
+// mssqlMoveEvidenceNow is mssqlDBTSMoveEvidence on a context of its own, so the evidence is still taken after the test's 30 s budget has run out.
+func mssqlMoveEvidenceNow(rig *mssqlFeedRig) string {
+	ctx, cancel := context.WithTimeout(context.Background(), mssqlReadDeadlineMS)
+	defer cancel()
+	return mssqlDBTSMoveEvidence(ctx, rig)
 }
 
 func TestADisabledSQLServerFeedRefusesEveryRead(t *testing.T) {
