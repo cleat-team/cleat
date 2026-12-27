@@ -1,0 +1,26 @@
+D-I task 5: runtime coverage predicate and mixed-version gate (cleat#5142; Refs #5116, #3552)
+
+serial-after: cleat-5142-di-4-generation-lifecycle
+
+Real serial hold: this task builds on task 4's generation lifecycle and recovery barrier (`internal/schedulecoverage/` permits and lifecycle routes, `cmd/cleat-coverage-controller/`) and shares `engine/`, `cmd/cleat-worker/` and the D-I tests with cleat-5142-di-4-generation-lifecycle. Dispatch only after cleat-5142-di-4-generation-lifecycle has merged. No migration expected; if the plan proves one is genuinely required, stop and say why.
+
+## Scope
+
+- **Runtime coverage predicate (r2).** Request-scoped read through engine `db` (shard 0 on sharded) as the runtime role (`cleat_app` / `cleat_app_role`), one consistent query: the worker's controller-issued deployment/lineage/incarnation/generation must match the live `admin.schedule_coverage_state` permit and no `admin.schedule_coverage_marks` row may exist for the lineage (a mark always vetoes). Bound to the engine pool's gateway identity and routing target. Missing/stale/wrong pool/changed generation/mark/absent schema/denied SELECT/timeout/read error withholds; a complete ordinary 200 is preserved; enumeration errors are unchanged. Expose the helper S5e will call, with the generation binding and recheck. Listings stay unmarked (no header here); guarded mutation admission stays closed.
+- **Worker admit/redeem protocol.** Wire the production callers for `Admit`/`Redeem`/`Release` through the controller protocol (the reference stays behind the same protocol). A covered request acquires an admission bound to generation and destination before enumeration, holds it while eligible, loses eligibility when the generation changes (G1 request cannot redeem under G2; a late old-generation response cannot drive a write). A legacy/unregistered/unverified worker or an inactive/empty registry obtains no admission.
+- **Mixed-version gate (r5) and tests on both dialects with restricted roles.** `TestEmptyCoverageRegistryDoesNotAdmitLegacyShard`, `TestUnverifiedPeerCannotUseCoveredEndpoints` (both dialects, including D2 on SQL Server), `TestCoverageReadErrorWithholdsBothHeaders`, `TestIncompleteOrUnwiredListingCannotMark`; plus co-located positive predicate on both dialects (listing still unmarked), mark veto beside a live permit, changed-generation invalidation of an in-flight request, stale/superseded four-id tuple refused, legacy worker has no admission path. Real restricted connections, never a superuser stand-in; an always-failing read fails the positive control. Per-dialect DSN runs with only that dialect's DSN, skips read, skip-ledger fragments before the first push, mutants for the permit-id match, mark veto, error-withholds rule and generation-change invalidation.
+- **Docs:** append "Task 5 as built" to `docs/design/schedule-coverage-guard.md`; `docs/reference/worker-config.md` only if a flag/credential is added; one `changelog.d/` fragment.
+
+**Not:** S5e (route wiring, the `X-Cleat-Schedules-Guarded` header, guarded schedule routes and their 501 behavior, the HTTP coverage controls, the guarded-write generation interlock — listings stay unmarked), S5c/S5d/S5, #5143, guarded drains, the platform-side production managed profile (task 1), changes to the controller lifecycle/recovery barrier, new migrations (none expected).
+
+## Files
+
+`engine/` (the coverage predicate read and its tests, `schedule_coverage_*.go`), `internal/schedulecoverage/` (the worker-facing admit/redeem client and protocol only if a route or type is missing; name each in the PR), `cmd/cleat-worker/` (the worker wiring, `schedule_coverage_*.go`, boot/route tests), `cmd/cleat-coverage-controller/` only if the worker-facing admit/redeem route needs exposing (name it), `docs/design/schedule-coverage-guard.md`, `docs/reference/worker-config.md` only if a flag or credential is added, `scripts/skip-ledger.d/`, `scripts/skip-baseline.txt`, `scripts/exported-test-only-baseline.txt` only if a previously test-only symbol gains a production caller (name it), `scripts/entity-contract.tsv`, `scripts/migration-citation-baseline.txt`, one `changelog.d/` fragment. Anything else it needs, name it in the PR body.
+
+## Tests and safety
+
+Run per dialect with only that dialect's DSN (ephemeral `postgres:17-alpine` and SQL Server containers, `-p 127.0.0.1::…`, one at a time, removed with `docker rm -f -v` on every exit path), read the skips, add skip-ledger fragments before the first push, and run the repo's tree-scanning guards. Use the restricted runtime, publisher and mark-writer roles, never a superuser stand-in. State in the PR body what containers you created and that each is gone. The shared machine rules apply: no `go clean -cache`/`-modcache` or prune; kill only a PID you started; check `/Users/Shared/localssd/rcownie/DISK-LOW` before heavy work; never print or log a credential or secret.
+
+## PR
+
+READY; `Refs #5142`, `Refs #5116`, `Refs #3552` on their own lines; `Closes nothing.`; body Summary, Verification (each command with its result line), Deviations (or none), Not done; commits end with trailers contiguous and last; branch `feature/cleat-5142-di-5-runtime-coverage-predicate`; merge by the agent; never merge on red.
