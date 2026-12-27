@@ -130,7 +130,7 @@ replay; so is a sleep taken with `h.DurableSleep()` (`h.sleep()` in Python).
 **Which path a guest takes follows its artifact, not its language**: `isComponentWasm` in `engine/backend_wasmtime.go` sends a Component Model binary down
 the component path and anything else down the core-module path. Python and C# ship components; Go ships a core module; Rust's guest is a
 `wasm32-unknown-unknown` core module (`tests/cross-language`), where what `Instant::now` does was **not looked at**; JavaScript (the TypeScript guest) was looked at once, 2026-12-09 (cleat#4430): there is no
-`performance` in the guest, and `Date.now()` returns the recorded value on a run and on its replay; Java was **not checked** for a monotonic clock. So the heading's claim is as wide as the two rows above it, and no wider.
+`performance` in the guest, and `Date.now()` returns the recorded value on a run and on its replay; a Java guest cannot read one at all (`System.nanoTime` fails to load, measured with TeaVM 0.10.2, cleat#4429; see J021 below). So the heading's claim is as wide as the two rows above it, and no wider.
 
 **Why the component path is not simply pinned.** A shadow of that interface replaces all of it, and the interface also exports `subscribe-instant` and
 `subscribe-duration`, which return `pollable` resources the host cannot supply from outside the WASI implementation it links. Measured: a guest
