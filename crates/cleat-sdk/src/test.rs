@@ -27,7 +27,7 @@
 //!     // Run the workflow
 //!     let result = env.run_workflow(|h: &MockHostCalls, input: &str| -> String {
 //!         // Workflow logic using h instead of real HostCalls
-//!         let outcome = h.cleat_call("payment", "charge", input);
+//!         let outcome = h.cleat_call("payment", "charge", input); // Result<String, CallError>
 //!         format!("{{ \"status\": \"ok\", \"input\": {} }}", input)
 //!     }, r#"{"items":[]}"#);
 //!
@@ -47,6 +47,7 @@
 use std::collections::HashMap;
 
 use crate::host_calls::{AwaitedSignal, FetchResult, RetryPolicy};
+use crate::CallError;
 use crate::signal_envelope::{decode_signal_envelope, encode_signal_envelope};
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -69,7 +70,7 @@ struct CallStub {
     service: String,
     operation: String,
     response: String,
-    error: Option<String>,
+    error: Option<CallError>,
 }
 
 /// A pending signal in the test environment's signal queue.
@@ -92,7 +93,7 @@ struct PluginCallStub {
     plugin_name: String,
     function_name: String,
     result: String,
-    error: Option<String>,
+    error: Option<CallError>,
 }
 
 /// State of a durable promise in the test environment.
@@ -222,31 +223,36 @@ impl MockHostCalls {
     // ────────────────────────────────────────────
 
     /// Make a recorded API call to an external service.
-    /// Returns `(response_json, error_message)` matching the Rust SDK's `HostCalls::cleat_call`.
+    /// Returns `Result<String, CallError>`, the shape of the Rust SDK's `HostCalls::cleat_call` (cleat#5272): a stubbed failure
+    /// keeps its code, and the retry simulation fails with `CallError::Host { code: 2, .. }`, the retryable code the engine gives
+    /// a transient failure.
     pub fn cleat_call(
         &mut self,
         service: &str,
         operation: &str,
         request_json: &str,
-    ) -> (String, Option<String>) {
+    ) -> Result<String, CallError> {
         // Retry simulation
         if self.retry_sim_count > 0 {
             let key = format!("{}/{}", service, operation);
             let attempt = self.retry_sim_attempts.entry(key.clone()).or_insert(0);
             if *attempt < self.retry_sim_count {
                 *attempt += 1;
-                let err = format!(
-                    "simulated transient failure for {} (attempt {}/{})",
-                    key, *attempt, self.retry_sim_count
-                );
+                let err = CallError::Host {
+                    code: 2,
+                    message: format!(
+                        "simulated transient failure for {} (attempt {}/{})",
+                        key, *attempt, self.retry_sim_count
+                    ),
+                };
                 self.call_history.push(CallRecord {
                     service: service.to_string(),
                     operation: operation.to_string(),
                     request: request_json.to_string(),
                     response: String::new(),
-                    error: Some(err.clone()),
+                    error: Some(err.to_string()),
                 });
-                return (String::new(), Some(err));
+                return Err(err);
             }
         }
 
@@ -267,21 +273,27 @@ impl MockHostCalls {
                 operation: operation.to_string(),
                 request: request_json.to_string(),
                 response: resp.clone(),
-                error: err.clone(),
+                error: err.as_ref().map(|e| e.to_string()),
             });
-            return (resp, err);
+            return match err {
+                Some(e) => Err(e),
+                None => Ok(resp),
+            };
         }
 
         // No stub registered
-        let err = format!("no stub registered for {}.{}", service, operation);
+        let err = CallError::Failed(format!(
+            "no stub registered for {}.{}",
+            service, operation
+        ));
         self.call_history.push(CallRecord {
             service: service.to_string(),
             operation: operation.to_string(),
             request: request_json.to_string(),
             response: String::new(),
-            error: Some(err.clone()),
+            error: Some(err.to_string()),
         });
-        (String::new(), Some(err))
+        Err(err)
     }
 
     /// Typed version of cleat_call_with_retry. In mock mode, delegates to cleat_call.
@@ -291,14 +303,12 @@ impl MockHostCalls {
         operation: &str,
         request: &T,
         _retry_policy: &RetryPolicy,
-    ) -> Result<R, String> {
-        let request_json =
-            serde_json::to_string(request).map_err(|e| format!("serialize: {}", e))?;
-        let (resp_json, err) = self.cleat_call(service, operation, &request_json);
-        if let Some(e) = err {
-            return Err(e);
-        }
-        serde_json::from_str(&resp_json).map_err(|e| format!("deserialize: {}", e))
+    ) -> Result<R, CallError> {
+        let request_json = serde_json::to_string(request)
+            .map_err(|e| CallError::Failed(format!("serialize: {}", e)))?;
+        let resp_json = self.cleat_call(service, operation, &request_json)?;
+        serde_json::from_str(&resp_json)
+            .map_err(|e| CallError::Failed(format!("deserialize: {}", e)))
     }
 
     /// Typed cleat_call with heartbeat interval. Delegates to cleat_call in mock mode.
@@ -308,14 +318,12 @@ impl MockHostCalls {
         operation: &str,
         request: &T,
         _heartbeat_interval_ms: i64,
-    ) -> Result<R, String> {
-        let request_json =
-            serde_json::to_string(request).map_err(|e| format!("serialize: {}", e))?;
-        let (resp_json, err) = self.cleat_call(service, operation, &request_json);
-        if let Some(e) = err {
-            return Err(e);
-        }
-        serde_json::from_str(&resp_json).map_err(|e| format!("deserialize: {}", e))
+    ) -> Result<R, CallError> {
+        let request_json = serde_json::to_string(request)
+            .map_err(|e| CallError::Failed(format!("serialize: {}", e)))?;
+        let resp_json = self.cleat_call(service, operation, &request_json)?;
+        serde_json::from_str(&resp_json)
+            .map_err(|e| CallError::Failed(format!("deserialize: {}", e)))
     }
 
     /// Simulate workflow suspension for a duration.
@@ -515,28 +523,26 @@ impl MockHostCalls {
         self.update_handlers.push(name.to_string());
     }
 
-    /// Call a plugin function via the host runtime.
+    /// Call a plugin function via the host runtime. Returns `Result<String, CallError>`, the shape of
+    /// `HostCalls::plugin_call` (cleat#5272).
     pub fn plugin_call(
         &mut self,
         plugin_name: &str,
         function_name: &str,
         _input_json: &str,
-    ) -> (String, Option<String>) {
+    ) -> Result<String, CallError> {
         for stub in &self.plugin_call_stubs {
             if stub.plugin_name == plugin_name && stub.function_name == function_name {
                 if let Some(ref err) = stub.error {
-                    return (String::new(), Some(err.clone()));
+                    return Err(err.clone());
                 }
-                return (stub.result.clone(), None);
+                return Ok(stub.result.clone());
             }
         }
-        (
-            String::new(),
-            Some(format!(
-                "no stub registered for plugin {}.{}",
-                plugin_name, function_name
-            )),
-        )
+        Err(CallError::Failed(format!(
+            "no stub registered for plugin {}.{}",
+            plugin_name, function_name
+        )))
     }
 
     /// Get the current workflow ID.
@@ -800,13 +806,20 @@ impl MockHostCalls {
         });
     }
 
-    /// Register a pre-programmed error for a call to `service.operation`.
+    /// Register a pre-programmed error for a call to `service.operation`. The call fails with `CallError::Failed(error)`, which
+    /// carries no code; use [`register_call_failure`](Self::register_call_failure) to stub a failure with one.
     pub fn register_call_error(&mut self, service: &str, operation: &str, error: &str) {
+        self.register_call_failure(service, operation, CallError::Failed(error.to_string()));
+    }
+
+    /// Register a pre-programmed failure for a call to `service.operation`: the call returns exactly this `CallError`, so a
+    /// workflow's handling of `code()` and `retryable()` can be tested (cleat#5272).
+    pub fn register_call_failure(&mut self, service: &str, operation: &str, error: CallError) {
         self.call_stubs.push(CallStub {
             service: service.to_string(),
             operation: operation.to_string(),
             response: String::new(),
-            error: Some(error.to_string()),
+            error: Some(error),
         });
     }
 
@@ -843,6 +856,21 @@ impl MockHostCalls {
             function_name: function_name.to_string(),
             result: result.to_string(),
             error: None,
+        });
+    }
+
+    /// Register a plugin call that fails with exactly this `CallError` (cleat#5272).
+    pub fn register_plugin_call_failure(
+        &mut self,
+        plugin_name: &str,
+        function_name: &str,
+        error: CallError,
+    ) {
+        self.plugin_call_stubs.push(PluginCallStub {
+            plugin_name: plugin_name.to_string(),
+            function_name: function_name.to_string(),
+            result: String::new(),
+            error: Some(error),
         });
     }
 
@@ -991,11 +1019,10 @@ impl Default for MockHostCalls {
 ///     // Run workflow
 ///     let result = env.run_workflow(
 ///         |host: &mut MockHostCalls, input: &str| -> String {
-///             let (resp, err) = host.cleat_call("payment", "charge", input);
-///             if let Some(e) = err {
-///                 return format!("{{ \"error\": \"{}\" }}", e);
+///             match host.cleat_call("payment", "charge", input) {
+///                 Err(e) => format!("{{ \"error\": \"{}\" }}", e),
+///                 Ok(resp) => format!("{{ \"result\": {} }}", resp),
 ///             }
-///             format!("{{ \"result\": {} }}", resp)
 ///         },
 ///         r#"{"amount": 5000}"#,
 ///     );
@@ -1031,6 +1058,22 @@ impl CleatTest {
     /// Register a stub error for a call to `service.operation`.
     pub fn register_call_error(&mut self, service: &str, operation: &str, error: &str) {
         self.mock.register_call_error(service, operation, error);
+    }
+
+    /// Register a stub failure, with its call-error code, for a call to `service.operation`.
+    pub fn register_call_failure(&mut self, service: &str, operation: &str, error: CallError) {
+        self.mock.register_call_failure(service, operation, error);
+    }
+
+    /// Register a plugin call that fails with exactly this `CallError`.
+    pub fn register_plugin_call_failure(
+        &mut self,
+        plugin_name: &str,
+        function_name: &str,
+        error: CallError,
+    ) {
+        self.mock
+            .register_plugin_call_failure(plugin_name, function_name, error);
     }
 
     /// Register a stub for a child workflow.
@@ -1197,10 +1240,10 @@ mod tests {
         let mut env = CleatTest::new();
         env.register_call_stub("payment", "charge", r#"{"id":"ch_123"}"#);
 
-        let (resp, err) = env
+        let resp = env
             .mock
-            .cleat_call("payment", "charge", r#"{"amount":5000}"#);
-        assert!(err.is_none());
+            .cleat_call("payment", "charge", r#"{"amount":5000}"#)
+            .unwrap();
         assert_eq!(resp, r#"{"id":"ch_123"}"#);
         assert_eq!(env.mock.call_count("payment", "charge"), 1);
     }
@@ -1210,26 +1253,62 @@ mod tests {
         let mut env = CleatTest::new();
         env.register_call_error("payment", "charge", "service unavailable");
 
-        let (resp, err) = env
+        let err = env
             .mock
-            .cleat_call("payment", "charge", r#"{"amount":5000}"#);
-        assert!(resp.is_empty());
-        assert_eq!(err.unwrap(), "service unavailable");
+            .cleat_call("payment", "charge", r#"{"amount":5000}"#)
+            .unwrap_err();
+        assert_eq!(err, CallError::Failed("service unavailable".into()));
+        assert_eq!(err.code(), None);
+        assert_eq!(
+            env.mock.call_history[0].error.as_deref(),
+            Some("service unavailable")
+        );
+    }
+
+    // cleat#5272: a stubbed failure keeps the code it was registered with, so a workflow's `code()` / `retryable()` handling
+    // is testable against the double.
+    #[test]
+    fn a_stubbed_coded_failure_keeps_its_code() {
+        let mut env = CleatTest::new();
+        env.register_call_failure(
+            "payment",
+            "charge",
+            CallError::Host {
+                code: 2,
+                message: "x".into(),
+            },
+        );
+        let err = env.mock.cleat_call("payment", "charge", "{}").unwrap_err();
+        assert_eq!(err.code(), Some(2));
+        assert!(err.retryable());
+        assert_eq!(env.mock.call_history[0].error.as_deref(), Some("x"));
+
+        env.register_plugin_call_failure(
+            "blobstore",
+            "get",
+            CallError::Host {
+                code: 3,
+                message: "denied".into(),
+            },
+        );
+        let err = env.mock.plugin_call("blobstore", "get", "{}").unwrap_err();
+        assert_eq!(err.code(), Some(3));
+        assert!(!err.retryable());
+        assert_eq!(err.to_string(), "denied");
     }
 
     #[test]
     fn test_no_stub_error() {
         let mut env = CleatTest::new();
-        let (resp, err) = env.mock.cleat_call("unknown", "op", r#"{}"#);
-        assert!(resp.is_empty());
-        assert!(err.unwrap().contains("no stub registered"));
+        let err = env.mock.cleat_call("unknown", "op", r#"{}"#).unwrap_err();
+        assert!(err.to_string().contains("no stub registered"));
     }
 
     #[test]
     fn test_assert_called() {
         let mut env = CleatTest::new();
         env.register_call_stub("svc", "op", r#"{}"#);
-        env.mock.cleat_call("svc", "op", r#"{}"#);
+        let _ = env.mock.cleat_call("svc", "op", r#"{}"#);
         assert!(env.assert_called("svc", "op"));
         assert!(env.assert_not_called("other", "op"));
     }
@@ -1320,23 +1399,26 @@ mod tests {
         env.mock.set_retry_simulation(2);
 
         // First two calls should fail
-        let (resp1, err1) = env
+        let err1 = env
             .mock
-            .cleat_call("payment", "charge", r#"{"amount":5000}"#);
-        assert!(resp1.is_empty());
-        assert!(err1.unwrap().contains("simulated transient failure"));
+            .cleat_call("payment", "charge", r#"{"amount":5000}"#)
+            .unwrap_err();
+        assert!(matches!(err1, CallError::Host { code: 2, .. }));
+        assert!(err1.retryable());
+        assert!(err1.to_string().contains("simulated transient failure"));
 
-        let (resp2, err2) = env
+        let err2 = env
             .mock
-            .cleat_call("payment", "charge", r#"{"amount":5000}"#);
-        assert!(resp2.is_empty());
-        assert!(err2.unwrap().contains("simulated transient failure"));
+            .cleat_call("payment", "charge", r#"{"amount":5000}"#)
+            .unwrap_err();
+        assert!(matches!(err2, CallError::Host { code: 2, .. }));
+        assert!(err2.to_string().contains("simulated transient failure"));
 
         // Third call should succeed
-        let (resp3, err3) = env
+        let resp3 = env
             .mock
-            .cleat_call("payment", "charge", r#"{"amount":5000}"#);
-        assert!(err3.is_none());
+            .cleat_call("payment", "charge", r#"{"amount":5000}"#)
+            .unwrap();
         assert_eq!(resp3, r#"{"id":"ch_123"}"#);
     }
 
@@ -1346,10 +1428,10 @@ mod tests {
         env.mock
             .register_plugin_call_stub("blobstore", "get", r#"{"data":"hello"}"#);
 
-        let (resp, err) = env
+        let resp = env
             .mock
-            .plugin_call("blobstore", "get", r#"{"key":"test"}"#);
-        assert!(err.is_none());
+            .plugin_call("blobstore", "get", r#"{"key":"test"}"#)
+            .unwrap();
         assert_eq!(resp, r#"{"data":"hello"}"#);
     }
 
@@ -1467,8 +1549,7 @@ mod tests {
 
         let result = env.run_workflow(
             |host: &mut MockHostCalls, input: &str| -> String {
-                let (resp, _err) = host.cleat_call("greeter", "hello", input);
-                resp
+                host.cleat_call("greeter", "hello", input).unwrap_or_default()
             },
             r#"{"name":"test"}"#,
         );
@@ -1480,7 +1561,7 @@ mod tests {
     fn test_reset() {
         let mut env = CleatTest::new();
         env.register_call_stub("svc", "op", r#"{}"#);
-        env.mock.cleat_call("svc", "op", r#"{}"#);
+        let _ = env.mock.cleat_call("svc", "op", r#"{}"#);
         assert_eq!(env.call_count("svc", "op"), 1);
 
         env.reset();
