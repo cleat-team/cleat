@@ -66,6 +66,8 @@ var goFixtureExpectations = map[string]string{
 	"dagrunreal": "",
 	// cleat#4691: the guest of the real-worker determinism test for a cancel poll after a resume. Must verify cleanly.
 	"cancelpollreplay": "",
+	// cleat#3782: the guest of the real-worker test of a parent that awaits a child which finished first. Must verify cleanly.
+	"awaitchildwake": "",
 	// cleat#1983: the same shape one level over -- its only route to the five
 	// host calls the agent loop makes is cleat/agentworkflow's //cleat:require
 	// directive. It must verify cleanly, and the import check in

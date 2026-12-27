@@ -565,6 +565,10 @@ type SuspendError struct {
 	Until      time.Time // if non-zero, the workflow should wake at this time
 	NewInput   string    // for continue_as_new: the new input payload
 	NewVersion int       // for continue_as_new with version: the new workflow version
+
+	// ChildWake names the children an await_child, await_any_child or await_all_children suspension is waiting on, so the finalize can wake the parent at
+	// once when one already settled (cleat#3782). Empty for every other suspension.
+	ChildWake ChildWake
 }
 
 func (e *SuspendError) Error() string {
@@ -595,6 +599,9 @@ type SuspendResult struct {
 	// EventWriteFailure is the first non-quota failure to persist a recorded event in this segment (cleat#4160), as text; empty when
 	// there was none. The worker counts it across suspensions (cleat#4167) and does not parse Reason to learn it.
 	EventWriteFailure string
+
+	// ChildWake is SuspendError.ChildWake, carried to the worker's finalize (cleat#3782). Empty for every suspension that is not a child await.
+	ChildWake ChildWake
 }
 
 // ExecutionResult holds the complete outcome of a workflow run.

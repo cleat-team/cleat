@@ -5340,7 +5340,9 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	}
 
 	queryStart := time.Now()
-	err = execStore.FinalizeWorkflowSegment(w.ctx, wf.ID, w.id, wf.Generation, newEvents, finalStatus, result, "", "", queryState, nextWakeAt)
+	// cleat#3782: a child await's suspension names the children, and the store checks them inside this finalize's transaction (engine/child_wake.go).
+	fctx := engine.WithChildWakeOf(w.ctx, suspended)
+	err = execStore.FinalizeWorkflowSegment(fctx, wf.ID, w.id, wf.Generation, newEvents, finalStatus, result, "", "", queryState, nextWakeAt)
 	finalizeElapsed := time.Since(queryStart)
 	if errors.Is(err, engine.ErrFenceLost) {
 		// Normal and expected under reaping: another worker now owns this
@@ -5374,11 +5376,17 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		return
 	}
 	w.Metrics.RecordDBQueryLatency(context.Background(), time.Since(queryStart), "finalize")
+	// Read outside the `ready` block below on purpose: the hold guard records every outermost call inside a suspension-conditioned block.
+	childWoke := engine.ChildWakeFired(fctx)
 
 	// A run suspended on a timer comes due at nextWakeAt, and nothing else wakes an idle worker for it (cleat#4491): schedule the poll for that moment. After the finalize SUCCEEDED, and
 	// not before it: a fence-lost or failed finalize returned above, and a nudge for a run this worker no longer owns would be a wasted claim.
 	if finalStatus == "ready" {
 		w.timerNudge.at(nextWakeAt)
+		if childWoke {
+			// cleat#3782: the store moved this run's wake to now because an awaited child had already finished; poll for it now, not at +30 s.
+			w.timerNudge.at(time.Now())
+		}
 	}
 
 	// finalStatus here is only ever "done" or "ready" (set a few lines up),
