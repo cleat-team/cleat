@@ -309,12 +309,18 @@ func (g *guest) dispatch(s step, path string) outcome {
 			return raised(err)
 		}
 		status, result, err := h.PollChild(runID)
-		if err != nil {
+		// cleat#5227: a FAILED child is an answer, not a host error. The adapter returns it as (status "failed", result, err) with err the
+		// child's own error text, and a host error as ("", "", err); the status field is what separates them, with no reading of the text. The
+		// guest states the failed child as the document the engine answered, as every other guest does.
+		if err != nil && status == "" {
 			return raised(err)
 		}
 		answer := map[string]string{"status": status}
 		if result != "" {
 			answer["result"] = result
+		}
+		if err != nil {
+			answer["error"] = fmt.Sprint(err)
 		}
 		raw, _ := json.Marshal(answer)
 		return outcome{Kind: "ok", Value: raw}
@@ -736,10 +742,16 @@ func (g *guest) dispatch(s step, path string) outcome {
 			return raised(err)
 		}
 		runID, result, err := h.AwaitAnyChild(runIDs)
-		if err != nil {
+		// cleat#5227: a failed WINNER is an answer, not a host error. The adapter returns it as (run id, "", err) with err the child's own error
+		// text, and a host error as ("", "", err); the run id is what separates them, with no reading of the text.
+		if err != nil && runID == "" {
 			return raised(err)
 		}
-		raw, _ := json.Marshal(childDocument(cleat.ChildResult{RunID: runID, Result: result}))
+		winner := cleat.ChildResult{RunID: runID, Result: result}
+		if err != nil {
+			winner.Error = fmt.Sprint(err)
+		}
+		raw, _ := json.Marshal(childDocument(winner))
 		return outcome{Kind: "ok", Value: raw}
 	case "await_promise":
 		// AwaitPromise takes a Duration, and time.Duration(ms) * time.Millisecond wraps for any ms above about 9.2e12, which the host would read as
