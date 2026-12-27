@@ -215,7 +215,7 @@ public static partial class ConformanceScript
                 return OkValue(new JsonObject { ["result"] = result.Result });
             }
             case "continue_as_new":
-                // The call RETURNS once the host accepts (cleat#5203, as Go and Python do): the run ends at the next host call, which the host
+                // The call RETURNS once the host accepts (cleat#5203, as Go and Python do): the run ends at the next host call that starts new work, which the host
                 // refuses with the stop, or at the script's own end. So this arm's `ok` is written, and RunStep lets the later stop through.
                 h.ContinueAsNew(Str(state, step, "input", "{}"));
                 return Ok();

@@ -17,8 +17,8 @@ import (
 // {"found":false} before). The entry is conformance/GroupW.cs.
 //
 // WHAT THIS HOLDS, AND WHAT IT DOES NOT. Each case is run as separate wakes of one history, as the worker runs them: a fresh segment, then a
-// REPLAY of the history it returned, with the store or the flag changed in between. There is no virtual clock; the one case that needs a
-// clock (the timeout) moves the recorded rows back instead, as the group tests above do (moveRecordsBack). The two-interruptions case and
+// REPLAY of the history it returned, with the store or the flag changed in between. The timeout case moves the recorded
+// rows' TimestampMs back; the mid-wait case fixes the wake's clock with engine.WithClock. The two-interruptions case and
 // the slice schedule are the engine's and the Python/Rust/TypeScript halves' to measure (engine/python_wait_for_event_update_wake_test.go,
 // tests/typescript/typescript_wait_for_event_update_wake_test.go): what is checked here is the C# half of the protocol, which is the
 // interruption's "D,K" payload being parsed, the update being served, and the call being made again with the host's own deadline and attempt.
@@ -177,7 +177,7 @@ func TestCSharpWaitForEventRefusesAnOverCapOrInfiniteTimeoutBeforeAnyCall(t *tes
 		param      string
 	}{
 		{"over the cap, ms", "ms", overCapMs, "timeoutMs"},
-		{"over the cap, timespan", "timespan", overCapMs, "timeoutMs"},
+		{"over the cap, timespan", "timespan", overCapMs, "timeout"},
 		{"infinite", "infinite", 0, "timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

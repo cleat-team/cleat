@@ -36,7 +36,13 @@ public sealed partial class HostCalls
         if (timeout == System.Threading.Timeout.InfiniteTimeSpan)
             throw new ArgumentOutOfRangeException(nameof(timeout), timeout,
                 "WaitForEvent has no unlimited form: pass a finite timeout (zero or less means do not wait)");
-        return WaitForEventMs(pluginName, functionName, input, eventNames, (long)WaitDuration.Ms(timeout));
+        // The cap is checked HERE, not left to WaitForEventMs, so the exception names the parameter the caller passed.
+        var ms = WaitDuration.Ms(timeout);
+        if (ms > (ulong)MaxWaitForEventTimeoutMs)
+            throw new ArgumentOutOfRangeException(nameof(timeout), timeout,
+                "WaitForEvent has no timeout above 100 years: the host packs the wait's absolute deadline to resume it, and a larger " +
+                "timeout wraps that deadline negative (cleat#4539)");
+        return WaitForEventMs(pluginName, functionName, input, eventNames, (long)ms);
     }
 
     /// <summary>
@@ -57,6 +63,10 @@ public sealed partial class HostCalls
     /// host failed it. An interruption whose payload is not two non-negative integers is also this, with code 9.</exception>
     public string WaitForEventMs(string pluginName, string functionName, string input, IReadOnlyList<string> eventNames, long timeoutMs)
     {
+        ArgumentNullException.ThrowIfNull(pluginName);
+        ArgumentNullException.ThrowIfNull(functionName);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(eventNames);
         // Validate BEFORE the dispatch: a refused argument must not run an update handler as a side effect on its way to the exception.
         if (timeoutMs > MaxWaitForEventTimeoutMs)
             throw new ArgumentOutOfRangeException(nameof(timeoutMs), timeoutMs,

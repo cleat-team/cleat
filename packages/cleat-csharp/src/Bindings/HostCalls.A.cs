@@ -73,8 +73,9 @@ public sealed partial class HostCalls
     /// <summary>
     /// Ends this run and starts the next with <paramref name="input"/> (history compaction): a long-running workflow calls this every so
     /// often so its history stays bounded. <b>This method returns after the host accepts the continuation</b>, as the Go and Python SDKs'
-    /// do (cleat#5203). The run is over from that point: the host ends it at the next host call, which it refuses with the stop, and
-    /// otherwise when the workflow returns, so code after the call runs only until then. Return from the workflow right after it.
+    /// do (cleat#5203). The run is over from that point: the host ends it at the next host call that starts new work, which it
+    /// refuses with the stop (a read or a query-state write is not refused), and otherwise when the workflow returns, so code after the
+    /// call runs only until then. Return from the workflow right after it.
     /// </summary>
     /// <param name="input">The new run's input, as JSON.</param>
     /// <exception cref="CleatSuspendException">The host stopped the workflow before it could accept the continuation (a stop that was

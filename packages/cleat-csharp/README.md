@@ -203,7 +203,7 @@ Every function in `python-sdk/wit/cleat.wit` is either bound or listed in `tests
 | What | Methods | File |
 |---|---|---|
 | Service calls, time, entropy, logging, identity, version, defers, cancellation | `Call`, `Sleep`/`SleepMs`, `Now`, `Random`, `Log`, `WorkflowId`, `RunId`, `Version`, `Defer`, `PollCancellation` | `HostCalls.cs` |
-| Retries, heartbeats, versioning, continue-as-new | `CallWithRetry` (takes a `RetryPolicy`), `CallWithHeartbeat`, `MinVersion`, `ContinueAsNew` (returns once the host accepts; the run ends at the next host call or the return, so return right after it) | `HostCalls.A.cs` |
+| Retries, heartbeats, versioning, continue-as-new | `CallWithRetry` (takes a `RetryPolicy`), `CallWithHeartbeat`, `MinVersion`, `ContinueAsNew` (returns once the host accepts; the run ends at the next host call that starts new work, or the return, so return right after it) | `HostCalls.A.cs` |
 | Child workflows | `ChildWorkflow`, `ChildWorkflowWithOptions`, `AwaitChild`, `AwaitAllChildren`, `AwaitAnyChild`, `PollChild` | `HostCalls.Children.cs` |
 | Locks, scopes, deterministic ids | `AcquireLock`, `ReleaseLock`, `SetScope`, `GetScope`, `Uuid` | `HostCalls.D.cs` |
 | Messaging and cron | `Send`, `ScheduleInvoke`, `ScheduleCron`, `DeleteCron`, `ListCrons` | `HostCalls.F.cs` |
@@ -215,7 +215,7 @@ Every function in `python-sdk/wit/cleat.wit` is either bound or listed in `tests
 | Updates and query state | `SetQueryState`, `RegisterUpdateHandler` (the result is a `JsonResult`), `DispatchUpdates`, `PollUpdate`, `CompleteUpdate` | `HostCalls.Updates.cs`, `JsonResult.cs` |
 
 The table lists methods only; the types they take or return (`RetryPolicy`, `ChildWorkflowOptions`, `ChildResult`, `FetchResponse`,
-`CronSchedule`, `SignalResult`, `PromiseResult`, `StreamChunk`, the `ParentClosePolicy` enum and the `WaitForeverMs` constant) are public too. Re-derive the method set with
+`CronSchedule`, `SignalResult`, `PromiseResult`, `StreamChunk`, the `ParentClosePolicy` enum and the `WaitForeverMs` and `MaxWaitForEventTimeoutMs` constants) are public too. Re-derive the method set with
 `grep -nE '^\s+public [^=()]*\(' packages/cleat-csharp/src/Bindings/*.cs`.
 
 **Not bound, on purpose:** `durable-register-query-handler`. Publish queryable state with `SetQueryState` instead; see
