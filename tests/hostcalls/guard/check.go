@@ -44,11 +44,11 @@ var permanentFor = map[string]map[string]string{
 	// AND awaits), `dispatchUpdates` (polls and completes), and `drainDefers` (the drain bracket).
 	"typescript": {
 		"core:cleat_interrupt_requested": "packages/cleat-ts/host-calls.json:62",
-		"core:cleat_child_workflow":      "packages/cleat-ts/index.ts:355",
-		"core:cleat_await_child":         "packages/cleat-ts/index.ts:355",
+		"core:cleat_child_workflow":      "packages/cleat-ts/index.ts:357",
+		"core:cleat_await_child":         "packages/cleat-ts/index.ts:357",
 		"core:cleat_poll_update":         "packages/cleat-ts/groups/updates.ts:103",
 		"core:cleat_complete_update":     "packages/cleat-ts/groups/updates.ts:144",
-		"core:cleat_defer_phase":         "packages/cleat-ts/index.ts:444",
+		"core:cleat_defer_phase":         "packages/cleat-ts/index.ts:446",
 	},
 }
 
