@@ -219,16 +219,25 @@ const suiteDatabaseTTL = 6 * time.Hour
 // timestamped per-test scratch databases under the reserved cleat_scr prefix.
 var runDatabaseName = regexp.MustCompile(`^(?:cleat_test_[a-z][a-z0-9_]{0,27}_r([0-9]{10})_[0-9a-f]{8}|cleat_scr_r([0-9]{10})_[a-z2-7]{25}[aeimquy4]_[1-9a-z][0-9a-z]{0,12})$`)
 
+// IsSweepableDatabaseName reports whether name is one the stale-database sweep
+// may drop once it is old enough: a generated suite database or an engine
+// scratch database under the reserved cleat_scr prefix. A test that mints a
+// scratch name asserts it through this predicate, so a rename of the prefix
+// cannot leave its databases outside the sweep.
+func IsSweepableDatabaseName(name string) bool {
+	return runDatabaseName.MatchString(name)
+}
+
 // staleSuiteDatabases is pure: given names on the server, it returns those this
 // helper minted for a run that started more than ttl before now. A timestamp in
 // the future (clock skew) is not stale.
 func staleSuiteDatabases(names []string, now time.Time, ttl time.Duration) []string {
 	var out []string
 	for _, n := range names {
-		m := runDatabaseName.FindStringSubmatch(n)
-		if m == nil {
+		if !IsSweepableDatabaseName(n) {
 			continue
 		}
+		m := runDatabaseName.FindStringSubmatch(n)
 		unix, err := strconv.ParseInt(m[1]+m[2], 10, 64)
 		if err != nil {
 			continue

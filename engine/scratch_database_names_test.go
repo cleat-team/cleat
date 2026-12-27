@@ -27,16 +27,19 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(runEngineTests(m))
+	os.Exit(runEngineTests(m, os.Stderr))
 }
 
-func runEngineTests(m *testing.M) int {
+// runEngineTests takes the test runner and the warning writer as parameters so
+// a test can drive the same path TestMain takes with an unusable maintenance
+// database (TestTheEngineSuiteRunsItsTestsWhenTheMaintenanceDatabaseIsUnusable).
+func runEngineTests(m interface{ Run() int }, warnings io.Writer) int {
 	flag.Parse()
 	if flag.Lookup("test.list").Value.String() != "" {
 		return m.Run()
 	}
 
-	release, err := lockEnginePostgresSuite(os.Stderr)
+	release, err := lockEnginePostgresSuite(warnings)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -148,6 +151,70 @@ func TestEngineSuiteLockAllowsUnavailableMaintenance(t *testing.T) {
 				t.Errorf("expected a serialization warning for %q, got %q", tc.reason, warnings.String())
 			}
 		})
+	}
+}
+
+// fakeEngineRunner stands in for *testing.M. It returns a nonzero code so
+// runEngineTests does not reach DropThisRunsSuiteDatabases, which would open a
+// connection of its own.
+type fakeEngineRunner struct{ ran int }
+
+func (f *fakeEngineRunner) Run() int { f.ran++; return 3 }
+
+// TestTheEngineSuiteRunsItsTestsWhenTheMaintenanceDatabaseIsUnusable pins both
+// fail-open paths of lockEnginePostgresSuite as TestMain takes them: an
+// unusable maintenance database warns and the engine's tests still run, rather
+// than the whole package exiting before the first test. The sibling test above
+// pins what lockEnginePostgresSuite returns; this one pins what runEngineTests
+// does with it, so a revert of the warning to an error or an exit turns this
+// test red while the sibling stays green.
+func TestTheEngineSuiteRunsItsTestsWhenTheMaintenanceDatabaseIsUnusable(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, dsn, reason string }{
+		{"malformed DSN", "postgres://[invalid", "could not parse PostgreSQL connection settings"},
+		{"connection refused", "postgres://" + addr + "/test?sslmode=disable&connect_timeout=1", "could not connect to the PostgreSQL maintenance database"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLEAT_TEST_POSTGRES", tc.dsn)
+			var warnings bytes.Buffer
+			runner := &fakeEngineRunner{}
+			if code := runEngineTests(runner, &warnings); code != 3 {
+				t.Errorf("runEngineTests returned %d, want the runner's own code 3 (the lock must not decide the exit)", code)
+			}
+			if runner.ran != 1 {
+				t.Errorf("the runner ran %d times, want exactly once after a fail-open warning", runner.ran)
+			}
+			if !strings.Contains(warnings.String(), "running engine tests without PostgreSQL suite serialization: "+tc.reason) {
+				t.Errorf("expected a serialization warning for %q, got %q", tc.reason, warnings.String())
+			}
+		})
+	}
+}
+
+// TestAScratchDatabaseNameIsSweepable ties scratchDatabaseName to the pattern
+// the stale-database sweep uses. The two are written in different packages and
+// a change to either alone leaves scratch databases that nothing reclaims.
+func TestAScratchDatabaseNameIsSweepable(t *testing.T) {
+	if name := scratchDatabaseName(t); !testutil.IsSweepableDatabaseName(name) {
+		t.Errorf("scratchDatabaseName produced %q, which the stale-database sweep would not reclaim", name)
+	}
+	// Known negatives: each is a plausible near miss, and the sweep must leave it alone.
+	for _, name := range []string{
+		"cleat_scr_x123_" + strings.Repeat("a", 26) + "_1",                         // wrong prefix shape
+		"cleat_scr_r123456789_" + strings.Repeat("a", 26) + "_1",                   // a 9-digit timestamp
+		"cleat_scr_r1700000000_" + strings.ToUpper(strings.Repeat("a", 26)) + "_1", // upper-case tag
+		"cleat", // an ordinary database
+	} {
+		if testutil.IsSweepableDatabaseName(name) {
+			t.Errorf("IsSweepableDatabaseName(%q) = true, want false", name)
+		}
 	}
 }
 
