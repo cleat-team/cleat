@@ -227,7 +227,7 @@
     },
     {
       "id": "await-any-child/first-settled-of-two",
-      "why": "two children, the first still running and the second finished: the await answers the SETTLED member's run id and result, naming it (S.value), not the first id it was handed and not a wait for both. The engine reads the run ids one at a time in sorted order (engine/children.go:601-627), so the effects list is stable: the running child is read, then the finished one. The one-child cases cannot tell an any-child from one that answers its first id whatever its state",
+      "why": "two children, the first still running and the second finished: the await answers the SETTLED member's run id and result, naming it (S.value), not the first id it was handed and not a wait for both. The engine reads the run ids one at a time in sorted order (engine/children.go:602-628), so the effects list is stable: the running child is read, then the finished one. The one-child cases cannot tell an any-child from one that answers its first id whatever its state",
       "host": {
         "seed": {
           "child:c1": {

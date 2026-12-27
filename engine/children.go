@@ -358,7 +358,8 @@ var awaitChildStep = stepSpec{
 		// Child not completed -- record the await EMPTY and suspend. The empty record is what a later wake finds and answers over.
 		c.Record(EventRecord{Step: s.stepCount, EventType: EventTypeAwaitChild, RunID: runID})
 		s.suspendErr = &SuspendError{
-			Reason: fmt.Sprintf("await_child(%s)", runID),
+			Reason:    fmt.Sprintf("await_child(%s)", runID),
+			ChildWake: newChildWake([]string{runID}, false), // cleat#3782: the finalize checks this child before it sleeps the fallback
 		}
 		return packAwaitChildResultSuspend()
 	},
@@ -636,7 +637,7 @@ var awaitAnyChildStep = stepSpec{
 		if len(c.Prefix) == 0 {
 			c.Record(EventRecord{Step: s.stepCount, EventType: EventTypeAwaitAnyChild, Request: runIDsJSON})
 		}
-		s.suspendErr = &SuspendError{Reason: fmt.Sprintf("await_any_child(%s)", runIDsJSON)}
+		s.suspendErr = &SuspendError{Reason: fmt.Sprintf("await_any_child(%s)", runIDsJSON), ChildWake: newChildWake(runIDs, false)} // cleat#3782
 		return packAwaitChildResultSuspend()
 	},
 }
@@ -796,9 +797,17 @@ var awaitAllChildrenStep = stepSpec{
 			if !isPending {
 				continue
 			}
+			// cleat#3782: every pending id, not only the first the loop reaches, and the wake is due only when ALL of them settled.
+			var stillPending []string
+			for j, p := range pending {
+				if p {
+					stillPending = append(stillPending, runIDs[j])
+				}
+			}
 			c.Record(EventRecord{Step: s.stepCount, EventType: EventTypeAwaitAllChildren, Request: runIDsJSON})
 			s.suspendErr = &SuspendError{
-				Reason: fmt.Sprintf("await_all_children(%s)", runIDs[i]),
+				Reason:    fmt.Sprintf("await_all_children(%s)", runIDs[i]),
+				ChildWake: newChildWake(stillPending, true),
 			}
 			return packAwaitChildResultSuspend()
 		}

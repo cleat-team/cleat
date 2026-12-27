@@ -1,0 +1,1 @@
+test-go/commands	2	^TestAParentAwaitingAChildThatFinishedFirstWakesAtOnce/(mysql|mssql)$	Guards cleat#3782 through the real worker: runs PostgreSQL in this job and skips the two other dialects. Measured by name with only the PostgreSQL DSN set.

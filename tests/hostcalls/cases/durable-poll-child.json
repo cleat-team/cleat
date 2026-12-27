@@ -42,7 +42,7 @@
   "cases": [
     {
       "id": "poll-child/completed",
-      "why": "PollChild answers a terminal child from GetChildResult and, for a terminal one, GetChildCompletedAtMs against the parent's durable time (engine/children.go:422-488); the runner seeds a completion instant a second before S0. It records no event, so a replay reads both again: R.reenter",
+      "why": "PollChild answers a terminal child from GetChildResult and, for a terminal one, GetChildCompletedAtMs against the parent's durable time (engine/children.go:423-489); the runner seeds a completion instant a second before S0. It records no event, so a replay reads both again: R.reenter",
       "host": {
         "seed": {
           "child:c2": {

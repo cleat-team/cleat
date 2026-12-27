@@ -939,6 +939,21 @@ func (s *PostgresStore) finalizeWorkflowSegmentInner(ctx context.Context, runID,
 	}
 	defer tx.Rollback()
 
+	// cleat#3782: a segment that ends `ready` on a child await first share-locks the awaited rows that are this run's children, before anything else in this
+	// transaction. A child that committed `done` is seen now, and a child's write in flight is waited for; one that starts after the lock waits for this commit,
+	// and its own wake then finds this run `ready`. Reset first: a retried attempt starts from nothing.
+	setChildWakeFired(ctx, false)
+	var childDue bool
+	if finalStatus == "ready" {
+		if cw, ok := childWakeFrom(ctx); ok {
+			due, err := s.lockAwaitedChildrenTx(ctx, tx, runID, cw)
+			if err != nil {
+				return fmt.Errorf("finalize workflow: check awaited children: %w", err)
+			}
+			childDue = due
+		}
+	}
+
 	// Append new events within the same transaction.
 	if err := s.appendEventsInTx(ctx, tx, runID, newEvents); err != nil {
 		return fmt.Errorf("finalize workflow: append events: %w", err)
@@ -985,9 +1000,20 @@ func (s *PostgresStore) finalizeWorkflowSegmentInner(ctx context.Context, runID,
 		return ErrFenceLost
 	}
 
+	// cleat#3782: the procedure has written this run `ready` with the caller's wake; an awaited child that was already settled brings it forward to now.
+	var childWoke bool
+	if childDue {
+		woke, err := s.wakeParentNowTx(ctx, tx, runID)
+		if err != nil {
+			return fmt.Errorf("finalize workflow: wake on settled child: %w", err)
+		}
+		childWoke = woke
+	}
+
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	setChildWakeFired(ctx, childWoke)
 
 	// Best-effort cleanup for terminal statuses (post-commit).
 	if finalStatus == "done" || finalStatus == "failed" {

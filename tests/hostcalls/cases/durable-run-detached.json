@@ -12,7 +12,7 @@
   "na": {
     "L.response.over": "n/a: this call's response is a fixed-size id or a bare word, with no host-supplied variable string, so there is nothing that could exceed the response ceiling",
     "S.value": "n/a: this call returns no value (`returns_word`): the engine reports success as a word with no payload",
-    "N.no-store": "n/a: the child store is always configured by the runner (the engine mints an id and succeeds when it is not; children.go:959-961), so there is no no-store message to assert",
+    "N.no-store": "n/a: the child store is always configured by the runner (the engine mints an id and succeeds when it is not; children.go:968-970), so there is no no-store message to assert",
     "V.input": "n/a: an input is opaque text; the host records and forwards it without parsing it"
   },
   "codes": {
@@ -95,7 +95,7 @@
     },
     {
       "id": "run-detached/diverge",
-      "why": "a detached run's replay identity is the event type AND the name (engine/children.go:880-891), so the variant names another workflow",
+      "why": "a detached run's replay identity is the event type AND the name (engine/children.go:889-900), so the variant names another workflow",
       "steps": [
         {
           "op": "run_detached",
@@ -153,7 +153,7 @@
     },
     {
       "id": "run-detached/refused-in-a-defer-segment",
-      "why": "a detached run is refused inline in a defer segment (engine/children.go:923), so the d_slot is `inline`: its flag is `stop` with no `refused`",
+      "why": "a detached run is refused inline in a defer segment (engine/children.go:932), so the d_slot is `inline`: its flag is `stop` with no `refused`",
       "scaffold": "defer",
       "steps": [
         {
