@@ -1,12 +1,12 @@
-"""``cleat_sdk.vet`` warning for a real-time clock read or sleep in workflow code (cleat#4396).
+"""``cleat_sdk.vet`` error for a real-time clock read or sleep in workflow code (cleat#4396).
 
 A Python or C# workflow reads the host's own monotonic clock: ``wasi:clocks/monotonic-clock`` is not shadowed, because a shadow replaces the whole
 interface and its ``subscribe-instant`` / ``subscribe-duration`` return pollables the host cannot supply. Measured 2026-11-23 on componentize-py
 0.25.1 with the probe from cleat#4396: two runs of one workflow id read different monotonic values (``mono_delta`` 0.5029 and 0.5021 for a
 ``time.sleep(0.5)``) and a ``while monotonic() - t0 < 0.5`` loop ran 41 then 42 iterations. The owner decided to keep the clock real and say so, so what
-changes is this warning.
+changed is this check. It was a warning under cleat#4396 and is an error since cleat#5310 (owner decision, 2026-12-27), so a workflow that reads these clocks no longer builds.
 
-- **PY016** (a WARNING, never an error) ``time.monotonic``, ``time.monotonic_ns``, ``time.perf_counter``, ``time.perf_counter_ns``,
+- **PY016** (an ERROR since cleat#5310; a warning under cleat#4396) ``time.monotonic``, ``time.monotonic_ns``, ``time.perf_counter``, ``time.perf_counter_ns``,
   ``time.process_time``, ``time.process_time_ns``, and a
   ``time.sleep`` written through an alias. A ``time.sleep`` written as ``time.sleep`` is the existing PY004 ERROR and is not reported twice.
 
@@ -15,10 +15,12 @@ What these tests pin is the RULE: which spellings are flagged, where, and what t
 
 from __future__ import annotations
 
+import json
 import textwrap
 
 import pytest
 
+from cleat_sdk import vet
 from cleat_sdk.vet import MONOTONIC_CLOCK_CALLS, PROCESS_TIME_CALLS, analyze_file
 
 MONOTONIC = ["monotonic", "monotonic_ns", "perf_counter", "perf_counter_ns"]
@@ -32,7 +34,10 @@ def _analyze(tmp_path, source: str):
 
 
 def _by_code(result, code: str) -> list[dict]:
-    return [w for w in result.warnings if w["code"] == code]
+    """The ERRORS carrying ``code``. A warning carrying it fails here first, so every ``== []`` below is two-sided: a regression of PY016 back to a
+    warning would otherwise leave the errors empty and pass every negative case."""
+    assert [w for w in result.warnings if w["code"] == code] == [], f"{code} reported as a warning: it is an error since cleat#5310"
+    return [e for e in result.errors if e["code"] == code]
 
 
 def _codes(items) -> set[str]:
@@ -59,15 +64,15 @@ def _wrap(body: str, top: str = "") -> str:
 
 @pytest.mark.parametrize("name", MONOTONIC)
 def test_py016_flags_each_monotonic_call(tmp_path, name) -> None:
-    """KNOWN POSITIVE: each of the four calls, written as the SDK's own docs would write them, is a warning and not an error."""
+    """KNOWN POSITIVE: each of the four calls, written as the SDK's own docs would write them, is an error and not a warning (cleat#5310)."""
     result = _analyze(tmp_path, _wrap(f"started = time.{name}()", top="import time\n"))
-    warnings = _by_code(result, "PY016")
-    assert len(warnings) == 1, result.warnings
-    w = warnings[0]
+    found = _by_code(result, "PY016")
+    assert len(found) == 1, result.errors
+    w = found[0]
     assert f"time.{name}()" in w["message"]
     assert "replay" in w["message"]
     assert "h.now()" in w["suggestion"]
-    assert "PY016" not in _codes(result.errors), "a warning must never refuse a build"
+    assert "PY016" not in _codes(result.warnings), "PY016 is an error: it refuses the build"
     assert w["line"] == 6 and w["file"].endswith("wf.py"), w
 
 
@@ -103,16 +108,16 @@ def test_py016_module_alias(tmp_path) -> None:
 @pytest.mark.parametrize("name", MONOTONIC)
 def test_py016_from_import(tmp_path, name) -> None:
     result = _analyze(tmp_path, _wrap(f"{name}()", top=f"from time import {name}\n"))
-    warnings = _by_code(result, "PY016")
-    assert len(warnings) == 1, result.warnings
-    assert f"time.{name}()" in warnings[0]["message"]
+    found = _by_code(result, "PY016")
+    assert len(found) == 1, result.errors
+    assert f"time.{name}()" in found[0]["message"]
 
 
 def test_py016_from_import_with_an_alias(tmp_path) -> None:
     result = _analyze(tmp_path, _wrap("clock()", top="from time import perf_counter_ns as clock\n"))
-    warnings = _by_code(result, "PY016")
-    assert len(warnings) == 1
-    assert "time.perf_counter_ns()" in warnings[0]["message"], (
+    found = _by_code(result, "PY016")
+    assert len(found) == 1
+    assert "time.perf_counter_ns()" in found[0]["message"], (
         "the message names the real function, not the alias"
     )
 
@@ -135,7 +140,7 @@ def test_time_sleep_written_plainly_is_the_existing_error_and_not_reported_twice
 
 
 def test_time_sleep_through_an_alias_is_the_same_py004_error(tmp_path) -> None:
-    """PY004 used to match the spelling ``time.sleep`` and nothing else, and the alias was only a PY016 warning (cleat#4396). It blocks the same way (cleat#4403), so it is the same error."""
+    """PY004 used to match the spelling ``time.sleep`` and nothing else, and the alias was only a PY016 warning under cleat#4396, before PY016 was an error. It blocks the same way (cleat#4403), so it is the same error."""
     for top, body in (
         ("import time as t\n", "t.sleep(1)"),
         ("from time import sleep\n", "sleep(1)"),
@@ -146,7 +151,7 @@ def test_time_sleep_through_an_alias_is_the_same_py004_error(tmp_path) -> None:
         assert len(errors) == 1, (top, body, result.warnings, result.errors)
         assert "time.sleep()" in errors[0]["message"] and "alias" in errors[0]["message"]
         assert "h.sleep(" in errors[0]["suggestion"]
-        assert _by_code(result, "PY016") == [], "reported once, as the error, not also as a warning"
+        assert _by_code(result, "PY016") == [], "reported once, as PY004, not also as PY016"
 
 
 def test_the_sleep_message_states_what_was_measured_about_the_instance_timeout(tmp_path) -> None:
@@ -205,8 +210,8 @@ def test_py016_only_what_the_workflow_executes_is_checked(tmp_path) -> None:
         "    reached()\n"
         "    return ''\n"
     )
-    warnings = _by_code(_analyze(tmp_path, source), "PY016")
-    assert [w["line"] for w in warnings] == [4], warnings
+    found = _by_code(_analyze(tmp_path, source), "PY016")
+    assert [w["line"] for w in found] == [4], found
 
 
 def test_py016_a_module_level_call_is_not_flagged_because_it_is_a_build_time_constant(
@@ -231,10 +236,10 @@ def test_py016_a_module_level_reference_is_flagged_where_it_is_called(tmp_path) 
     result = _analyze(
         tmp_path, _wrap("t0 = clock()", top="import time\nclock = time.perf_counter\n")
     )
-    warnings = _by_code(result, "PY016")
-    assert len(warnings) == 1, result.warnings
-    assert "time.perf_counter()" in warnings[0]["message"]
-    assert warnings[0]["line"] == 7, warnings
+    found = _by_code(result, "PY016")
+    assert len(found) == 1, result.errors
+    assert "time.perf_counter()" in found[0]["message"]
+    assert found[0]["line"] == 7, found
 
 
 def test_py016_module_level_references_in_every_spelling(tmp_path) -> None:
@@ -243,9 +248,9 @@ def test_py016_module_level_references_in_every_spelling(tmp_path) -> None:
         ("import time\nclock: object = time.monotonic_ns\n", "clock()", "time.monotonic_ns()"),
         ("import time as t\nclock = t.perf_counter_ns\n", "clock()", "time.perf_counter_ns()"),
     ):
-        warnings = _by_code(_analyze(tmp_path, _wrap(body, top=top)), "PY016")
-        assert len(warnings) == 1, (top, body, warnings)
-        assert function in warnings[0]["message"]
+        found = _by_code(_analyze(tmp_path, _wrap(body, top=top)), "PY016")
+        assert len(found) == 1, (top, body, found)
+        assert function in found[0]["message"]
 
 
 def test_a_module_level_reference_to_time_sleep_is_the_py004_error_where_it_is_called(tmp_path) -> None:
@@ -286,9 +291,9 @@ def test_py016_a_clock_call_in_a_module_level_def_header_is_a_build_time_constan
         "    x = time.perf_counter()\n"
         "    return t0\n"
     )
-    warnings = _by_code(_analyze(tmp_path, _wrap("helper()", top=top)), "PY016")
-    assert [w["line"] for w in warnings] == [6], warnings
-    assert "time.perf_counter()" in warnings[0]["message"]
+    found = _by_code(_analyze(tmp_path, _wrap("helper()", top=top)), "PY016")
+    assert [w["line"] for w in found] == [6], found
+    assert "time.perf_counter()" in found[0]["message"]
 
 
 def test_py016_a_clock_reference_as_a_default_is_flagged_at_the_default(tmp_path) -> None:
@@ -303,11 +308,11 @@ def test_py016_a_clock_reference_as_a_default_is_flagged_at_the_default(tmp_path
         "def helper(clock=time.perf_counter, *, ns=m):\n"
         "    return clock() + ns()\n"
     )
-    warnings = _by_code(_analyze(tmp_path, _wrap("helper()", top=top)), "PY016")
-    assert sorted((w["line"], w["message"].split("(")[0]) for w in warnings) == [
+    found = _by_code(_analyze(tmp_path, _wrap("helper()", top=top)), "PY016")
+    assert sorted((w["line"], w["message"].split("(")[0]) for w in found) == [
         (4, "time.monotonic_ns"),
         (4, "time.perf_counter"),
-    ], warnings
+    ], found
 
 
 def test_py016_an_alias_of_an_imported_clock_is_flagged_where_it_is_called(tmp_path) -> None:
@@ -315,10 +320,10 @@ def test_py016_an_alias_of_an_imported_clock_is_flagged_where_it_is_called(tmp_p
     result = _analyze(
         tmp_path, _wrap("t0 = clock()", top="from time import perf_counter\nclock = perf_counter\n")
     )
-    warnings = _by_code(result, "PY016")
-    assert len(warnings) == 1, result.warnings
-    assert "time.perf_counter()" in warnings[0]["message"]
-    assert warnings[0]["line"] == 7, warnings
+    found = _by_code(result, "PY016")
+    assert len(found) == 1, result.errors
+    assert "time.perf_counter()" in found[0]["message"]
+    assert found[0]["line"] == 7, found
 
 
 def test_py016_an_alias_chain_resolves_at_any_depth_in_file_order(tmp_path) -> None:
@@ -327,9 +332,9 @@ def test_py016_an_alias_chain_resolves_at_any_depth_in_file_order(tmp_path) -> N
         ("from time import monotonic_ns as m\na = m\nb = a\nc: object = b\n", "c()", "time.monotonic_ns()"),
         ("import time\na = time.perf_counter\nb = a\n", "b()", "time.perf_counter()"),
     ):
-        warnings = _by_code(_analyze(tmp_path, _wrap(body, top=top)), "PY016")
-        assert len(warnings) == 1, (top, warnings)
-        assert function in warnings[0]["message"]
+        found = _by_code(_analyze(tmp_path, _wrap(body, top=top)), "PY016")
+        assert len(found) == 1, (top, found)
+        assert function in found[0]["message"]
 
 
 def test_py016_a_name_not_already_recorded_as_a_clock_is_not_an_alias(tmp_path) -> None:
@@ -361,13 +366,13 @@ def test_py016_the_process_time_table_is_exactly_the_two_calls() -> None:
 @pytest.mark.parametrize("name", PROCESS_TIME)
 def test_py016_flags_each_process_time_call(tmp_path, name) -> None:
     """KNOWN POSITIVE. Measured 2026-11-23: two runs of one workflow id read -2.0412 and -2.0397 seconds (negative on both), so the value differs
-    between a run and its replay. It is PY016, a warning, with the same remedy as the monotonic reads."""
+    between a run and its replay. It is PY016, an error, with the same remedy as the monotonic reads."""
     result = _analyze(tmp_path, _wrap(f"cpu = time.{name}()", top="import time\n"))
-    warnings = _by_code(result, "PY016")
-    assert len(warnings) == 1, result.warnings
-    assert f"time.{name}()" in warnings[0]["message"]
-    assert "h.now()" in warnings[0]["suggestion"]
-    assert "PY016" not in _codes(result.errors), "a warning must never refuse a build"
+    found = _by_code(result, "PY016")
+    assert len(found) == 1, result.errors
+    assert f"time.{name}()" in found[0]["message"]
+    assert "h.now()" in found[0]["suggestion"]
+    assert "PY016" not in _codes(result.warnings), "PY016 is an error: it refuses the build"
 
 
 @pytest.mark.parametrize("name", PROCESS_TIME)
@@ -390,6 +395,52 @@ def test_py016_process_time_through_an_import_and_an_alias(tmp_path, name) -> No
         ("import time as t\n", f"t.{name}()"),
         (f"import time\nclock = time.{name}\n", "clock()"),
     ):
-        warnings = _by_code(_analyze(tmp_path, _wrap(body, top=top)), "PY016")
-        assert len(warnings) == 1, (top, body, warnings)
-        assert f"time.{name}()" in warnings[0]["message"]
+        found = _by_code(_analyze(tmp_path, _wrap(body, top=top)), "PY016")
+        assert len(found) == 1, (top, body, found)
+        assert f"time.{name}()" in found[0]["message"]
+
+
+# ---------------------------------------------------------------------------
+# The CLI: the exit status is what ``cleat build`` reads (cleat#5310)
+# ---------------------------------------------------------------------------
+
+
+def _run_cli(monkeypatch, capsys, path, *flags: str) -> tuple[int, str]:
+    monkeypatch.setattr("sys.argv", ["vet", *flags, str(path)])
+    code = vet.main()
+    return code, capsys.readouterr().out
+
+
+def test_py016_cli_exits_1_on_a_monotonic_read(tmp_path, monkeypatch, capsys) -> None:
+    """KNOWN POSITIVE for the refusal: a workflow that reads the monotonic clock makes the vet exit 1, which ``cleat build`` reports as a violation."""
+    f = tmp_path / "wf.py"
+    f.write_text(_wrap("started = time.monotonic()", top="import time\n"))
+    code, out = _run_cli(monkeypatch, capsys, f)
+    assert code == 1, out
+    assert "PY016" in out and "1 errors" in out, out
+
+
+def test_py016_cli_exits_0_on_a_clean_workflow(tmp_path, monkeypatch, capsys) -> None:
+    """NEGATIVE CONTROL for the row above: the same file without the read exits 0, so the exit status is about PY016 and not about the harness."""
+    f = tmp_path / "wf.py"
+    f.write_text(_wrap("started = h.now()"))
+    code, out = _run_cli(monkeypatch, capsys, f)
+    assert code == 0, out
+    assert "PY016" not in out
+
+
+def test_py016_cli_json_puts_py016_under_errors(tmp_path, monkeypatch, capsys) -> None:
+    f = tmp_path / "wf.py"
+    f.write_text(_wrap("started = time.perf_counter()", top="import time\n"))
+    code, out = _run_cli(monkeypatch, capsys, f, "--json")
+    assert code == 1
+    report = json.loads(out)
+    assert [e["code"] for e in report["errors"]] == ["PY016"], report
+    assert "PY016" not in _codes(report["warnings"]), report
+
+
+def test_py017_is_still_a_warning(tmp_path) -> None:
+    """Only PY016 changed severity: a blocking wait stays a warning and does not refuse a build."""
+    result = _analyze(tmp_path, _wrap("select.select([], [], [], 1)", top="import select\n"))
+    assert "PY017" in _codes(result.warnings), (result.errors, result.warnings)
+    assert "PY017" not in _codes(result.errors)
