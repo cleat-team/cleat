@@ -263,3 +263,28 @@ func TestAReplayOfATruncatedStateIsRefusedBeforeAnyGuestCall(t *testing.T) {
 		}
 	}
 }
+
+// TestAReplayOfATruncatedStateIsRefusedBeforeATrappingStart pins the ordering in executeCompiled deterministically (cleat#5288). The guest's _start traps at once, so
+// starting it before the replay refusals turns the answer into "host: init module: host: _start failed"; validating first (the current order) answers with the
+// truncated-state refusal every time, with or without -race. Without this test only the scheduled -race job caught a revert, and only about a third of the time.
+func TestAReplayOfATruncatedStateIsRefusedBeforeATrappingStart(t *testing.T) {
+	ctx := context.Background()
+	cs, rows := legacyTruncatedState(t, DefaultMaxCompactedEvents+20)
+	tail := rows[len(rows)-5:]
+	rt, err := NewRuntime(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rt.Close(ctx) })
+	eng := NewEngine(rt, &mockCaller{}, WithWorkflowID("wf-5288-trapping-start"), WithCompactionState(cs))
+	_, _, _, _, _, err = eng.Replay(ctx, wasmStartTraps(), "SimpleWorkflowShort", json.RawMessage(`{}`), tail)
+	if err == nil {
+		t.Fatal("a truncated state replayed against a trapping _start with no error")
+	}
+	if strings.Contains(err.Error(), "init module") || strings.Contains(err.Error(), "_start failed") {
+		t.Fatalf("the guest was started before the truncated-state refusal: %v", err)
+	}
+	if !errors.Is(err, errReplayHistoryTruncated) || !strings.Contains(err.Error(), "replay refused") {
+		t.Fatalf("a truncated state replayed against a trapping _start returned %v, want the refusal by name", err)
+	}
+}
