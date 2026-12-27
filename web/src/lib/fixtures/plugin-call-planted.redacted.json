@@ -1,0 +1,22 @@
+[
+  {
+    "created_at": "0001-01-01T00:00:00Z",
+    "plugin_func": "chat",
+    "plugin_input": "{\"provider\":\"openai\",\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"system\",\"content\":\"You are an operations agent.\"},{\"role\":\"user\",\"content\":\"[REDACTED]\"}],\"metadata\":{\"password\":\"[REDACTED]\"}}",
+    "plugin_name": "llm",
+    "plugin_output": "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":30,\"total_tokens\":150},\"cost\":0.0123,\"model\":\"gpt-4o-mini\",\"api_key\":\"[REDACTED]\"}",
+    "step": 0,
+    "timestamp_ms": 0,
+    "type": "plugin_call"
+  },
+  {
+    "created_at": "0001-01-01T00:00:00Z",
+    "plugin_error": "[REDACTED]",
+    "plugin_func": "chat",
+    "plugin_input": "{\"provider\":\"openai\",\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"system\",\"content\":\"You are an operations agent.\"},{\"role\":\"user\",\"content\":\"[REDACTED]\"}],\"metadata\":{\"password\":\"[REDACTED]\"}}",
+    "plugin_name": "llm",
+    "step": 1,
+    "timestamp_ms": 0,
+    "type": "plugin_call"
+  }
+]

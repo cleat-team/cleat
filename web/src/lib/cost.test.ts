@@ -507,3 +507,158 @@ describe('aggregateWorkflowCosts', () => {
     expect(result).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// plugin_call shape (cleat#3892)
+//
+// A call through plugins/llm is recorded as type 'plugin_call' with the
+// provider's answer in plugin_output -- not as the legacy type 'call' with
+// service 'llm'. The fixture is the /history body of a real run, recorded from
+// the ai-agent-platform example against its model stub (see the PR for how).
+// In that shape the token counts are NESTED under `usage` and `cost` is float
+// DOLLARS (plugins/llm/providers/pricing.go CostFor); the legacy shape has them
+// top-level and `cost` in micro-dollars. Every number asserted here is
+// therefore chosen to be distinguishable under the wrong unit.
+// ---------------------------------------------------------------------------
+import llmPluginCallHistory from './fixtures/llm-plugin-call.history.json';
+
+const realRun = llmPluginCallHistory as EventRecord[];
+
+function pluginChat(output: unknown, extra: Partial<EventRecord> = {}): EventRecord {
+  return {
+    step: 7,
+    type: 'plugin_call',
+    plugin_name: 'llm',
+    plugin_func: 'chat',
+    plugin_input: '{"provider":"openai","model":"gpt-4o-mini","messages":[]}',
+    plugin_output: typeof output === 'string' ? output : JSON.stringify(output),
+    ...extra,
+  };
+}
+
+describe('plugin_call llm events', () => {
+  it('C1: reads the llm.chat rows of a real run and ignores their blobstore neighbours', () => {
+    const chats = realRun.filter((e) => e.plugin_name === 'llm' && e.plugin_func === 'chat');
+    expect(chats.length).toBe(2); // guards the fixture, so the assertions below cannot pass vacuously
+    expect(realRun.some((e) => e.plugin_name !== 'llm')).toBe(true);
+
+    const b = extractCostFromEvents(realRun);
+    expect(b.llmCalls).toBe(2);
+    expect(b.totalTokens).toEqual({ prompt_tokens: 240, completion_tokens: 60, total_tokens: 300 });
+    // The sum of what the plugin recorded, in dollars: 2 x 0.0021.
+    const recorded = chats.reduce((s, e) => s + JSON.parse(e.plugin_output!).cost, 0);
+    expect(recorded).toBeCloseTo(0.0042, 10);
+    expect(b.totalCost).toBeCloseTo(recorded, 10);
+    expect(Object.keys(b.byModel)).toEqual(['agent-stub-1']);
+  });
+
+  it('C2: treats cost as dollars, not micro-dollars', () => {
+    const info = tryParseLlmEvent(
+      pluginChat({
+        choices: [],
+        usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 },
+        cost: 0.0123,
+        model: 'gpt-4o-mini',
+      })
+    );
+    expect(info).not.toBeNull();
+    expect(info!.cost).toBe(0.0123);
+    expect(info!.cost).not.toBeCloseTo(0.0123 / 1_000_000, 12);
+    expect(info!.provider).toBe('openai');
+    expect(info!.function_name).toBe('chat');
+    expect(info!.step).toBe(7);
+  });
+
+  it('C3: falls back to the price table when cost is 0 or absent', () => {
+    const usage = { prompt_tokens: 1_000_000, completion_tokens: 1_000_000, total_tokens: 2_000_000 };
+    const expected = calculateCost('gpt-4o-mini', usage); // 0.15 + 0.60
+    expect(expected).toBeCloseTo(0.75, 6);
+    expect(tryParseLlmEvent(pluginChat({ usage, cost: 0, model: 'gpt-4o-mini' }))!.cost).toBeCloseTo(expected, 6);
+    expect(tryParseLlmEvent(pluginChat({ usage, model: 'gpt-4o-mini' }))!.cost).toBeCloseTo(expected, 6);
+  });
+
+  it('C4: carries estimated_cost through as `estimated`', () => {
+    const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+    expect(tryParseLlmEvent(pluginChat({ usage, cost: 0.001, model: 'm', estimated_cost: true }))!.estimated).toBe(true);
+    expect(tryParseLlmEvent(pluginChat({ usage, cost: 0.001, model: 'm' }))!.estimated).toBeFalsy();
+    expect(tryParseLlmEvent(pluginChat({ usage, cost: 0.001, model: 'm', estimated_cost: false }))!.estimated).toBeFalsy();
+    // and the real run's rows, whose model is not in the provider's price table
+    expect(tryParseLlmEvent(realRun[0])!.estimated).toBe(true);
+  });
+
+  it('C5: reads an embed call: model from plugin_input, tokens from usage', () => {
+    const info = tryParseLlmEvent({
+      step: 3,
+      type: 'plugin_call',
+      plugin_name: 'llm',
+      plugin_func: 'embed',
+      plugin_input: '{"provider":"openai","model":"text-embedding-3-small","input":["a"]}',
+      plugin_output: JSON.stringify({
+        embeddings: [[0.1]],
+        usage: { prompt_tokens: 42, completion_tokens: 0, total_tokens: 42 },
+        cost: 0.00000084,
+      }),
+    });
+    expect(info).not.toBeNull();
+    expect(info!.function_name).toBe('embed');
+    expect(info!.model).toBe('text-embedding-3-small');
+    expect(info!.usage.total_tokens).toBe(42);
+    expect(info!.cost).toBeCloseTo(0.00000084, 12);
+  });
+
+  it('C5b: an embed whose input is not JSON still parses, with no model', () => {
+    const info = tryParseLlmEvent({
+      step: 3,
+      type: 'plugin_call',
+      plugin_name: 'llm',
+      plugin_func: 'embed',
+      plugin_input: 'not json',
+      plugin_output: JSON.stringify({ usage: { prompt_tokens: 5, completion_tokens: 0, total_tokens: 5 } }),
+    });
+    expect(info).not.toBeNull();
+    expect(info!.model).toBe('');
+  });
+
+  it('C6: returns null for plugin_call rows that are not a priced llm answer', () => {
+    const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+    const ok = { usage, cost: 0.001, model: 'gpt-4o' };
+    expect(tryParseLlmEvent(pluginChat(ok))).not.toBeNull(); // control: this shape parses
+    expect(tryParseLlmEvent(pluginChat(ok, { plugin_name: 'blobstore' }))).toBeNull();
+    expect(tryParseLlmEvent(pluginChat(ok, { plugin_func: 'chat_stream' }))).toBeNull();
+    expect(tryParseLlmEvent(pluginChat(ok, { plugin_func: 'list_models' }))).toBeNull();
+    expect(tryParseLlmEvent(pluginChat(ok, { type: 'plugin_call_stream_chunk' }))).toBeNull();
+    expect(tryParseLlmEvent(pluginChat('not json'))).toBeNull();
+    expect(tryParseLlmEvent(pluginChat('', { plugin_output: '' }))).toBeNull();
+    expect(tryParseLlmEvent(pluginChat({ choices: [], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } }))).toBeNull();
+    expect(tryParseLlmEvent(pluginChat({ choices: [] }))).toBeNull();
+    // a failed call: error recorded, no output
+    expect(tryParseLlmEvent({ step: 1, type: 'plugin_call', plugin_name: 'llm', plugin_func: 'chat', plugin_error: 'boom' })).toBeNull();
+  });
+
+  it('C7: a history holding both the legacy and the plugin shape counts both', () => {
+    const legacy: EventRecord = {
+      step: 1,
+      type: 'call',
+      service: 'llm',
+      op: 'chat',
+      response: JSON.stringify({ model: 'gpt-4o', prompt_tokens: 100, completion_tokens: 50, total_tokens: 150, cost: 2500 }),
+    };
+    const plugin = pluginChat({
+      usage: { prompt_tokens: 200, completion_tokens: 100, total_tokens: 300 },
+      cost: 0.01,
+      model: 'gpt-4o',
+    });
+    const b = extractCostFromEvents([legacy, plugin]);
+    expect(b.llmCalls).toBe(2);
+    expect(b.totalTokens.total_tokens).toBe(450);
+    // legacy: 2500 micro-dollars = $0.0025; plugin: $0.01
+    expect(b.totalCost).toBeCloseTo(0.0125, 8);
+  });
+
+  it('aggregateWorkflowCosts counts plugin calls too', () => {
+    const wf = { id: 'w1', def_name: 'ai-agent-platform', status: 'done', created_at: 'x' } as WorkflowInstance;
+    const out = aggregateWorkflowCosts([wf], { w1: realRun });
+    expect(out[0].llmCalls).toBe(2);
+    expect(out[0].totalTokens.total_tokens).toBe(300);
+  });
+});

@@ -10,6 +10,11 @@
       .filter((info): info is LlmCallInfo => info !== null)
   );
 
+  // A plugin call priced from a stand-in rate (its model is not in the provider's price table) is
+  // an estimate, and a total that includes one is shown as such (cleat#2572).
+  let anyEstimated = $derived(llmCalls.some((c) => c.estimated));
+  const ESTIMATE_HINT = 'estimated: the model is not in the price table';
+
   let totalCost = $derived(llmCalls.reduce((s, c) => s + c.cost, 0));
   let totalTokens = $derived(llmCalls.reduce((s, c) => s + c.usage.total_tokens, 0));
   let totalPrompt = $derived(llmCalls.reduce((s, c) => s + c.usage.prompt_tokens, 0));
@@ -36,7 +41,7 @@
     <!-- Summary metrics -->
     <div class="cost-metrics">
       <div class="cost-metric">
-        <span class="cost-value">{formatCost(totalCost)}</span>
+        <span class="cost-value" title={anyEstimated ? ESTIMATE_HINT : undefined}>{anyEstimated ? '≈' : ''}{formatCost(totalCost)}</span>
         <span class="cost-label">Total Cost</span>
       </div>
       <div class="cost-metric">
@@ -49,7 +54,7 @@
       </div>
       {#if llmCalls.length > 0}
         <div class="cost-metric">
-          <span class="cost-value">{formatCost(totalCost / llmCalls.length)}</span>
+          <span class="cost-value" title={anyEstimated ? ESTIMATE_HINT : undefined}>{anyEstimated ? '≈' : ''}{formatCost(totalCost / llmCalls.length)}</span>
           <span class="cost-label">Avg / Call</span>
         </div>
       {/if}
@@ -92,7 +97,7 @@
                 <span class="call-provider">{call.provider}</span>
               </td>
               <td style="font-size: 0.8rem;">{formatTokens(call.usage.total_tokens)}</td>
-              <td style="font-weight: 600; font-size: 0.8rem;">{formatCost(call.cost)}</td>
+              <td style="font-weight: 600; font-size: 0.8rem;" title={call.estimated ? ESTIMATE_HINT : undefined}>{call.estimated ? '≈' : ''}{formatCost(call.cost)}</td>
               <td>
                 <div class="call-bar-track">
                   <div class="call-bar-fill" style="width: {maxCallCost > 0 ? ((call.cost / maxCallCost) * 100).toFixed(1) : 0}%;"></div>
