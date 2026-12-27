@@ -215,8 +215,8 @@ public static partial class ConformanceScript
                 return OkValue(new JsonObject { ["result"] = result.Result });
             }
             case "continue_as_new":
-                // The call never returns (HostCalls.ContinueAsNew is [DoesNotReturn]): it records the continuation and throws the stop, which RunStep
-                // lets through. This arm's `ok` is never written, and the guest never catches the stop to make one.
+                // The call RETURNS once the host accepts (cleat#5203, as Go and Python do): the run ends at the next host call, which the host
+                // refuses with the stop, or at the script's own end. So this arm's `ok` is written, and RunStep lets the later stop through.
                 h.ContinueAsNew(Str(state, step, "input", "{}"));
                 return Ok();
             case "continue_as_new_versioned":
@@ -243,9 +243,8 @@ public static partial class ConformanceScript
             {
                 // The body is the step's own list, run on whichever drain reaches it with the SAME state: it captures only the step's immutable data.
                 var body = step["body"] as JsonArray;
-                h.Defer("cleanup", () => RunBody(h, state, body, path + "."));
-                // Defer is void: the SDK never returns the id the host minted, so the step has no value to state.
-                return Ok();
+                // The value is the id the host minted (cleat#5204), the same text Go and Python state: a label, `defer-<step>`.
+                return Ok(h.Defer("cleanup", () => RunBody(h, state, body, path + ".")));
             }
         }
         if (op.Trim().Length == 0)

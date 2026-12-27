@@ -102,6 +102,10 @@ internal sealed class UpdateHandlers
     private readonly Dictionary<string, (Func<string, JsonResult?> Handler, Func<string, bool>? Validator)> _handlers = new();
     private bool _dispatching;
 
+    /// <summary>True while a dispatch is running a validator or handler. A wait made from inside one must not expect to be interrupted
+    /// for a pending update: the nested dispatch is inert, so nothing would answer the interruption.</summary>
+    internal bool Dispatching => _dispatching;
+
     /// <summary>The caller of the update whose validator or handler is running, or null (cleat#4514).</summary>
     internal (string Subject, string Document)? Caller { get; private set; }
 

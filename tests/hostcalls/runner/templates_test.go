@@ -423,7 +423,8 @@ func TestPollToleranceIsPerSDKAndPerOp(t *testing.T) {
 		{"python", "await_promise", true},
 		{"python", "await_all_children", false},
 		{"python", "await_any_child", false},
-		// C#'s four dispatch points are the same four as Python's (HostCalls.cs, .Signals.cs, .Children.cs, .Promises.cs call DispatchUpdates() first).
+		// C#'s dispatch points are Python's four (HostCalls.cs, .Signals.cs, .Children.cs, .Promises.cs call DispatchUpdates() first) and, since cleat#5202,
+// WaitForEventMs (HostCalls.Wait.cs), a fifth that has no op row and so no tuple here.
 		{"csharp", "sleep", true},
 		{"csharp", "await_signals", true},
 		{"csharp", "await_child", true},

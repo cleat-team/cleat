@@ -74,16 +74,28 @@ public static class GroupA
     public static JsonNode MinVersion(HostCalls h, JsonElement input)
         => new JsonObject { ["min"] = (long)h.MinVersion(), ["version"] = (long)h.Version() };
 
-    /// <summary>Input: next (the next run's input). Makes one call first, then continues as new, then (unreachable) makes another.</summary>
+    /// <summary>Input: next (the next run's input). Makes one call first, then continues as new, then makes another: the second call is
+    /// the host's to refuse once the continuation is accepted (cleat#5203), so it never reaches the service.</summary>
     [CleatEntry("a_continue_as_new")]
     public static JsonNode ContinueAsNew(HostCalls h, JsonElement input)
     {
         h.Call("svc", "before", "{}");
         h.ContinueAsNew(input.GetProperty("next").GetRawText());
-#pragma warning disable CS0162 // unreachable: that is the property under test
         h.Call("svc", "after", "{}");
         return new JsonObject { ["reached"] = "after continue-as-new" };
-#pragma warning restore CS0162
+    }
+
+    /// <summary>
+    /// Input: next. Continues as new and then records a query-state key, which the host takes unconditionally even after the continuation
+    /// (engine/lifecycle.go), so a guest that kept running past the call shows it there. The proof ContinueAsNew RETURNS (cleat#5203):
+    /// before, the call unwound and the key was never set.
+    /// </summary>
+    [CleatEntry("a_continue_as_new_returns")]
+    public static JsonNode ContinueAsNewReturns(HostCalls h, JsonElement input)
+    {
+        h.ContinueAsNew(input.GetProperty("next").GetRawText());
+        h.SetQueryState("after", "reached");
+        return new JsonObject { ["returned"] = true };
     }
 
     /// <summary>Input: next, version.</summary>
@@ -91,9 +103,7 @@ public static class GroupA
     public static JsonNode ContinueAsNewVersioned(HostCalls h, JsonElement input)
     {
         h.ContinueAsNew(input.GetProperty("next").GetRawText(), input.GetProperty("version").GetUInt32());
-#pragma warning disable CS0162
         return new JsonObject { ["reached"] = "after continue-as-new" };
-#pragma warning restore CS0162
     }
 
     /// <summary>

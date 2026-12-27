@@ -63,15 +63,18 @@ internal sealed class DeferTable
     /// <item>It throws anything else: the host did not register the body, so the entry is removed and the failure
     /// surfaces. A body the host never recorded must not run on a replay that does not know it.</item>
     /// </list>
-    /// The id is only a label. The drain never looks a body up by it.
+    /// The id is only a label. The drain never looks a body up by it. It is returned so the caller of <c>HostCalls.Defer</c> can see
+    /// the id the host minted (cleat#5204).
     /// </remarks>
-    internal void Register(Func<string> hostRegister, Func<Task> body)
+    /// <returns>The id the host minted for the registration (<c>defer-&lt;step&gt;</c>).</returns>
+    internal string Register(Func<string> hostRegister, Func<Task> body)
     {
         var entry = new Entry("", body);
         _bodies.Add(entry);
         try
         {
             entry.Id = hostRegister();
+            return entry.Id;
         }
         catch (Exception ex) when (!ExceptionInfo.IsSuspend(ex))
         {

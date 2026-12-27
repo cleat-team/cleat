@@ -101,7 +101,7 @@ var Methods = map[string][]string{
 		"pluginCall", "pluginCallStreaming", "pluginCallTyped", "pluginCallOutcome",
 		"waitForEvent", "waitForEventMs",
 	},
-	"csharp": {"PluginCall", "PluginCallStreaming"},
+	"csharp": {"PluginCall", "PluginCallStreaming", "WaitForEvent", "WaitForEventMs"},
 	"ts":     {"pluginCall", "pluginCallStreaming", "waitForEvent"},
 }
 

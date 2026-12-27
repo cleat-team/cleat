@@ -108,11 +108,16 @@ public sealed partial class HostCalls
     /// own drain when the workflow finishes or fails, and on the host's drain (<c>run-deferred</c>) when the
     /// workflow is terminated. A body that throws does not stop the others.
     /// </summary>
-    public void Defer(string description, Action body)
+    /// <returns>The id the host minted for the registration, <c>defer-&lt;step&gt;</c>. It is a label for logs and tests: nothing looks a
+    /// body up by it (cleat#5204).</returns>
+    /// <exception cref="CleatSuspendException">The host stopped the workflow at the registration. The body is already on the table, so
+    /// the drain that follows runs it.</exception>
+    /// <exception cref="CleatCallException">The host refused the registration; the body is removed from the table.</exception>
+    public string Defer(string description, Action body)
         => Defer(description, () => { body(); return Task.CompletedTask; });
 
     /// <inheritdoc cref="Defer(string, Action)"/>
-    public void Defer(string description, Func<Task> body)
+    public string Defer(string description, Func<Task> body)
         => _defers.Register(() => HostDefer(description), body);
 
     /// <summary>

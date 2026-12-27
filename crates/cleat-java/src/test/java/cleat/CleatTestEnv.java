@@ -167,6 +167,30 @@ public class CleatTestEnv {
             }
             return this;
         }
+
+        /**
+         * Register a stub that fails with the host's call-error code, as a
+         * failed host call does. {@link CleatResult#getErrorCode()} reads
+         * {@code code} on the result.
+         *
+         * @param errorMessage the error message to return
+         * @param code         the host call-error code
+         * @return this builder (for chaining)
+         */
+        public ExpectCallBuilder respondError(String errorMessage, int code) {
+            if (used) {
+                return this;
+            }
+            used = true;
+            if (isPlugin) {
+                String key = service + "." + operation;
+                env.pluginCallErrors.put(key, errorMessage);
+                env.pluginCallErrorCodes.put(key, code);
+            } else {
+                env.delegate.registerCallError(service, operation, errorMessage, code);
+            }
+            return this;
+        }
     }
 
     // ========================================================================
@@ -176,6 +200,7 @@ public class CleatTestEnv {
     private final TestHostCalls delegate;
     /* package */ final HostCallsBridge bridge;
     /* package */ final Map<String, String> pluginCallErrors = new HashMap<>();
+    /* package */ final Map<String, Integer> pluginCallErrorCodes = new HashMap<>();
 
     // ========================================================================
     // Construction
@@ -499,6 +524,7 @@ public class CleatTestEnv {
     public void reset() {
         delegate.reset();
         pluginCallErrors.clear();
+        pluginCallErrorCodes.clear();
     }
 
     // ========================================================================
@@ -585,6 +611,16 @@ public class CleatTestEnv {
         }
 
         // ---- Cancellation ----
+
+        @Override
+        public CleatResult<Cancellation> pollCancellationWithReason() {
+            return delegate.pollCancellationWithReason();
+        }
+
+        @Override
+        public boolean interruptRequested() {
+            return delegate.interruptRequested();
+        }
 
         @Override
         public CleatResult<Boolean> pollCancellation() {
@@ -709,7 +745,8 @@ public class CleatTestEnv {
             // Check pluginCallErrors first (registered via respondError)
             String error = env.pluginCallErrors.get(pluginName + "." + functionName);
             if (error != null) {
-                return CleatResult.err(error);
+                Integer code = env.pluginCallErrorCodes.get(pluginName + "." + functionName);
+                return code != null ? CleatResult.err(error, code) : CleatResult.err(error);
             }
             return delegate.pluginCall(pluginName, functionName, inputJson);
         }
@@ -796,23 +833,14 @@ public class CleatTestEnv {
 
         // ---- Call with retry ----
 
+        // The generic cleatCallWithRetry is NOT overridden: HostCalls' own
+        // generic runs here, through this raw overload, so its stringify,
+        // parse and errFrom code is the code under test.
         @Override
-        public <T, R> CleatResult<R> cleatCallWithRetry(
-                String service, String operation, T request,
-                Class<R> responseClass, RetryPolicy retryPolicy) {
-            // Serialize request, delegate to cleatCall, deserialize response.
-            String requestJson = cleat.JsonHelper.stringify(request);
-            CleatResult<String> raw = delegate.cleatCall(service, operation, requestJson);
-            if (raw.isErr()) {
-                return CleatResult.err(raw.getError());
-            }
-            try {
-                R parsed = cleat.JsonHelper.parse(raw.getValue(), responseClass);
-                return CleatResult.ok(parsed);
-            } catch (Exception e) {
-                return CleatResult.err(
-                    "cleatCallWithRetry: failed to parse response: " + e.getMessage());
-            }
+        public CleatResult<String> cleatCallWithRetry(
+                String service, String operation, String requestJSON,
+                RetryPolicy policy) {
+            return delegate.cleatCallWithRetry(service, operation, requestJSON, policy);
         }
 
         // ---- HTTP fetch ----

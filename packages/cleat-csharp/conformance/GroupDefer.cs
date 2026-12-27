@@ -155,8 +155,9 @@ public static class GroupDefer
     }
 
     /// <summary>
-    /// A defer, a call, then continue-as-new. That ENDS the run, so the cleanup belongs to it and must run exactly once (cleat#4197). The SDK
-    /// turns the continuation into a suspension that does not drain by itself, so the host's drain is the only thing that runs it.
+    /// A defer, a call, then continue-as-new. That ENDS the run, so the cleanup belongs to it and must run exactly once (cleat#4197).
+    /// ContinueAsNew returns since cleat#5203, so the guest finishes normally and its own drain (<c>EntryHost.Run</c>) runs the cleanup; the
+    /// host's drain runs on the Suspended path only, so it does not run it a second time.
     /// </summary>
     [CleatEntry("defer_then_continue_as_new")]
     public static JsonNode DeferThenContinueAsNew(HostCalls h, JsonElement input)
@@ -165,5 +166,17 @@ public static class GroupDefer
         h.Call("svc", "before", "{}");
         h.ContinueAsNew("{}");
         return new JsonObject { ["unreachable"] = true };
+    }
+
+    /// <summary>
+    /// Registers two defers and returns the ids the host minted (cleat#5204), in registration order. The bodies make no call, so nothing
+    /// in the run but the return value shows the ids. The Go test reads them against the history's own defer ids.
+    /// </summary>
+    [CleatEntry("defer_returns_the_minted_id")]
+    public static JsonNode DeferReturnsTheMintedId(HostCalls h, JsonElement input)
+    {
+        var first = h.Defer("first", () => { });
+        var second = h.Defer("second", () => Task.CompletedTask);
+        return new JsonObject { ["first"] = first, ["second"] = second };
     }
 }

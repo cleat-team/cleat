@@ -299,26 +299,23 @@ var notWorkflowFacing = map[string]bool{
 // was the only SDK at full parity -- which is the sort of thing nobody would have
 // guessed, and the reason this direction is worth checking at all.
 var sdkUnreachedBaseline = map[string][]string{
-	// cleat_interrupt_requested (cleat#3922) is bound by TWO guests: the
+	// cleat_interrupt_requested (cleat#3922) is bound by THREE guests: the
 	// TypeScript plugin, which polls it from the JavaScript engine's interrupt
 	// handler so a kill can unwind the guest cleanly and the host can then run
-	// its defers, and the Rust SDK (cleat#5199), whose interrupt_requested is
-	// a method for a guest's own loop to call. Java is the entry left below.
+	// its defers, the Rust SDK (cleat#5199), and the Java SDK (cleat#5210),
+	// whose interruptRequested is a method for a guest's own loop to call.
+	// Java's entry was the last one and left this list when it bound the call.
 	//
-	// It is workflow-facing, not a runtime handshake, so it is recorded here
-	// rather than in notWorkflowFacing above -- it widens the gap, which is
-	// what this baseline exists to make visible. The reason it is a gap and not
-	// a defect: the call is OPTIONAL. A guest that never imports it is
+	// It is workflow-facing, not a runtime handshake. The reason it was a gap
+	// and not a defect: the call is OPTIONAL. A guest that never imports it is
 	// unaffected and keeps the hard kill exactly as before; the poll is what
-	// buys deferred cleanup after a kill, and no other SDK has asked for it.
-	// When one does, delete its entry rather than re-labelling it -- this list
-	// is shrink-only.
+	// buys deferred cleanup after a kill. An SDK that lacked it gets an entry
+	// here, and deletes it, rather than re-labelling it, once it binds -- this
+	// list is shrink-only.
 	//
 	// cleat_wait_for_event_resumable left this baseline for every SDK with a
 	// wait: Go, Rust and Java first, and Python with cleat#4539 (the last half,
 	// apart from C#).
-	"java": {"cleat_interrupt_requested"},
-
 	// rust and java: the cron trio is deliberately absent from their entries above, because both
 	// bound it in 3.242 -- which is what this baseline existed to make
 	// visible, and it worked on its first real use: applying the bindings made

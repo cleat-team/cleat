@@ -138,6 +138,11 @@ The `HostCalls` class wraps all WASM host function imports, grouped by
 category. Most methods return a `CleatResult<T>` that encodes success or
 failure; some return a plain value or `void`, as each line shows:
 
+A failed host call carries the host's call-error code: `result.getErrorCode()`
+is an `Integer` (null on a success and on a failure the SDK made itself; 0 is a
+real code), and `result.isRetryable()` is true for the codes the engine marks
+retryable (1 timeout, 2 unavailable). `getError()` is still the message.
+
 ### Workflow Identity
 - `String currentWorkflowId()` -- the current workflow's unique ID
 - `String currentRunId()` -- the current run's unique ID
@@ -150,6 +155,7 @@ failure; some return a plain value or `void`, as each line shows:
 
 ### Durable Execution
 - `CleatResult<String> cleatCall(String service, String operation, String request)` -- recorded API call
+- `CleatResult<String> cleatCallWithRetry(String service, String operation, String requestJSON, RetryPolicy policy)` -- recorded call with a retry policy, the request text sent exactly as given (the five-argument form takes an object and serialises it, so a `String` is sent quoted)
 - `boolean cleatSleep(long timeoutSeconds)` -- suspend for a duration (preferred form)
 - `boolean cleatSleepMs(long timeoutMs)` -- the same, in milliseconds. On a fresh execution it throws `SuspendSignal` (the generated wrapper handles it); on replay it returns `false`
 - `void cleatLog(String message)` -- emit a log message
@@ -168,6 +174,8 @@ and `cleatCall` is the same either way. A call the declaration refuses, such as 
 - `CleatResult<String> waitForEventMs(String pluginName, String functionName, String inputJson, String[] signalNames, long timeoutMs)` -- wait for a plugin event or a signal
 - `CleatResult<String> pollSignal(String signalName)` -- non-blocking signal check
 - `CleatResult<Boolean> pollCancellation()` -- check for cancellation
+- `CleatResult<HostCalls.Cancellation> pollCancellationWithReason()` -- the same, and the reason the host wrote (`getReason()`, `""` when not cancelled)
+- `boolean interruptRequested()` -- the soft kill: poll it from a long loop and return when it reads `true`
 - `CleatResult<Void> signalWorkflow(String targetRunId, String signalName, String payload)` -- signal another workflow
 
 ### Child Workflows

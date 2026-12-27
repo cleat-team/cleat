@@ -574,7 +574,7 @@ Each SDK's failure surface is declared once, in the inventory (section 6.1), wit
 | TypeScript | `code`, `retryable`, `text` | `settle` rejects with `new CleatError(r.err, r.code)`, and `CleatError` derives `retryable` from the code (codes 1 and 2), as Go and Python do. The envelope carries `code` for the three durable-call bindings only (plugin `coded`, over the cleat-sdk `coded_call*` functions); every other binding hands its failure over as a message string (`crates/cleat-js-plugin/src/groups/plugins.rs:88`), so for those the guest reports `text` alone. Before cleat#5196 TypeScript was `text` only |
 
 **A field the SDK does not expose is a recorded gap, not a field to make up.** The TypeScript inventory row carried
-`"failure_gaps": { "code": "pending: <why> #<issue>", "retryable": "pending: <why> #<issue>" }` until cleat#5196 closed both; the rule below is unchanged, and an SDK with an open gap (Java, Rust) carries one in that form.
+`"failure_gaps": { "code": "pending: <why> #<issue>", "retryable": "pending: <why> #<issue>" }` until cleat#5196 closed both; the rule below is unchanged, and an SDK with an open gap carries one in that form (Java and Rust carried one until cleat#5208 and cleat#5197 closed them).
 The runner compares every field in the surface and **fails a guest outcome that carries a field outside it**: an adapter for an SDK whose surface lacks `code` that
 reports one has derived it from text, or from somewhere worse, and that is the fabrication this rule exists to stop. The ABI layer
 still checks the code for every SDK, so an engine that returns the wrong code is caught on all of them. What an SDK with a gap cannot show
@@ -942,8 +942,8 @@ unknown. UNMEASURED is used only for what an entry asserts inside its body, and 
 | `durable-schedule-cron` :562 | `cleat_schedule_cron` :945 | K1 | `f_cron_create` | yes |
 | `durable-delete-cron` :577 | `cleat_delete_cron` :956 | K1 | `f_cron_cycle` | no |
 | `durable-list-crons` :588 | `cleat_list_crons` :963 | K1 | `f_list_crons` | yes |
-| `durable-wait-for-event` :610 | `cleat_wait_for_event` :439 | K2 | **none: unbound in C#** (`tests/csharp/unbound.d/wait.txt:10-11`) | no |
-| `durable-wait-for-event-resumable` :620 | `cleat_wait_for_event_resumable` :467 | K2 (+ `I.*`) | **none: unbound in C#** (same) | no |
+| `durable-wait-for-event` :610 | `cleat_wait_for_event` :439 | K2 | **none: bound in C# (`WaitForEvent`, `HostCalls.Wait.cs`, cleat#5202), no guest arm because the call table has no wait cases (#5181)**; driven by `GroupW.cs` through `tests/csharp/wait_for_event_test.go` | no |
+| `durable-wait-for-event-resumable` :620 | `cleat_wait_for_event_resumable` :467 | K2 (+ `I.*`) | **none: bound in C# (`WaitForEventMs`, same file), no guest arm (#5183)**; same driver | no |
 
 Core exports with **no WIT function**. Each is its own identity in the inventory (section 6):
 

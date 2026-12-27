@@ -448,14 +448,13 @@ func TestArmImportsDropsExactlyTheNoArmIdentities(t *testing.T) {
 	if !all["cleat_child_workflow"] {
 		t.Error("ArmImports changed its argument")
 	}
-	// Java's NoArm holds only interrupt_requested since cleat#5242 and #5243: cleat_defer_phase and cleat_side_effect stay in its set, because the guest
-	// has an arm for each. Only the identity NoArm names leaves.
+	// Java has no NoArm entry since cleat#5210 gave it an arm for interrupt_requested (and cleat#5242 and #5243 for defer_phase and side_effect), so its
+	// import set comes back unchanged, cleat_interrupt_requested included.
 	in := map[string]bool{"cleat_log": true, "cleat_defer_phase": true, "cleat_side_effect": true, "cleat_interrupt_requested": true}
-	wantJava := map[string]bool{"cleat_log": true, "cleat_defer_phase": true, "cleat_side_effect": true}
-	if got := ArmImports(tree, "java", in); !maps.Equal(got, wantJava) {
-		t.Errorf("ArmImports(java) = %v, want only cleat_interrupt_requested dropped (%v)", got, wantJava)
+	if got := ArmImports(tree, "java", in); !maps.Equal(got, in) {
+		t.Errorf("ArmImports(java) = %v, want its input unchanged (%v)", got, in)
 	}
-	// Rust has no NoArm entry since the same change: its import set comes back unchanged, cleat_defer_phase included.
+	// Rust has no NoArm entry either: its import set comes back unchanged, cleat_defer_phase included.
 	if got := ArmImports(tree, "rust", in); !maps.Equal(got, in) {
 		t.Errorf("ArmImports(rust) = %v, want its input unchanged (%v)", got, in)
 	}
