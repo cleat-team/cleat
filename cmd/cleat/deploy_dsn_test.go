@@ -42,61 +42,62 @@ func TestDSNDispatchThroughBothEntryPoints(t *testing.T) {
 		name, dsn string
 		want      string // dialect opened by deploy: postgres, mysql, mssql; or refused / parse failure
 		stage     deployStage
+		cause     string // the refusal's own fixed text, required of every refused or parse row; empty for an accepted one
 	}{
 		// Collisions that must go to the dialect the string names.
-		{"PostgreSQL keywords with a MySQL-looking password", "host=h user=u password=p@unix(sock)/db", "postgres", 0},
-		{"MySQL user:a=b@/db", "u:a=b@/db", "mysql", 0},
-		{"bare tcp/db", "tcp/db", "mysql", 0},
-		{"bare unix/db", "unix/db", "mysql", 0},
-		{"bare /db", "/db", "mysql", 0},
-		{"empty network (m:3306)/db", "(m:3306)/db", "mysql", 0},
-		{"CI MySQL DSN", "root:cleat@tcp(127.0.0.1:1)/cleat?tls=false&parseTime=true", "mysql", 0},
-		{"CI SQL Server DSN", "sqlserver://sa:CleatTest123!@127.0.0.1:1?database=cleat", "mssql", 0},
-		{"PostgreSQL URL", "postgres://u:p@127.0.0.1:1/d?sslmode=disable", "postgres", 0},
-		{"PostgreSQL URL, postgresql scheme", "postgresql://u:p@127.0.0.1:1/d?sslmode=disable", "postgres", 0},
+		{"PostgreSQL keywords with a MySQL-looking password", "host=h user=u password=p@unix(sock)/db", "postgres", 0, ""},
+		{"MySQL user:a=b@/db", "u:a=b@/db", "mysql", 0, ""},
+		{"bare tcp/db", "tcp/db", "mysql", 0, ""},
+		{"bare unix/db", "unix/db", "mysql", 0, ""},
+		{"bare /db", "/db", "mysql", 0, ""},
+		{"empty network (m:3306)/db", "(m:3306)/db", "mysql", 0, ""},
+		{"CI MySQL DSN", "root:cleat@tcp(127.0.0.1:1)/cleat?tls=false&parseTime=true", "mysql", 0, ""},
+		{"CI SQL Server DSN", "sqlserver://sa:CleatTest123!@127.0.0.1:1?database=cleat", "mssql", 0, ""},
+		{"PostgreSQL URL", "postgres://u:p@127.0.0.1:1/d?sslmode=disable", "postgres", 0, ""},
+		{"PostgreSQL URL, postgresql scheme", "postgresql://u:p@127.0.0.1:1/d?sslmode=disable", "postgres", 0, ""},
 		// The genuine ADO control: credentials only in the MySQL verbatim region.
-		{"ADO with a MySQL-looking password", "Server=127.0.0.1,1;User Id=u;Password=p@tcp(x)/y;Database=d", "mssql", 0},
-		{"plain ADO", "Server=127.0.0.1,1;User Id=u;Password=p;Database=d", "mssql", 0},
+		{"ADO with a MySQL-looking password", "Server=127.0.0.1,1;User Id=u;Password=p@tcp(x)/y;Database=d", "mssql", 0, ""},
+		{"plain ADO", "Server=127.0.0.1,1;User Id=u;Password=p;Database=d", "mssql", 0, ""},
 		// Round 6: ADO text after the last slash of a native MySQL DSN is database data.
-		{"ADO after the slash", "u:p@tcp(m)/d;server=h;database=d;uid=u;pwd=p", "refused", stageSelect},
-		{"ADO after a slash the driver rejects as a layout", "u:p@tcp(m)/d;server=h/x", "refused", stageSelect},
-		{"ADO after the slash, bare", "/d;server=h;database=d", "refused", stageSelect},
-		{"lib/pq host after the slash of a keyword string", "host=h user=u password=p@unix(sock)/db host=x", "refused", stageSelect},
-		{"lib/pq text after the slash is MySQL database data", "u:p@tcp(m)/d host=h", "mysql", 0},
+		{"ADO after the slash", "u:p@tcp(m)/d;server=h;database=d;uid=u;pwd=p", "refused", stageSelect, errAmbiguousDSN},
+		{"ADO after a slash the driver rejects as a layout", "u:p@tcp(m)/d;server=h/x", "refused", stageSelect, errAmbiguousDSN},
+		{"ADO after the slash, bare", "/d;server=h;database=d", "refused", stageSelect, errAmbiguousDSN},
+		{"lib/pq host after the slash of a keyword string", "host=h user=u password=p@unix(sock)/db host=x", "refused", stageSelect, errAmbiguousDSN},
+		{"lib/pq text after the slash is MySQL database data", "u:p@tcp(m)/d host=h", "mysql", 0, ""},
 		// Round 7: an ADO destination in the MySQL verbatim region after a head server key.
-		{"mixed zone, reviewer's string", reviewerMixed, "refused", stageSelect},
-		{"mixed zone, lib/pq twin", "host=first user=u app=probe:Pw host=h y=@tcp(m)/d", "refused", stageSelect},
+		{"mixed zone, reviewer's string", reviewerMixed, "refused", stageSelect, errAmbiguousDSN},
+		{"mixed zone, lib/pq twin", "host=first user=u app=probe:Pw host=h y=@tcp(m)/d", "refused", stageSelect, errAmbiguousDSN},
 		// Round 8: the catalog is a destination too; msdsn takes the LAST database / initial catalog.
-		{"mixed zone, catalog in the password", "server=h;database=d;uid=u;pwd=SqlPass;app=probe:x;database=other@tcp(m)/d", "refused", stageSelect},
-		{"mixed zone, initial catalog in the password", "server=h;initial catalog=d;uid=u;pwd=SqlPass;app=probe:x;initial catalog=other@tcp(m)/d", "refused", stageSelect},
-		{"catalog in the database name after a head server", "server=h;uid=u;pwd=p;database=a;x=y@tcp(m)/d;database=other", "refused", stageSelect},
-		{"catalog in the password, head server only", "server=h;uid=u;pwd=SqlPass;app=probe:x;database=other;tag=x@tcp(m)/d", "refused", stageSelect},
-		{"catalog after the slash, head server only", "server=h;uid=u;pwd=p@tcp(m)/d;database=other", "mssql", 0},
-		{"mixed zone, no head key", "u:p;server=h@tcp(m)/d", "mysql", 0},
+		{"mixed zone, catalog in the password", "server=h;database=d;uid=u;pwd=SqlPass;app=probe:x;database=other@tcp(m)/d", "refused", stageSelect, errAmbiguousDSN},
+		{"mixed zone, initial catalog in the password", "server=h;initial catalog=d;uid=u;pwd=SqlPass;app=probe:x;initial catalog=other@tcp(m)/d", "refused", stageSelect, errAmbiguousDSN},
+		{"catalog in the database name after a head server", "server=h;uid=u;pwd=p;database=a;x=y@tcp(m)/d;database=other", "refused", stageSelect, errAmbiguousDSN},
+		{"catalog in the password, head server only", "server=h;uid=u;pwd=SqlPass;app=probe:x;database=other;tag=x@tcp(m)/d", "refused", stageSelect, errAmbiguousDSN},
+		{"catalog after the slash, head server only", "server=h;uid=u;pwd=p@tcp(m)/d;database=other", "mssql", 0, ""},
+		{"mixed zone, no head key", "u:p;server=h@tcp(m)/d", "mysql", 0, ""},
 		// Round 3: SQL Server failover settings are destinations too. msdsn substitutes the
 		// failover host, port, protocol or pipe and retries when the primary connection fails; in
 		// the MySQL password or database zone they are drawn from MySQL data.
-		{"mixed zone, failover partner in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;failoverpartner=evil@tcp(m)/d", "refused", stageSelect},
-		{"mixed zone, failover partner spelled with a space", "server=h;uid=u;pwd=SqlPass;app=probe:x;failover partner=evil@tcp(m)/d", "refused", stageSelect},
-		{"mixed zone, failover port in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;failoverport=1433@tcp(m)/d", "refused", stageSelect},
-		{"mixed zone, protocol in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;protocol=np@tcp(m)/d", "refused", stageSelect},
-		{"mixed zone, pipe in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;pipe=\\\\.\\pipe\\sql\\query@tcp(m)/d", "refused", stageSelect},
-		{"mixed zone, failover partner after the slash", "server=h;uid=u;pwd=p@tcp(m)/d;failoverpartner=evil", "refused", stageSelect},
-		{"mixed zone, failover port after the slash", "u:p@tcp(m)/d;failoverport=1433", "refused", stageSelect},
-		{"ADO control with a failover partner", "Server=127.0.0.1,1;Failover Partner=127.0.0.2,1;Failover Port=1433;User Id=u;Password=p;Database=d", "mssql", 0},
+		{"mixed zone, failover partner in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;failoverpartner=evil@tcp(m)/d", "refused", stageSelect, errAmbiguousDSN},
+		{"mixed zone, failover partner spelled with a space", "server=h;uid=u;pwd=SqlPass;app=probe:x;failover partner=evil@tcp(m)/d", "refused", stageSelect, errAmbiguousDSN},
+		{"mixed zone, failover port in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;failoverport=1433@tcp(m)/d", "refused", stageSelect, errAmbiguousDSN},
+		{"mixed zone, protocol in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;protocol=np@tcp(m)/d", "refused", stageSelect, errAmbiguousDSN},
+		{"mixed zone, pipe in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;pipe=\\\\.\\pipe\\sql\\query@tcp(m)/d", "refused", stageSelect, errAmbiguousDSN},
+		{"mixed zone, failover partner after the slash", "server=h;uid=u;pwd=p@tcp(m)/d;failoverpartner=evil", "refused", stageSelect, errAmbiguousDSN},
+		{"mixed zone, failover port after the slash", "u:p@tcp(m)/d;failoverport=1433", "refused", stageSelect, errAmbiguousDSN},
+		{"ADO control with a failover partner", "Server=127.0.0.1,1;Failover Partner=127.0.0.2,1;Failover Port=1433;User Id=u;Password=p;Database=d", "mssql", 0, ""},
 		// Removing only the destination settings from the mixed strings does not make them
 		// ambiguous, and the refusal text never tells anyone to do that: it names a spelling that
 		// cannot be read two ways. These rows pin where such edits land.
-		{"destination settings removed, ADO twin", "database=d;uid=u;pwd=SqlPass;app=probe:MySQLPass;tag=x@tcp(m)/d", "mysql", 0},
-		{"destination settings removed, lib/pq twin", "user=u app=probe:Pw y=@tcp(m)/d", "postgres", 0},
+		{"destination settings removed, ADO twin", "database=d;uid=u;pwd=SqlPass;app=probe:MySQLPass;tag=x@tcp(m)/d", "mysql", 0, ""},
+		{"destination settings removed, lib/pq twin", "user=u app=probe:Pw y=@tcp(m)/d", "postgres", 0, ""},
 		// F10: a native layout whose suffix the driver rejects.
-		{"MySQL parse failure", "u:p;server=h@unix(s)/d%zz", "parse", stageConnect},
+		{"MySQL parse failure", "u:p;server=h@unix(s)/d%zz", "parse", stageConnect, string(errMySQLParseText)},
 		// Unsupported schemes.
-		{"mysql:// URL", "mysql://u:p@h/d", "refused", stageSelect},
-		{"mssql:// URL", "mssql://u:p@h/d", "refused", stageSelect},
-		{"jdbc", "jdbc:sqlserver://h;databaseName=d", "refused", stageSelect},
-		{"odbc", "odbc:server=h;uid=u;pwd=p", "refused", stageSelect},
-		{"scheme in the wrong case", "SQLSERVER://u:p@h?database=d", "refused", stageSelect},
+		{"mysql:// URL", "mysql://u:p@h/d", "refused", stageSelect, errMySQLURLText},
+		{"mssql:// URL", "mssql://u:p@h/d", "refused", stageSelect, errMSSQLURLText},
+		{"jdbc", "jdbc:sqlserver://h;databaseName=d", "refused", stageSelect, errMSSQLURLText},
+		{"odbc", "odbc:server=h;uid=u;pwd=p", "refused", stageSelect, errODBCText},
+		{"scheme in the wrong case", "SQLSERVER://u:p@h?database=d", "refused", stageSelect, errSchemeCase},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
@@ -118,10 +119,16 @@ func TestDSNDispatchThroughBothEntryPoints(t *testing.T) {
 				if len(rec.got) != 0 {
 					t.Errorf("deploy: a refused string opened %s, want no open", rec)
 				}
-				if r.want == "parse" && !strings.Contains(derr.Error(), "MySQL connection string could not be parsed") {
-					t.Errorf("deploy: F10's message = %q, want the fixed MySQL parse text", derr)
+				// The cause is asserted for every refusal, never conditionally on what the message already
+				// says: a regression that substitutes another stageSelect refusal passes the stage, class and
+				// zero-open checks above and must fail here.
+				if r.cause == "" {
+					t.Fatalf("the %s row names no expected cause", r.want)
 				}
-				if r.want == "refused" && r.stage == stageSelect && strings.Contains(derr.Error(), "more than one database") {
+				if !strings.Contains(derr.Error(), r.cause) {
+					t.Errorf("deploy: the refusal's cause is not the expected one (want text %.60q...): %v", r.cause, derr)
+				}
+				if r.cause == errAmbiguousDSN {
 					for _, must := range []string{"postgres://", "sqlserver://", "user:password@tcp(", "no ';'", "no white space", "no '=' before the '?'"} {
 						if !strings.Contains(derr.Error(), must) {
 							t.Errorf("deploy: the ambiguity text lacks %q: %v", must, derr)
