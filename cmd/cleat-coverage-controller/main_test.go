@@ -1,0 +1,133 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const sentinel = "ControllerDSNSentinelPassword"
+
+func writeRegistry(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "registry.json")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func validRegistry() string {
+	return `{"engine_targets":[{"aliases":["s0"],"lineage_id":"` + uuid.NewString() + `","destination_id":"` + uuid.NewString() +
+		`","dialect":"postgres","mark_writer_dsn_env":"COV_DSN_0"}]}`
+}
+
+func TestRunRefusesIncompleteConfiguration(t *testing.T) {
+	reg := writeRegistry(t, validRegistry())
+	dir := t.TempDir()
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	good := map[string]string{
+		"CLEAT_COVERAGE_CONTROLLER_TOKEN": "tok",
+		"COV_DSN_0":                       "postgres://writer:" + sentinel + "@127.0.0.1:1/none?sslmode=disable",
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{"no listen", []string{"--registry", reg, "--ledger-dir", dir}, good, "--listen is required"},
+		{"no registry", []string{"--listen", "127.0.0.1:0", "--ledger-dir", dir}, good, "--registry is required"},
+		{"no ledger", []string{"--listen", "127.0.0.1:0", "--registry", reg}, good, "--ledger-dir is required"},
+		{"no token", []string{"--listen", "127.0.0.1:0", "--registry", reg, "--ledger-dir", dir}, map[string]string{"COV_DSN_0": good["COV_DSN_0"]}, "CLEAT_COVERAGE_CONTROLLER_TOKEN"},
+		{"unreadable registry", []string{"--listen", "127.0.0.1:0", "--registry", filepath.Join(dir, "absent.json"), "--ledger-dir", dir}, good, "registry file is not readable"},
+		{"no writer dsn", []string{"--listen", "127.0.0.1:0", "--registry", reg, "--ledger-dir", dir}, map[string]string{"CLEAT_COVERAGE_CONTROLLER_TOKEN": "tok"}, "COV_DSN_0"},
+		{"torn ledger", []string{"--listen", "127.0.0.1:0", "--registry", reg, "--ledger-dir", tornLedger(t)}, good, "incomplete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			err := run(context.Background(), tc.args, env(tc.env), &stderr)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want an error containing %q, got %v", tc.want, err)
+			}
+			if strings.Contains(err.Error(), sentinel) || strings.Contains(stderr.String(), sentinel) {
+				t.Fatal("the connection string reached the output")
+			}
+		})
+	}
+}
+
+func tornLedger(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "coverage-ledger.jsonl"), []byte(`{"type":"enrolled"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestRunServesWithoutPingingItsDatabases: an engine database nobody can reach does not
+// stop the controller from starting, and the bearer is enforced.
+func TestRunServesWithoutPingingItsDatabases(t *testing.T) {
+	reg := writeRegistry(t, validRegistry())
+	ctx, cancel := context.WithCancel(context.Background())
+	var stderr lockedBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"--listen", "127.0.0.1:0", "--registry", reg, "--ledger-dir", t.TempDir()}, func(k string) string {
+			switch k {
+			case "CLEAT_COVERAGE_CONTROLLER_TOKEN":
+				return "tok"
+			case "COV_DSN_0":
+				return "postgres://writer:" + sentinel + "@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
+			}
+			return ""
+		}, &stderr)
+	}()
+	var addr string
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if m := regexp.MustCompile(`addr=(127\.0\.0\.1:\d+)`).FindStringSubmatch(stderr.String()); m != nil {
+			addr = m[1]
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("run returned early: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if addr == "" {
+		t.Fatal("the controller never reported its address")
+	}
+	req, _ := http.NewRequest("POST", "http://"+addr+"/v1/enrollments", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer wrong")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("a bad bearer got %d", resp.StatusCode)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run on cancel: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("run did not return after its context was cancelled")
+	}
+	if strings.Contains(stderr.String(), sentinel) {
+		t.Fatal("the connection string reached the log")
+	}
+}
