@@ -361,10 +361,9 @@ emission inside `Row.execute`, and `build_retryable`.
 - `bash testdata/resident-daemon-pss/selftest.sh` (rc 0): `bash -n` and `shellcheck` on `run.sh`, `gate.sh`, `selftest.sh`, `mutate.sh`, `interrupt_test.sh` (clean); `lstart-pin` (every `-o lstart=` read is pinned
   to `TZ=UTC` or marked `# unpinned on purpose`; it enumerates with `git ls-files -co` so a new file is read, requires `gate.sh`, `drive.py` and `interrupt_test.sh` in the set, and its
   known-positive is a temp file it must report); `check_rows.py`; `judge_test.py`; `drive_test.py`; `fit.py --self-test`; `interrupt_test.sh` (29 cases).
-- `bash testdata/resident-daemon-pss/mutate.sh`: above. **Run to completion once, in one invocation, on this tree (MEASURED 2026-12-27, revision `cc206d084`, the commit that added O36; macOS, 704 s):**
-  `rc=0`, 107 `RED` lines (`grep -cE '^RED' `), none `SURVIVED`, `NOT APPLIED` or `BROKE`, and the unmutated block after the mutants printed `judge_test: all passed`, `drive_test: all passed`, `self-test: all passed`,
-  `interrupt_test: all passed` and `restore: working tree identical to the index`. Any later edit to `drive.py`, `drive_test.py` or `mutate.sh` makes that a statement about `cc206d084`, not about the head. **A deliberately failing
-  baseline prints `BASELINE RED` and exits non-zero (MEASURED 2026-12-27, in a copy with one added `chk("...", False)` in `drive_test.py`, `MUT_ONLY='^$' bash mutate.sh`):** `drive_test: FAIL deliberately failing baseline assertion`,
-  `BASELINE RED (rc=1): python3 -I "$here/drive_test.py"`, script `rc=1`; the same copy with the assertion removed exits `rc=0`. (Before this, the `BASELINE RED` branch had never been exercised.)
+- `bash testdata/resident-daemon-pss/mutate.sh`: above. **Run to completion once, in one invocation, on this tree (MEASURED 2026-12-27, revision `cc206d084`, the commit that added O36; macOS, 704 s):** `rc=0`, 107 `RED`
+  (`grep -cE '^RED'`), none `SURVIVED`, `NOT APPLIED` or `BROKE`, and the unmutated block after the mutants printed the four `all passed` lines and `restore: working tree identical to the index`. A later edit to `drive.py`,
+  `drive_test.py` or `mutate.sh` makes that a statement about `cc206d084`. **A deliberately failing baseline prints `BASELINE RED` and exits non-zero (MEASURED 2026-12-27, in a copy with one added `chk("...", False)`,
+  `MUT_ONLY='^$' bash mutate.sh`):** `BASELINE RED (rc=1): python3 -I "$here/drive_test.py"`, script `rc=1`; the same copy without the assertion exits `rc=0`. That branch had never been exercised before.
 - `bash scripts/check-doc-consistency.sh`: OK. No Go file is added (the `.txt` is not compiled), so no skip-ledger fragment applies; no production file changed.
 - `grep -cE 'no owner revision records|requires docker to say "No such"|The lock covers the scheduler' docs/benchmarks/resident-daemon-pss/README.md` -> **0** (3 on `ec913b40`'s README, MEASURED).

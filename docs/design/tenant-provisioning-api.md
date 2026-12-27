@@ -16,38 +16,38 @@ reopened; options that would conflict with it are named and left to the owner (s
 ## 1. What exists today
 | question | built (READ) | missing |
 |---|---|---|
-| Q1 provisioning | `POST /api/admin/tenants` and `…/confirm` (`cmd/cleat-worker/routes_core.go:156-173`, `api_admin_provision.go:54-322`); idempotency by `tenant_id` (`auth/tenant_provision.go:315-492`); backendkit `EnsureTenant`/`ConfirmKey` (`cleat/backendkit/provisioner.go:167-182`) | `cleatctl` verbs; the tenant role under `--tenant-isolation=role` |
-| Q2 credentials | per-tenant keys minted at create, returned once (`tenant_provision.go:372-381`); tenant key routes (`cmd/cleat-worker/api_keys.go`); admin `recovery-key` (`api_admin_recovery_key.go`); provision scope with the creator rule (`auth/operator_scope.go:170-181`) | rotation, a stored key record, lost-key adoption in backendkit |
+| Q1 provisioning | `POST /api/admin/tenants` and `…/confirm` (`cmd/cleat-worker/routes_core.go:156-173`, `api_admin_provision.go:54-221`); idempotency by `tenant_id` (`auth/tenant_provision.go:394-445`); backendkit `EnsureTenant`/`ConfirmKey` (`cleat/backendkit/provisioner.go:167-182`) | `cleatctl` verbs; the tenant role under `--tenant-isolation=role` |
+| Q2 credentials | per-tenant keys minted at create, returned once (`tenant_provision.go:421-437`); tenant key routes (`cmd/cleat-worker/api_keys.go`); admin `recovery-key` (`api_admin_recovery_key.go`); provision scope with the creator rule (`auth/operator_scope.go:170-181`) | rotation, a stored key record, lost-key adoption in backendkit |
 | Q3 backendkit | `ForTenant`, `TenantClients` with an app resolver (`cleat/backendkit/tenants.go:25`, `:58`) | key store, `EnsureAndConfirm`, `RotateKey`, `AdoptRecoveryKey` |
-| Q4 setup | webhooks (`cleat/backendkit/webhooks.go:15-26`), library install (`cleat/backendkit/library.go:226`), quotas by CLI (`cmd/cleatctl/quota.go:260-295`) | a quota HTTP route |
+| Q4 setup | webhooks (`cleat/backendkit/webhooks.go:14-15`), library install (`cleat/backendkit/library.go:134-146`), quotas by CLI (`cmd/cleatctl/quota.go:260-295`) | a quota HTTP route |
 | Q5 deletion | suspend, drop-plan, drop with `X-Confirm`, tombstone (`api_admin_suspend.go:30-60`, `api_admin_drop_plan.go:31-96`, `api_admin_drop.go:54-122`) | guarded cancel, drained suspend/drop/resume, key-bound incarnation, the drain helper |
 | Q6 fairness | the rotating claim (`cmd/cleat-worker/rotating_claim.go`) | a work-conserving share |
 
 ## 2. Q1 Provisioning API
 **Today (READ).** Idempotency by `tenant_id`; a replay compares name and org only
-(`tenant_provision.go:413-431`); confirm by key id; 501 on MySQL/sharded; D82 guard at the route.
+(`tenant_provision.go:394-412`); confirm by key id; 501 on MySQL/sharded; D82 guard at the route.
 
 **The wire contract (READ), as two short tables:**
 - `POST /api/admin/tenants` — operator key, admin or provision scope (`routes_core.go:156-173`,
   `provisionActor` `api_admin_provision.go:94-109`). Body (`provisionTenantRequest`, `:54-63`), decoded
-  strictly — an unknown field or trailing data is `400` (`:158-170`), size bound `:51-52`:
+  strictly — an unknown field or trailing data is `400` (`:127-138`), size bound `:51-52`:
   - `tenant_id` — UUID; optional on the wire (omitted ⇒ generated, so a retry creates a second tenant), the
-    nil UUID refused (`:181-183`). **Required** by backendkit (`provisioner.go:179-182`) and by the CLI.
+    nil UUID refused (`:144-153`). **Required** by backendkit (`provisioner.go:179-182`) and by the CLI.
   - `name` — optional, unique across the deployment; omitted ⇒ the id. `display_name` — no identity.
   - **the org selector: exactly one of** `org_id` (a non-nil UUID; `400` otherwise) **and** `org_name`
     (finds the org of that name or creates it); both or neither ⇒ `400 give exactly one of org_id and
-    org_name` (`:184-197`; `auth/tenant_provision.go:35-50`).
+    org_name` (`:155-166`; `auth/tenant_provision.go:35-50`).
   - `key.description` — optional, stored on the issued key (`KeyDescription`, `:142`).
-- Reply (`provisionTenantResponse`, `:65-85`, built `:237-253`), always `Cache-Control: no-store` (`:255`):
+- Reply (`provisionTenantResponse`, `:65-85`, built `:195-221`), always `Cache-Control: no-store` (`:214`):
   `outcome` (`"created"` ⇒ `201`, `"replayed"` ⇒ `200`; `auth/tenant_provision.go:55-59`), `tenant`
   `{tenant_id, name, display_name, org_id}`, and `key` **only when a key was issued**:
   `{key_id, secret, provisional: true, valid_for_seconds: 900, confirm}` (`confirm` is a human-readable
   instruction string, not a field to parse). A `created` reply always carries `key`; a `replayed` reply carries
-  one only when the tenant holds no live confirmed key (`tenant_provision.go:476-486`), and otherwise has no
+  one only when the tenant holds no live confirmed key (`tenant_provision.go:428-437`), and otherwise has no
   `key` field at all.
 - `POST /api/admin/tenants/{tenant}/confirm` — body exactly `{"key_id": "<uuid>"}` (`ConfirmTenantRequest`,
-  `wire_core.go:532`; strict, `api_admin_provision.go:283-290`); reply `200`
-  `{tenant_id, key_id, confirmed, already_confirmed}` (`ConfirmTenantReplyWire`, `wire_core.go:377-383`;
+  `wire_core.go:511-513`; strict, `api_admin_provision.go:242-251`); reply `200`
+  `{tenant_id, key_id, confirmed, already_confirmed}` (`ConfirmTenantReplyWire`, `wire_core.go:372-377`;
   `confirmed` is the number of keys changed, so a repeat answers `0` with `already_confirmed: true`).
   Errors per *Routes, auth and named errors*.
 
@@ -55,17 +55,17 @@ reopened; options that would conflict with it are named and left to the owner (s
 - PostgreSQL, `--tenant-isolation=rls` (default): the tenant is supplied per transaction as
   `cleat.tenant_id` (`engine/store.go:40-41`); a create needs only the rows it writes
   (`tenant_provision.go:330-357`). No per-tenant role or grant. The runtime role's RLS subjection is a
-  deployment property that the D82 guard checks (`api_admin_provision.go:201-212`).
+  deployment property that the D82 guard checks (`api_admin_provision.go:170-182`).
 - SQL Server: context is per connection (`SESSION_CONTEXT`) and the factory opens a pool per tenant on first
   use (`engine/store.go:42-44`). Nothing is provisioned per tenant; the first claim or request opens it.
 - PostgreSQL, `--tenant-isolation=role`: **the gap.** `--create-tenant` creates the tenant's login role
-  (`main.go:903-940`, needs CREATEROLE). The create route does not: `grep -rn create_tenant_role --include='*.go' cmd auth` finds it only in `main.go` and a comment in `tenant_isolation.go:14`. The role pool **[Superseded, READ 2026-12-27: `cmd/cleat-worker/tenant_role_provision.go:206` calls `admin.create_tenant_role`, and the create route calls it under `--tenant-isolation=role` (`api_admin_provision.go:215-218`), so this gap is closed in the tree; the sentence above describes the tree this note was written against.]**
+  (`main.go:870-912`, needs CREATEROLE). The create route does not: `grep -rn create_tenant_role --include='*.go' cmd auth` finds it only in `main.go` and a comment in `tenant_isolation.go:14`. The role pool **[Superseded, READ 2026-12-27: `cmd/cleat-worker/tenant_role_provision.go:206` calls `admin.create_tenant_role`, and the create route calls it under `--tenant-isolation=role` (`api_admin_provision.go:215-218`), so this gap is closed in the tree; the sentence above describes the tree this note was written against.]**
   refuses a tenant with no role (`plugin/tenant_db.go:239-243`). So an API-created tenant under role mode cannot use plugin
   host functions. READ for both halves; the end-to-end failure is UNMEASURED. The tension: D82
   requires the serving connection to be subject to RLS, and role creation needs CREATEROLE, so the route
   cannot simply call `admin.create_tenant_role` on its runtime connection. **`tiers.yaml` grants nothing for
   `--tenant-isolation=role`** (READ): `grep -n -i 'tenant-isolation\|isolation=role\|tenant_isolation' tiers.yaml`
-  returns one line, `:1037`, a pointer to `tenant_isolation_db_test.go` about refusing unauthenticated HTTP,
+  returns one line, `:1006`, a pointer to `tenant_isolation_db_test.go` about refusing unauthenticated HTTP,
   not about the mode. That hit is the positive control: the pattern matches when the text is there. The command and its
   one-line output are above.
 - **Recommendation:** under role mode the route refuses with `501` and a named reason until slice S2b
@@ -73,8 +73,8 @@ reopened; options that would conflict with it are named and left to the owner (s
   mode is not a `tiers.yaml` claim, the refusal withdraws nothing the project says it supports; if the owner
   later grants role mode in `tiers.yaml`, S2b becomes a requirement of that grant rather than an option.
 
-**Stable tenant id.** Omitting `tenant_id` generates one (`tenant_provision.go:211-214`;
-`admin-api.md:112`), so a retried body without it creates a second tenant. backendkit already requires one
+**Stable tenant id.** Omitting `tenant_id` generates one (`tenant_provision.go:196-199`;
+`admin-api.md:89`), so a retried body without it creates a second tenant. backendkit already requires one
 (`provisioner.go:179-182`). **Recommendation:** the app generates a random UUID per clew org and persists it
 on the org record **before** the first request, and reuses it on every retry. Not derived from the org id:
 a dropped id is tombstoned (`409 tenant_id_dropped`), so a deterministic id would block re-creating an org.
@@ -88,7 +88,7 @@ would skip all four. Cost, stated fully:
   (`:128-133`). The HTTP verbs are dispatched **after `flag.Parse` and before the DSN check** (between
   `:71` and `:73`), so they need no DSN.
 - No HTTP client exists in cleatctl (`grep -rln '"net/http"' cmd/cleatctl/` → `audit_test.go` only). **[Superseded, READ 2026-12-27: `cleatctl` has an HTTP client now (`provision-tenant` and `confirm-tenant`, `cmd/cleatctl/main.go:88-97`), and the `grep` finds five files; the precedent below stays the model for it.]**
-  Precedent to copy: `cmd/cleat/worker_target.go:236-269` (absolute http/https URL, no userinfo/query,
+  Precedent to copy: `cmd/cleat/worker_target.go:243-275` (absolute http/https URL, no userinfo/query,
   no redirects, key from a file variable or an env variable).
 - Worker URL: `--worker-url`, default `$CLEAT_URL` (the name backendkit reads,
   `cleat/backendkit/config.go:17`).
@@ -100,7 +100,7 @@ would skip all four. Cost, stated fully:
      file's contents beyond parsing it: a **complete** key file (one JSON object `{tenant_id, key_id,
      secret}` as this verb writes it) — "it may hold the only copy of an unconfirmed key; confirm it with
      `confirm-tenant --key-file`, or move it; a new provision for that tenant would revoke it"
-     (`tenant_provision.go:476-486`); an **incomplete** one — "an earlier run did not finish writing; it holds
+     (`tenant_provision.go:428-429`); an **incomplete** one — "an earlier run did not finish writing; it holds
      no usable key; remove it and run again". cleatctl never deletes or overwrites a path it did not create in
      this run.
      Every flag check (required flags, exactly one of `--org-id`/`--org-name`, UUID syntax, worker URL)
@@ -117,7 +117,7 @@ would skip all four. Cost, stated fully:
        been issued and not received. Remove the reservation, then print "no usable reply; a key may have been
        issued but none was saved; run the same command again: for a tenant with no confirmed key the repeat
        revokes any key issued and issues a new one" (the pre-confirmation replay, published at
-       `admin-api.md:94-102`; `tenant_provision.go:476-486`), and exit **4**. The reservation is removed rather
+       `admin-api.md:94-102`; `tenant_provision.go:428-437`), and exit **4**. The reservation is removed rather
        than kept, because a kept empty file only makes the rerun stop on its own leftover, and the rerun is the
        repair.
   3. **Write, then announce.** A reply with `key`: write the object, `fsync` the file, `fsync` the directory,
@@ -130,7 +130,7 @@ would skip all four. Cost, stated fully:
   5. **A crash** (the process killed, not a reply it could act on) between the reservation and step 3 leaves an empty or
      partial file; the next run stops at step 1
      with the "incomplete" message; after removal it runs, the replay (no confirmed key) revokes the lost key
-     and issues a fresh one (`tenant_provision.go:476-486`). Nothing is lost that a rerun cannot restore,
+     and issues a fresh one (`tenant_provision.go:428-437`). Nothing is lost that a rerun cannot restore,
      because a tenant with no confirmed key always gets a key on a replay.
 - **Confirm reads the key id from the saved file**: `confirm-tenant --key-file <path>` (and
   `--tenant-id`, checked against the file's). It refuses an incomplete file. So a key that was not saved
@@ -145,8 +145,8 @@ Consequences, both directions, one table:
 | | `--create-tenant` | `POST /api/admin/tenants` |
 |---|---|---|
 | records a creator (so replay/confirm/drop by a provision key work) | no | yes |
-| issues a provisional key | no (prints the `--generate-api-key` hint, `main.go:953-955`) | yes |
-| D82 guard | not enforced, on purpose (`main.go:882-887`) | refused with 409 |
+| issues a provisional key | no (prints the `--generate-api-key` hint, `main.go:921-922`) | yes |
+| D82 guard | not enforced, on purpose (`main.go:849-854`) | refused with 409 |
 | audit row | none (not an HTTP request) | on the new tenant's chain |
 | creates the tenant role under `--tenant-isolation=role` | yes | **no** (the gap above) |
 
@@ -155,13 +155,13 @@ Consequences, both directions, one table:
 **Options table** (built?, what it grants, conflict with 2026-09-15, rotation story):
 - (a) key minted at create, returned once — built.
 - (b) operator act-as — exists in a narrow form already: an admin-scoped operator key may run four
-  destructive instance operations in any tenant named in the path (`routes_core.go:646-690`, `:698`;
+  destructive instance operations in any tenant named in the path (`routes_core.go:609-638`, `:698`;
   `admin-api.md:516-540`). A general act-as does not exist. It conflicts with the decision: access from a
   credential that is not the tenant's.
 - (c) scoped app credential — built in lifecycle-only form (provision scope, D54). A data-plane (c)
   conflicts the same way as (b). **One data-plane path already exists from it, stated here as well as under "blast
   radius":** a creator's replay mints a provisional tenant key whenever the tenant has no
-  live permanent key (`tenant_provision.go:476-486`). That is a lifecycle credential obtaining a data-plane
+  live permanent key (`tenant_provision.go:421-437`). That is a lifecycle credential obtaining a data-plane
   credential, under a condition (below). It is no wider than D54 already is in kind, and this document names it
   rather than claiming (c) is lifecycle-only without exception.
 
@@ -179,7 +179,7 @@ no live confirmed key (blast radius, below).
 
 **Expiry and grants.** A provisioned key carries no grant (`tenant_provision.go:145`) and no expiry once
 confirmed (`:152`). A rotated key: no expiry by default; a grant only if the app needs attested actors, and a
-grant changes only by rotation (`api_keys.go:147-153`). Recommend both stay off for clew's provisioned keys.
+grant changes only by rotation (`api_keys.go:141-147`). Recommend both stay off for clew's provisioned keys.
 
 **Rotation (default option): `RotateKey`, protocol in Q3.** In one sentence for this section: a replacement
 is minted with the current key, published to the record as **pending**, made current only after it verifies,
@@ -189,7 +189,7 @@ that generation does not name it — so cleanup, even by a stale holder, can nev
 become current. Slices S4a, S4.
 
 **Revocation.** Tenant: `DELETE /api/keys/{id}` (an already-revoked key is not an error,
-`tenant_keys.go:338-340`). Operator emergency: `cleatctl revoke-api-key` (DSN, `revokeapikey.go`), which also
+`tenant_keys.go:346-348`). Operator emergency: `cleatctl revoke-api-key` (DSN, `revokeapikey.go`), which also
 lists a tenant's keys (`--list`, `:102`).
 
 **Lost key recovery.** If the app's record is gone or holds a key the server no longer accepts, and the tenant
@@ -207,7 +207,7 @@ live confirmed key (D-B).
   --list`, then `--key-id` each, `revokeapikey.go:102`). The ids `ErrTenantKeyLost` carries are a cross-check,
   not the list: the route's guard is about all live keys, and an app that lost its record has no ids at all.
   That is the published guard, not a new procedure. It is also the only path for a tenant made by
-  `--create-tenant` (no creator) and for a non-creator (`tenant_exists`, `tenant_provision.go:416-418`).
+  `--create-tenant` (no creator) and for a non-creator (`tenant_exists`, `tenant_provision.go:397-399`).
 - **If the recovery key lapses before the adoption finishes** (15 minutes, `ProvisionalKeyTTL`), the
   tenant may hold a permanent key that no one has, minted with the recovery key and never stored. While that
   key is live the route refuses a new recovery key (`tenant_has_live_keys`).
@@ -229,7 +229,7 @@ live confirmed key (D-B).
   `EnsureAndConfirm` handles a replay that returns a key by replacing the record (Q3 step 1).
 
 **Blast radius of a provision key, stated as an access model.** It can create tenants, and suspend and
-drop the tenants its principal created (D54, `api_admin_drop.go:41-45`). It cannot reach a tenant's data
+drop the tenants its principal created (D54, `api_admin_drop.go:35-39`). It cannot reach a tenant's data
 routes (`auth/operator_middleware.go:21-28`, `provisionMayReach` body). Because the creator's replay issues a
 key for a tenant that holds no live confirmed key (READ, above), the provision key is to be held to the same
 standard as the tenant keys of every tenant its principal created. This document's rules for the app: keep the
@@ -246,7 +246,7 @@ request and replay outcomes.
 
 **Recommendation: keep both primitives unchanged; add two helpers over one versioned record whose contract
 makes the races safe.** The shortcut "a keyless replay means already stored" is wrong: a keyless
-replay proves only that the server has a confirmed key (`tenant_provision.go:474-486`), not that the app
+replay proves only that the server has a confirmed key (`tenant_provision.go:416-445`), not that the app
 holds it.
 
 ```go
@@ -322,7 +322,7 @@ no longer `Current`, or the version passed the caller's), the caller was stale: 
 reading a successor's retirement of its old key as a lost key.
 
 **Is the key usable? No step reads liveness from the listing.** `GET /api/keys` returns at most 200
-rows, newest first, and keeps revoked and expired keys as history (`tenant_keys.go:32-33`, `:159`, `:170`), so
+rows, newest first, and keeps revoked and expired keys as history (`tenant_keys.go:32-33`, `:159`, `:169`), so
 a long-confirmed `Current` can be past the page on a tenant with churn. This document therefore splits the question:
 - **Live:** any request authenticated with K that returns `200` — the helper uses `GET /api/keys`, and the
   `200` is the answer; the rows are not read. `401` → definitive (after the reload rule). Timeout or `5xx` →
@@ -334,9 +334,9 @@ a long-confirmed `Current` can be past the page on a tenant with churn. This doc
   `provisional = false, expires_at = NULL` and nothing sets it back (`tenant_provision.go:152`, `:168`). A
   handshake key with `Confirmed == false` is settled by calling `ConfirmKey(K)` again: it is idempotent — a key
   already permanent answers `AlreadyConfirmed`, a key that is neither a live provisional nor a live permanent
-  key answers `ErrNoProvisionalKey` (`tenant_provision.go:511-559`, `keyConfirmed` `:153`/`:169`). A key the
+  key answers `ErrNoProvisionalKey` (`tenant_provision.go:463-509`, `keyConfirmed` `:153`/`:169`). A key the
   tenant minted (rotation) is permanent from birth: the mint inserts no `provisional` value and the column
-  defaults to false (`tenant_keys.go:158`, `:169`; `migrations/postgres/006_a_tenant_records_who_created_it.sql:21`;
+  defaults to false (`tenant_keys.go:158`, `:168`; `migrations/postgres/006_a_tenant_records_who_created_it.sql:21`;
   `migrations/mssql/006_a_tenant_records_who_created_it.sql:11-14`).
 - **The listing is used only by rotation cleanup (step 3), and a page of exactly 200 rows is TRUNCATED, never
   evidence that a key is absent.** Cleanup revokes only what it sees and reports `Truncated`. Slice S4a adds
@@ -347,13 +347,13 @@ a long-confirmed `Current` can be past the page on a tenant with churn. This doc
 **`EnsureAndConfirm`, one attempt:**
 0. `rec := ks.Load`. If `Current.Recovery` is set → return `ErrRecoveryInProgress` and touch nothing:
    no replay, no `ConfirmKey`. A recovery key is provisional, so the confirm route would make it permanent
-   (`admin-api.md:117, :326`). And a replay while the tenant has no confirmed key revokes every provisional key,
-   the recovery key included (`tenant_provision.go:475-486`). This document gives only the rule and the first reason.
+   (`admin-api.md:322-329`). And a replay while the tenant has no confirmed key revokes every provisional key,
+   the recovery key included (`tenant_provision.go:428-429`). This document gives only the rule and the first reason.
    If `rec.Retiring` is set, try to finish it (rotation step 6). `200`/`404` → cleared, go on.
    **A definitive credential failure (`401` on `Current`, after the reload rule) does not end the call: go to
    step 1.** Step 1 then decides from the server's answer. Any other failure → return
    it, retryable.
-1. `EnsureTenant`. If it returns key K, the server has no live permanent key (`tenant_provision.go:475-486`), so
+1. `EnsureTenant`. If it returns key K, the server has no live permanent key (`tenant_provision.go:428`), so
    everything in `rec` is dead: `CompareAndSwap(rec.Version → {Current: K, Confirmed: false}; Pending, Retiring,
    Rotation cleared; `Consumed` by the record's rule: copied, plus `Retiring` when `RetiringRecovery` is set)`,
    expecting the version step 0 ended with (the loaded one, or the one step 0's clearing CAS
@@ -398,7 +398,7 @@ not name.**
    `backendkit-rotation:g<generation>:<intent id>` with **generation < G**, and whose key id is none of
    `Current`/`Pending`/`Retiring` in the record at G. Revoke each with `Current`, never `force`. Then mint B
    with `Current`, description `backendkit-rotation:g<G>:<R>`. Mint answers `409 key_limit`
-   (`api_keys.go:222-229`) → CAS `Rotation = nil`, return `ErrRotationKeyLimit`: "the tenant holds 25 live keys
+   (`api_keys.go:218-224`) → CAS `Rotation = nil`, return `ErrRotationKeyLimit`: "the tenant holds 25 live keys
    (`MaxLiveTenantKeys`); cleanup ran first and revoked N abandoned rotation keys; the listing was / was not
    truncated; revoke keys this app does not use". Nothing outside rule (iii) is revoked to make room. Mint reply
    ambiguous (timeout, `5xx`, connection lost) → return a retryable error with the record as it is
@@ -416,13 +416,13 @@ not name.**
    intent was overtaken and the new holder resumes B from `Pending` (step 1): return a retryable error and
    revoke **nothing**, since B is published and A is still `Current`.
 6. **Retire.** `DELETE /api/keys/{A}` **with `Current`**, never `force`. `200` (including already revoked,
-   `tenant_keys.go:363-365`, reply `api_keys.go:290`) or `404` → `CompareAndSwap(→ Retiring = "", Rotation = nil)`;
+   `tenant_keys.go:346-348`, reply `api_keys.go:284`) or `404` → `CompareAndSwap(→ Retiring = "", Rotation = nil)`;
    when `RetiringRecovery` is set, the same CAS appends `Retiring` to `Consumed` and clears the flag (the
    record's rule; this is one of the three writes it covers). Here it records the adoption's completion durably,
    in the one write that ends it.
    `401` → apply the reload rule; definitive → `ErrTenantKeyLost` from `RotateKey`; `EnsureAndConfirm`'s step 0 does not stop there, it goes on to
    step 1. `409 last_key` cannot happen while `Current` is live, because the
-   guard counts every other live key (`liveOthers`, `tenant_keys.go:162, :366-377`); if it does, stop and report it — it
+   guard counts every other live key (`liveOthers`, `tenant_keys.go:161`); if it does, stop and report it — it
    means `Current` is not live. **Step 6 may run without holding the intent** (an `EnsureAndConfirm` finishing
    a leftover at its step 0). That is safe: its clearing CAS expects the version it loaded, so if anyone has
    acquired an intent since, the version moved and the clear fails and reloads; and the key it revokes is the
@@ -467,7 +467,7 @@ it; A stays current); after publish, before or during verify (step 1 resumes B);
 finishes it at step 6; after the revoke, before the final CAS (step 6 repeats; already revoked is `200`).
 
 **`AdoptRecoveryKey`, the protocol (a lost mint reply is safe).** Input: the recovery-key route's
-`key_id` and secret (`api_admin_recovery_key.go:188-189`).
+`key_id` and secret (`api_admin_recovery_key.go:188`).
 1. **Store the recovery key first — behind the retry fence.** `rec := ks.Load` at v. Decide from the
    loaded record, top row first; **no row compares "the record looks different" — each reads a durable fact**:
 
@@ -498,7 +498,7 @@ finishes it at step 6; after the revoke, before the final CAS (step 6 repeats; a
 
    **Why (c) binds the input to the authorized attempt (READ + argued).** The route issues a recovery key only
    while the tenant holds **no** live key, provisional included (`auth/tenant_recovery_key.go:106-113`). It decides
-   under the tenant's row lock (`:91-96`), so two concurrent issuances cannot both pass. And nothing
+   under the tenant's row lock (`:90-92`), so two concurrent issuances cannot both pass. And nothing
    makes a tenant key live again once it is revoked or expired:
    - no **code path** clears `disabled_at` on `tenant_api_keys`. `grep -rn 'disabled_at *= *NULL'
      --include='*.go' auth engine cmd` prints four places (re-run at `b19cc225`, 2026-12-14). Three are statements
@@ -610,19 +610,19 @@ the version CAS for `EnsureAndConfirm`**: the handshake race (R1/R2) is between 
 lock held by one replica's rotation does not cover, and the record replacement at step 1 is only safe as a
 compare-and-swap on the loaded version.
 
-Also missing (READ): no sentinel for `tenant_id_dropped` (`provisioner.go:248-266`); no key, suspend,
+Also missing (READ): no sentinel for `tenant_id_dropped` (`provisioner.go:239-258`); no key, suspend,
 drop-plan or drop methods. Slices S3, S4, S5.
 
 ## 5. Q4 Per-tenant setup
 **Recommendation: no template at create; follow-up calls, after confirm.** The provisional key already authenticates
-(`admin-api.md:117`), but setup belongs after confirm so the handshake stays inside its 15
+(`admin-api.md:94-95`), but setup belongs after confirm so the handshake stays inside its 15
 minutes and setup retries do not mix with handshake retries. Each step is idempotent:
 - **Webhook (#3538):** the app generates the signing secret and stores it (encrypted, keyed by tenant and webhook name)
-  **before** creating, because the worker never returns it (`cleat/backendkit/webhooks.go:15-16`) and requires
+  **before** creating, because the worker never returns it (`cleat/backendkit/webhooks.go:14-15`) and requires
   one (`plugins/notifications/routes.go:236-243`). Then `WebhookByName`: found → compare URL/events and `PUT /webhooks/{id}` if they differ;
   `ErrWebhookNotFound` → `POST /webhooks` with the name and the stored secret; a `409` (a racing
   create, `plugins/notifications/routes.go:289`) → `WebhookByName` again. If the app lost the secret record, `PUT` a new secret.
-- **Library (#3540):** `InstallLibrary` with the same bundle is idempotent (`library.go:216-217`).
+- **Library (#3540):** `InstallLibrary` with the same bundle is idempotent (`library.go:134-146`).
 - **Quotas: the gap.** Recommend `GET` and `PUT /api/admin/tenants/{tenant}/quotas/{resource}`. `GET` returns
   `limit_count`, `window_seconds`, `enforce` and an `ETag` from `updated_at`, or `404`. `PUT`
   carries the full row and **must** carry `If-None-Match: *` (first create; `412` if a row exists) or `If-Match: <etag>`
@@ -672,7 +672,7 @@ typed-back id plus the in-transaction re-check, not a plan-then-drop protocol.
 > operator establishes it from evidence covering past workers and past shards files as well as current ones; where
 > that history is missing, the `DELETE` is an engine-only delete. In-flight runs are not cut short: the drop is
 > refused until they settle, and the operator escalation force-fails one that will not (a run started in the suspend
-> window, by a start that read the flag before the suspend, is deleted by the drop: `auth/tenant_drop.go:35-38`).
+> window, by a start that read the flag before the suspend, is deleted by the drop: `auth/tenant_drop.go:33-37`).
 > backendkit wraps the three HTTP calls (S5a); the export is an operator step, so an app-initiated drop is
 > operator-assisted until an HTTP export exists (D-E). The **guarded drain** that follows (steps −1 to 5 and
 > back-out) is specified in full. **No slice of it is built until D-I's enforced fleet-wide coverage exists** (D-H,
@@ -682,16 +682,16 @@ typed-back id plus the in-transaction re-check, not a plan-then-drop protocol.
 **Why the order matters: suspension stops the defer phases of runs already cancelled (READ per link;
 end-to-end UNMEASURED).** For cross-tenant claims and sweeps, suspension is enforced in one place:
 `ListTenantIDs` omits a suspended tenant (`engine/tenant_list.go:63-75`, predicate `:79` PG, `:113` SQL Server).
-Starts are refused separately, at the start paths (`server.go:1188-1206`, `main.go:189-210`). A worker's own-tenant
-reaper runs whatever the flag says (`cmd/cleat-worker/setup.go:7177-7192`; rule 2 below). A cross-tenant worker takes
+Starts are refused separately, at the start paths (`server.go:1167`, `main.go:203`). A worker's own-tenant
+reaper runs whatever the flag says (`cmd/cleat-worker/setup.go:7366-7367`; rule 2 below). A cross-tenant worker takes
 its claim
 list (`cmd/cleat-worker/rotating_claim.go:271-283`, `:282`) and every per-tenant sweep (`forEachOtherTenantStore`,
 `:303-308`) from it, the defer-phase deadline sweep included (`cmd/cleat-worker/setup.go:7511-7516`). A cancel
 or force-fail of a run that owes defers does not settle it: it marks it `terminating`
-(`engine/db.go:2201-2224`; `engine/store_admin.go:462-481`), and it settles only when a worker **claims** it
+(`engine/db.go:2175-2198`; `engine/store_admin.go:462-481`), and it settles only when a worker **claims** it
 and runs the defers, or when that sweep **expires** it `deferPhaseTimeout` = 5 minutes later
 (`engine/defer_phase.go:52-64`). So on a suspended tenant served by cross-tenant workers a `terminating` run
-is neither claimed nor expired, and `drop-plan` counts it indefinitely (`internal/tenantdrop/plan.go:48-52`).
+is neither claimed nor expired, and `drop-plan` counts it indefinitely (`internal/tenantdrop/plan.go:54-58`).
 What suspension does not stop is a run already claimed: it runs on and settles (`tenant_list.go:68-75`).
 
 **Why a repeated cancel is not safe, and the server guard it needs (READ).** The store decides from the
@@ -702,34 +702,34 @@ status it reads under its row lock (PG `engine/db.go:2104-2150`, `:2172-2224`; S
   (`engine/defer_phase.go:182-209`);
 - a run whose defer segment a worker has **claimed** reads **`running`**: every claim sets
   `status = 'running'` (`engine/store_lifecycle.go:337-349`) and only `pending_terminal_status` says it is a
-  defer segment, "Status cannot carry it" (`engine/store_types.go:595-599`). A cancel sees a claimable status
+  defer segment, "Status cannot carry it" (`engine/store_types.go:546-555`). A cancel sees a claimable status
   and re-marks it: a new deadline, and a bumped generation that fences out the worker running the defers
-  (`db.go:2201-2224`). Repeated each poll, the phase can be restarted indefinitely.
+  (`db.go:2175-2198`). Repeated each poll, the phase can be restarted indefinitely.
 A status the app reads before cancelling cannot close either, since the run can move in between, and the
 listing's status cannot tell a defer segment from work. **The guard is server-side and fails closed on the
 request itself, slice S5c: a new route, `POST /api/workflows/{id}/cancel-guarded`.** (This replaces an
 opt-in body field: an advertisement read from one request and an echo read after the mutation cannot protect a
 cancel that a load balancer sends to an older worker, which ignores unknown fields, `decodeBody`,
-`server.go:654`.)
+`server.go:625-…`.)
 - **Body and behaviour.** The body is the cancel body (`CancelRequest`, `wire_workflows.go:247-250`). The
   route is always guarded. Under the row lock the store already takes, it refuses a run whose
   `pending_terminal_status` is set (a `terminating` run, or a claimed defer segment reading `running`). The
   refusal is `409 {"detail": "defer_phase_in_progress"}` and writes nothing. Every other case is today's cancel:
   a settled run is `409 {"detail": "state_conflict"}` (the mapping the cancel already uses,
-  `server.go:2113-2119`, `api_admin.go:479-480`), and a run is forwarded to the end of a continued run as
+  `server.go:2070-2074`, `api_admin.go:479-480`), and a run is forwarded to the end of a continued run as
   `/cancel` forwards it, with the guard applied to the target. Both store forms gain the predicate (PG
-  `db.go:2108`, `:2846`; SQL Server `mssql_operations.go:510`, `:674`; MySQL's too, since the route does not
+  `db.go:2082`, `:2820`; SQL Server `mssql_operations.go:510`, `:674`; MySQL's too, since the route does not
   depend on the dialect).
 - **A suspended tenant is refused at mutation time, under the tenant row lock.** In the same transaction,
   **first** take the tenant row lock with the drop's own statement (PostgreSQL `SELECT … FROM admin.tenants WHERE
-  tenant_id = $1 FOR UPDATE`, `auth/tenant_drop.go:153`; SQL Server `WITH (UPDLOCK, ROWLOCK)`, `:161`), read
+  tenant_id = $1 FOR UPDATE`, `auth/tenant_drop.go:137`; SQL Server `WITH (UPDLOCK, ROWLOCK)`, `:145`), read
   `suspended` from that locked row and the tombstone's existence (as `IsTenantSuspended` does,
   `engine/tenant_list.go:156-180`), and only then run the store's predicate on the run row. `true` → `409
   {"detail": "tenant_suspended", "guarded": true}`, nothing written. A tenant with no `admin.tenants` row is not
   suspended (`tenant_list.go:150-155`) and has no row to lock. MySQL declares no suspension
   (`NoTenantSuspensionMarker`, `tenant_list.go:181-192`) and skips both the lock and the read.
   **Why the lock is needed, and why this one.** `suspend-drained` counts unsettled runs under the same lock and
-  commits a little later. A start takes no tenant-row lock (`cmd/cleat-worker/server.go:1188-1206`), so a run R can
+  commits a little later. A start takes no tenant-row lock (`cmd/cleat-worker/server.go:1167-1189`), so a run R can
   be inserted after that count and before that commit (the window the drop documents, `tenant_drop.go:33-37`). An
   unlocked flag read in a concurrent cancel sees the last committed value, `false`, and would mark R `terminating`
   just before the suspension commits. With the lock the two serialize: if the suspend holds the row, the cancel
@@ -757,7 +757,7 @@ cancel that a load balancer sends to an older worker, which ignores unknown fiel
   segment (`grep -n 'match: *matchRoute' cmd/cleat-worker/routes_workflows.go`; S5c re-checks this), so no other
   operation can take the path. The guard therefore does not depend on which worker the request reaches.
 - **Telling the two 404s apart.** The cancel handler answers an internal run with the same `404 "not found"`
-  body (`server.go:2086-2088`). So **every reply of the new route carries `"guarded": true`** (200, 404, 409),
+  body (`server.go:2041`). So **every reply of the new route carries `"guarded": true`** (200, 404, 409),
   the `404`s for an internal run and for a foreign run included, which keeps those two indistinguishable. A reply
   without it came from a worker that does not have the route, and that worker changed nothing.
 - **The helper's rule.** The helper **never sends the unguarded `/cancel`**. An unguarded reply is "no change;
@@ -806,10 +806,10 @@ sources, drain while live, then suspend.**
      without it this design has no completed deletion.
 0. **Preview.** `GET …/drop-plan` (provision scope reaches it, `operator_scope.go:176-177`); show the
    customer `unsettled_runs`. **If the reply says the tenant is already suspended** (`"suspended"`,
-   `internal/tenantdrop/plan.go:157` — a helper restarted after step 3, or a suspension an operator made), go
+   `internal/tenantdrop/plan.go:145` — a helper restarted after step 3, or a suspension an operator made), go
    straight to step 3's polling: **no cancel is ever sent to a suspended tenant**, whoever suspended it.
    **A `501` on this read** is the provisioner gate's answer to an authorized operator request on a sharded worker or on
-   MySQL (`api_admin_provision.go:106-113`): the call ends as `ErrDrainUnsupported{GateRefusals: 1}` before any listing,
+   MySQL (`api_admin_provision.go:94-104`): the call ends as `ErrDrainUnsupported{GateRefusals: 1}` before any listing,
    cancel or disable.    **Keep the reply's `incarnation` as `I`.** **`I` ≠ step −1's `Ik` → `droppedResult` (step 5; `ErrTenantReplaced`),
    nothing bound and nothing sent:** the key
    the drain was checked with resolved to an incarnation the id no longer names, so the tenant the app knew is gone, and
@@ -843,8 +843,8 @@ sources, drain while live, then suspend.**
    and cannot outlive its incarnation: the FK has no `ON DELETE` (`migrations/postgres/001_schema.sql:1632-1635`, so the
    drop deletes the keys first, `:2192-2195`; SQL Server
    `migrations/mssql/001_schema.sql:697`), and every `UPDATE` of `tenant_api_keys` sets only `disabled_at`,
-   `provisional`, `expires_at` or `updated_at` (`auth/tenant_keys.go:163`,
-   `:174`, `:185`, `auth/tenant_provision.go:148-168`, `auth/tenant_store.go:351`, `:372`, `:406`, `:467`; READ with
+   `provisional`, `expires_at` or `updated_at` (`auth/tenant_keys.go:162`,
+   `:172`, `:182`, `auth/tenant_provision.go:148-168`, `auth/tenant_store.go:344`, `:365`, `:399`, `:460`; READ with
    `grep -rn -i 'update[[:space:]]*\(admin\.\)\?tenant_api_keys' --include='*.go' --include='*.sql' . | grep -v
    _test.go`). So **K reaches the incarnation it resolved to, or
    answers `401`**, never a replacement. (A `200` followed by a later `drop-plan` would not do: a key of an earlier
@@ -857,7 +857,7 @@ sources, drain while live, then suspend.**
    write a drain sends carries the bound `incarnation`, and three values must agree before anything is written:** the
    **authenticated** `Ia` (what the key's own resolution returned, carried on the context, never re-read), the
    **requested** body `incarnation`, and the **locked** `Il` (the row read under the drop's tenant-row lock,
-   `auth/tenant_drop.go:153`, `:161`, in the write's own transaction). Order (MySQL answers `501` before all of it, D41:
+   `auth/tenant_drop.go:137`, `:145`, in the write's own transaction). Order (MySQL answers `501` before all of it, D41:
    no drain runs there): strict decode (`incarnation` required, else `400`); no `Ia` → `403
    {"detail":"incarnation_unauthenticated"}`; `Ia` ≠ body → `409 {"detail":"incarnation_moved"}` (both before any
    transaction: the body is the caller's choice, so it can narrow what the key authorizes and never widen it); then, in
@@ -866,17 +866,17 @@ sources, drain while live, then suspend.**
    authenticated as `I1` before a drop, a tombstone clear and a recreate, and released after them, is refused **whatever
    incarnation its body names**: a held request is refused by the route, not trusted to the client's check.
    **No `Ia` fails closed, and it is what a legacy resolver produces.** The worker wires `auth.TenantStore` alone
-   (`cmd/cleat-worker/main.go:1907`, `auth_chain.go:52`), sharded or not (READ), so it reports `Ia`. The engine stores
+   (`cmd/cleat-worker/main.go:1822`, `auth_chain.go:51`), sharded or not (READ), so it reports `Ia`. The engine stores
    keep their own copies of the statement and also satisfy `auth.GrantResolver` (`auth/middleware.go:128-132`):
    `PostgresStore` (`engine/store_deployment.go:142-153`), `MSSQLStore` (`engine/mssql_deployment.go:225-240`),
    `MySQLStore` (`engine/mysql_store.go:988`), `ShardedStore` (`engine/sharded_store.go:2369-2393`). S5e leaves them
    unchanged, so a host that wires one (embedding, a sharded embedding included) reports no `Ia`: its probe carries no
    header, the drain ends `ErrDrainUnsupported` at step −1 with nothing sent, and a guarded route there answers `403
    incarnation_unauthenticated`, nothing written. So does an operator credential on a tenant route, since
-   `OperatorMiddleware` hands its requests to the inner handler, past the tenant middleware (`auth_chain.go:53`).
+   `OperatorMiddleware` hands its requests to the inner handler, past the tenant middleware (`auth_chain.go:52`).
    **The statement's cost (UNMEASURED).** Every authenticated request on every tenant runs it: one more primary-key join
    to `admin.tenants` per resolution; on SQL Server `WITH (REPEATABLEREAD)` keeps the shared lock on the key row to the
-   statement's end, so a concurrent key `UPDATE` (`auth/tenant_keys.go:163`, `:174`) waits behind each resolution of
+   statement's end, so a concurrent key `UPDATE` (`auth/tenant_keys.go:162`, `:172`) waits behind each resolution of
    that key for that long. S5e's PR states both; measuring them is not part of it.
    **The guarded-write refusal rule (helper).** The writes are `cancel-guarded` (phase A,
    `CancelGuardedOptions.Incarnation`) and the `set-enabled-guarded` schedule routes (step 1 and both restore passes).
@@ -893,7 +893,7 @@ sources, drain while live, then suspend.**
    helper never sends `/cancel`, `/disable`, `/enable` or the plugin `PUT`, so on an older worker every write is a tail
    miss (no `guarded`, nothing written), bounded by the stall rule (`Unguarded`) or, in a restore, an unsettled entry.
 1. **Stop the starts the tenant can stop.** Until the suspend, every start path reads only the flag
-   (`server.go:1188-1206`), and the plugin path names the three sources a tenant has besides the API:
+   (`server.go:1156-1176`), and the plugin path names the three sources a tenant has besides the API:
    "schedules, event subscriptions and job queue" (`main.go:188-195`). Each is handled, or its residue named:
    - **The app's own starts, event publishes and job enqueues for this org** stop first. That is the app's
      own code, not a call.
@@ -901,13 +901,13 @@ sources, drain while live, then suspend.**
      /api/schedules`, plugin ones with `GET /schedules`; each enabled
      one is disabled with `POST /api/schedules/{name}/set-enabled-guarded` or `POST
      /schedules/{id}/set-enabled-guarded`, body `{"enabled": false, "incarnation": I}`.
-     Today's `/disable` (`routes_core.go:300-311`, handler `server.go:3292`) and `PUT /schedules/{id}`
+     Today's `/disable` (`routes_core.go:300-311`, handler `server.go:3243-3249`) and `PUT /schedules/{id}`
      (`plugins/scheduler/routes.go:23`, body `:70`) compare nothing and
      are never sent by the helper. A schedule is a clock, so it is the one source that never runs dry. That is why it is
      switched off instead of out-waited.
      **The guarded schedule route (S5e).** Strict body, both fields required (`400`, nothing written); then the
      guarded-write route contract (step 0), whose lock is **`admin.lock_tenant_incarnation()`, with no tenant
-     argument.** It locks, with the drop's lock statement (`auth/tenant_drop.go:153`, `:161`), the row of the tenant the
+     argument.** It locks, with the drop's lock statement (`auth/tenant_drop.go:137`, `:145`), the row of the tenant the
      session's RLS context names, and returns that row's `incarnation` (NULL: no row): PostgreSQL
      `cleat.assert_tenant_set()` (`migrations/postgres/001_schema.sql:2333-2345`, which raises when unset), SQL Server
      `CAST(SESSION_CONTEXT(N'tenant_id') AS UNIQUEIDENTIFIER)` (the procedure `THROW`s on NULL); both connections set it
@@ -920,12 +920,12 @@ sources, drain while live, then suspend.**
      plugin pool may be another role. With no `--plugin-db` it is `cleat_app`'s own database
      (`cmd/cleat-worker/main.go:1209`, `:1361`), which already holds `UPDATE` on `admin.tenants`
      (`migrations/postgres/001_schema.sql:3003`) and would need no definer; with `--plugin-db`
-     (`cmd/cleat-worker/config.go:682`) it is whatever role that DSN names, which no migration grants on
+     (`cmd/cleat-worker/config.go:679`) it is whatever role that DSN names, which no migration grants on
      `admin.tenants`. The first kind loses nothing by the definer; the second grants that role `EXECUTE` on one
      argument-free function instead of `UPDATE` on the tenants table (the `docs/operations/admin-api.md` change in S5c-2b says so). SQL
      Server: a procedure under ownership chaining, `EXECUTE` granted to the application user. Then the existing
-     existence read (`engine/db.go:1104-1112`; plugin `routes.go:244-250`) → `404`; then the existing write
-     (`SetScheduleEnabled`'s `UPDATE`, `engine/db.go:1114-1119`, SQL Server `engine/mssql_schedules.go:180-185`; plugin,
+     existence read (`engine/db.go:1076-1084`; plugin `routes.go:244-250`) → `404`; then the existing write
+     (`SetScheduleEnabled`'s `UPDATE`, `engine/db.go:1086-1091`, SQL Server `engine/mssql_schedules.go:180-185`; plugin,
      `handleUpdate`'s `enabled` and `next_run_at` arms, `routes.go:262-275`, `:305-317`) → `200`. Every reply carries
      `"guarded": true` and `X-Cleat-Tenant-Incarnation`.
      **What "argument-free" guarantees, and what it trusts.** For a request through the HTTP handler the session's
@@ -939,19 +939,19 @@ sources, drain while live, then suspend.**
      another database, and a database that has the function and its own `admin.tenants` table can lock a row that is
      not the authoritative one, so neither the function's presence nor the table's can prove the lock is the right one.
      Two shipped topologies are in this position. (1) `--plugin-db` must name a different database from `--db` on the
-     same cluster (`cmd/cleat-worker/config.go:682`; `cmd/cleat-worker/plugin_db.go:15-47` checks only that it is a
+     same cluster (`cmd/cleat-worker/config.go:679`; `cmd/cleat-worker/plugin_db.go:15-47` checks only that it is a
      PostgreSQL URL with a database name), and plugin migrations still target the engine database
      (`cmd/cleat-worker/main.go:1601-1610`). (2) With `--shards-file` each shard that is a separate database can carry its **[Superseded, READ 2026-12-27: with `--plugin-db`, plugin migrations target the plugin database (`cmd/cleat-worker/main.go:1682-1699`), not the engine database, as the sentence before this cite says.]**
      own `admin.tenants`, nothing in the sharded store knows which shard holds a given tenant's row
      (`engine/sharded_store.go:136-141`), and a core schedule operation can fan out to every shard
      (`engine/sharded_store.go:1400-1405`). The worker wires `auth.TenantStore` on the one `db` it opens
-     (`cmd/cleat-worker/main.go:1907`).
+     (`cmd/cleat-worker/main.go:1822`).
      **The rule is proof of co-location, taken from the wiring and not from the lock call.** At startup the worker
      decides, once, whether the database a guarded schedule write uses is the database `auth.TenantStore` uses. **What is
      compared is database identity, not handle equality:** with no `--plugin-db` the plugin pool is its own `*sql.DB`
      (`--max-plugin-connections`), but it is opened on the engine DSN (`cmd/cleat-worker/main.go:1361`,
      `cmp.Or(configuredPluginDSN, dbDSN)`), so it is the same database as the one `auth.TenantStore` was built on
-     (`main.go:1907`) and the plugin route is served; with `--plugin-db` it is not proven, whatever the name. The core
+     (`main.go:1822`) and the plugin route is served; with `--plugin-db` it is not proven, whatever the name. The core
      route is served only when the store is not sharded (its `db` is the store's). Only then are the guarded schedule routes served. Otherwise each answers **`501
      {"detail":"incarnation_lock_unavailable","guarded":true}`** before any lock call, any read and any write, on the
      first request, so no shard of a fan-out is written before the others are checked. It never falls back to an
@@ -962,11 +962,11 @@ sources, drain while live, then suspend.**
      there would answer `409 incarnation_moved` and the drain would end in `ErrIncarnationConflict`, an operator request
      for a fault no drop caused.
      **UNMEASURED:** how a real distinct plugin database or a real separate shard behaves against this function (the
-     feature is marked unreleasable in its own flag text, `config.go:682`); S5e's case (o9) pins the fail-closed reply
+     feature is marked unreleasable in its own flag text, `config.go:679`); S5e's case (o9) pins the fail-closed reply
      with fakes, not those deployments.
      Core: an optional `GuardedScheduleStore` interface (PostgreSQL, SQL Server; MySQL `501`, D41) and one more op in
      `schedulesSubtreeRoute` (`routes_core.go:283-311`), whose default arm is today's unguarded `404`
-     (`server.go:3266-3283`). Plugin: a `HandleFunc` beside `/trigger` (`plugins/scheduler/routes.go:25`). Replies:
+     (`server.go:3216-3221`). Plugin: a `HandleFunc` beside `/trigger` (`plugins/scheduler/routes.go:25`). Replies:
      guarded `200` → done; guarded `404` → gone (restore: `Missing`); guarded `409 incarnation_moved` or `403
      incarnation_unauthenticated` → the guarded-write refusal rule (step 0); unguarded, a timeout or a `5xx` → no change
      assumed, resend next round. **Step 1 settles before phase A.** One round of step 1 has five parts, in this order:
@@ -1163,21 +1163,21 @@ sources, drain while live, then suspend.**
        (`engine/sharded_store.go:1371-1391`) over a schedule written to every shard (`:1364-1369`), so it can miss a
        copy.
      - **A second schedule backend elsewhere in the fleet.** The plugin's database is `getPluginDB(db, pluginDB, …)`
-       (`cmd/cleat-worker/main.go:1940`), the engine database only when `--plugin-db` is unset
-       (`cmd/cleat-worker/server.go:3879-3884`). Worker A with no `--plugin-db` can list an empty engine database
+       (`cmd/cleat-worker/main.go:1918`), the engine database only when `--plugin-db` is unset
+       (`cmd/cleat-worker/server.go:3796-3801`). Worker A with no `--plugin-db` can list an empty engine database
        while worker B with `--plugin-db` holds and fires an enabled schedule in its own database, and A's wiring
        cannot see B.
      - **A partial enumeration.** The plugin's `handleList` logs and skips a row it cannot scan
        (`plugins/scheduler/routes.go:171-174`, `continue` at `:173`) and answers `200` without checking `rows.Err()`
        (`:178`), so a `200` can omit an enabled schedule. The core list does not have this gap: PostgreSQL returns on **[Superseded, READ 2026-12-27: the plugin's `handleList` now returns 500 on a scan error and checks `rows.Err()` (`plugins/scheduler/routes.go:171-182`), so this partial-enumeration gap no longer exists in the tree.]**
-       a scan error and checks `rows.Err()` (`engine/db.go:1046-1049`, `:1062-1064`), SQL Server does the same
-       (`engine/mssql_schedules.go:120-123`, `:131`), and the handler answers the error (`server.go:3235-3239`).
+       a scan error and checks `rows.Err()` (`engine/db.go:1020-1023`, `:1036-1037`), SQL Server does the same
+       (`engine/mssql_schedules.go:120-123`, `:131`), and the handler answers the error (`server.go:3190-3193`).
      - **A released sharded worker that lists this database among its shards.** Its enable change goes shard by
        shard and returns at the first error (`engine/sharded_store.go:1400-1405`, through `forEachShard` at
        `:394-404`), and it reads due schedules from every shard (`:1407-1425`). So shard B can hold an enabled `P`
        that shard A lacks while that worker fires it from B, and an unsharded worker on A lists nothing. **Nothing on
-       A can establish that no such worker exists:** its `admin.workers` row is on its shard 0 only (`main.go:1236-1239`,
-       `:2352`); `admin.workers` has no version or capability column (`migrations/postgres/001_schema.sql:236-246`);
+       A can establish that no such worker exists:** its `admin.workers` row is on its shard 0 only (`main.go:1205`,
+       `:2141`); `admin.workers` has no version or capability column (`migrations/postgres/001_schema.sql:236-246`);
        a released binary refuses only a migration it ships itself and starts on a schema ahead of it
        (`cmd/cleat-worker/config.go:611-615`); and no worker version floor was found (measured 2026-12-15: `grep -rniE 'version.?floor|min.?worker.?version|MinWorkerVersion' --include='*.go' --include='*.sql' .`,
        excluding `_test` files, → no hits; a floor under another name is UNMEASURED).
@@ -1192,12 +1192,12 @@ sources, drain while live, then suspend.**
      builds.
      `validatePluginDatabase` refuses `--plugin-db` unless the driver is `postgres` or a shards file is given, and it
      requires a `postgres://` URL (`cmd/cleat-worker/plugin_db.go:16-48`). Shards are always PostgreSQL (`:20`;
-     `main.go:1264-1265`: "Sharding is a PostgreSQL configuration"). **The `--driver`
+     `main.go:1242-1244`: "Sharding is a PostgreSQL configuration"). **The `--driver`
      flag is not the store:** `--driver mssql --shards-file F` passes the same check, because `plugin_db.go:20`
      refuses a non-`postgres` driver only when there is no shards file. The shards branch opens PostgreSQL shards and
      does not consult `*driver` (`main.go:1124`, `:1242-1244`), and the sharded factory reports its first shard's
      dialect (`cmd/cleat-worker/sharded_factory.go:92-97`), which is PostgreSQL. The store's effective dialect is
-     `factory.Dialect()`, which `getPluginDB` already receives (`main.go:1940`), and never the flag.
+     `factory.Dialect()`, which `getPluginDB` already receives (`main.go:1918`), and never the flag.
 
      **What these facts are about.** They describe this repository's builds: every one of them refuses `--plugin-db`
      on an unsharded store whose driver is not `postgres` (`:21-23`). They do not describe a deployment. Whether every
@@ -1256,16 +1256,16 @@ sources, drain while live, then suspend.**
      **(r2) The handle and the role.** *In this design:* nothing is read to decide coverage. The never-marks legs
      connect as the runtime role (`cleat_app`; a `cleat_app_role` login), so no superuser run can stand in for them.
      *Binding on D-I:* the coverage read goes through the engine-database handle `db` that the pool capability record
-     (`capability_admission_gate.go:52`, through `s.db`, set at `main.go:3129`) and `admin.workers` (`main.go:2352`)
-     already use. On a sharded worker that is shard 0 (`main.go:1237-1238`). The read runs as the worker's runtime role. A
+     (`capability_admission_gate.go:53`, through `s.db`, set at `main.go:2926`) and `admin.workers` (`main.go:2265`)
+     already use. On a sharded worker that is shard 0 (`main.go:1216`). The read runs as the worker's runtime role. A
      read error withholds the header. Its positive control and its negative legs connect as that role, so a read that
      fails closed for good (a missing grant) turns the positive control red rather than passing as "never marks".
 
      **(r3) Rollout, and sharded startup.** *In this design:* no core migration is added, so no worker refuses to start
      over one. *Binding on D-I, as its upgrade-order question, with this recommendation:* migrate every shard first
      with `--migrate-only`, which runs core migrations on every shard and fails naming one it cannot migrate
-     (`config.go:612-613`), and then start registry-aware workers. A worker started on a shard without the migration
-     refuses to start, as for every shipped migration today (`config.go:615-617`), and does not log and continue. An
+     (`config.go:605-610`), and then start registry-aware workers. A worker started on a shard without the migration
+     refuses to start, as for every shipped migration today (`config.go:611-615`), and does not log and continue. An
      exemption for one migration would make the start rule inconsistent. The header is fail-safe while absent, so the
      upgrade order costs a delay, never a wrong admission.
 
@@ -1293,10 +1293,10 @@ sources, drain while live, then suspend.**
      - A deployment attestation flag on each worker: an operator assertion made before the fact, which nothing
        re-checks and which each worker could carry differently.
      - `admin.workers` within the live window: a worker can age out of the window while its scheduler keeps firing
-       (`worker_membership.go:195-225`), and a sharded worker's row is on its shard 0 only (`main.go:1237-1238`).
+       (`worker_membership.go:195-225`), and a sharded worker's row is on its shard 0 only (`main.go:1205`).
      - A worker version floor that an older binary obeys: none was found under the names searched (the search at the
        top of this subsection; a floor under another name is UNMEASURED), and a released binary starts on a schema ahead
-       of it (`config.go:616-618`), so it cannot be taught one after the fact.
+       of it (`config.go:611-615`), so it cannot be taught one after the fact.
      - A schedule-backend registry (an insert-only record of every non-co-located backend): it covers new binaries
        only, so on its own it cannot exclude a released sharded worker. It is D-I's candidate (2), with the
        requirements (r1)-(r5) above.
@@ -1332,8 +1332,8 @@ sources, drain while live, then suspend.**
      separate from the `--plugin-db` cost. **No app calls `DrainTenant` or `DropTenantDrained` in this design**, because
      they are not built (S5 is gated on D-I). A helper built before D-I would disable the tenant's listed schedules and
      then end every drain as above. That is why it is gated rather than shipped. Every unsharded deployment uses the
-     plain two-step drop below, under its precondition. A worker built from the current `main.go` links the scheduler plugin (`cmd/cleat-worker/main.go:101`, a blank import; earlier releases are UNMEASURED), and `cleat-worker --list-plugins`
-     (`cmd/cleat-worker/config.go:728`) shows a build's plugins.
+     plain two-step drop below, under its precondition. A worker built from the current `main.go` links the scheduler plugin (`cmd/cleat-worker/main.go:100`, a blank import; earlier releases are UNMEASURED), and `cleat-worker --list-plugins`
+     (`cmd/cleat-worker/config.go:721`) shows a build's plugins.
 
      **What those deployments use instead (D-H), and where it is reachable.**
 
@@ -1343,10 +1343,10 @@ sources, drain while live, then suspend.**
      engine database with `--plugin-db`** (its plugins' rows, scheduler or not), and **a worker whose `--shards-file`
      lists this engine database beside any other database**, now or at any time before (a sharded store writes every
      schedule to every shard and each run to the shard its id hashes to, `engine/sharded_store.go:255-267`,
-     `:1364-1369`, `:1397-1409`, and its plugins use its first shard, `cmd/cleat-worker/main.go:1234-1238`). A worker's
+     `:1364-1369`, `:1400-1405`, and its plugins use its first shard, `cmd/cleat-worker/main.go:1211-1217`). A worker's
      plugin set does not establish it: `validatePluginDatabase` accepts `--plugin-db` with no condition on the plugins
      linked (`cmd/cleat-worker/plugin_db.go:16-48`), and `getPluginDB` routes every plugin's database access to the
-     separate handle when it is set (`cmd/cleat-worker/server.go:3879-3884`, wired at `cmd/cleat-worker/main.go:1940`).
+     separate handle when it is set (`cmd/cleat-worker/server.go:3796-3801`, wired at `cmd/cleat-worker/main.go:1918`).
      A sharded worker answers `501` to the drop (D-J, below), but that does not govern a `DELETE` served by an
      unsharded worker on this database, which runs in this database's transaction alone
      (`auth/tenant_drop.go:239-243`) and counts unsettled runs here only.
@@ -1378,8 +1378,8 @@ sources, drain while live, then suspend.**
 
      **Worked case: the A/B topology** (the fixture of *mixed version, legacy sharded worker on B*, S5p, and of S5s). An
      unsharded worker serves engine database A. A released sharded worker runs, or ran, over shards `[B, A]`; it wrote
-     the tenant's schedule `P` to both (`engine/sharded_store.go:1364-1369`, `:1397-1409`), some of its runs to B
-     (`:255-267`), and its plugins' rows to B, its first shard (`cmd/cleat-worker/main.go:1234-1238`). No worker anywhere
+     the tenant's schedule `P` to both (`engine/sharded_store.go:1364-1369`, `:1400-1405`), some of its runs to B
+     (`:255-267`), and its plugins' rows to B, its first shard (`cmd/cleat-worker/main.go:1211-1216`). No worker anywhere
      has `--plugin-db`, so the `--plugin-db` half holds and **decides nothing here**. A `DELETE` on A answers `200` with a
      tombstone: it runs in A's transaction and counts A's runs only (`auth/tenant_drop.go:20-38`, `:239-243`), so a run
      on B neither blocks it nor is deleted. The verdicts:
@@ -1408,8 +1408,8 @@ sources, drain while live, then suspend.**
      line it cites resolves at `f91e3384`; none was run.
 
      - *What the drop does with the trail.* The drop reads where each of the tenant's audit chains ends, writes the
-       tombstone, then deletes the tenant (`auth/tenant_drop.go:21-27`); the tombstone keeps the chain ends, not the
-       records (`:30-33`). The trail is deleted with the tenant (`docs/operations/admin-api.md:511-513`, `audit_events`
+       tombstone, then deletes the tenant (`auth/tenant_drop.go:21-25`); the tombstone keeps the chain ends, not the
+       records (`:27-31`). The trail is deleted with the tenant (`docs/operations/admin-api.md:429-430`, `audit_events`
        and `audit_chain_heads`). The `DELETE` reply carries `audit_chain` (the access chain) and `audit_domain_chain`, each
        `{seq, hash}` and absent when the chain has no head (`cmd/cleat-worker/wire_core.go:397-413`; filled at
        `api_admin_drop.go:115-120`). Repeating a drop that succeeded answers `already_dropped` with the same tombstone and
@@ -1418,14 +1418,14 @@ sources, drain while live, then suspend.**
        repeat cannot be told apart. A checked drop's ends are re-read by repeating the same `drop-checked` request, which
        answers `already_dropped` only for a tombstone of the incarnation it names (S5k).
      - *Where each side reads the head.* The drop reads it on PostgreSQL from the schema `admin.plugin_tables` names for
-       `audit_chain_heads` (`auth/tenant_drop.go:414-419`) and on SQL Server through `OBJECT_ID(N'audit_chain_heads', N'U')`
-       (`:436-440`). Where the table is absent, it records no chain end and goes on (`:350-358`). The export reads the
+       `audit_chain_heads` (`auth/tenant_drop.go:365-379`) and on SQL Server through `OBJECT_ID(N'audit_chain_heads', N'U')`
+       (`:387-391`). Where the table is absent, it records no chain end and goes on (`:350-358`). The export reads the
        unqualified `audit_chain_heads` through its own `--db` connection (`plugins/auditlog/export.go:155-157`;
        `cmd/cleatctl/main.go:65-76`, which opens the DSN as given, `:111`).
      - *Which schema the plugin's tables are in.* The plugin's tables are created in the
-       worker's `--schema` and recorded there in `admin.plugin_tables` (`plugin/migration.go:823-841`;
-       `cmd/cleat-worker/config.go:395` defaults it to `public`). The worker appends `search_path=<schema>` to its own
-       PostgreSQL DSN when `--schema` is not `public` and the DSN has none (`cmd/cleat-worker/setup.go:1806-1813`).
+       worker's `--schema` and recorded there in `admin.plugin_tables` (`plugin/migration.go:774-803`;
+       `cmd/cleat-worker/config.go:389` defaults it to `public`). The worker appends `search_path=<schema>` to its own
+       PostgreSQL DSN when `--schema` is not `public` and the DSN has none (`cmd/cleat-worker/main.go:1117-1122`).
        `cleatctl` does nothing of the kind, so on a non-`public` schema the export's unqualified read does not reach the
        drop's table unless the operator's DSN carries the same `search_path`. On SQL Server a one-part name resolves
        through the connecting user's default schema, for the drop's `OBJECT_ID` and the export's read alike.
@@ -1433,22 +1433,22 @@ sources, drain while live, then suspend.**
        table that exists, schema-qualified from `admin.plugin_tables` (the latest definition of `admin.drop_tenant` is
        `migrations/postgres/024_a_retention_sweep_leaves_a_cutoff_record.sql`, loop at `:172-199`; re-derive "latest" with
        CLAUDE.md's routine scan, whose last line printed `024_…` here). The registry's key is `(plugin_name, schema_name,
-       table_name)` (`migrations/postgres/001_schema.sql:865-866`), so `audit_events` and `audit_chain_heads` can be
+       table_name)` (`migrations/postgres/001_schema.sql:864-867`), so `audit_events` and `audit_chain_heads` can be
        registered in more than one schema, and the drop deletes the tenant's rows from each. The head read takes the
-       **first** such schema only, `ORDER BY schema_name LIMIT 1` (`auth/tenant_drop.go:416-419`). On SQL Server the drop
+       **first** such schema only, `ORDER BY schema_name LIMIT 1` (`auth/tenant_drop.go:366-370`). On SQL Server the drop
        deletes from every table in every schema that has a `tenant_id` column (`migrations/mssql/026_the_change_feed_tables_exist_and_are_off.sql:325-349`,
-       the latest definition), while the head read resolves the one-part `audit_chain_heads` (`auth/tenant_drop.go:436-440`).
+       the latest definition), while the head read resolves the one-part `audit_chain_heads` (`auth/tenant_drop.go:387-391`).
        **So on both dialects the drop deletes every audit schema's rows and records one schema's chain ends.**
      - *The drop's head read takes no lock.* It is a plain `SELECT` inside the drop's transaction
        (`auth/tenant_drop.go:218-227`, `:377-379`, `:391`), after the unsettled-run count and before the tombstone and
-       `admin.drop_tenant` (`:281-300`). The writer takes the head row with `FOR UPDATE` / `WITH (UPDLOCK, ROWLOCK)`
+       `admin.drop_tenant` (`:229-258`). The writer takes the head row with `FOR UPDATE` / `WITH (UPDLOCK, ROWLOCK)`
        (`plugins/auditlog/chain_store.go:212-217`, used at `:309-315`), inserts, moves the head (`:404-412`) and commits
        (`:414`). Nothing orders a writer after the drop's read: an append that commits after the read and before the
        `DELETE` statement runs is deleted, and the tombstone, the reply and an agreeing export all show the earlier head.
        An append that is still blocked when the drop commits finds no head row, re-creates the chain under the dropped id
        and appends there (`chain_store.go:270-277`, `:284-293`): a post-drop chain, which survives the drop. A first append
        for a tenant with no head row inserts one outside the append's transaction (`ensureHeadSQL`, `:198-208`).
-     - *What the export writes.* `cleatctl audit export` (dispatched at `cmd/cleatctl/main.go:237-238`) writes both chains
+     - *What the export writes.* `cleatctl audit export` (dispatched at `cmd/cleatctl/main.go:212-213`) writes both chains
        by default, each ending in its own `checkpoint` line, and exits 0 when complete and 2 when it could not complete
        (`cmd/cleatctl/audit_export.go:27-34`, `:44-47`). The checkpoint carries `stream`, `tenant_id`, `head_seq`,
        `head_hash`, `floor_seq` and `floor_hash` (`plugins/auditlog/export.go:100-108`). The head is the chain head when the
@@ -1464,13 +1464,13 @@ sources, drain while live, then suspend.**
        handler noted (`plugins/auditlog/middleware.go:63-66`, `:86-89`). The suspend notes the tenant
        (`cmd/cleat-worker/api_admin_suspend.go:69`), as do the recovery-key route (`api_admin_recovery_key.go:201`), an
        operator's workflow routes on the tenant's store (`api_admin.go:243`, `:326`) and provisioning
-       (`api_admin_provision.go:232`, `:316`). `drop-plan` notes no target (`grep -c NoteAuditTarget
-       cmd/cleat-worker/api_admin_drop_plan.go` → 0) and neither does the `DELETE` (`api_admin_drop.go:47-50`), so their
+       (`api_admin_provision.go:191`, `:275`). `drop-plan` notes no target (`grep -c NoteAuditTarget
+       cmd/cleat-worker/api_admin_drop_plan.go` → 0) and neither does the `DELETE` (`api_admin_drop.go:41-45`), so their
        rows go on the default tenant's chain. The row is built after the handler returns and handed to a bounded queue
        (`middleware.go:99-101`; `queue.go:216-245`); a pool of writers appends it, retrying until `audit_retry_deadline_ms`
        (default one minute, `queue.go:47-52`, `plugins/auditlog/plugin.go:105`), so **the operator's own suspend row is
        appended at some point after the suspend's reply**. The tenant's own keys still authenticate while it is
-       suspended: reads are unaffected and a start is refused `403` (`cmd/cleat-worker/server.go:1188-1225`), and each such
+       suspended: reads are unaffected and a start is refused `403` (`cmd/cleat-worker/server.go:1150-1185`), and each such
        request is recorded on the tenant's access chain unless it is a skipped successful read (`middleware.go:90-93`).
        The domain chain is written by a workflow's `record_event` (`plugins/auditlog/chain_store.go:39-43`), so a run
        started in the late-start window can extend it.
@@ -1488,15 +1488,15 @@ sources, drain while live, then suspend.**
        not exported, and nothing in either file says so**, while the head the checkpoint carries is copied from the
        database. Only a count read from the table, compared with `events`, can see it.
      - *What lets the id be used again.* The tombstone: while it exists, the id cannot be provisioned
-       again (`cmd/cleat-worker/api_admin_drop.go:38-39`). An admin removes it with the tombstone route
+       again (`cmd/cleat-worker/api_admin_drop.go:31-33`). An admin removes it with the tombstone route
        (`cmd/cleat-worker/api_admin_tombstone.go:74`; `auth/tenant_tombstone_delete.go:40-50`), which checks nothing **[Superseded, READ 2026-12-27: the tombstone route does check audit rows. It refuses with `409 audit_rows_remain` (`cmd/cleat-worker/api_admin_tombstone.go:80-86`, `auth/tenant_tombstone_delete.go:53-56`, `:84-100`) and still discards the chain ends it returns.]**
        about audit rows. Repeating the drop answers `already_dropped` from the tombstone, before anything is deleted
-       (`auth/tenant_drop.go:213-221`), so a repeat cannot remove rows written after the drop.
+       (`auth/tenant_drop.go:185-198`), so a repeat cannot remove rows written after the drop.
      - *What a worker without S5k does with a route it does not know.* A tail under
        `/api/admin/tenants/{tenant}/` that matches none of the tenant-level operations and does not start `instances/` is
        answered `404 not found` before the tenant is parsed or any store is opened (`cmd/cleat-worker/api_admin.go:77-97`;
        the operations, `routes_core.go:666-698`). The bare-tenant `DELETE` matches on method and path alone
-       (`routes_core.go:617-619`), so it runs whatever headers it carries; it reads only `X-Confirm` (`api_admin_drop.go:72-83`).
+       (`routes_core.go:596`), so it runs whatever headers it carries; it reads only `X-Confirm` (`api_admin_drop.go:72-83`).
      - *Where a queued event lives.* In the process that queued it: a bounded channel
        (`plugins/auditlog/plugin.go:60`, `:154`). A process that has exited holds none. A running one can hold one for an
        unmeasured time, and retries it for `audit_retry_deadline_ms` from its first attempt (`queue.go:296-298`).
@@ -1533,7 +1533,7 @@ sources, drain while live, then suspend.**
         of every audit relation the drop deletes, with 3c per schema and 3d before the `DELETE`:
         - **3a. Inventory what the drop will delete, and bind one export DSN to each schema that holds data.** Use the
           engine database the worker that will serve the `DELETE` uses (same server and database, never a replica), with a
-          role that bypasses row-level security, as `cleatctl --db` already requires (`cmd/cleatctl/main.go:68-70`): a role
+          role that bypasses row-level security, as `cleatctl --db` already requires (`cmd/cleatctl/main.go:65-68`): a role
           subject to it reads zero of the tenant's rows whatever is there.
           *PostgreSQL inventory*, the drop's own registry read the way `admin.drop_tenant` reads it (`024_…:172-199`):
 
@@ -1561,18 +1561,18 @@ sources, drain while live, then suspend.**
           known-positive is read on.
           Note which schema the drop's own head question names, `SELECT schema_name FROM admin.plugin_tables WHERE
           table_name = 'audit_chain_heads' AND tenant_scoped AND to_regclass(…) IS NOT NULL ORDER BY schema_name LIMIT 1`
-          (`auth/tenant_drop.go:416-419`) on PostgreSQL; on SQL Server, `SCHEMA_NAME()` over the worker's DSN, the default
-          schema through which the drop's `OBJECT_ID` resolves (`:436-440`). That schema, called the **first registered**
+          (`auth/tenant_drop.go:366-370`) on PostgreSQL; on SQL Server, `SCHEMA_NAME()` over the worker's DSN, the default
+          schema through which the drop's `OBJECT_ID` resolves (`:387-391`). That schema, called the **first registered**
           schema below on both dialects, is the only one whose chain ends the drop's reply and tombstone carry. It decides
           nothing about the others, which the drop deletes too (facts above).
           **Then bind an export DSN to each schema that holds data.** On PostgreSQL it is the engine DSN with
           `search_path=<that schema>` added, which for the worker's own schema is `search_path=<the worker's --schema>`:
-          the worker adds the same to its own DSN (`cmd/cleat-worker/setup.go:1806-1813`), and `cleatctl` does not
-          (`cmd/cleatctl/main.go:136`), so without it the export's unqualified read misses a non-`public` schema and the
+          the worker adds the same to its own DSN (`cmd/cleat-worker/main.go:1117-1122`), and `cleatctl` does not
+          (`cmd/cleatctl/main.go:111`), so without it the export's unqualified read misses a non-`public` schema and the
           check below is `NULL`. Over **that same DSN**, run `SHOW search_path` (the presence check: its first entry must
           be the schema) and `SELECT to_regclass('audit_chain_heads') = to_regclass(format('%I.audit_chain_heads',
           '<that schema>')), to_regclass('audit_events') = to_regclass(format('%I.audit_events', '<that schema>'))`,
-          both of which must be `true`. The export reads **both** tables unqualified (`export.go:155-157`, `:285-290`),
+          both of which must be `true`. The export reads **both** tables unqualified (`export.go:155-157`, `:255-266`),
           so each one it reads must be the one the drop deletes in that schema (the `audit_events` half is
           checked as well as the heads). A
           mismatch caused by a DSN without `search_path` is fixed by adding it; any other mismatch stops here. On SQL
@@ -1668,7 +1668,7 @@ sources, drain while live, then suspend.**
         - **Export first**, as in 3c: two agreeing exports per schema holding it, reconciled with the counts. **Keep
           three things with them.**
           *The reservation record*: the drop's own reply's `dropped_at` (every worker's reply carries it,
-          `cmd/cleat-worker/wire_core.go:420-431`, written to the microsecond at `api_admin_drop.go:153`) and, from an S5k
+          `cmd/cleat-worker/wire_core.go:409`, written to the microsecond at `api_admin_drop.go:110`) and, from an S5k
           worker, its `incarnation` (S5k (6)). It names the tombstone this chain was found under, and it is taken from the
           reply the operator kept in step 4, never from a later read: after a release, a reuse and a second drop, the same
           id's tombstone is another incarnation's. If that reply is lost, an S5k drop's is read again by repeating the
@@ -1689,7 +1689,7 @@ sources, drain while live, then suspend.**
           --expect-unchained 0 < <file>` on each, from a checkout of the release the fleet runs. Each must exit 0: every
           chained event hashes to its own `hash` from its own fields and `prev_hash`, consecutive ones link, and a full
           export starts after `floor_seq` linking to `floor_hash` and ends at `head_seq` with `head_hash`
-          (`audit_chain_reference.py:205-226`). A row's hash covers the tenant, its `seq`, its event id, its timestamp
+          (`audit_chain_reference.py:197-216`). A row's hash covers the tenant, its `seq`, its event id, its timestamp
           and every recorded field (`plugins/auditlog/chain.go:103-137`), so a verified file's rows are the only rows that
           chain to its checkpoint's head; a head read under the disposal's lock that equals the checkpoint therefore binds
           the file to the rows that lock reached. A chain whose checkpoint has `head_seq` 0 and `events` 0 has nothing to
@@ -1766,7 +1766,7 @@ sources, drain while live, then suspend.**
             compare-deleted --tenant <id> --deleted <schema>-deleted.jsonl --kept access=<access file> --kept
             domain=<domain file>` (the subcommand shipped with S5t, `27b96049a`, in `v0.8.0`). It exits 0 only if **every deleted row** has a `seq`;
             **hashes, from its own fields and `prev_hash`, to its own stored `row_hash`** (the script's `row_hash`,
-            `audit_chain_reference.py:121-143`, the one `verify-export` uses, with the timestamp rendered from
+            `audit_chain_reference.py:129-135`, the one `verify-export` uses, with the timestamp rendered from
             `micros`); and the deleted rows' `(stream, id, row_hash)` set **equals** the kept files' `(stream, id,
             hash)` set, per stream, every hash lower-cased and trimmed as the export renders it (`export.go:342-347`).
             A verified file's every event hashes from its own fields, so two equal hashes for one
@@ -1842,7 +1842,7 @@ sources, drain while live, then suspend.**
           chain is kept, not disposed, and the id is not reused (*The reservation*). **The disposal never deletes the tombstone**
          : the reservation is released only through the tombstone route (*The reservation*).
         - **Repeating the HTTP `DELETE` does not do this:** it answers `already_dropped` from the tombstone before it
-          deletes anything (`auth/tenant_drop.go:209-221`).
+          deletes anything (`auth/tenant_drop.go:185-198`).
         - **Then re-inventory twice more**, the same wait apart.
 
         On the held full-stop path, nothing of the held set can write, so no post-drop chain can appear while the hold
@@ -1851,7 +1851,7 @@ sources, drain while live, then suspend.**
         time (facts above). That residual is stated with the drop, and the same disposal applies if a row appears.
 
         **The reservation.** The tombstone reserves the id: while it exists,
-        the id cannot be provisioned again (`api_admin_drop.go:37-39`). Two empty re-inventories do **not** show that no
+        the id cannot be provisioned again (`api_admin_drop.go:31-33`). Two empty re-inventories do **not** show that no
         append of the dropped tenant is still queued: an event queued before the drop can arrive after both, and once the
         id belongs to a new tenant the writer creates or locks the head by id and stream (`chain_store.go:267-291`,
         `:309-315`) and appends it to the **new** tenant's chain, where a disposal by id would then delete the new
@@ -1859,14 +1859,14 @@ sources, drain while live, then suspend.**
         - **No drop procedure removes the tombstone, and the recommendation is never to reuse a dropped id.** Reuse is
           never needed under Q1's provisioning key: the app generates a random `tenant_id` per org creation, persists it
           on the org record before its first request and never derives it from the org id (the *Stable tenant id* paragraph;
-          idempotency is by `tenant_id`, `auth/tenant_provision.go:196-250`, and backendkit requires it,
+          idempotency is by `tenant_id`, `auth/tenant_provision.go:394-412`, and backendkit requires it,
           `cleat/backendkit/provisioner.go:179-182`), so an org re-created after a drop is a new creation with a new id.
           **What exempts a request is its route, never a header it carries**. A `drop-checked` request
           cannot reach a reused id on any worker: an S5k worker compares its incarnation (`409 incarnation_moved`), and a
           worker without S5k cannot run it at all (S5k, a reason-less `404` or a `403`). A plain `DELETE` can, on every
           worker, whatever it carries: a worker without S5k serves it on method, path and `X-Confirm` alone
           (`cmd/cleat-worker/api_admin_drop.go:54-83`), and the store locks and authorizes by id
-          (`auth/tenant_drop.go:204-227`). So a release also needs **every plain `DELETE` ever sent for the id
+          (`auth/tenant_drop.go:185-215`). So a release also needs **every plain `DELETE` ever sent for the id
           accounted for**: each sender (a script, `curl`, an app on S5a's `AcceptAuditLoss()`) has exited, or its call
           has returned with its context ended, and, where a proxy sits between, that proxy's request timeout has passed
           since. One the operator cannot account for keeps the reservation. **This holds whatever route dropped I1**
@@ -1889,7 +1889,7 @@ sources, drain while live, then suspend.**
           this read and the full stop are all there is, and it is the exit rule, not this read, that makes the release
           safe there.) The route's transaction is the last check (S5t (1)-(5): its bound reads,
           and on SQL Server the re-inventory (4a)), and its reply carries the tombstone's chain ends
-          (`auth/tenant_tombstone_delete.go:33-45`), which the operator records. A process started after the hold holds
+          (`auth/tenant_tombstone_delete.go:40-50`), which the operator records. A process started after the hold holds
           no event of the dropped tenant. A tenant that had no audit rows still needs the full stop, because a queued
           event is exactly what a re-inventory cannot see.
         - **A stop that only disconnects is not enough.** A process that is still running when the hold is lifted
@@ -2063,7 +2063,7 @@ sources, drain while live, then suspend.**
           sessions, as written. Then 3d runs in a new P transaction with the same binding, and R1 is read again in F and
           must be unchanged. A head equal to its kept export's checkpoint, read through its bound R1 oid, binds that
           export to that relation, because each head's hash chains every chained record before it
-          (`chain_store.go:394-404`). The lock behaviour is from the PostgreSQL documentation and source, UNMEASURED.
+          (`chain_store.go:404-412`). The lock behaviour is from the PostgreSQL documentation and source, UNMEASURED.
           Its known-positive is run first, in its own P transaction, rolled back: `SELECT stream, count(*) FROM <an R1
           audit_events> WHERE false GROUP BY stream` returns no row and adds that oid (an ungrouped
           `count(*)` returns a row, a zero, and would not show the lock on a read that returns none).
@@ -2325,10 +2325,10 @@ sources, drain while live, then suspend.**
      **Not on a sharded worker (D-J).** Every tenant admin route answers `501` on a sharded worker, whatever
      `--driver` says: create, confirm, suspend, resume, drop-plan, `DELETE`, tombstone and recovery-key each call
      `provisionActor` first (`api_admin_provision.go:116`, `:229`; `api_admin_suspend.go:35-38`; **[Corrected, READ 2026-12-27: the create handler calls `requireProvisionOperator` (`api_admin_provision.go:134`) and then `requireTenantProvisioner` (`:148`), and `provisionActor` is the confirm handler's (`:270`).]**
-     `api_admin_drop_plan.go:36`; `api_admin_drop.go:69`; `api_admin_tombstone.go:52`;
+     `api_admin_drop_plan.go:36`; `api_admin_drop.go:59-62`; `api_admin_tombstone.go:51`;
      `api_admin_recovery_key.go:110`). `provisionActor` answers `501` when the provisioner is nil
-     (`api_admin_provision.go:108-114`), and `tenantProvisionerFor` returns nil for an `*engine.ShardedStore`
-     (`:342-356`, wired at `main.go:3102`), for the reason `tiers.yaml`'s `cross-tenant-claim` component records: a sharded worker cannot
+     (`api_admin_provision.go:94-104`), and `tenantProvisionerFor` returns nil for an `*engine.ShardedStore`
+     (`:307-317`, wired at `main.go:2899`), for the reason `tiers.yaml`'s `cross-tenant-claim` component records: a sharded worker cannot
      rotate and serves its own tenant only. This is the reply an **authorized operator request that reaches the
      provisioner gate** gets; a request without operator scope is refused earlier with `403`. So the plain two-step
      drop is unreachable there, and **a topology-wide tenant drop on a sharded store is unsupported by this
@@ -2338,7 +2338,7 @@ sources, drain while live, then suspend.**
      UNMEASURED until S5s's test runs). That is the co-location precondition's shards half (above): a `DELETE` on an
      unsharded worker whose engine database is, or ever was, listed in any worker's shards file beside another database
      is an engine-only delete unless each other shard is shown to hold no row of the tenant. The second is
-     `cleatctl drop-tenant` (`cmd/cleatctl/main.go:199`), which runs `admin.drop_tenant` on one connection
+     `cleatctl drop-tenant` (`cmd/cleatctl/main.go:174`), which runs `admin.drop_tenant` on one connection
      (`cmd/cleatctl/droptenant.go:285-300`), run once per shard, with nothing suspending every shard first, nothing
      making the drops atomic and nothing stating what a failure part-way leaves (UNMEASURED as a procedure, and not
      prescribed). The guarded drain is unavailable there too: the guarded routes answer `501` behind a sharded store
@@ -2353,7 +2353,7 @@ sources, drain while live, then suspend.**
      `tenant_id` column, found through the catalogs, bar the `admin.tenants` table and the fixed list its predicate
      excludes (`:324-349`). Both reach only the one database their connection
      names. With `--plugin-db` set, plugin access goes to the distinct database
-     (`cmd/cleat-worker/main.go:1940`, `server.go:3879-3885`), so a plugin's tenant rows, **including enabled
+     (`cmd/cleat-worker/main.go:1853-1855`, `server.go:3796-3801`), so a plugin's tenant rows, **including enabled
      schedules**, live there and the engine's `DELETE` neither reaches nor reports them: the drop can succeed, record
      its tombstone, and leave them. **So the plain two-step drop is recommended only under the co-location precondition (Q5, before the plain
      two-step drop's steps), which is deployment-wide.** On a deployment with `--plugin-db` (unreleased today, above) this design
@@ -2363,10 +2363,10 @@ sources, drain while live, then suspend.**
 
    - **A worker without the scheduler plugin.** `GET /schedules` is a plugin route mounted at the mux root
      (`cmd/cleat-worker/app.go:102-103`). Without the plugin, no route claims it, and a request carrying a cleat
-     key gets `apiAware404`'s JSON `404 {"error":"not found"}` (`app.go:137-146`; `isUILoad` is false for such a
+     key gets `apiAware404`'s JSON `404 {"error":"not found"}` (`app.go:113-123`; `isUILoad` is false for such a
      request, `:148-155`). The helper sends the tenant key with `Accept: application/json`, reads that `404` as
      **"no plugin schedules"** (an empty list, not a drain failure), and logs it once. A `200` whose body is not
-     JSON is an error, never "no schedules" (cleat#4517's SPA fallthrough, `app.go:135-136`). Core schedules are
+     JSON is an error, never "no schedules" (cleat#4517's SPA fallthrough, `app.go:109-112`). Core schedules are
      not plugin routes and are always present.
    - **Event subscriptions: not deleted, because deleting cannot be undone** (the plugin offers list and delete
      only, `plugins/eventtriggers/routes.go:22-24`). A subscription starts a run only when an event is **[Corrected, READ 2026-12-27: the plugin's routes are create, list and delete, plus `publish` (`plugins/eventtriggers/routes.go:21`) and `retry` (`:25`), so "list and delete only" is false.]**
@@ -2382,14 +2382,14 @@ sources, drain while live, then suspend.**
      rather than leaving it to be guessed. It is accepted because nothing is stranded: the tenant is still
      live, so every defer runs. The remedy is to find the source (the new runs' definition names are in `Runs`)
      and remove it, then run phase A again. The alternative is a server-side start fence that leaves claims
-     running. That is a schema change, because suspension is one boolean (`auth/tenant_store.go:511-523`,
+     running. That is a schema change, because suspension is one boolean (`auth/tenant_store.go:507-516`,
      `migrations/postgres/001_schema.sql:231`), and neither time-driven source needs it.
 2. **Phase A — tenant live: cancel and wait for settlement.** **The first `cancel-guarded` is sent only after the
    admitting round of step 1** (Rule 2: nothing pending, both listings authoritative and empty). Each round: list the tenant's unsettled runs
-   with the tenant key, one `GET /api/workflows?status=<s>` per non-settled status (`server.go:816`; the
+   with the tenant key, one `GET /api/workflows?status=<s>` per non-settled status (`server.go:798`; the
    implementer names each status from engine's constants against the settled set at
-   `internal/tenantdrop/plan.go:48-58`; the list excludes internal definitions by query, `server.go:927-936`).
-   **Each listing is paged:** `limit=1000` (the cap; the default is 100, `server.go:874-884`) and `offset`
+   `internal/tenantdrop/plan.go:54-58`; the list excludes internal definitions by query, `server.go:896-906`).
+   **Each listing is paged:** `limit=1000` (the cap; the default is 100, `server.go:844-857`) and `offset`
    stepping until the rows read reach that status's `X-Total-Count`, which is exact (`server.go:922-930`). A run
    that settles mid-listing can shift a page and hide another run for one round. The next round lists it, and
    the count comes from `drop-plan`, not from the listing. `Visible` is the sum of the totals, and `Runs` keeps
@@ -2398,7 +2398,7 @@ sources, drain while live, then suspend.**
    true, Incarnation: I})`** (body `{"preemptive": true, "incarnation": I}`, the record's incarnation, required; a new
    type, so `CancelWorkflow`'s `CancelOptions`, `cleat/backendkit/client.go:686`, is untouched), i.e. `POST
    /api/workflows/{id}/cancel-guarded` (backendkit gains the method beside `CancelWorkflow`,
-   `client.go:686-702`; `CancelWorkflow` itself is unchanged and the helper never calls it). Replies, all
+   `client.go:684-701`; `CancelWorkflow` itself is unchanged and the helper never calls it). Replies, all
    carrying `guarded: true`: `200` → cancelled or entering its defer phase; `409 defer_phase_in_progress` or
    `409 state_conflict` → skip; `404` → not the tenant's or gone, skip; `409 incarnation_moved` or `403
    incarnation_unauthenticated` → the guarded-write refusal rule (step 0): the batch stops there, and no authorizing
@@ -2427,7 +2427,7 @@ sources, drain while live, then suspend.**
    S5c; the fence check S5d) decodes its
    body strictly (an unknown field → `400`, nothing written, so a worker that does not check `fence` never
    executes a request carrying one; a missing `incarnation` is `400` too) and is one transaction under the
-   tenant row lock the drop takes (`auth/tenant_drop.go:153`/`:161`).
+   tenant row lock the drop takes (`auth/tenant_drop.go:137`/`:145`).
    **The route contract's check order, normative for both drained routes; the first check that fails decides
    the reply, and every refusal writes nothing:**
    1. strict decode, before any store call → `400`;
@@ -2484,9 +2484,9 @@ sources, drain while live, then suspend.**
      covers one request's latency (too short costs a `request_expired` retry, never a wrong state); the second is a
      statement about the database clock that raising the first cannot stand in for. Back-out waits on them only when
      the record is `Unfenced`.
-4. **Export the audit trail first** (`cleatctl audit export`, a DSN verb, `cmd/cleatctl/main.go:237-238`): the drop deletes
+4. **Export the audit trail first** (`cleatctl audit export`, a DSN verb, `cmd/cleatctl/main.go:212`): the drop deletes
    it
-   (`admin-api.md:511-512`). The app cannot do this over HTTP today; operator step or accepted loss (D-E).
+   (`admin-api.md:429-431`). The app cannot do this over HTTP today; operator step or accepted loss (D-E).
    **Export as in the plain steps (3a-3d), every schema that holds the tenant's rows; a failed export (exit 2, or a
    missing checkpoint, of a schema 3a showed holding data) stops the drain before step 5** unless the owner has accepted
    that schema's loss (D-E); after `drop-drained`, compare its reply's chain ends with the export as in the plain
@@ -2514,15 +2514,15 @@ sources, drain while live, then suspend.**
    owner has accepted the loss). *Declined:* a server-side refusal of `drop-drained` where the worker cannot see
    co-location would close one door of two: the plain `DELETE` on the same worker stays served and is bound by the same
    precondition, so the gate would add a reply and a case without removing the hazard. The route (S5c, fence S5d; strict
-   decode as `suspend-drained`) is the drop's transaction (`tenant_drop.go:197-202`) with step 3's check order after the
+   decode as `suspend-drained`) is the drop's transaction (`tenant_drop.go:163`) with step 3's check order after the
    lock. **The server's own re-check is its step 7, and is kept:** suspended and unsettled are read again under the
-   tenant row lock (`api_admin_drop.go:72-95`; `tenant_drop.go:20-25`, lock `:153`/`:161`). `409 unsettled_runs` → back
+   tenant row lock (`api_admin_drop.go:72-95`; `tenant_drop.go:20-25`, lock `:137`/`:145`). `409 unsettled_runs` → back
    to step 3's polling (never phase A: the tenant is suspended). `409 not_suspended` or `fence_moved` → the tenant was
    resumed (an operator, or this drain's back-out): stop, send nothing more. `409 request_expired` → repeat step 5
    from its read. `409 incarnation_moved` → `droppedResult`. A `404` or `403` as in step 3 (tail miss
    `api_admin.go:88-97`). **A lost reply:** a transport error or `5xx` → **resend the identical body**, never a
    new `Checkpoint`: it is the authorization already recorded. If the first send committed, the row is gone and the
-   route takes the drop's **no-row arm** (`auth/tenant_drop.go:209-221`), whose order is its own: the tombstone, the
+   route takes the drop's **no-row arm** (`auth/tenant_drop.go:185-198`), whose order is its own: the tombstone, the
    creator check (`mayActOn`), the tombstone's `incarnation` against the request's (different, or a NULL
    written before S5c → `409 incarnation_moved`), then, S5d, its `drain_fence` against the request's `fence`
    (different → `409 fence_moved`) → `200 already_dropped` with the tombstone and its audit heads, **nothing written
@@ -2606,7 +2606,7 @@ internal runs). Four fields per run: `status`,
 `:444-446`), and `generation`. A force-fail is
 `POST /api/admin/tenants/{tenant}/instances/{id}/force-fail`, `X-Confirm: force-fail`, body `{"generation": <read>,
 "error_message": "…", "error_code": "…"}`
-(`ForceFailRequest`, `wire_core.go:549-554`; handler `api_admin.go:372-390`; routes `routes_core.go:657-665`, tenant
+(`ForceFailRequest`, `wire_core.go:528-533`; handler `api_admin.go:372-390`; routes `routes_core.go:617-624`, tenant
 form `:698`). For a run that owes defers it only
 **marks** the run `terminating` and bumps the generation, yet answers `{"status":"failed"}` (`store_admin.go:372-374`,
 `:462-481`; SQL Server `:876-878`, `:944-960`;
@@ -2624,7 +2624,7 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
    test.** A claim is a lease, not proof of a live worker (`engine/store_types.go:444-446`). The operator's DSN read
    adds `heartbeat_at`, `generation` and `held_generation`, and evaluates the reaper's **whole** predicate **in SQL,
    against the database clock**. It never compares a timestamp with a local clock.
-   - **The predicate (READ), two arms.** PostgreSQL, on `workflow_leases` (`engine/store_lifecycle.go:2166-2177`):
+   - **The predicate (READ), two arms.** PostgreSQL, on `workflow_leases` (`engine/store_lifecycle.go:2129-2138`):
      `status = 'running' AND heartbeat_at < now() - <held> AND (heartbeat_at < now() - <timeout> OR
      held_generation = generation)`. SQL Server, on `workflow_instances` (`engine/mssql_operations.go:74-78`): the
      same two arms in the `DATEADD(…, SYSUTCDATETIME())` form. The second arm is the held-run fast path (cleat#4275,
@@ -2634,14 +2634,14 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
      `drop-plan`'s predicate (on `workflow_instances`) to `workflow_leases` on PostgreSQL, as READ.
    - **The two values, and how the operator learns them.**
      - `<timeout>` is `reclaimAfter()`: `--reclaim-timeout` if set, else a floor derived from `--heartbeat`
-       (`cmd/cleat-worker/setup.go:5903-5905`; `reclaimWindow` `:6805`; `minimumReclaimAfter` `:6392`).
-     - `<held>` is `heldReclaim()`: `--held-reclaim-after`, derived by default, negative for off (`setup.go:5908-5910`;
-       flag text `config.go:190`).
+       (`cmd/cleat-worker/setup.go:5867-5869`; `reclaimWindow` `:6769-6774`; `minimumReclaimAfter` `:6356-6359`).
+     - `<held>` is `heldReclaim()`: `--held-reclaim-after`, derived by default, negative for off (`setup.go:5871-5874`;
+       flag text `config.go:184`).
 
      The operator reads them from **the deployment's worker configuration**. No route reports them, and the log lines
      that name the window are all conditional: the flush-retry advice
-     (`cmd/cleat-worker/main.go:2757-2762`), the start-up grace line (`setup.go:7379`) and the database-trouble
-     skip (`:7386`). Workers may differ, so the operator uses the **largest** `<timeout>` and `<held>` of any
+     (`cmd/cleat-worker/main.go:2546-2549`), the start-up grace line (`setup.go:7343-7344`) and the database-trouble
+     skip (`:7350-7351`). Workers may differ, so the operator uses the **largest** `<timeout>` and `<held>` of any
      worker that serves the tenant. A row the operator calls stale is then stale to every reaper. The error runs only
      one way: a row the operator calls fresh may already be stale to some reaper, and that costs a pass, never a
      wrong action. **The SQL predicate is the only test of stale.** A `heartbeat_at` that is unchanged across
@@ -2654,14 +2654,14 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
      S5c closes for the app.
    - **Stale, phase `live`** → skip, re-read next pass. A reaper will reclaim it, but **no deadline is promised
      (UNMEASURED)**. Reclaim needs a worker that reaps this tenant: its own tenant, or `--claim-across-tenants`
-     (`cmd/cleat-worker/setup.go:7321-7324`). It is skipped on any tick whose own-store pass looked like a database stall
-     (`:7418-7433`). It is capped per tenant per tick (`--max-reclaim-per-tick`, default 200, `config.go:83-90`; the
-     warning at `setup.go:7295-7299`). The reaper ticks every `max(heartbeat, 10s)` (`:6904`). Once reclaimed the row
-     is `ready` or `terminating` with no claim (`store_lifecycle.go:2125, 2162-2167`), and rules 3-4 apply.
+     (`setup.go:7288-7290`). It is skipped on any tick whose own-store pass looked like a database stall
+     (`:7383-7398`). It is capped per tenant per tick (`--max-reclaim-per-tick`, default 200, `config.go:83`; the
+     warning at `setup.go:7295-7299`). The reaper ticks every `max(heartbeat, 10s)` (`:6868`). Once reclaimed the row
+     is `ready` or `terminating` with no claim (`store_lifecycle.go:2124-2126`), and rules 3-4 apply.
    - **Stale, phase `suspended`.** **Only a worker whose OWN tenant this is reaps it.** That worker's own-store pass
-     runs whatever the flag says (`setup.go:7404`). Every other worker reaches the tenant only through
-     `forEachOtherTenantStore` (`:7288-7295`) → `listTenantsToServe` → `ListTenantIDs` (`rotating_claim.go:281-293`,
-     `:315`), which omits a suspended tenant (`tenant_list.go:76-80`, `:110-114`). So:
+     runs whatever the flag says (`setup.go:7366-7367`). Every other worker reaches the tenant only through
+     `forEachOtherTenantStore` (`:7288-7295`) → `listTenantsToServe` → `ListTenantIDs` (`rotating_claim.go:271-283`,
+     `:303-306`), which omits a suspended tenant (`tenant_list.go:76-80`, `:110-114`). So:
      - if the deployment runs a worker whose own tenant this is, treat the row as in the live phase above;
      - otherwise nothing will reclaim it while the tenant stays suspended. Its comment's "nothing is left half-run
        for the reclaim loop to find" (`:68-75`) holds for a run that keeps executing, not for a worker that dies.
@@ -2687,11 +2687,11 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
      drain record stays in `draining` with the saved list intact. The operator works three named causes, in order:
      1. **No eligible reaper.** No running worker has this tenant as its own or `--claim-across-tenants` on. Start one.
         A new worker reclaims nobody's run during its start-up grace period (`startingUp`,
-        `setup.go:7372-7381`), so the check-again bound restarts from the new worker's first reaper tick after that
+        `setup.go:7335-7344`), so the check-again bound restarts from the new worker's first reaper tick after that
         grace. The next pass inside the bound is not a second `not-reclaimed`.
      2. **The reapers are holding back.** Their logs show the suspected-stall suppression (`setup.go:7393-7395`), a
-        database-trouble skip (`:7385-7390`), or chronic skips (`:6892-6894`). The database's trouble is fixed first.
-     3. **The per-tick cap.** The cap warning names this tenant (`:7332-7334`). Wait more ticks.
+        database-trouble skip (`:7349-7351`), or chronic skips (`:6856-6857`). The database's trouble is fixed first.
+     3. **The per-tick cap.** The cap warning names this tenant (`:7297-7298`). Wait more ticks.
 
      Then the operator re-reads the row. If none of the three applies and the row stays held, the case goes to an
      incident with the row's four fields and `heartbeat_at`. Nothing is stranded meanwhile, because the tenant is
@@ -2703,7 +2703,7 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
 3. **Phase `live`, `pending_terminal_status` set** → skip. It is in or owes its defer phase on a live tenant,
    so a worker claims it or the sweep expires it (`defer_phase.go:52-64`).
 4. **Phase `live`, anything else** (no claim, nothing pending — an internal run the tenant cannot cancel,
-   `server.go:2082-2088`, or a visible one the app's cancels never reached) → **one** force-fail with the read
+   `server.go:2037-2042`, or a visible one the app's cancels never reached) → **one** force-fail with the read
    generation. Its defers then run or expire as any run's do, because the tenant is still enumerated.
 5. **Phase `suspended`, not claimed** — whether or not `pending_terminal_status` is set, it cannot be claimed
    now. Two named choices:
@@ -2717,7 +2717,7 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
      (`cleatctl resume-drained`, S5c-2b; a fleet that can
      drain serves it, since a drain mutates only off current replies), never the id-only `/resume` or `cleatctl
      resume-tenant`, which can reach a replacement; admin-only,
-     `operator_scope.go:147-150`, `api_admin_suspend.go:47-57`), and the app re-runs from phase A. That reopens
+     `operator_scope.go:147-150`, `api_admin_suspend.go:44-52`), and the app re-runs from phase A. That reopens
      the new-start window, and phase B repeats.
    - (ii) **skip the defers, explicitly:** force-fail with the read generation. If the re-read shows the run
      only **marked** (`terminating`, `pending_terminal_status` set, not claimed), force-fail it **again** with
@@ -2776,7 +2776,7 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
      `resume-drained`
      (S5c) is admin only (not in `provisionMayReach`), requires `incarnation` (`400` without it), and is one
      transaction:
-     the drop's tenant-row lock (`auth/tenant_drop.go:153` PG `FOR UPDATE`, `:161` SQL Server `UPDLOCK, ROWLOCK`; no row
+     the drop's tenant-row lock (`auth/tenant_drop.go:137` PG `FOR UPDATE`, `:145` SQL Server `UPDLOCK, ROWLOCK`; no row
      →
      `404`), the incarnation compare (`409 incarnation_moved`, nothing written), then `suspended = false` with S5d's
      bump; every reply carries `guarded: true`, and the `200` carries `fence` and `incarnation`. A worker without the
@@ -2879,10 +2879,10 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
   incarnation I1, which this deployment cannot re-enable under the incarnation guard.** It is a report and asks for
   no write; every reference stays in `Saved` and `Gens`. The only enable with an enforced incarnation guard is the
   guarded route, whose compare of the authenticated, requested and locked incarnation runs under the drop's
-  tenant-row lock in the write's own transaction (`auth/tenant_drop.go:153`, `:161`), so a drop, tombstone clear and
+  tenant-row lock in the write's own transaction (`auth/tenant_drop.go:137`, `:145`), so a drop, tombstone clear and
   recreate that lands after any earlier check is refused by the write itself. The unguarded enable takes a name and a
-  scoped store and compares nothing (`cmd/cleat-worker/server.go:3284-3289`; `auth: authTenant`,
-  `routes_core.go:293-295`; the plugin `PUT /schedules/{id}`, `plugins/scheduler/routes.go:23`, `enabled` arm
+  scoped store and compares nothing (`cmd/cleat-worker/server.go:3235-3241`; `auth: authTenant`,
+  `routes_core.go:288-289`; the plugin `PUT /schedules/{id}`, `plugins/scheduler/routes.go:23`, `enabled` arm
   `:262-275`). A separate check before it is a time-of-check/time-of-use gap, and so is the tenant key on its own: a
   request authenticated before the drop and held to after a recreate reaches the replacement's same-named schedule.
   So this document names no unguarded write. Nothing in the design needs an operator to write in a tenant's data
@@ -2921,7 +2921,7 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
   disabled schedule is visible and repairable where a late suspend was not, so it is not proposed.
 **The app's point of no return is the suspend's `Checkpoint`, not the suspend itself.** A provision key may suspend but
 not resume: the gate leaves resume out on
-purpose (`operator_scope.go:147-150`) and the handler refuses it again (`api_admin_suspend.go:52-57`). Before any
+purpose (`operator_scope.go:147-150`) and the handler refuses it again (`api_admin_suspend.go:44-52`). Before any
 authorizing `Checkpoint` has succeeded, the app
 abandons alone: back-out steps 1-2 and 5-8, with nothing to undo but the cancelled runs. From that `Checkpoint` on, a
 suspend may be on the wire whether or not one ever
@@ -2944,7 +2944,7 @@ back by more than `ClockStepBackBound`; a `Fenced`-only one assumes nothing abou
 drain by a pre-S5d binary does not move the
 fence; back-out's own `resume-drained` is verified by its guarded reply. **The guarantee is the drain's, not the
 server's:** the plain `DELETE` stays reachable by
-an admin key and by a provision key on a tenant its principal created (`auth/operator_scope.go:170-171`), with no
+an admin key and by a provision key on a tenant its principal created (`auth/operator_scope.go:172-173`), with no
 deadline and no fence, so a second caller can still
 drop a tenant mid-drain; the helper never sends it. Likewise back-out never asks for the plain `/resume`; an operator
 who answers the request with it (or
@@ -2972,7 +2972,7 @@ UNMEASURED.
 over the same database it will use. **Its export DSNs carry `search_path=<schema>` exactly as in 3a** (on PostgreSQL;
 the login's default schema on SQL Server), and 3a's `SHOW search_path` and `to_regclass` checks run over each of them:
 `drop-tenant` takes the schema as its own `--schema` and pins its connection's `search_path` itself
-(`cmd/cleatctl/droptenant.go:168-176`), and `audit export` does neither (`cmd/cleatctl/main.go:136`), so the same
+(`cmd/cleatctl/droptenant.go:168-176`), and `audit export` does neither (`cmd/cleatctl/main.go:111`), so the same
 `--db` without `search_path` exports nothing on a non-`public` schema. Its output reports no chain end
 (`droptenant.go:308-314`; its usage text says to export first, `:327-329`), so the comparison cannot be made there:
 no chain end is reported, so a record written after the export is not detected; only the held full-stop path, whose
@@ -3009,27 +3009,27 @@ tenant visit; a SQL Server login cohort every 5 minutes reopens every tenant poo
 pass 3-13×. The run names are the note's.
 
 **Separate the two clocks.**
-- *Sweep time:* ceil(N/16) ticks back to back while a pass is incomplete (`setup.go:4239-4243`). For N in the hundreds
+- *Sweep time:* ceil(N/16) ticks back to back while a pass is incomplete (`setup.go:4225-4229`). For N in the hundreds
   that is 19-38 ticks; DERIVED from the measured per-tick p50 (20-28 ms at N=1,000) as roughly
   0.4-1.1 s, idle, one worker.
 - *Sleep:* after a completed empty pass, 1×-5× `--poll` then `--idle-pass-period` (30 s). On SQL Server, and on PG with
   NOTIFY down, a new run in an idle tenant waits up to sweep + period.
 
 **The busy-tenant bound (READ, then DERIVED).** `limit` is at most 20 (`setup.go:4031`) and at most the free slots
-(`:11090-11106`), minus sticky claims. The share is
+(`:11046-11064`), minus sticky claims. The share is
 `limit / len(chosen)`, min 1 (`rotating_claim.go:199-203`), over the ≤16 tenants **visited**, not the tenants with work,
 and unused share is not redistributed. With the defaults the share is 1. **[Superseded, READ 2026-12-27: a second round after the visit loop (`rotating_claim.go:233-243`) gives tenants that used their full share more, so "unused share is not redistributed" and "at most `share` per visit" do not hold in the tree.]**
 - **The ceiling the code fixes (READ): claims per visit.** One bursting tenant among N idle ones gets at most `share`
   claims per visit — 1 with the defaults — whatever the tick costs.
 - **Ticks between visits (READ, argued):** with a stable list and every tick visiting its full 16
   (`rotating_claim.go:97-127`, `:189`), about N/16 ticks — 19 at N=300, 38 at N=600 (ceil). More when a tick
-  stops early because the batch filled (`:224-227`; the cursor resumes after the last tenant visited, `:244`), and
+  stops early because the batch filled (`:211-213`; the cursor resumes after the last tenant visited, `:246-250`), and
   the exact gap varies with where the cursor wraps. So it is not a fixed number.
 - **Rates, a conditional illustration (DERIVED, UNMEASURED under load):** the idle p50 tick row of cleat#4712
   (`idle-pass-burst-and-idle-cost-measured.md:92`) prices a tick; the loop does not sleep while work is found (10 ms
-  after a full batch, `setup.go:4302-4305`).
+  after a full batch, `setup.go:4289-4290`).
 - **Per worker, not per deployment.** The cursor is worker-local (`tenantRotation` with its `lastServed`,
-  `rotating_claim.go:45-47`, `:46-48`, `:102`, `:141`), so each worker visits the bursting tenant on its own
+  `rotating_claim.go:31`, `:46-48`, `:102`, `:141`), so each worker visits the bursting tenant on its own
   schedule. This document gives no deployment total: workers' visits are not coordinated, so it is neither a multiple of
   the per-worker figure nor bounded by it in any way the code fixes.
 
@@ -3037,7 +3037,7 @@ and unused share is not redistributed. With the defaults the share is 1. **[Supe
 at the front, `rotating_claim.go:110-118`, which
 under steady create/drop churn favours the front — UNMEASURED); free capacity (`reserveClaim` 0 ⇒ no claim); a tick that
 fills the batch early stops early and the
-cursor resumes after the last visited (`:224-227`, `:244`); a tenant whose store will not open still advances the cursor
+cursor resumes after the last visited (`:211-213`, `:249`); a tenant whose store will not open still advances the cursor
 (`:220-229`).
 
 **Recommendation.** For idle sweep cost at N in the hundreds: acceptable, on the cleat#4712 evidence (N in the hundreds
@@ -3057,30 +3057,30 @@ Each route lists its replies from its own handler:
   authorized operator request on MySQL or a sharded worker (`api_admin_provision.go:94-104`, `:307-317`).
 - create: 403 non-operator / 501 (MySQL or a sharded worker, `provisionActor`), 400 body/ids, 409 RLS bypass (D82), 409
   `name_taken`/`tenant_differs`(+`fields`)/`tenant_exists`/`tenant_id_dropped`, 404 org, 413 body
-  (`writeProvisionError` `:324-340` covers only the create).
+  (`writeProvisionError` `:283-298` covers only the create).
 - confirm: 403/501 (MySQL or a sharded worker), 400 tenant id / body / `key_id`, 404 (missing or not this creator), 409 `no_provisional_key`
-  (`:265-322`).
+  (`:224-281`).
 - suspend / resume: 405 method, 403/501 (MySQL or a sharded worker, `provisionActor`), 400 tenant id, 403 resume by a non-admin key
-  (`api_admin_suspend.go:52-57`), 404 (absent, not this creator, or made offline: one body), 500
+  (`api_admin_suspend.go:44-52`), 404 (absent, not this creator, or made offline: one body), 500
   (`api_admin_suspend.go:30-65`), and on success `200` with `{tenant_id, suspended}` (`SuspendTenantReplyWire`,
   `:71`) for both suspend and resume.
 - drop-plan: 400 id / default tenant, 404, 403/501 (MySQL or a sharded worker, `api_admin_drop_plan.go:36`), 500
   (`api_admin_drop_plan.go:31-96`).
-- drop: 403/501 (MySQL or a sharded worker, `api_admin_drop.go:69-72`), 400 id / default / `X-Confirm`, 404, 409 `not_suspended`/`unsettled_runs`(+count), 200 `already_dropped`
-  (`api_admin_drop.go:60-173`).
+- drop: 403/501 (MySQL or a sharded worker, `api_admin_drop.go:59-62`), 400 id / default / `X-Confirm`, 404, 409 `not_suspended`/`unsettled_runs`(+count), 200 `already_dropped`
+  (`api_admin_drop.go:54-122`).
 - proposed (S5t): the tombstone route's `409 audit_rows_remain` (a row of the id remains in a registered audit schema) and
   `409 audit_moved` with `phase: "release_inventory"` (the inventory changed under the lock) or
   `"comparison_identity"`; `drop-checked`'s audit refusals `409 audit_unchained`, `409 audit_moved` (S5k).
-- the tenant key routes the helpers call: mint `409 key_limit` at 25 live keys (`api_keys.go:222-229`); revoke `409
-  last_key` without `force` (`api_keys.go:274-283`), `404` for a key id that
+- the tenant key routes the helpers call: mint `409 key_limit` at 25 live keys (`api_keys.go:218-224`); revoke `409
+  last_key` without `force` (`api_keys.go:258-276`), `404` for a key id that
   is not the tenant's; list capped at 200 rows (`tenant_keys.go:32-33`). Scope: tenant key only.
-- tenant cancel: `404` for an internal run, same body as a miss (`server.go:2082-2088`); pre-emptive cancel of a settled
-  run `409` (`server.go:2115-2119`). Admin `force-fail`: `400` without `X-Confirm: force-fail`
+- tenant cancel: `404` for an internal run, same body as a miss (`server.go:2037-2042`); pre-emptive cancel of a settled
+  run `409` (`server.go:2070-2072`). Admin `force-fail`: `400` without `X-Confirm: force-fail`
   (`api_admin.go:373-376`); admin scope only.
 - `GET /api/keys` (the helpers' liveness probe): `501` key management not available, `403` without `--require-auth`,
   `401` no or bad tenant key (`api_keys.go:95-106`) — mapped to `ErrKeyManagementUnavailable`
   (403, 501) and the reload rule (401).
-- admin `force-fail` body `{generation, error_message, error_code}` (`wire_core.go:549-554`); a stale generation is
+- admin `force-fail` body `{generation, error_message, error_code}` (`wire_core.go:528-533`); a stale generation is
   refused by the store's fence; a run owing defers answers `200 {"status":"failed"}` while only
   marked `terminating` (`store_admin.go:372-374`, `api_admin.go:389`).
 - admin `force-fail` `409`s are two: `{"detail":"generation_mismatch"}` (another writer moved the run) and
@@ -3098,7 +3098,7 @@ Each route lists its replies from its own handler:
   an older worker the tenant-tail miss `404 {"error":"not found"}` with nothing written (`api_admin.go:88-97`);
   `drop-plan` gains `"now"` and `"fence"` (S5d); with S5d every write of `false` bumps `drain_fence`.
 - proposed: `drop-drained` (`POST`, `X-Confirm`, `{not_after, fence}`); served on PostgreSQL and SQL Server; not built
-  until D-I (S5c-2b); a completed deletion only under the co-location precondition (Q5), whoever sends it: the drop's replies (`api_admin_drop.go:60-173`)
+  until D-I (S5c-2b); a completed deletion only under the co-location precondition (Q5), whoever sends it: the drop's replies (`api_admin_drop.go:54-122`)
   plus `409 request_expired` and `409 fence_moved`, decided after the lock and before
   `not_suspended`/`unsettled_runs`; both drained routes mark every reply `guarded: true`; on an older worker the
   tenant-tail miss `404` (no `guarded`), nothing written. Both drained routes: `400` for an unknown body
@@ -3127,23 +3127,23 @@ Each route lists its replies from its own handler:
   is decided by Q5's route-contract order, which this document states once and this table cites.
 Scope column: admin / provision (with the creator rule). `suspend-drained`'s and `drop-drained`'s rows read "admin;
 provision (own tenant), POST only", which needs their entries in `provisionMayReach`
-(`auth/operator_scope.go:172-176`, slice S5c).
+(`auth/operator_scope.go:175`, slice S5c).
 
 ## 9. Owner decisions
 One table. A recommendation starts with its verb. Paragraphs below it carry only reasoning that does not fit a cell.
 
 | ID | Question | Recommendation | If the other answer | Blocks |
 |---|---|---|---|---|
-| **D-A** | May any non-tenant credential act in a tenant's data plane **beyond the two paths that exist** (admin instance operations, `routes_core.go:609-638`; the creator's replay-mint while the tenant has no live permanent key, `tenant_provision.go:471-488`)? | Refuse: no general act-as, no data-plane (c). Nothing in this design writes in a tenant's data plane with an operator credential, so the 2026-09-15 decision stands. | Reopens the 2026-09-15 invariant (a grouping grants visibility, never access). | Q2, Q5 |
-| **D-B** | The creator's replay already issues a key under the condition Q2 states as an access property (`tenant_provision.go:471-488`). Accept that as a recovery path, or add a rule? | Accept. The condition is one the app controls (it keeps a permanent key live), each use is audited on the tenant's chain (`api_admin_provision.go:230-232`), and the alternative sends every lost key's replacement secret, among hundreds of tenants, through an admin operator (the `recovery-key` reply, `admin-api.md:312-320`). Until it is decided the default lost-key path is the `recovery-key` route with `AdoptRecoveryKey`, which works under either answer (Q2). | Replay mints only for a tenant that has never had a confirmed key, which sends every later recovery through the admin `recovery-key` route (slice S8). A provision key does not get that route itself either way. | S4b, S8 |
+| **D-A** | May any non-tenant credential act in a tenant's data plane **beyond the two paths that exist** (admin instance operations, `routes_core.go:609-638`; the creator's replay-mint while the tenant has no live permanent key, `tenant_provision.go:421-437`)? | Refuse: no general act-as, no data-plane (c). Nothing in this design writes in a tenant's data plane with an operator credential, so the 2026-09-15 decision stands. | Reopens the 2026-09-15 invariant (a grouping grants visibility, never access). | Q2, Q5 |
+| **D-B** | The creator's replay already issues a key under the condition Q2 states as an access property (`tenant_provision.go:428-437`). Accept that as a recovery path, or add a rule? | Accept. The condition is one the app controls (it keeps a permanent key live), each use is audited on the tenant's chain (`api_admin_provision.go:189-193`), and the alternative sends every lost key's replacement secret, among hundreds of tenants, through an admin operator (the `recovery-key` reply, `admin-api.md:296`). Until it is decided the default lost-key path is the `recovery-key` route with `AdoptRecoveryKey`, which works under either answer (Q2). | Replay mints only for a tenant that has never had a confirmed key, which sends every later recovery through the admin `recovery-key` route (slice S8). A provision key does not get that route itself either way. | S4b, S8 |
 | **D-C** | May a provision key set quotas on tenants it created? | Allow, with the same creator rule as D54. | Quotas stay admin-only. | quota routes |
 | **D-D** | Does `--create-tenant` stay as the bootstrap? | Keep it; the Q1 table lists what it does not do. | Remove it once the API exists. | none |
 | **D-E** | Is the audit trail exported before **any** drop (the plain `DELETE`, `cleatctl drop-tenant`, `drop-drained`, and once S5k ships `drop-checked`; app-initiated or operator-initiated), as an operator step over the DSN, or accepted as lost? Until S5k, is a record appended after the drop's sampled head kept by a **held** full stop (writer roles or logins refused until the delete commits), or is its possible loss accepted by the owner for each drop? After S5k, who accepts loss on an unchecked drop, and where is that recorded? And is a dropped tenant's id ever reused? | Export it, after the suspend and before the drop (Q5's plain steps, step 3), from the drop's own database: first **inventory every audit relation the drop will delete** (every registered, existing `audit_events` and `audit_chain_heads`, in every schema, step 3a), then export **each schema that holds any of the tenant's rows**, each over a DSN bound to that schema and repeated until two exports agree on each chain's head, and compare the drop's reply (`seq` and `hash`) with the export of the schema the drop reads. A schema holding the tenant's rows that cannot be exported stops the procedure unless the owner has accepted that schema's loss for that drop. Only where the inventory finds no audit relation, or none holding any of the tenant's rows, is there nothing to export, and the stop rule does not apply. **Matching heads show coverage through the sampled head, not that nothing was lost**, and equal heads without equal counts are not even that: each export's per-stream `events` must equal the inventory's count for that stream (step 3c), or a row the export does not select is deleted while every head agrees. **Each kept file is verified** with the tree's reference verifier, so every drop's 3c, and every disposal, needs `python3` and a checkout of the fleet's release: a standing operator cost. The verifier, its `--require-full` and `--expect-unchained` flags and `cleatctl audit export` itself arrived in one commit (`c4304a51`, 2026-09-24; first in v0.3.0, by `git tag --contains c4304a51`), so every fleet whose trail this procedure can export has them; the disposal also needs S5t's `compare-deleted`. **Verification narrows the swap hole; it does not close it for unchained rows.** A row with no `seq` is covered by no hash, so an export binds it by count alone, and a substitute holding the same chained rows and the same number of other unchained rows passes every check. So a drop whose inventory or kept export counts any unchained row deletes them only with the owner's acceptance, for that drop, of their loss, with their count, recorded with the drop; from S5k, `drop-checked` refuses `409 audit_unchained` without it. **And a chained row edited in place** (its `row_hash` and the head left alone) and hidden from both exports by the same kind of swap is deleted by the drop with contents no export holds. Those contents do not hash to the row's own stored hash, and the export's copy does, so nothing the chain authenticates is lost; the drop does not re-hash what it deletes, which would read every row of the tenant inside the drop's locks. The disposal, whose sets are a post-drop chain's, does (step 4). **Until S5k ships**, an append can commit after the drop reads the head and before it deletes (step 3's *Quiescence*). So a drop whose trail must be kept whole uses the **held full-stop path**: every login that can write the audit tables, directly, through a role it can `SET ROLE` to, or through a definer function, and that a cleat process has used or might have used, is refused new logins (`NOLOGIN`; `ALTER LOGIN … DISABLE`) from before the final exports until the post-drop re-inventory. Named administrator logins that no cleat process uses are listed in the drop's record and not held. The hold is shown by a refused test connection, and the drained sessions by a session query that listed the workers while they ran. The drop then goes through the break-glass, with the relation set fenced from before the inventory until it commits. On PostgreSQL the routine runs inside an operator session that holds the registry and every inventoried audit relation, shown by refused lock probes, and that commits only if the relations the routine locked for deletion, read from `pg_locks`, are the exported ones, which no schema rename can evade. The post-drop re-inventory waits until every session the fence held back has ended. On SQL Server, where no lock can fence the catalogue, the break-glass goes ahead only with the owner's acceptance of loss in a relation made eligible after the inventory. Every other drop, including any where the hold cannot cover every write path the listing finds, goes ahead only with the owner's **explicit acceptance, for that drop, of possible loss of records appended after the sampled head**, recorded with the drop. **Build S5k before routine app-initiated drops.** It adds `POST /api/admin/tenants/{id}/drop-checked`, which requires the exports' heads and counts in `X-Audit-Expect` and refuses with nothing deleted unless it reads exactly those under the writer's locks, over the same relation set it then deletes from, and only for the tenant incarnation step 1's `drop-plan` reported (`X-Tenant-Incarnation`; a delayed request reaching a reused id is refused `409 incarnation_moved`); a drop that accepts loss is incarnation-bound only on the same route, with `X-Audit-Loss: accepted` in place of the expectation, and the plain `DELETE` stays bound to the id. A worker without S5k answers that route a `404` with no `reason` (or `403` to a provision-scoped key), so in a rolling upgrade a checked drop either runs checked or does not run; backendkit never retries it as a `DELETE`. **After S5k the owner's acceptance is in the request**: the plain `DELETE` requires `X-Audit-Loss: accepted` and answers `400` without it, and the worker logs every accepted-loss drop at WARN with the tenant, the caller and the operator. The caller that sends that header is the one accepting the loss, so an app sends it only where its owner has decided that tenant's trail may be lost; backendkit offers no drop without one of the two dispositions. A post-drop chain (an append that waited out the drop) is exported and then deleted over the DSN, in a transaction that holds the tombstone row (step 4). **A dropped id is not reused**: the tombstone stays as its reservation, and reuse is never needed, because the provisioning key is a random `tenant_id` the app generates per org creation and persists before its first request (Q1), so an org re-created after a drop gets a new id. Where the owner wants an id back, the tombstone is released only after every process that ran before the drop committed has exited, under a held full stop, and then only through the tombstone route, whose own transaction is the last check that no audit row of the id remains (S5t). Every app-initiated drop is an operator-assisted flow until an HTTP export exists. | Accept the loss. The tombstone keeps only where each chain ended, in the first registered audit schema only (`auth/tenant_drop.go:23-31`, `:366-370`), which proves an export of that schema complete through the sampled head but cannot replace one, and says nothing about a second schema. **Or keep the plain `DELETE` unchanged after S5k**, with `audit_expectation: none` in the reply and a WARN line: scripts that drop today keep working, at the price that the call an app makes by default is the one that may lose records, and the only record that its owner accepted that is a reply that can be lost. **Or allow reuse after two empty re-inventories**: an append queued before the drop can still arrive after both and join the new tenant's chain (step 4). | S5k (the checked route, the plain drop's `X-Audit-Loss` requirement, the head locks, the count, the refusal, the unchained rows' refusal) is recommended before routine app-initiated drops; S5t (the reservation's lock and the tombstone route's audit check) before any tombstone release; S5a's doc comments name both |
 | **D-F** | May a provision key resume a tenant it suspended itself? | Refuse for now. Resume is admin-only on purpose (`operator_scope.go:147-150`), and a self-only resume needs the tree to record **who** suspended; it records only the flag (`auth/tenant_store.go:507-516`; a boolean column, `migrations/postgres/001_schema.sql:231`), a schema change for a back-out an operator can already perform. The consequence, stated in Q5: the suspend's `Checkpoint` is the app's point of no return, because back-out then needs an admin `resume-drained` (step 4). | Add a suspender column and a self-only resume. | S5c |
 | **D-G** | Ship S5d (`drain_fence` from a global sequence, one migration per dialect) with the drained routes, or rely on a stated `ClockStepBackBound`? | Ship S5d, and the helper authorizes only with a fence by default: a back-out whose record is fenced needs no clock wait and no clock assumption, and the default fails closed (`ErrDrainUnsupported`) until the fleet answers with `fence`. | Drop S5d and make `ClockOnly: true` the only way to drain (every record `Unfenced`, every back-out waits), leaving a stated residue: a clock step beyond the bound after back-out can let a delayed suspend or `drop-drained` commit after `restored`. | S5d |
-| **D-H** | No listing worker can establish fleet-wide schedule coverage from its own dialect, flags or validator, or from this repository's history (Q5 step 1). Gate the guarded drain (S5c-1, S5c-2a, S5c-2b, S5d, S5e, S5) on D-I's enforced mechanism, and ship the plain two-step drop, under the co-location precondition, as the only deletion for every unsharded deployment on both dialects? | Accept. Both classes use settle, suspend, export the audit trail (D-E), then `DELETE` with `X-Confirm` (`api_admin_drop.go:82-86`), in Q5's order. The classes are (1) an unsharded worker that links the scheduler plugin and (2) a plugin-less build on an unsharded store, on PostgreSQL and SQL Server. Each verb is a deletion **only when no worker that serves or has served the engine database, whatever it links and whatever build it is, runs or has run with `--plugin-db`, or with a shards file listing the engine database beside another database**, or every such other database holds no row of the tenant. The operator establishes that from evidence covering past workers and every shards file ever deployed, as well as current ones (Q5's precondition): today's flags cannot show what a worker ran with before (`plugin_db.go:16-48` has no plugin condition; `server.go:3796-3801`), and a shard removed from a shards file keeps what was written to it (`engine/sharded_store.go:1364-1369`, `:1400-1405`). **Where that history is missing, it is not established.** Otherwise the `DELETE` is an engine-only delete (`auth/tenant_drop.go:239-243`): it can record the tombstone and leave plugin rows, another shard's runs, and enabled schedules on either. The operator's `cleatctl drop-tenant` break-glass is bound the same way (`cmd/cleatctl/droptenant.go:280-305`). So is `drop-drained`, whoever sends it. Admission, once D-I enables it, is an observation of schedule coverage from the admitting listings, with step 1's residual (a schedule created or re-enabled after them), and **never** proof of co-location for deletion. **S5r is not built:** this design adds no startup check, migration, startup exit, privilege requirement or marked database on any topology, so neither S5r's rollout cost (a sharded worker refusing to start on a shard without its migration, (r3)) nor its permanent marking of every shard a registry-aware sharded worker touched, a database later used unsharded included ((r4)), arises. If D-I adopts a registry like S5r, both are D-I's costs (Q5 step 1), separate from the `--plugin-db` cost. The drop route is operator-only by default; a provision-scoped key may drop a tenant its principal created (D54, `cmd/cleat-worker/api_admin_drop.go:41-47`) and sees only that tenant's tombstone (`auth/tenant_drop.go:195`, `:202`), so the steps above are the same for either caller. Its guarantee is `auth/tenant_drop.go:20-38`'s, for that worker's one database: refused unless the tenant is suspended and settled, atomic with the tombstone. It has no schedule pass, no fence and no guarded back-out. It deletes only the engine database, so it completes a deletion only under the co-location precondition (Q5, "what the plain drop deletes"). A sharded worker answers `501` on every one of those routes (`api_admin_provision.go:94-104`, `:307-317`), so it has no tenant drop at all, guarded or plain (D-J). **Today this takes the guarded drain away from every deployment, and the plain two-step drop is the only deletion.** UNMEASURED: how many of clew-service's deployments are PostgreSQL depends on how it deploys cleat, which the tree does not show. | Build the guarded drain now. Every drain would end `ErrDrainUnsupported{UnguardedListings}` after disabling the tenant's listed schedules until back-out restores them, so the routes are unreachable work. Or accept a coverage claim that nothing enforces (the store's dialect, or a self-check of the worker's own validator), which a mixed fleet defeats (Q5 step 1). | S5c-1, S5c-2a, S5c-2b, S5d, S5e, S5 |
-| **D-I** | Design an enforced fleet-wide coverage mechanism that lets condition 3 hold, on SQL Server and PostgreSQL alike: something a released or unverified binary cannot bypass, not a claim each worker makes about itself? | File one issue for it. It must meet (r1)-(r5) (Q5 step 1, "The registry of an earlier draft"). It designs (1) an enforced exclusion of every binary that does not apply the rule and (2) coverage of every non-co-located schedule backend (`--plugin-db` once cleat#4879 releases it, and new sharded workers). Its starting facts, all UNMEASURED as a design: `ShardedStore.GetDueSchedules` returns at the first shard's error (`engine/sharded_store.go:1419-1423`), so a refusal of the released due-schedule read on a database stops a released sharded worker that includes that database from firing from **any** shard, and the refusal must be opted into per database and be statement-level so that it holds on an empty table; an insert-only record shaped like the pool capability record (`engine/capability_record.go:3-22`) is the candidate for (2); and any key built on `probeDatabaseIdentity` needs `EXECUTE` on `pg_catalog.pg_control_system()` for the runtime role (`plugin_db.go:135-138`), which a managed service may refuse (`docs/explanation/change-feed-database-tier.md:56`), so that issue states what a `42501` does on each path. | The seal, on either dialect: an operator's one-time per-database statement, refused while a pre-header worker row is visible on that database. It cannot see a released sharded worker whose row is on another database, so a sealed listing would carry the header while such a worker fires from B, and a rollback after the seal is just as invisible. It is named so that the cost of choosing it is on the record, and is not recommended. Not filing it leaves the guarded drain specified and unbuilt, and the plain drop the only deletion. | the guarded drain on every dialect (through D-H) |
-| **D-J** | Every tenant admin route answers `501` on a sharded worker, whatever `--driver` says (create, confirm, suspend, resume, drop-plan, `DELETE`, tombstone, recovery-key; `api_admin_provision.go:94-104`, `:307-317`; `main.go:3102`), and `tiers.yaml`'s `cross-tenant-claim` component records that a sharded worker cannot rotate and serves its own tenant only. Is creating, suspending and dropping tenants on a sharded store in D44's scope? | Leave it out of this design. A topology-wide tenant drop on a sharded store is unsupported, and two look-alike procedures are declined: a `DELETE` sent to an unsharded worker on one shard's database (its transaction, lock and unsettled-run refusal hold for that database only), and `cleatctl drop-tenant` run once per shard (one connection each time, `cmd/cleatctl/droptenant.go:285-300`, no suspend of every shard first, no atomicity, no stated partial-failure outcome). File a separate issue if clew-service will run a sharded store; it starts from the rotating-claim gap, because a tenant created there would never run anything (`api_admin_provision.go:342-347`). | That issue designs a cross-shard suspend-then-drop: every shard suspended before any drop, a per-shard order, and what a failure part-way leaves. | Nothing in this document's slices; only tenant lifecycle on a sharded store |
+| **D-H** | No listing worker can establish fleet-wide schedule coverage from its own dialect, flags or validator, or from this repository's history (Q5 step 1). Gate the guarded drain (S5c-1, S5c-2a, S5c-2b, S5d, S5e, S5) on D-I's enforced mechanism, and ship the plain two-step drop, under the co-location precondition, as the only deletion for every unsharded deployment on both dialects? | Accept. Both classes use settle, suspend, export the audit trail (D-E), then `DELETE` with `X-Confirm` (`api_admin_drop.go:54-122`), in Q5's order. The classes are (1) an unsharded worker that links the scheduler plugin and (2) a plugin-less build on an unsharded store, on PostgreSQL and SQL Server. Each verb is a deletion **only when no worker that serves or has served the engine database, whatever it links and whatever build it is, runs or has run with `--plugin-db`, or with a shards file listing the engine database beside another database**, or every such other database holds no row of the tenant. The operator establishes that from evidence covering past workers and every shards file ever deployed, as well as current ones (Q5's precondition): today's flags cannot show what a worker ran with before (`plugin_db.go:16-48` has no plugin condition; `server.go:3796-3801`), and a shard removed from a shards file keeps what was written to it (`engine/sharded_store.go:1364-1369`, `:1400-1405`). **Where that history is missing, it is not established.** Otherwise the `DELETE` is an engine-only delete (`auth/tenant_drop.go:239-243`): it can record the tombstone and leave plugin rows, another shard's runs, and enabled schedules on either. The operator's `cleatctl drop-tenant` break-glass is bound the same way (`cmd/cleatctl/droptenant.go:280-305`). So is `drop-drained`, whoever sends it. Admission, once D-I enables it, is an observation of schedule coverage from the admitting listings, with step 1's residual (a schedule created or re-enabled after them), and **never** proof of co-location for deletion. **S5r is not built:** this design adds no startup check, migration, startup exit, privilege requirement or marked database on any topology, so neither S5r's rollout cost (a sharded worker refusing to start on a shard without its migration, (r3)) nor its permanent marking of every shard a registry-aware sharded worker touched, a database later used unsharded included ((r4)), arises. If D-I adopts a registry like S5r, both are D-I's costs (Q5 step 1), separate from the `--plugin-db` cost. The drop route is operator-only by default; a provision-scoped key may drop a tenant its principal created (D54, `cmd/cleat-worker/api_admin_drop.go:35-39`) and sees only that tenant's tombstone (`auth/tenant_drop.go:195`, `:202`), so the steps above are the same for either caller. Its guarantee is `auth/tenant_drop.go:20-38`'s, for that worker's one database: refused unless the tenant is suspended and settled, atomic with the tombstone. It has no schedule pass, no fence and no guarded back-out. It deletes only the engine database, so it completes a deletion only under the co-location precondition (Q5, "what the plain drop deletes"). A sharded worker answers `501` on every one of those routes (`api_admin_provision.go:94-104`, `:307-317`), so it has no tenant drop at all, guarded or plain (D-J). **Today this takes the guarded drain away from every deployment, and the plain two-step drop is the only deletion.** UNMEASURED: how many of clew-service's deployments are PostgreSQL depends on how it deploys cleat, which the tree does not show. | Build the guarded drain now. Every drain would end `ErrDrainUnsupported{UnguardedListings}` after disabling the tenant's listed schedules until back-out restores them, so the routes are unreachable work. Or accept a coverage claim that nothing enforces (the store's dialect, or a self-check of the worker's own validator), which a mixed fleet defeats (Q5 step 1). | S5c-1, S5c-2a, S5c-2b, S5d, S5e, S5 |
+| **D-I** | Design an enforced fleet-wide coverage mechanism that lets condition 3 hold, on SQL Server and PostgreSQL alike: something a released or unverified binary cannot bypass, not a claim each worker makes about itself? | File one issue for it. It must meet (r1)-(r5) (Q5 step 1, "The registry of an earlier draft"). It designs (1) an enforced exclusion of every binary that does not apply the rule and (2) coverage of every non-co-located schedule backend (`--plugin-db` once cleat#4879 releases it, and new sharded workers). Its starting facts, all UNMEASURED as a design: `ShardedStore.GetDueSchedules` returns at the first shard's error (`engine/sharded_store.go:1414-1417`), so a refusal of the released due-schedule read on a database stops a released sharded worker that includes that database from firing from **any** shard, and the refusal must be opted into per database and be statement-level so that it holds on an empty table; an insert-only record shaped like the pool capability record (`engine/capability_record.go:3-22`) is the candidate for (2); and any key built on `probeDatabaseIdentity` needs `EXECUTE` on `pg_catalog.pg_control_system()` for the runtime role (`plugin_db.go:135-138`), which a managed service may refuse (`docs/explanation/change-feed-database-tier.md:56`), so that issue states what a `42501` does on each path. | The seal, on either dialect: an operator's one-time per-database statement, refused while a pre-header worker row is visible on that database. It cannot see a released sharded worker whose row is on another database, so a sealed listing would carry the header while such a worker fires from B, and a rollback after the seal is just as invisible. It is named so that the cost of choosing it is on the record, and is not recommended. Not filing it leaves the guarded drain specified and unbuilt, and the plain drop the only deletion. | the guarded drain on every dialect (through D-H) |
+| **D-J** | Every tenant admin route answers `501` on a sharded worker, whatever `--driver` says (create, confirm, suspend, resume, drop-plan, `DELETE`, tombstone, recovery-key; `api_admin_provision.go:94-104`, `:307-317`; `main.go:2899`), and `tiers.yaml`'s `cross-tenant-claim` component records that a sharded worker cannot rotate and serves its own tenant only. Is creating, suspending and dropping tenants on a sharded store in D44's scope? | Leave it out of this design. A topology-wide tenant drop on a sharded store is unsupported, and two look-alike procedures are declined: a `DELETE` sent to an unsharded worker on one shard's database (its transaction, lock and unsettled-run refusal hold for that database only), and `cleatctl drop-tenant` run once per shard (one connection each time, `cmd/cleatctl/droptenant.go:285-300`, no suspend of every shard first, no atomicity, no stated partial-failure outcome). File a separate issue if clew-service will run a sharded store; it starts from the rotating-claim gap, because a tenant created there would never run anything (`api_admin_provision.go:301-306`). | That issue designs a cross-shard suspend-then-drop: every shard suspended before any drop, a per-shard order, and what a failure part-way leaves. | Nothing in this document's slices; only tenant lifecycle on a sharded store |
 
 **D-B outcome, 2026-12-17.** The [owner accepted creator replay as a recovery path](https://github.com/cleat-team/cleat/issues/3552#issuecomment-7806580754).
 A matching creator replay issues a fresh provisional key when the tenant holds no live confirmed key.
@@ -5015,15 +5015,15 @@ issue, not designed here).
 
 ## 12. Citation audit (2026-12-27, at `484413106`)
 
-**What was done, and what the number means.** A semantic audit of the present-day code cites in sections 1 to 9 (lines 1 to 3158 as they stood on 2026-12-27; the extractor regexes were
-`[A-Za-z0-9_./-]+\.[A-Za-z0-9]+:[0-9]+(-[0-9]+)?` for path cites and `:[0-9]+(-[0-9]+)?` for bare continuations attached to the last path, run over backtick spans, plus cites the regex missed
-because backticks pair across lines, found by hand). Each cite was read at the tree and judged against the sentence that carries it: **682 cites, 368 confirmed, 306 right claim and wrong lines, 11
-sentence-level claims that the tree no longer supports** (the six parts' tallies; part 3's own tallies sum to one more than its cite count, and which cite was counted twice was not found). The
-read is a reading, not a run. Ranges longer than about fourteen lines were read at their head and tail and judged from what the function does, and nine cites were read in part (below).
+**What was done, and what the number means.** A semantic audit of the present-day code cites in sections 1 to 9 (lines 1 to 3158 as they stood on 2026-12-27). The extractor regexes, over backtick spans, were
+`[A-Za-z0-9_./-]+\.[A-Za-z0-9]+:[0-9]+(-[0-9]+)?` for path cites and `:[0-9]+(-[0-9]+)?` for bare continuations attached to the last path, plus cites it missed (backticks pairing across lines), found by hand. Each cite was read at the
+tree and judged against its sentence: **682 cites, 368 confirmed, 306 right claim and wrong lines, 11 sentence-level claims the tree no longer supports** (the six parts' tallies; part 3's own sum to one more than its cite count and
+the doubled cite was not found). It is a reading, not a run.
 
-**What changed in the note.** 241 line-range corrections on 196 lines were applied in place (each old cite asserted on its line before it was replaced; 29 of them re-read afterwards against the tree, 29 held;
-the other 212 corrected cites were taken from the audit and not re-read). Twelve sentences the tree contradicts (the audit's 11 sentence-level findings and the recommendation at line 3048 that describes a round now in the tree) carry a bracketed `**[Superseded|Narrowed|Corrected, READ 2026-12-27: …]**` note at the end of the
-line, in the sentence's own place (lines 62, 90, 653, 828, 944, 1172, 1492, 1913, 2327, 2372, 3021, 3048). Section 10 was not edited.
+**What changed in the note.** No cite was corrected in place: 241 corrections on 196 lines were prepared and then withdrawn from the text, because rewriting that many long lines made this pull request's diff 285 KB against the 153.6 KB review limit
+(MEASURED 2026-12-27, `git diff f35cb5698 | wc -c`). They are the table below instead (each entry: the line of the note as it stands, the cite as written, the range that holds at `484413106`; 29 of the 241 were re-read against the tree afterwards and
+all 29 held, the other 212 are the audit's reading and were not read a second time). Twelve sentences the tree contradicts (the audit's 11 sentence-level findings, and the recommendation at line 3048 that describes a round now in the tree) carry a bracketed
+`**[Superseded|Narrowed|Corrected, READ 2026-12-27: …]**` note at the end of the line, in the sentence's own place (lines 62, 90, 653, 828, 944, 1172, 1492, 1913, 2327, 2372, 3021, 3048). Section 10 was not edited.
 
 **Confirmed (READ), one line per file, the cite ranges as the note writes them:**
 
@@ -5111,36 +5111,233 @@ line, in the sentence's own place (lines 62, 90, 653, 828, 944, 1172, 1492, 1913
 - `docs/design/idle-pass-burst-and-idle-cost-measured.md`: 92
 - `docs/explanation/change-feed-database-tier.md`: 56
 
-**Cites found wrong and NOT corrected in place** (a replacement needed a second cite, another file, or a choice between candidates; each is still wrong in the text above, and the line is the note's line as of this audit):
+**Cite corrections the audit found (not applied in the text; see above).**
+
+- 19: `api_admin_provision.go:54-221→:54-322; auth/tenant_provision.go:394-445→:315-492`
+- 20: `tenant_provision.go:421-437→:372-381`
+- 22: `cleat/backendkit/webhooks.go:14-15→:15-26; cleat/backendkit/library.go:134-146→:226`
+- 28: `tenant_provision.go:394-412→:413-431`
+- 33: `:127-138→:158-170`
+- 35: `:144-153→:181-183`
+- 39: `:155-166→:184-197`
+- 41: `:195-221→:237-253; :214→:255`
+- 46: `tenant_provision.go:428-437→:476-486`
+- 49: `wire_core.go:511-513→:532; api_admin_provision.go:242-251→:283-290`
+- 50: `wire_core.go:372-377→:377-383`
+- 58: `api_admin_provision.go:170-182→:201-212`
+- 62: `main.go:870-912→:903-940`
+- 68: `:1006→:1037`
+- 76: `tenant_provision.go:196-199→:211-214`
+- 77: `admin-api.md:89→:112`
+- 91: `cmd/cleat/worker_target.go:243-275→:236-269`
+- 103: `tenant_provision.go:428-429→:476-486`
+- 120: `tenant_provision.go:428-437→:476-486`
+- 133: `tenant_provision.go:428-437→:476-486`
+- 148: `main.go:921-922→:953-955`
+- 149: `main.go:849-854→:882-887`
+- 158: `routes_core.go:609-638→:646-690`
+- 164: `tenant_provision.go:421-437→:476-486`
+- 182: `api_keys.go:141-147→:147-153`
+- 192: `tenant_keys.go:346-348→:338-340`
+- 210: `tenant_provision.go:397-399→:416-418`
+- 232: `api_admin_drop.go:35-39→:41-45`
+- 249: `tenant_provision.go:416-445→:474-486`
+- 325: `:169→:170`
+- 337: `tenant_provision.go:463-509→:511-559`
+- 339: `:168→:169`
+- 350: `admin-api.md:322-329→admin-api.md:117, :326`
+- 351: `tenant_provision.go:428-429→:475-486`
+- 356: `tenant_provision.go:428→:475-486`
+- 401: `api_keys.go:218-224→:222-229`
+- 419: `tenant_keys.go:346-348→:363-365; api_keys.go:284→:290`
+- 425: `tenant_keys.go:161→tenant_keys.go:162, :366-377`
+- 470: `api_admin_recovery_key.go:188→:188-189`
+- 501: `:90-92→:91-96`
+- 613: `provisioner.go:239-258→:248-266`
+- 618: `admin-api.md:94-95→:117`
+- 621: `webhooks.go:14-15→:15-16`
+- 625: `library.go:134-146→:216-217`
+- 675: `auth/tenant_drop.go:33-37→:35-38`
+- 685: `server.go:1167→:1188-1206; main.go:203→:189-210`
+- 686: `setup.go:7366-7367→:7177-7192`
+- 691: `engine/db.go:2175-2198→:2201-2224`
+- 694: `internal/tenantdrop/plan.go:54-58→:48-52`
+- 705: `engine/store_types.go:546-555→:595-599`
+- 707: `db.go:2175-2198→:2201-2224`
+- 713: `server.go:625-…→server.go:654`
+- 719: `server.go:2070-2074→:2113-2119`
+- 721: `db.go:2082→:2108; :2820→:2846`
+- 725: `auth/tenant_drop.go:137→:153; :145→:161`
+- 732: `cmd/cleat-worker/server.go:1167-1189→:1188-1206`
+- 760: `server.go:2041→:2086-2088`
+- 809: `internal/tenantdrop/plan.go:145→:157`
+- 812: `api_admin_provision.go:94-104→:106-113`
+- 846: `auth/tenant_keys.go:162→:163`
+- 847: `:172→:174; :182→:185; auth/tenant_store.go:344→:351; :365→:372; :399→:406; :460→:467`
+- 860: `auth/tenant_drop.go:137→:153; :145→:161`
+- 869: `cmd/cleat-worker/main.go:1822→:1907; auth_chain.go:51→:52`
+- 876: `auth_chain.go:52→:53`
+- 879: `auth/tenant_keys.go:162→:163; :172→:174`
+- 896: `server.go:1156-1176→:1188-1206`
+- 904: `server.go:3243-3249→:3292`
+- 910: `auth/tenant_drop.go:137→:153; :145→:161`
+- 923: `cmd/cleat-worker/config.go:679→:682`
+- 927: `engine/db.go:1076-1084→:1104-1112`
+- 928: `engine/db.go:1086-1091→:1114-1119`
+- 942: `cmd/cleat-worker/config.go:679→:682`
+- 948: `cmd/cleat-worker/main.go:1822→:1907`
+- 954: `main.go:1822→:1907`
+- 965: `config.go:679→:682`
+- 969: `server.go:3216-3221→:3266-3283`
+- 1166: `cmd/cleat-worker/main.go:1918→:1940`
+- 1167: `cmd/cleat-worker/server.go:3796-3801→:3879-3884`
+- 1173: `engine/db.go:1020-1023→:1046-1049; :1036-1037→:1062-1064`
+- 1174: `server.go:3190-3193→:3235-3239`
+- 1179: `main.go:1205→:1236-1239`
+- 1180: `:2141→:2352`
+- 1195: `main.go:1242-1244→:1264-1265`
+- 1200: `main.go:1918→:1940`
+- 1259: `capability_admission_gate.go:53→:52; main.go:2926→:3129; main.go:2265→:2352`
+- 1260: `main.go:1216→:1237-1238`
+- 1267: `config.go:605-610→:612-613`
+- 1268: `config.go:611-615→:615-617`
+- 1296: `main.go:1205→:1237-1238`
+- 1299: `config.go:611-615→:616-618`
+- 1335: `cmd/cleat-worker/main.go:100→:101`
+- 1336: `cmd/cleat-worker/config.go:721→:728`
+- 1346: `:1400-1405→:1397-1409; cmd/cleat-worker/main.go:1211-1217→:1234-1238`
+- 1349: `cmd/cleat-worker/server.go:3796-3801→:3879-3884; cmd/cleat-worker/main.go:1918→:1940`
+- 1381: `:1400-1405→:1397-1409`
+- 1382: `cmd/cleat-worker/main.go:1211-1216→:1234-1238`
+- 1411: `auth/tenant_drop.go:21-25→:21-27`
+- 1412: `:27-31→:30-33; admin-api.md:429-430→:511-513`
+- 1421: `auth/tenant_drop.go:365-379→:414-419`
+- 1422: `:387-391→:436-440`
+- 1426: `plugin/migration.go:774-803→:823-841`
+- 1427: `cmd/cleat-worker/config.go:389→:395`
+- 1428: `main.go:1117-1122→setup.go:1806-1813`
+- 1436: `:864-867→:865-866`
+- 1438: `auth/tenant_drop.go:366-370→:416-419`
+- 1440: `auth/tenant_drop.go:387-391→:436-440`
+- 1444: `:229-258→:281-300`
+- 1451: `cmd/cleatctl/main.go:212-213→:237-238`
+- 1467: `api_admin_provision.go:191→:232; :275→:316`
+- 1468: `api_admin_drop.go:41-45→:47-50`
+- 1473: `cmd/cleat-worker/server.go:1150-1185→:1188-1225`
+- 1491: `cmd/cleat-worker/api_admin_drop.go:31-33→:38-39`
+- 1494: `auth/tenant_drop.go:185-198→:213-221`
+- 1499: `routes_core.go:596→:617-619`
+- 1536: `cmd/cleatctl/main.go:65-68→:68-70`
+- 1564: `auth/tenant_drop.go:366-370→:416-419`
+- 1565: `:387-391→:436-440`
+- 1570: `main.go:1117-1122→setup.go:1806-1813`
+- 1571: `cmd/cleatctl/main.go:111→:136`
+- 1575: `:255-266→:285-290`
+- 1671: `wire_core.go:409→:420-431; api_admin_drop.go:110→:153`
+- 1692: `audit_chain_reference.py:197-216→:205-226`
+- 1769: `audit_chain_reference.py:129-135→:121-143`
+- 1845: `auth/tenant_drop.go:185-198→:209-221`
+- 1854: `api_admin_drop.go:31-33→:37-39`
+- 1862: `auth/tenant_provision.go:394-412→:196-250`
+- 1869: `auth/tenant_drop.go:185-215→:204-227`
+- 1892: `auth/tenant_tombstone_delete.go:40-50→:33-45`
+- 2066: `chain_store.go:404-412→:394-404`
+- 2328: `api_admin_drop.go:59-62→:69; api_admin_tombstone.go:51→:52`
+- 2330: `api_admin_provision.go:94-104→:108-114`
+- 2331: `:307-317→:342-356; main.go:2899→:3102`
+- 2341: `cmd/cleatctl/main.go:174→:199`
+- 2356: `cmd/cleat-worker/main.go:1853-1855→:1940; server.go:3796-3801→:3879-3885`
+- 2366: `app.go:113-123→:137-146`
+- 2369: `app.go:109-112→:135-136`
+- 2385: `auth/tenant_store.go:507-516→:511-523`
+- 2389: `server.go:798→:816`
+- 2391: `internal/tenantdrop/plan.go:54-58→:48-58; server.go:896-906→:927-936`
+- 2392: `server.go:844-857→:874-884`
+- 2401: `client.go:684-701→:686-702`
+- 2430: `auth/tenant_drop.go:137→:153; :145→:161`
+- 2487: `cmd/cleatctl/main.go:212→:237-238`
+- 2489: `admin-api.md:429-431→:511-512`
+- 2517: `tenant_drop.go:163→:197-202`
+- 2519: `:137→:153; :145→:161`
+- 2525: `auth/tenant_drop.go:185-198→:209-221`
+- 2609: `wire_core.go:528-533→:549-554; routes_core.go:617-624→:657-665`
+- 2627: `engine/store_lifecycle.go:2129-2138→:2166-2177`
+- 2637: `cmd/cleat-worker/setup.go:5867-5869→:5903-5905; :6769-6774→:6805; :6356-6359→:6392`
+- 2638: `setup.go:5871-5874→:5908-5910`
+- 2639: `config.go:184→:190`
+- 2643: `cmd/cleat-worker/main.go:2546-2549→:2757-2762; setup.go:7343-7344→:7379`
+- 2644: `:7350-7351→:7386`
+- 2657: `setup.go:7288-7290→cmd/cleat-worker/setup.go:7321-7324`
+- 2658: `:7383-7398→:7418-7433; config.go:83→:83-90`
+- 2659: `:6868→:6904`
+- 2660: `store_lifecycle.go:2124-2126→store_lifecycle.go:2125, 2162-2167`
+- 2662: `setup.go:7366-7367→:7404`
+- 2663: `rotating_claim.go:271-283→:281-293`
+- 2664: `:303-306→:315`
+- 2690: `setup.go:7335-7344→:7372-7381`
+- 2693: `:7349-7351→:7385-7390; :6856-6857→:6892-6894`
+- 2694: `:7297-7298→:7332-7334`
+- 2706: `server.go:2037-2042→:2082-2088`
+- 2720: `api_admin_suspend.go:44-52→:47-57`
+- 2779: `auth/tenant_drop.go:137→:153; :145→:161`
+- 2882: `auth/tenant_drop.go:137→:153; :145→:161`
+- 2884: `cmd/cleat-worker/server.go:3235-3241→:3284-3289`
+- 2885: `routes_core.go:288-289→:293-295`
+- 2924: `api_admin_suspend.go:44-52→:52-57`
+- 2947: `operator_scope.go:172-173→:170-171`
+- 2975: `cmd/cleatctl/main.go:111→:136`
+- 3012: `setup.go:4225-4229→:4239-4243`
+- 3019: `:11046-11064→:11090-11106`
+- 3026: `:211-213→:224-227; :246-250→:244`
+- 3030: `setup.go:4289-4290→:4302-4305`
+- 3032: `rotating_claim.go:31→:45-47`
+- 3040: `:211-213→:224-227; :249→:244`
+- 3060: `:283-298→:324-340`
+- 3062: `:224-281→:265-322`
+- 3064: `api_admin_suspend.go:44-52→:52-57`
+- 3069: `api_admin_drop.go:59-62→:69-72`
+- 3070: `api_admin_drop.go:54-122→:60-173`
+- 3074: `api_keys.go:218-224→:222-229`
+- 3075: `api_keys.go:258-276→:274-283`
+- 3077: `server.go:2037-2042→:2082-2088`
+- 3078: `server.go:2070-2072→:2115-2119`
+- 3083: `wire_core.go:528-533→:549-554`
+- 3101: `api_admin_drop.go:54-122→:60-173`
+- 3130: `auth/operator_scope.go:175→:172-176`
+- 3137: `tenant_provision.go:421-437→:471-488`
+- 3138: `tenant_provision.go:428-437→:471-488; api_admin_provision.go:189-193→:230-232; admin-api.md:296→:312-320`
+- 3144: `api_admin_drop.go:54-122→:82-86; cmd/cleat-worker/api_admin_drop.go:35-39→:41-47`
+- 3145: `engine/sharded_store.go:1414-1417→:1419-1423`
+- 3146: `main.go:2899→:3102; api_admin_provision.go:301-306→:342-347`
+
+**Cites found wrong with no single replacement** (a replacement needed a second cite, another file, or a choice between candidates; each is still wrong in the text above, and the line is the note's line as of this audit):
 
 - 19 `routes_core.go:156-173`: audit wants a second cite added (`:712-713`, the /confirm route); not a single-range fix.
 - 20 `operator_scope.go:170-181`: creator rule is not in this file; needs a handler cite and sentence change.
 - 32 `api_admin_provision.go:94-109`: audit gives `:94-123` OR `:117-123`.
 - 35, 78, 1863 `provisioner.go:179-182`: part 1 says `202-209`, part 5 says `202-206`; audits disagree.
 - 40 `:142`: `:173` (handler) / `:60-62` (struct field), two candidates.
-- 41 `:65-85`: `:65-91` or `:81-85`, two candidates. (`:195-221`, `:214` on this line WERE applied.)
-- 57 `tenant_provision.go:330-357`: audit judged WEAK, optional.
+- 41 `:65-85`: `:65-91` or `:81-85`, two candidates.
 - 87 `main.go:65-80`, `:111`, `:117`, `:161`: audit gives a 5-way remap with no one-to-one mapping.
-- 88 `:128-133` -> `:148-159`: audit said doc line 87; cite is on line 88 (off by one line number). `:71`/`:73` on line 89: audit remap is a different range kind (flag.Parse..DSN check).
+- 88 `:128-133` -> `:148-159`: `:71`/`:73` on line 89: audit remap is a different range kind (flag.Parse..DSN check).
 - 120 `admin-api.md:94-102`: two replacement ranges (`:125-126` and `:135`).
-- 142 `queue.go:36-40`: CONFIRMED, only a path expansion.
-- 159 `admin-api.md:516-540` -> `docs/operations/admin-api.md:648`: audit said doc line 158; cite is on line 159.
+- 159 `admin-api.md:516-540` -> `docs/operations/admin-api.md:648`: (the audit named line 158).
 - 921 `main.go:1209`, `:1361`; 952 `main.go:1361`: audit maps `:1361` to `:1421` on 952 but to `:1476` on 921; inconsistent.
 - 1182 `config.go:611-615`: replaced by two cites in two files.
 - 1402, 2337, 2347 `tenant_drop.go:239-243`: replaced by `:283` plus `:297` (and `:197-202`), multi-cite.
 - 1414 `wire_core.go:397-413`: replaced by `:403-407` plus `:430-431`. `api_admin_drop.go:115-120` -> `:160-166` is on line 1415, audit said 1414.
 - 1416 `tenant_drop.go:160`, `:198`: two old cites collapse into one `:213-221`.
-- 1422 `:350-358`: replaced by `:420-422` and `:437-438` (the `:387-391` -> `:436-440` on the same line WAS applied).
+- 1422 `:350-358`: replaced by `:420-422` and `:437-438` (the `:387-391` -> `:436-440` on the same line is in the table above).
 - 1424 `cmd/cleatctl/main.go:65-76` and `:111`: two old cites into one `:136`.
 - 1443 `tenant_drop.go:218-227`, `:377-379`, `:391`: multi-way remap.
 - 1498 `routes_core.go:666-698`: replaced by `:735-742` plus `:612-619`.
 - 2365 `app.go:102-103`: replaced by `plugins/scheduler/routes.go:21` plus `app.go:126-128`.
-- 2367 `:148-155` -> `:172-185`: audit said doc line 2366; cite is on line 2367. (`app.go:113-123` on 2366 WAS applied.)
+- 2367 `:148-155` -> `:172-185`: (`app.go:113-123` on 2366 is in the table above.)
 - 2393 `server.go:922-930`: `:923-927` or `:959-965` depending on which half of the sentence.
-- 2519 `api_admin_drop.go:72-95`: audit re-points to a different file (`auth/tenant_drop.go:232-243`), not a moved range. (`:137`/`:145` on the line WERE applied.)
+- 2519 `api_admin_drop.go:72-95`: audit re-points to a different file (`auth/tenant_drop.go:232-243`), not a moved range. (`:137`/`:145` on the line are in the table above.)
 - 2605, 2606, 2624 `store_types.go:430`, `:444-446`: audit says "replace both with `:471, :489-491`", no per-cite mapping.
 - 2610 `:698`: audit says "state which form is meant" (`:698` vs `:705`).
-- 2659 `setup.go:7295-7299`: two candidates (`:7332-7335` other tenants, `:7466-7468` own). (`:6868` on the line WAS applied.)
+- 2659 `setup.go:7295-7299`: two candidates (`:7332-7335` other tenants, `:7466-7468` own). (`:6868` on the line is in the table above.)
 - 2663 `:7288-7295`: call site `:7329` or definition `rotating_claim.go:313-340`.
 - 2692 `setup.go:7393-7395`: two ranges (`:7277-7278`, `:7431-7432`).
 - 2701 `setup.go:6356-6359`: two cites (`:6392-6395`, `:6454`).
@@ -5150,23 +5347,19 @@ line, in the sentence's own place (lines 62, 90, 653, 828, 944, 1172, 1492, 1913
 - 3057 `api_admin_provision.go:94-104`, `:307-317`: mapping unclear.
 - 3137 `routes_core.go:609-638`: audit says re-point to a different file (`api_admin.go:95`).
 - 3142 `tenant_store.go:507-516`: two ranges (`:496-509`, `:514-525`).
-- 3144 `server.go:3796-3801` (drop or re-point), `tenant_drop.go:239-243` (two cites), `tenant_drop.go:195`, `:202` (three replacements), `api_admin_provision.go:94-104`, `:307-317` (multi); 3146 `:94-104`, `:307-317` (multi). (Other cites on 3144 and 3146 WERE applied.)
+- 3144 `server.go:3796-3801` (drop or re-point), `tenant_drop.go:239-243` (two cites), `tenant_drop.go:195`, `:202` (three replacements), `api_admin_provision.go:94-104`, `:307-317` (multi); 3146 `:94-104`, `:307-317` (multi). (Other cites on 3144 and 3146 are in the table above.)
 
 **Not read, or read in part (the audit is incomplete here):**
 
 - Section 10 (lines 3159 to 4984, 1,826 lines) and everything after it: not audited. At base its text carried 584 path cites, 204 bare continuations and 72 path cites inside the section by the regex above (MEASURED 2026-12-27); none was read.
-- The audit's own not-read notes, in the order of the parts:
-- Doc lines of part 1: none in doc lines 1-330 (cites on doc lines 62-63 `tiers.yaml` grep output was re-run and read; `main.go` bare names were resolved by context: lines 62,148,149 -> cmd/cleat-worker/main.go; lines 87-89 -> cmd/cleatctl/main.go). Cites 57 (`tenant_provision.go:330-357`, a negative claim about roles) and 31 (route gate scopes) were read as CONFIRMED but only for the line content, not the scope claims.
-- Doc lines of part 2: None in doc lines 331-684. Caveats: (a) the claim "four places" at doc 503-507 (disabled_at = NULL grep) re-derived and holds (3 statements in engine/ x3 dialects each + 1 comment); (b) bare-name resolution used: tenant_keys.go -> auth/tenant_keys.go, tenant_provision.go -> auth/tenant_provision.go, quota.go -> cmd/cleatctl/quota.go, library.go -> cleat/backendkit/library.go, api_keys.go -> cmd/cleat-worker/api_keys.go; all matched the sentence context.
-- Doc lines of part 3: None skipped within 685-1199 by cite. Weakly read (head/tail of long ranges only, claim checked from what was shown or from targeted grep): engine/db.go:2104-2150 and 2172-2224; engine/mssql_operations.go:586-624; engine/sharded_store.go:2369-2393; engine/mssql_deployment.go:225-240 (function is at :249, so the doc range holds the comment above it; judged Confirmed on the comment text, line range arguably :225-261); cmd/cleat-worker/plugin_db.go:15-47. Claims inside S5c/S5e proposal sentences (e.g. incarnation comparison under MintRecoveryKey's lock, doc 792) were checked only for the existing-code part.
-- Doc lines of part 4: none in doc lines 1200-1641 (complete). Caveats: (a) ranges longer than ~14 lines were read as head/tail via view2.py plus targeted sed of the middle where a claim needed it; for these the claim was judged against the function-level content: auth/tenant_drop.go:20-38 (1384, 1526), plugin_db.go:16-48, worker_membership.go:195-225, droptenant.go:280-305, migrations/postgres/024:172-199. (b) Claims inside cites whose truth depends on counts or behavior not visible in the cited lines (e.g. "at most one line per reason a second" at queue.go:185, doc 1480) were checked only for the cited log message, not the rate limit. (c) Cites in 1200-1259 region before doc line 1200 (1198-1199 cites) are outsi
-- Doc lines of part 5: none in segment; every extracted cite was read. Two low-confidence calls: L1699 `chain_export_test.go:343-352` (the python3 invocation is :354, the test name :348) and L2523 `api_admin.go:88-97` (tail-miss 404 is :95-97) were marked confirmed on a loose reading; L1923 `droptenant.go:308-314` confirmed on a reading of the printed summary only.
-- Doc lines of part 6: The whole segment was reached. Read only in part: doc 2955 `droptenant.go:260-300` (read 260-269 and 297-300, not 270-296); doc 3008 `mssql_store.go:517` (one line, gloss unverified); doc 3144 `plugin_db.go:16-48` (read 16-23, 45-47, and grepped for 'plugin'); doc 3070/3101 `api_admin_drop.go` reply cases (located by grep, not every case read). Also not audited: doc line 3045-3047 Recommendation beyond the one stale-claim note above.
-- Cites in the text of sections 1 to 9 whose form is `path`, lines N-M (words, not a colon) are outside the regex and were not extracted.
+- Read in part (head and tail of a long range, claim judged from what the function does or from a targeted grep): `engine/db.go:2104-2150` and `:2172-2224`, `engine/mssql_operations.go:586-624`, `engine/sharded_store.go:2369-2393`,
+  `engine/mssql_deployment.go:225-240`, `auth/tenant_drop.go:20-38`, `plugin_db.go:16-48`, `worker_membership.go:195-225`, `droptenant.go:260-300` (260-269 and 297-300 only) and `:280-305`, `mssql_store.go:517` (the gloss is unverified),
+  `chain_export_test.go:343-352` and `api_admin.go:88-97` (marked confirmed on a loose reading), `droptenant.go:308-314` (from a printed summary), `tenant_provision.go:330-357` and the route gate scopes at line 31 (the line content, not the scope claims),
+  and the reply cases of `api_admin_drop.go` at lines 3070 and 3101. The `024_…:N` and `026_…:N` migration cites (an ellipsis in the path) were judged by hand against the migration files. The Recommendation at lines 3045-3047 carries no cite.
+- Cites written as `path`, lines N-M (words, not a colon) are outside the regex and were not extracted.
 
 **Deviations from the agreed shape, recorded here so the document does not read as fully verified.**
-- **Size.** Section 10 (the cases) was not cut to the agreed 600-650 lines; measured 2026-12-27 at the head of cleat#5065's follow-up (`awk '/^## 10\./{s=NR}/^## 11\./{print s, NR; exit}'` prints `3159 4985`) it is 1,826 lines and 196,156 bytes (`sed -n '3159,4984p' | wc -c`). The deliverable is incomplete against that requirement, and reaching 650 lines would delete at least 1,176 of them. The cut is **Not done**: its guard-retention proof is the set of the case identifiers `grep -oE '\((t|k)[0-9a-z-]+\)|\(t-m[0-9a-z]+\)|S5[a-z]+'` finds in the section (78 distinct at that head), which a follow-up diffs before and after a cut. Every normative guard, named case, leg and mutation in it is kept; a cut was not made without a
-  way to prove that none was lost.
+- **Size.** Section 10 (the cases) was not cut to the agreed 600-650 lines. MEASURED 2026-12-27: `awk '/^## 10\./{s=NR}/^## 11\./{print s, NR; exit}'` prints `3159 4985`, so it is 1,826 lines and 196,156 bytes (`sed -n '3159,4984p' | wc -c`), and reaching 650 would delete at least 1,176 of them. The cut is **Not done**. Every normative guard, named case, leg and mutation in it is kept, and the proof a cut needs is the set of case identifiers `grep -oE '\((t|k)[0-9a-z-]+\)|\(t-m[0-9a-z]+\)|S5[a-z]+'` finds in the section (78 distinct), diffed before and after.
 - **Citation audit (incomplete).** Sections 1 to 9 were audited on 2026-12-27 and the result, with the files and ranges read, the corrections applied and the cites found wrong and not corrected, is section 12. Section 10 was not audited. One wording is unchecked: the first release holding the audit-export verifier flags is given as
   v0.3.0 in D-E, and `git tag --contains c4304a51 --sort=creatordate` lists `v0.3.0` first (tag creation order, not release publication order). The S5d entry's "same files as S5c's incarnation" sentence is also unchecked.
 - **Gates not run.** The cut of the case section, with a proof that nothing was lost, was not run on this text (Size, above). The semantic audit of the present-day citations ran for sections 1 to 9 and not for section 10 (section 12).

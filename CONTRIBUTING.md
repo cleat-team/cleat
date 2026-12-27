@@ -212,8 +212,7 @@ To build and test cleat you will need:
 > **`go install` by version needs Go 1.27.5 or newer; Go 1.27.4 alone cannot do it.** Go 1.27.4's cgo refused the
 > `libwasmtime.a` that the wasmtime-go module ships (`disallowed LTO section ".llvmbc" in #cgo LDFLAGS` on Linux,
 > `disallowed LTO section __LLVM,__bitcode in #cgo LDFLAGS` on macOS; upstream bytecodealliance/wasmtime-go#299), and
-> Go 1.27.5 accepts it again (cleat#4954: `go install .../cmd/cleat-worker@latest` on Go 1.27.5 linked and passed
-> `--verify-backend` on macOS arm64 and Linux arm64, and failed on Go 1.27.4 with that message on both). A checkout never
+> Go 1.27.5 accepts it again (cleat#4954, measured on macOS arm64 and Linux arm64). A checkout never
 > linked that copy: `make wasmtime-archive` prepares the official release with the LLVM sections removed, and the
 > `toolchain` line in `go.mod` is go1.27.5. `go install pkg@version` ignores `go.work` and builds against the module's own
 > copy, so for that command use `GOTOOLCHAIN=go1.27.5` (Go 1.27.3 links it too but lacks the standard-library fixes of

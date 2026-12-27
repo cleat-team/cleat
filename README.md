@@ -344,11 +344,9 @@ lists every tag and what each promises.
 #cgo LDFLAGS`, bytecodealliance/wasmtime-go#299; tracked as
 [cleat#3787](https://github.com/cleat-team/cleat/issues/3787) and
 [cleat#3701](https://github.com/cleat-team/cleat/issues/3701)), and `go install pkg@version`
-builds against exactly that copy. Go 1.27.5 links it: `go install .../cmd/cleat-worker@latest`
-on Go 1.27.5 passed `cleat-worker --verify-backend` on macOS arm64 and Linux arm64, where the
-same command on Go 1.27.4 failed with that message (cleat#4954; Windows and macOS amd64
-were not measured). Pin the toolchain for the command, and Go downloads 1.27.5 for you on
-first use. **A checkout has no such limit**: it links the
+builds against exactly that copy. Go 1.27.5 links it (measured on macOS arm64 and Linux arm64, where
+Go 1.27.4 failed with that message; Windows and macOS amd64 were not measured; cleat#4954). Pin
+the toolchain for the command, and Go downloads 1.27.5 for you on first use. **A checkout has no such limit**: it links the
 official library prepared by `make wasmtime-archive`, and any Go 1.27 release builds it
 (see [Building from a checkout](#building-from-a-checkout-any-go-127) below):
 
@@ -383,10 +381,9 @@ brew install cleat-team/tap/cleat
 Installs `cleat`, `cleat-worker` and `cleat-gen` from source -- see
 "macOS: `cleat-worker` needs a from-source install" below for why -- and the
 tap is bumped automatically on every release (cleat#2068), so there is no
-version to track by hand. It builds with whatever `go` Homebrew has. The formula
-carries the prepared wasmtime library itself (cleat#3701), so the Go 1.27.4 refusal
-above does not apply to it (read from the formula template, `packaging/homebrew/Formula/cleat.rb.tmpl`;
-a `brew install` has not been run for this). If a build fails, use
+version to track by hand. It builds with whatever `go` Homebrew has, and the formula carries the
+prepared wasmtime library itself (cleat#3701, read from `packaging/homebrew/Formula/cleat.rb.tmpl`;
+a `brew install` was not run), so the Go 1.27.4 refusal above does not apply to it. If a build fails, use
 the from-source commands above.
 
 `@latest` resolves to the newest tagged release, which is behind the checkout:
