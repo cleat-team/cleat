@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -655,5 +656,97 @@ func TestTheCoverageReadoutNeverBlocksStartup(t *testing.T) {
 	logScheduleCoverageEligibility(ctx, g, info)
 	if strings.Contains(text(), secret) || strings.Contains(text(), dead) {
 		t.Fatalf("a credential or the controller URL reached the log: %q", text())
+	}
+}
+
+// TestACoLocatedWorkerLogsItsCoverageReadoutAndStartsNormally boots the real worker (PostgreSQL
+// only: shards and --plugin-db are, and a boot needs this binary's own database) as a
+// co-located registry-aware worker. The readout is the gate's only production caller until S5e,
+// so this is what shows main wires it: the alias and credential are accepted, nothing is
+// enrolled, the worker starts and listens, the readout names the generation, and the
+// credential never reaches the log.
+func TestACoLocatedWorkerLogsItsCoverageReadoutAndStartsNormally(t *testing.T) {
+	requireCoverageDB(t)
+	engine := newCoverageBootDB(t, "cleat_5142_c_", true)
+	f := scheduleListingFixture{owner: engine.owner, dialect: testutil.DialectPostgres}
+	app, err := sql.Open("postgres", engine.appDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { app.Close() })
+	f.app = app
+
+	// A controller that knows the lineage and has activated a generation, served over HTTP
+	// with its admission and enrollment routes recorded.
+	lineage, deployment := engine.lineage, uuid.New()
+	reg := filepathRegistry(t, fmt.Sprintf(`{"deployment_id": %q, "engine_targets": [{"aliases": ["w1"], "lineage_id": %q, "destination_id": %q, "dialect": "postgres", "mark_writer_dsn_env": "UNUSED"}]}`,
+		deployment, lineage, engine.dest))
+	ledger, err := sc.OpenFileLedger(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ledger.Close() })
+	publisher := coverageRoleLogin(t, engine.owner, testutil.DialectPostgres, "cleat_coverage_publisher")
+	ctl := sc.NewController(reg, ledger, map[uuid.UUID]sc.MarkWriter{lineage: sc.SQLMarkWriter{DB: engine.writer, Dialect: sc.DialectPostgres}})
+	if err := ctl.EnableLifecycle(sc.LifecycleConfig{Deployment: deployment, Fencer: okFencer{},
+		Publishers: map[uuid.UUID]sc.PermitPublisher{lineage: sc.SQLPermitPublisher{DB: publisher, Dialect: sc.DialectPostgres}},
+		Readers:    map[uuid.UUID]sc.EvidenceReader{lineage: sc.SQLEvidenceReader{DB: app, Dialect: sc.DialectPostgres}}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+	if err := ctl.Recover(ctx, lineage, sc.RecoveryController); err != nil {
+		t.Fatal(err)
+	}
+	permit, err := ctl.Activate(ctx, lineage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const admissionToken = "boot-admission-token-sentinel"
+	srv := sc.NewServer(ctl, coverageTestToken, "")
+	if err := srv.EnableAdmissions(ctx, map[uuid.UUID]string{lineage: admissionToken}); err != nil {
+		t.Fatal(err)
+	}
+	rec := &admissionRecorder{next: srv}
+	var enrollments atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == sc.EnrollPath {
+			enrollments.Add(1)
+		}
+		rec.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+
+	b := startLiveBoot(t, []string{"--db=" + engine.appDSN, "--api-addr=127.0.0.1:0", "--coverage-controller-url=" + ts.URL, "--coverage-engine-alias=w1"},
+		coverageAdmissionTokenEnv+"="+admissionToken)
+	b.waitFor(t, "the worker to listen", b.listening)
+	b.waitFor(t, "the coverage readout", func() bool { return strings.Contains(b.output(), "schedule coverage eligible") })
+	out := b.output()
+	if !strings.Contains(out, permit.Generation.String()) || !strings.Contains(out, permit.Lineage.String()) {
+		t.Fatalf("the readout does not name the live generation %s:\n%s", permit.Generation, tailLines(out, 12))
+	}
+	if strings.Contains(out, admissionToken) || strings.Contains(out, coverageTestToken) {
+		t.Fatalf("a credential reached the log:\n%s", tailLines(out, 12))
+	}
+	if enrollments.Load() != 0 {
+		t.Fatalf("a co-located worker made %d enrollment requests, want none", enrollments.Load())
+	}
+	if n := engine.markCount(t); n != 0 {
+		t.Fatalf("the engine database has %d marks, want none", n)
+	}
+	// The readout released its admission: nothing is held on the controller.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st, err := ctl.Status(lineage)
+		if err == nil && st.InFlight == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the readout left its admission held: %+v %v", st, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if rec.count200(t) < 3 { // admit, redeem, release
+		t.Fatalf("the readout made %v admission calls, want admit, redeem and release", rec.requests())
 	}
 }

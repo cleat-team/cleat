@@ -586,6 +586,11 @@ func TestAnUnshardedSplitWorkerMarksItsEngineBeforeThePluginStarts(t *testing.T)
 		"--coverage-controller-url=" + ctl.srv.URL, "--coverage-engine-alias=s0", "--coverage-plugin-alias=plug"}, envPluginDBProbe+"="+probe)
 	b.waitFor(t, "plugin Init", probeExists)
 	b.waitFor(t, "the admitted worker to listen", b.listening)
+	// A split worker can never hold positive coverage (r4), and says so without calling
+	// the controller for an admission (cleat#5142 task 5).
+	b.waitFor(t, "the topology readout", func() bool {
+		return strings.Contains(b.output(), "schedule coverage withheld") && strings.Contains(b.output(), "(r4)")
+	})
 	ctl.noViolations(t)
 	reqs := ctl.requests()
 	if len(reqs) != 1 || reqs[0].Kind != sc.KindPlugin || reqs[0].Sharded || len(reqs[0].EngineAliases) != 1 || reqs[0].EngineAliases[0] != "s0" || reqs[0].PluginAlias != "plug" {
