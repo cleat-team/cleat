@@ -40,7 +40,7 @@ func TestAnInjectedRepeatIdIsRefused(t *testing.T) {
 	if err := f.ctl.BeginRevoke(f.ctx(), f.A); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.ctl.FinishRevoke(f.ctx(), f.A); err != nil {
+	if err := f.ctl.FinishRevoke(f.ctx(), f.ctx(), f.A); err != nil {
 		t.Fatal(err)
 	}
 	// The generator now hands out the first generation's incarnation again, then a fresh one.
@@ -93,7 +93,7 @@ func TestAPublishFailureAfterIssueStaysInactive(t *testing.T) {
 	if err := f.ctl.BeginRevoke(f.ctx(), f.A); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.ctl.FinishRevoke(f.ctx(), f.A); err != nil {
+	if err := f.ctl.FinishRevoke(f.ctx(), f.ctx(), f.A); err != nil {
 		t.Fatal(err)
 	}
 	if f.fencer.named(g.Incarnation) != 1 {
@@ -265,7 +265,7 @@ func TestRevocationFencesInFlightDrainInProcess(t *testing.T) {
 	wantErr(t, err, ErrGenerationOpen)
 	done := make(chan error, 1)
 	fencesBefore := f.fencer.count()
-	go func() { done <- f.ctl.FinishRevoke(f.ctx(), f.A) }()
+	go func() { done <- f.ctl.FinishRevoke(f.ctx(), f.ctx(), f.A) }()
 	select {
 	case n := <-f.observed:
 		if n != 1 {
@@ -297,7 +297,7 @@ func TestRevocationAbortsAnUndrainedAdmission(t *testing.T) {
 	f.fencer.setErr(errors.New("down"))
 	dctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- f.ctl.FinishRevoke(dctx, f.A) }()
+	go func() { done <- f.ctl.FinishRevoke(dctx, f.ctx(), f.A) }()
 	<-f.observed
 	cancel()
 	err := <-done
@@ -309,7 +309,7 @@ func TestRevocationAbortsAnUndrainedAdmission(t *testing.T) {
 	_, err = f.ctl.Activate(f.ctx(), f.A)
 	wantErr(t, err, ErrGenerationOpen)
 	f.fencer.setErr(nil)
-	if err := f.ctl.FinishRevoke(f.ctx(), f.A); err != nil {
+	if err := f.ctl.FinishRevoke(f.ctx(), f.ctx(), f.A); err != nil {
 		t.Fatal(err)
 	}
 	f.activate(f.A)
@@ -324,7 +324,7 @@ func TestAStaleGenerationCannotBeRedeemedInProcess(t *testing.T) {
 	if err := f.ctl.BeginRevoke(f.ctx(), f.A); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.ctl.FinishRevoke(f.ctx(), f.A); err != nil {
+	if err := f.ctl.FinishRevoke(f.ctx(), f.ctx(), f.A); err != nil {
 		t.Fatal(err)
 	}
 	g2 := f.activate(f.A)

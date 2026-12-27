@@ -209,16 +209,10 @@ func (s *Server) operatorRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		dctx, cancel := context.WithTimeout(base, d)
-		err = s.c.Drain(dctx, l)
-		cancel()
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		cctx, cancel := lockBy(finishWork)
-		err = s.c.CompleteRevoke(cctx, l)
-		cancel()
-		if err != nil {
+		defer cancel()
+		cctx, cancel2 := lockBy(finishWork)
+		defer cancel2()
+		if err := s.c.FinishRevoke(dctx, cctx, l); err != nil {
 			writeError(w, err)
 			return
 		}

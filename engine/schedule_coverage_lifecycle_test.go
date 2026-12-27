@@ -172,7 +172,7 @@ func (h *lcEngine) activate(l uuid.UUID) sc.Permit {
 func (h *lcEngine) revoke(l uuid.UUID) {
 	h.t.Helper()
 	h.must(h.ctl.BeginRevoke(h.ctx(), l), "BeginRevoke")
-	h.must(h.ctl.FinishRevoke(h.ctx(), l), "FinishRevoke")
+	h.must(h.ctl.FinishRevoke(h.ctx(), h.ctx(), l), "FinishRevoke")
 }
 
 func (h *lcEngine) enroll(aliases ...string) sc.EnrollResponse {
@@ -397,7 +397,7 @@ func TestRevocationFencesInFlightDrain(t *testing.T) {
 
 		fences := h.fencer.count()
 		done := make(chan error, 1)
-		go func() { done <- h.ctl.FinishRevoke(h.ctx(), l) }()
+		go func() { done <- h.ctl.FinishRevoke(h.ctx(), h.ctx(), l) }()
 		select {
 		case n := <-h.observed:
 			if n != 1 {
@@ -447,7 +447,7 @@ func TestRevocationAbortsAnUndrainedAdmissionBeforeReopening(t *testing.T) {
 		h.fencer.setErr(errors.New("down"))
 		drain, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- h.ctl.FinishRevoke(drain, l) }()
+		go func() { done <- h.ctl.FinishRevoke(drain, h.ctx(), l) }()
 		select {
 		case <-h.observed:
 		case <-time.After(10 * time.Second):
@@ -469,7 +469,7 @@ func TestRevocationAbortsAnUndrainedAdmissionBeforeReopening(t *testing.T) {
 		_, err = h.ctl.Activate(h.ctx(), l)
 		h.wantErr(err, sc.ErrGenerationOpen, "Activate after a failed revocation")
 		h.fencer.setErr(nil)
-		h.must(h.ctl.FinishRevoke(h.ctx(), l), "the repaired FinishRevoke")
+		h.must(h.ctl.FinishRevoke(h.ctx(), h.ctx(), l), "the repaired FinishRevoke")
 		h.activate(l)
 	})
 }

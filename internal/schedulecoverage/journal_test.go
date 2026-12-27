@@ -215,7 +215,7 @@ func TestDeletingATornLifecycleTailIsSafe(t *testing.T) {
 	if err := f.ctl.BeginRevoke(f.ctx(), f.A); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.ctl.FinishRevoke(f.ctx(), f.A); err != nil {
+	if err := f.ctl.FinishRevoke(f.ctx(), f.ctx(), f.A); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.ctl.PrepareRecovery(f.ctx(), f.A, RecoveryRestore); err != nil {

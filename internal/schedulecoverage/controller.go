@@ -28,9 +28,6 @@ type Controller struct {
 	FenceTimeout time.Duration
 	// RecoverTimeout bounds one PrepareRecovery or Recover; zero means DefaultRecoverTimeout.
 	RecoverTimeout time.Duration
-	// LockWait bounds how long FinishRevoke waits for the operation lock after its drain;
-	// zero means DefaultLockWait. The HTTP server passes its own deadline instead.
-	LockWait time.Duration
 
 	reg     *Registry
 	ledger  Ledger

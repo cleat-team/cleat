@@ -39,9 +39,6 @@ const DefaultFenceTimeout = 10 * time.Second
 // DefaultRecoverTimeout bounds one PrepareRecovery or Recover. It is a chosen bound.
 const DefaultRecoverTimeout = 40 * time.Second
 
-// DefaultLockWait bounds FinishRevoke's wait for the operation lock after its drain.
-const DefaultLockWait = 30 * time.Second
-
 // LifecycleConfig wires the generation lifecycle. Publishers and Readers are keyed by
 // lineage: each is the login to THAT lineage's own database.
 type LifecycleConfig struct {
@@ -131,13 +128,6 @@ func (c *Controller) recoverTimeout() time.Duration {
 		return c.RecoverTimeout
 	}
 	return DefaultRecoverTimeout
-}
-
-func (c *Controller) lockWait() time.Duration {
-	if c.LockWait > 0 {
-		return c.LockWait
-	}
-	return DefaultLockWait
 }
 
 // deps resolves the lineage and its two logins, or says which is missing.
@@ -496,14 +486,14 @@ func (c *Controller) CompleteRevoke(ctx context.Context, lineage uuid.UUID) erro
 	return nil
 }
 
-// FinishRevoke is Drain then CompleteRevoke, the second under LockWait.
-func (c *Controller) FinishRevoke(ctx context.Context, lineage uuid.UUID) error {
-	if err := c.Drain(ctx, lineage); err != nil {
+// FinishRevoke is Drain then CompleteRevoke: drain bounds the wait for admitted actions (and
+// aborts them when it ends), lock bounds the wait for the operation lock afterwards. They are
+// separate so a caller with one deadline can give each wait its share.
+func (c *Controller) FinishRevoke(drain, lock context.Context, lineage uuid.UUID) error {
+	if err := c.Drain(drain, lineage); err != nil {
 		return err
 	}
-	lctx, cancel := c.bounded(ctx, c.lockWait())
-	defer cancel()
-	return c.CompleteRevoke(lctx, lineage)
+	return c.CompleteRevoke(lock, lineage)
 }
 
 // retire is steps 3-5 of a revocation, the caller holding the operation lock: withdraw the
