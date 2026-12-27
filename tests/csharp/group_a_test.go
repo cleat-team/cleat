@@ -96,14 +96,32 @@ func TestCSharpGroupACallRetryStopsAtOnceOnANonRetryableCode(t *testing.T) {
 	}
 }
 
-// A policy the SDK can see is meaningless never reaches the host.
-func TestCSharpGroupACallRetryRefusesAMeaninglessPolicyBeforeTheHost(t *testing.T) {
+// cleat#5205. Two kinds of policy value, and they go to different places:
+//   - fewer than one attempt has a faithful u64 (0), so the SDK SENDS it and the HOST refuses it with code 4 (engine/durablecalls.go);
+//   - a negative interval or coefficient has no u64 the host would read as negative, so the SDK still refuses it and no host call is made.
+func TestCSharpGroupACallRetryZeroAttemptsReachesTheHostWhichRefusesIt(t *testing.T) {
+	for _, attempts := range []int{0, -3} {
+		res := runConformanceEntry(t, "a_call_retry", entryRun{Input: retryInput("svc", "never", attempts)})
+		m := objectResult(t, res)
+		if m["failed"] != true || m["code"] != float64(4) {
+			t.Errorf("maxAttempts %d: got %v, want the host's refusal with code 4 (invalid request)", attempts, m)
+		}
+		if _, sdkSide := m["invalid"]; sdkSide {
+			t.Errorf("maxAttempts %d: the SDK refused it before the host (%v), so the host's code was never seen", attempts, m)
+		}
+		if n := len(res.Calls); n != 0 {
+			t.Errorf("maxAttempts %d: a refused policy reached the service %d time(s), want 0 (the host refuses before the first attempt)", attempts, n)
+		}
+	}
+}
+
+func TestCSharpGroupACallRetryStillRefusesAValueTheWireCannotCarryBeforeTheHost(t *testing.T) {
 	for _, tc := range []struct {
 		name, param string
 		in          map[string]any
 	}{
-		{"no attempts", "MaxAttempts", map[string]any{"maxAttempts": 0, "initialMs": 1, "backoff": 2.0, "maxMs": 5}},
 		{"negative first interval", "InitialInterval", map[string]any{"maxAttempts": 3, "initialMs": -1, "backoff": 2.0, "maxMs": 5}},
+		{"negative max interval", "MaxInterval", map[string]any{"maxAttempts": 3, "initialMs": 1, "backoff": 2.0, "maxMs": -5}},
 		{"negative coefficient", "BackoffCoefficient", map[string]any{"maxAttempts": 3, "initialMs": 1, "backoff": -1.0, "maxMs": 5}},
 	} {
 		tc.in["service"], tc.in["operation"], tc.in["request"], tc.in["nonRetryable"] = "svc", "never", map[string]any{}, []string{}
@@ -132,14 +150,18 @@ func TestCSharpGroupACallHeartbeatPassesTheCallThrough(t *testing.T) {
 	}
 }
 
-// A zero interval would make the host build a ticker that cannot exist (time.NewTicker panics on it, cleat#4105), so the SDK refuses it first.
-func TestCSharpGroupACallHeartbeatRefusesAnIntervalTheHostCannotUse(t *testing.T) {
+// cleat#5205: a heartbeat interval below one millisecond (negative included) is sent as 0, and the HOST refuses it with code 4 (engine/heartbeats.go;
+// a zero ticker would panic, cleat#4105). The SDK no longer refuses it first, so the host's code is what the guest sees and no service is called.
+func TestCSharpGroupACallHeartbeatLetsTheHostRefuseAnIntervalItCannotUse(t *testing.T) {
 	for _, ms := range []int{0, -5} {
 		in, _ := json.Marshal(map[string]any{"service": "svc", "operation": "long", "request": map[string]any{}, "intervalMs": ms})
 		res := runConformanceEntry(t, "a_call_heartbeat", entryRun{Input: string(in)})
 		m := objectResult(t, res)
-		if m["invalid"] != "heartbeatInterval" {
-			t.Errorf("interval %d ms: got %v, want the SDK to refuse it", ms, m)
+		if m["failed"] != true || m["code"] != float64(4) {
+			t.Errorf("interval %d ms: got %v, want the host's refusal with code 4 (invalid request)", ms, m)
+		}
+		if _, sdkSide := m["invalid"]; sdkSide {
+			t.Errorf("interval %d ms: the SDK refused it before the host (%v)", ms, m)
 		}
 		if n := len(res.Calls); n != 0 {
 			t.Errorf("interval %d ms: a refused interval reached the service %d time(s), want 0", ms, n)
@@ -164,7 +186,9 @@ func TestCSharpGroupAMinVersionIsNotTheCurrentVersion(t *testing.T) {
 }
 
 // Continue-as-new ends the run: the engine reports a suspension whose reason is continue_as_new and whose NewInput is what the entry passed,
-// the call made BEFORE it is recorded, and the call written AFTER it never happens (the method does not return).
+// the call made BEFORE it is recorded, and the call written AFTER it never happens. The method RETURNS since cleat#5203, so what stops that
+// call is the host: once the continuation is accepted it refuses every further host call with the stop, and the entry boundary turns the stop
+// into the suspension.
 func TestCSharpGroupAContinueAsNewEndsTheRunWithTheNewInput(t *testing.T) {
 	res := runConformanceEntry(t, "a_continue_as_new", entryRun{Input: `{"next":{"cursor":42}}`})
 	if res.Err != nil {
@@ -178,7 +202,7 @@ func TestCSharpGroupAContinueAsNewEndsTheRunWithTheNewInput(t *testing.T) {
 	}
 	got := res.Calls
 	if len(got) != 1 || got[0].Operation != "before" {
-		t.Errorf("the service saw %v, want only the call made before ContinueAsNew (the one after it must not run)", got)
+		t.Errorf("the service saw %v, want only the call made before ContinueAsNew (the host refuses the one after it)", got)
 	}
 }
 
@@ -203,5 +227,21 @@ func TestCSharpGroupAContinueAsNewIsRefusedInsideADeferBody(t *testing.T) {
 	got := res.Calls
 	if len(got) != 1 || got[0].Service != "svc" || got[0].Operation != "refused" || !strings.Contains(got[0].Request, "defer body") {
 		t.Errorf("the service saw %v, want one svc/refused call whose message says it was refused in a defer body", got)
+	}
+}
+
+// cleat#5203: ContinueAsNew RETURNS after the host accepts, as Go and Python do. The proof is a key the guest sets after the call: set_query_state
+// is unconditional on the host (engine/lifecycle.go), so it lands when the guest ran on, and the run is still a continue_as_new suspension with
+// the new input. Before the change the call unwound and "after" was never set.
+func TestCSharpGroupAContinueAsNewReturnsToTheWorkflow(t *testing.T) {
+	res := runConformanceEntry(t, "a_continue_as_new_returns", entryRun{Input: `{"next":{"cursor":7}}`})
+	if res.Err != nil {
+		t.Fatalf("the entry failed: %v", res.Err)
+	}
+	if res.QueryState["after"] != "reached" {
+		t.Errorf("QueryState = %v, want after=reached: the guest did not run on past ContinueAsNew", res.QueryState)
+	}
+	if res.Suspended == nil || res.Suspended.Reason != "continue_as_new" || res.Suspended.NewInput != `{"cursor":7}` {
+		t.Errorf("suspended = %+v (result %q), want a continue_as_new suspension carrying the new input even though the guest returned", res.Suspended, res.Result)
 	}
 }

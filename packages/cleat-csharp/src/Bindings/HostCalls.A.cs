@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics.CodeAnalysis;
 using CleatWorkflowWorld;
 using CleatWorkflowWorld.wit.Imports.cleat.hostCalls;
 using Cleat.Runtime;
@@ -20,7 +19,9 @@ public sealed partial class HostCalls
     /// came back, or the host refused the policy (<see cref="CleatCallException.Code"/> is
     /// <see cref="RetryPolicy.RetryPolicyTooLongCode"/>; see <see cref="RetryPolicy"/>).</exception>
     /// <exception cref="CleatSuspendException">The host stopped the workflow before the call was started.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">The policy is not one the host can read: see <see cref="RetryPolicy"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The policy has a value no wire number can carry (a negative interval or a negative
+    /// or non-finite coefficient): see <see cref="RetryPolicy"/>. A policy with fewer than one attempt is NOT this: it is sent, and the
+    /// host answers it with a <see cref="CleatCallException"/> of code 4.</exception>
     public string CallWithRetry(string service, string operation, string request, RetryPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
@@ -42,19 +43,19 @@ public sealed partial class HostCalls
     /// inside this one host call for the whole duration, so there is no progress callback (the Python SDK had one until cleat#854, which
     /// could never be invoked).
     /// </summary>
-    /// <exception cref="CleatCallException">The service call failed.</exception>
+    /// <remarks>
+    /// The host decides whether the interval is usable: it builds a ticker from it and refuses one that is not positive
+    /// (<c>engine/heartbeats.go</c>). So an interval that rounds to below one millisecond, a negative one included, is sent as 0 and
+    /// answered with a <see cref="CleatCallException"/> of code 4, the same answer the other SDKs get, instead of being refused here
+    /// where no host code could be seen (cleat#5205).
+    /// </remarks>
+    /// <exception cref="CleatCallException">The service call failed, or the host refused the interval (code 4).</exception>
     /// <exception cref="CleatSuspendException">The host stopped the workflow (including a defer segment) before or during the call.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="heartbeatInterval"/> is not positive. The host builds a ticker
-    /// from it, and a ticker of zero is not constructible, so this is refused here rather than handed to it.</exception>
     public string CallWithHeartbeat(string service, string operation, string request, TimeSpan heartbeatInterval)
     {
-        var ms = Math.Round(heartbeatInterval.TotalMilliseconds, MidpointRounding.ToEven);
-        if (ms < 1 || ms >= long.MaxValue)
-            throw new ArgumentOutOfRangeException(nameof(heartbeatInterval), heartbeatInterval,
-                "the heartbeat interval must be at least one millisecond");
         try
         {
-            return IDurableCallImports.DurableCallHeartbeat(service, operation, request, (ulong)ms);
+            return IDurableCallImports.DurableCallHeartbeat(service, operation, request, RetryPolicy.HeartbeatWire(heartbeatInterval));
         }
         catch (WitException e) when (e.Value is IOutcomesImports.CallFailure f)
         {
@@ -71,34 +72,34 @@ public sealed partial class HostCalls
 
     /// <summary>
     /// Ends this run and starts the next with <paramref name="input"/> (history compaction): a long-running workflow calls this every so
-    /// often so its history stays bounded. <b>This method never returns normally</b>: it records the continuation and then unwinds
-    /// with <see cref="CleatSuspendException"/>, so nothing after it runs and the host restarts the workflow. (The Python SDK leaves the
-    /// raise to the caller; here it cannot be forgotten.) The same unwinding happens on replay.
+    /// often so its history stays bounded. <b>This method returns after the host accepts the continuation</b>, as the Go and Python SDKs'
+    /// do (cleat#5203). The run is over from that point: the host ends it at the next host call that starts new work, which it
+    /// refuses with the stop (a read or a query-state write is not refused), and otherwise when the workflow returns, so code after the
+    /// call runs only until then. Return from the workflow right after it.
     /// </summary>
     /// <param name="input">The new run's input, as JSON.</param>
-    /// <exception cref="CleatSuspendException">Always, on a successful call: that is how the run ends.</exception>
+    /// <exception cref="CleatSuspendException">The host stopped the workflow before it could accept the continuation (a stop that was
+    /// already in force).</exception>
     /// <exception cref="CleatCallException">The host refused the continuation (it reports a non-zero error code).</exception>
     /// <exception cref="InvalidOperationException">Called from inside a <see cref="Defer(string, Action)"/> body: the run's outcome is
     /// already decided by then, so a recorded continuation is one the worker would never take.</exception>
-    [DoesNotReturn]
     public void ContinueAsNew(string input)
     {
         RefuseInDeferBody("ContinueAsNew");
-        EndRun(IDurableLifecycleImports.DurableContinueAsNew(input), "continue-as-new");
+        AcceptContinuation(IDurableLifecycleImports.DurableContinueAsNew(input), "continue-as-new");
     }
 
     /// <summary>
     /// <see cref="ContinueAsNew(string)"/> with an explicit definition version for the next run. A <paramref name="newVersion"/> of 0
     /// keeps the current version, as the host reads it.
     /// </summary>
-    /// <exception cref="CleatSuspendException">Always, on a successful call.</exception>
+    /// <exception cref="CleatSuspendException">The host stopped the workflow before it could accept the continuation.</exception>
     /// <exception cref="CleatCallException">The host refused the continuation.</exception>
     /// <exception cref="InvalidOperationException">Called from inside a defer body.</exception>
-    [DoesNotReturn]
     public void ContinueAsNew(string input, uint newVersion)
     {
         RefuseInDeferBody("ContinueAsNew");
-        EndRun(IDurableExtendedLifecycleImports.ContinueAsNewVersioned(input, newVersion), "continue-as-new-versioned");
+        AcceptContinuation(IDurableExtendedLifecycleImports.ContinueAsNewVersioned(input, newVersion), "continue-as-new-versioned");
     }
 
     /// <summary>The refusal python-sdk/cleat_sdk/defer.py's <c>defer_phase_refusal</c> words for the same reason, before the host call.</summary>
@@ -111,13 +112,10 @@ public sealed partial class HostCalls
     }
 
     /// <summary>
-    /// Reads the word a continuation returns and unwinds. <see cref="Packed.CheckHostResult"/> tests the stop sentinel first and raises the
-    /// host's status as the base <see cref="CleatCallException"/>; a word that passes both is the continuation, and the run ends here.
+    /// Reads the word a continuation returns. <see cref="Packed.CheckHostResult"/> tests the stop sentinel first and raises the host's
+    /// status as the base <see cref="CleatCallException"/>; a word that passes both is the continuation, and the method returns. The host
+    /// ends the run, not this SDK: its next host call is refused with the stop, and the entry boundary turns that into the suspension.
     /// </summary>
-    [DoesNotReturn]
-    private static void EndRun(ulong word, string what)
-    {
-        Packed.CheckHostResult(word, "", what, what);
-        throw new CleatSuspendException();
-    }
+    private static void AcceptContinuation(ulong word, string what)
+        => Packed.CheckHostResult(word, "", what, what);
 }

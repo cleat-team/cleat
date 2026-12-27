@@ -12,10 +12,12 @@ public class CleatResult<T> {
 
     private final T value;
     private final String error;
+    private final Integer errorCode;
 
-    private CleatResult(T value, String error) {
+    private CleatResult(T value, String error, Integer errorCode) {
         this.value = value;
         this.error = error;
+        this.errorCode = errorCode;
     }
 
     /**
@@ -26,7 +28,7 @@ public class CleatResult<T> {
      * @return a new {@code CleatResult} representing success
      */
     public static <T> CleatResult<T> ok(T value) {
-        return new CleatResult<>(value, null);
+        return new CleatResult<>(value, null, null);
     }
 
     /**
@@ -37,7 +39,34 @@ public class CleatResult<T> {
      * @return a new {@code CleatResult} representing failure
      */
     public static <T> CleatResult<T> err(String error) {
-        return new CleatResult<>(null, error);
+        return new CleatResult<>(null, error, null);
+    }
+
+    /**
+     * Create an error result that carries the host's call-error code.
+     * <p>
+     * The code is the value the host packs into bits 8-39 of a failed host
+     * call's result word (see {@code engine/callerrors.go}). Code 0 is a
+     * meaningful value on a failure (a call cancelled before dispatch), which is
+     * why {@link #getErrorCode()} returns an {@code Integer} rather than an
+     * {@code int} with 0 meaning "none".
+     *
+     * @param error     the error description
+     * @param errorCode the host's call-error code
+     * @param <T>       the type parameter (inferred from context)
+     * @return a new {@code CleatResult} representing failure
+     */
+    public static <T> CleatResult<T> err(String error, int errorCode) {
+        return new CleatResult<>(null, error, errorCode);
+    }
+
+    /**
+     * Re-wrap a failure as a result of another type, keeping its text and its
+     * host call-error code. Package-private: SDK typed wrappers use it so a
+     * parse step does not drop the code.
+     */
+    static <U> CleatResult<U> errFrom(CleatResult<?> r) {
+        return new CleatResult<>(null, r.error, r.errorCode);
     }
 
     /**
@@ -66,6 +95,27 @@ public class CleatResult<T> {
      */
     public String getError() {
         return error;
+    }
+
+    /**
+     * Returns the host's call-error code, or {@code null} on a success and on a
+     * failure that carries no host code (a failure the SDK made itself, or a
+     * host call whose result layout has no call-error code).
+     */
+    public Integer getErrorCode() {
+        return errorCode;
+    }
+
+    /**
+     * Returns {@code true} when the failure carries a host call-error code the
+     * engine marks retryable: code 1 (timeout) or code 2 (unavailable,
+     * which includes a wait that timed out). Mirrors
+     * {@code engine/callerrors.go} (the retryable set) and Go's
+     * {@code cleat/runtime.go}. {@code false} on a success and on a failure with
+     * no code.
+     */
+    public boolean isRetryable() {
+        return errorCode != null && (errorCode == 1 || errorCode == 2);
     }
 
     /**
@@ -115,7 +165,8 @@ public class CleatResult<T> {
         if (isOk()) {
             return value != null ? value.equals(that.value) : that.value == null;
         }
-        return error != null ? error.equals(that.error) : that.error == null;
+        if (error != null ? !error.equals(that.error) : that.error != null) return false;
+        return errorCode != null ? errorCode.equals(that.errorCode) : that.errorCode == null;
     }
 
     @Override
@@ -123,6 +174,6 @@ public class CleatResult<T> {
         if (isOk()) {
             return value != null ? value.hashCode() : 0;
         }
-        return 31 + (error != null ? error.hashCode() : 0);
+        return 31 * (31 + (error != null ? error.hashCode() : 0)) + (errorCode != null ? errorCode.hashCode() : 0);
     }
 }

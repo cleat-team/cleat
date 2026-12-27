@@ -15,13 +15,13 @@
     "executed": 61
   },
   "java": {
-    "covered": 75,
-    "surface": 77,
-    "executed": 56
+    "covered": 77,
+    "surface": 79,
+    "executed": 58
   },
   "csharp": {
     "covered": 46,
-    "surface": 51,
+    "surface": 53,
     "executed": 46
   }
 }

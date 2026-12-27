@@ -1120,4 +1120,52 @@ class TestHostCallsTest {
             "Expected awaitAllChildren result to contain runId of child2, "
             + "but got: [" + resultJson + "]");
     }
+
+    // ======================================================================
+    // cleat#5209, #5210, #5208, #5232 additions
+    // ======================================================================
+
+    @Test
+    void testPollCancellationWithReasonReturnsTheReason() {
+        host.setCancelled(true, "stop it");
+        CleatResult<HostCalls.Cancellation> r = host.pollCancellationWithReason();
+        assertTrue(r.isOk());
+        assertTrue(r.getValue().isCancelled());
+        assertEquals("stop it", r.getValue().getReason());
+    }
+
+    @Test
+    void testPollCancellationWithReasonIsEmptyWhenNotCancelled() {
+        host.setCancelled(false, "ignored");
+        HostCalls.Cancellation c = host.pollCancellationWithReason().getValue();
+        assertFalse(c.isCancelled());
+        assertEquals("", c.getReason());
+    }
+
+    @Test
+    void testInterruptRequestedFollowsTheSetter() {
+        assertFalse(host.interruptRequested());
+        host.setInterruptRequested(true);
+        assertTrue(host.interruptRequested());
+        host.reset();
+        assertFalse(host.interruptRequested());
+    }
+
+    @Test
+    void testCodedStubFailureCarriesTheCode() {
+        host.registerCallError("svc", "op", "boom", 2);
+        CleatResult<String> r = host.cleatCall("svc", "op", "{}");
+        assertEquals("boom", r.getError());
+        assertEquals(Integer.valueOf(2), r.getErrorCode());
+        assertTrue(r.isRetryable());
+    }
+
+    @Test
+    void testRawRetryPassesTheTextThroughUnchanged() {
+        host.registerCallStub("svc", "op", "not json");
+        CleatResult<String> r = host.cleatCallWithRetry("svc", "op", "plain text",
+            new HostCalls.RetryPolicy(3, 100L, 2.0, 5000L, new String[0]));
+        assertEquals("not json", r.getValue());
+        assertEquals("plain text", host.getCallHistory().get(0).request);
+    }
 }

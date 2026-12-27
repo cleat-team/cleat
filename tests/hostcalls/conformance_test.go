@@ -298,11 +298,10 @@ func TestHostCallConformance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sdk == "typescript" || sdk == "java" {
+		if sdk == "typescript" {
 			// A TypeScript module links the whole runtime whatever the guest calls, so its import set cannot say which bindings the guest has.
-			// Java has no binding for `interrupt_requested`: NoArm names it and its identity leaves the set, so a step of it in a defer body
-			// is counted `unsupported`. Rust is not filtered: it has no NoArm
-			// entry since cleat#5242 and #5243 gave it an arm for `defer_phase` and `side_effect`, so `cleat_defer_phase` belongs to both the
+			// Java and Rust are not filtered: neither has a NoArm entry (Java since cleat#5210 gave it an `interrupt_requested` arm, Rust since
+			// cleat#5242 and #5243 gave it arms for `defer_phase` and `side_effect`), so `cleat_defer_phase` belongs to both the
 			// drain and the arm, and dropping it would hide a missing dispatch. `cleat_fetch` was on this list until cleat#5233.
 			imports = runner.ArmImports(tree, sdk, imports)
 		}

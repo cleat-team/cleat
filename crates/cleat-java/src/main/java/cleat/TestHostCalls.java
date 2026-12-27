@@ -90,14 +90,21 @@ public class TestHostCalls {
         final String operation;
         final String response;
         final String error;
+        final Integer code;
         final int consumeCount;
 
         CallStub(String service, String operation, String response,
                  String error, int consumeCount) {
+            this(service, operation, response, error, null, consumeCount);
+        }
+
+        CallStub(String service, String operation, String response,
+                 String error, Integer code, int consumeCount) {
             this.service = service;
             this.operation = operation;
             this.response = response;
             this.error = error;
+            this.code = code;
             this.consumeCount = consumeCount;
         }
     }
@@ -191,6 +198,7 @@ public class TestHostCalls {
     // Cancellation
     private boolean cancelled = false;
     private String cancelReason = "";
+    private boolean interruptRequested = false;
 
     // Retry simulation
     private int retrySimCount = 0;
@@ -234,7 +242,7 @@ public class TestHostCalls {
                 String err = stub.error;
                 callHistory.add(new CallRecord(service, operation, requestJSON, resp, err));
                 if (err != null) {
-                    return CleatResult.err(err);
+                    return stub.code != null ? CleatResult.err(err, stub.code) : CleatResult.err(err);
                 }
                 return CleatResult.ok(resp);
             }
@@ -244,6 +252,16 @@ public class TestHostCalls {
         String errMsg = "no stub registered for " + service + "." + operation;
         callHistory.add(new CallRecord(service, operation, requestJSON, "", errMsg));
         return CleatResult.err(errMsg);
+    }
+
+    /**
+     * Make a recorded call with a retry policy, with the request text taken as
+     * given. The double has no retry loop: it answers from the same stubs as
+     * {@link #cleatCall(String, String, String)}.
+     */
+    public CleatResult<String> cleatCallWithRetry(
+            String service, String operation, String requestJSON, HostCalls.RetryPolicy policy) {
+        return cleatCall(service, operation, requestJSON);
     }
 
     /**
@@ -307,6 +325,23 @@ public class TestHostCalls {
      */
     public CleatResult<Boolean> pollCancellation() {
         return CleatResult.ok(cancelled);
+    }
+
+    /**
+     * Check whether cancellation has been requested, and why. The reason is the
+     * one given to {@link #setCancelled(boolean, String)}; {@code ""} when not
+     * cancelled.
+     */
+    public CleatResult<HostCalls.Cancellation> pollCancellationWithReason() {
+        return CleatResult.ok(new HostCalls.Cancellation(cancelled, cancelled ? cancelReason : ""));
+    }
+
+    /**
+     * Whether an interrupt has been requested; see
+     * {@link #setInterruptRequested(boolean)}.
+     */
+    public boolean interruptRequested() {
+        return interruptRequested;
     }
 
     /**
@@ -829,6 +864,14 @@ public class TestHostCalls {
     }
 
     /**
+     * Register a pre-programmed error that carries the host's call-error code,
+     * as a failed host call does.
+     */
+    public void registerCallError(String service, String operation, String error, int code) {
+        callStubs.add(new CallStub(service, operation, "", error, code, 1));
+    }
+
+    /**
      * Register a stub for a child workflow with the given name.
      */
     public void registerChildWorkflowStub(String name, String result) {
@@ -898,6 +941,13 @@ public class TestHostCalls {
     public void setCancelled(boolean cancelled, String reason) {
         this.cancelled = cancelled;
         this.cancelReason = reason;
+    }
+
+    /**
+     * Configure the interrupt flag {@link #interruptRequested()} reads.
+     */
+    public void setInterruptRequested(boolean requested) {
+        this.interruptRequested = requested;
     }
 
     /**
@@ -1001,6 +1051,7 @@ public class TestHostCalls {
         sentSignals.clear();
         cancelled = false;
         cancelReason = "";
+        interruptRequested = false;
         retrySimCount = 0;
         retrySimAttempts.clear();
         continueAsNewCalled = false;

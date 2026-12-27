@@ -3,6 +3,7 @@
 package csharp
 
 import (
+	"context"
 	"testing"
 
 	"github.com/cleat-team/cleat/engine"
@@ -53,6 +54,16 @@ func TestCSharpAwaitSignalsIsAnUpdateDispatchPoint(t *testing.T) {
 
 func TestCSharpAwaitPromiseIsAnUpdateDispatchPoint(t *testing.T) {
 	atWait(t, "promise", engine.WithPromiseStore(&fakePromiseStore{}))
+}
+
+// cleat#5202: WaitForEventMs is the fourth wait. The plugin function is claim-shaped and answers "found: false", so nothing satisfies the wait and
+// the run suspends there; the update is served first if the wait is a dispatch point.
+func TestCSharpWaitForEventIsAnUpdateDispatchPoint(t *testing.T) {
+	pr := engine.NewPluginRegistry()
+	if err := pr.Register("claimplug", "claim", func(context.Context, string) (string, error) { return `{"found":false}`, nil }); err != nil {
+		t.Fatalf("registering the claim function: %v", err)
+	}
+	atWait(t, "event", engine.WithPluginRegistry(pr))
 }
 
 func TestCSharpAwaitChildIsAnUpdateDispatchPoint(t *testing.T) {

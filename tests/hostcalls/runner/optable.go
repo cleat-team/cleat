@@ -160,7 +160,8 @@ var OpTable = map[string][]OpRow{
 		{Op: "json_parse", Method: "jsonParse"},
 		{Op: "json_stringify", Method: "jsonStringify"},
 		{Op: "fetch", Method: "cleatFetch"},
-		{Op: "poll_cancellation", Method: "pollCancellation"},
+		{Op: "poll_cancellation", Method: "pollCancellationWithReason"},
+		{Op: "interrupt_requested", Method: "interruptRequested"},
 		{Op: "poll_signal", Method: "pollSignal"},
 		{Op: "poll_update", Method: "pollUpdate"},
 		{Op: "poll_child", Method: "pollChild"},
@@ -410,9 +411,8 @@ var NoArm = map[string][]string{
 	// HostCalls.SetDeferPhase (#5206), so no arm exists, and the case's defer-segment tuple (cleat#5192) would otherwise read as "X did not enter the host".
 	// Declared as `wit:durable-defer-phase`. `side_effect` has an arm since cleat#5243 (HostCalls.SideEffect(string), the direct write) and is no longer listed.
 	"csharp": {"defer_phase"},
-	// Java has no binding for cleat_interrupt_requested (`grep -n interrupt crates/cleat-java/src/main/java/cleat/HostCalls.java` finds only comments).
-	// `defer_phase` and `side_effect` have arms since cleat#5242 and #5243 (the public deferPhase and sideEffect) and are no longer listed.
-	"java": {"interrupt_requested"},
+	// Java lists nothing: `interrupt_requested` has an arm since cleat#5210 (the public interruptRequested), and `defer_phase` and `side_effect`
+	// have arms since cleat#5242 and #5243 (the public deferPhase and sideEffect).
 }
 
 // ArmImports is ImportsOf's answer narrowed to the bindings the SDK's script guest has an arm for. A Go module links only what it calls, so its import

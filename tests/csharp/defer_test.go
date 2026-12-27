@@ -84,7 +84,8 @@ func TestCSharpDeferRegisteredBeforeASleepDoesNotRunAtTheSuspension(t *testing.T
 }
 
 // cleat#4197: the other side of the guard above. continue-as-new ENDS the run, so the cleanup registered before it runs exactly once, at that
-// suspension, as it does for a Go guest. With only the defer-phase guard it never ran: the SDK's continuation does not drain by itself.
+// suspension, as it does for a Go guest. With only the defer-phase guard it never ran. Since cleat#5203 ContinueAsNew returns, so the guest
+// finishes normally and its own drain (EntryHost.Run's) runs the cleanup; the host's drain runs on the Suspended branch only, so it is not run twice.
 func TestCSharpDeferRegisteredBeforeContinueAsNewRunsExactlyOnce(t *testing.T) {
 	res := runConformanceEntry(t, "defer_then_continue_as_new", entryRun{WorkflowID: "wf-defer-can"})
 	if res.Err != nil || res.Suspended == nil || res.Suspended.Reason != "continue_as_new" {
@@ -92,5 +93,30 @@ func TestCSharpDeferRegisteredBeforeContinueAsNewRunsExactlyOnce(t *testing.T) {
 	}
 	if got := opsOf(res); len(got) != 2 || got[0] != "svc/before" || got[1] != "svc/cleanup" {
 		t.Fatalf("the run made calls %v, want [svc/before svc/cleanup]: the cleanup runs exactly once when the run continues as new", got)
+	}
+}
+
+// cleat#5204: Defer returns the id the host minted. The ids the guest gets back are the ones in the history's own defer rows, in order, and
+// a replay of that history returns the same ids: the id is a recorded fact, not something the SDK invents. The bodies make no call, so the
+// returned value is the only place the ids show up in the guest.
+func TestCSharpDeferReturnsTheIdTheHostMinted(t *testing.T) {
+	fresh := runConformanceEntry(t, "defer_returns_the_minted_id", entryRun{WorkflowID: "wf-defer-id"})
+	got := mustFinish(t, fresh)
+	var want []string
+	for _, ev := range fresh.History {
+		if ev.EventType == engine.EventTypeDefer {
+			want = append(want, ev.DeferID)
+		}
+	}
+	if len(want) != 2 || want[0] == "" || want[1] == "" || want[0] == want[1] {
+		t.Fatalf("PRECONDITION FAILED: expected two distinct recorded defer ids in the history, got %q (history %v)", want, fresh.History)
+	}
+	if got["first"] != want[0] || got["second"] != want[1] {
+		t.Errorf("Defer returned first=%v second=%v, want the history's own ids %q", got["first"], got["second"], want)
+	}
+	replay := runConformanceEntry(t, "defer_returns_the_minted_id", entryRun{WorkflowID: "wf-defer-id", Replay: fresh.History})
+	again := mustFinish(t, replay)
+	if again["first"] != got["first"] || again["second"] != got["second"] {
+		t.Errorf("a replay returned %v, want the same ids as the fresh run %v", again, got)
 	}
 }
