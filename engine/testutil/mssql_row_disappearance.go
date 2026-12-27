@@ -109,20 +109,20 @@ func InstallMSSQLRowDisappearanceAudit(t *testing.T, db *sql.DB) {
 			"-- a run that silently did not install it reports an empty audit, which is "+
 			"the same output as a run where nothing deleted anything.", err, MSSQLRowAuditEnv)
 	}
-	// The audit table has to be writable by whoever issues the DELETE, because a
-	// DML trigger runs in the caller's security context and ownership chaining
-	// did not cover it here. Without this, a DELETE through the suite's
-	// cleat_admin pool failed with "The user does not have permission to perform
-	// this action" -- an error naming no audit object at all, on a connection
-	// that had deleted from the same table seconds earlier. Measured 2026-09-16.
+	// This GRANT is insurance, not the cure it was first taken for. A DELETE through the suite's
+	// cleat_admin pool failed on 2026-09-16 with Msg 297, "The user does not have permission to perform
+	// this action", which names no object, and the reading then was that a DML trigger gets no ownership
+	// chaining. cleat#5087 re-measured on 2026-12-27 UTC (SQL Server 2022, 16.0.4335.5): a trigger writing
+	// a dbo-owned table chains with no grant, and 297 is what an unguarded sys.dm_exec_input_buffer read
+	// raises (Msg 300, then 297); see docs/operations/change-feed.md. The GRANT covers a foreign owner.
 	//
-	// That is the worst thing a diagnostic can do: an instrument for an
-	// intermittent failure that itself causes one, wearing a permissions
-	// costume, in the path it was installed to watch.
+	// An instrument for an intermittent failure that itself causes one, wearing
+	// a permissions costume, in the path it was installed to watch, is the worst
+	// thing a diagnostic can do.
 	if _, err := db.Exec(`GRANT INSERT ON ` + mssqlAuditTable + ` TO PUBLIC`); err != nil {
 		t.Fatalf("grant INSERT on the cleat#982 audit table: %v\n\n"+
-			"Without this the trigger cannot write and every DELETE by a non-owner "+
-			"fails instead of being recorded.", err)
+			"This is insurance for an audit table owned by someone other than "+
+			"the trigger's owner, where ownership chaining does not apply.", err)
 	}
 	for _, table := range mssqlAuditedTables {
 		if _, err := db.Exec(mssqlAuditTriggerDDL(table)); err != nil {

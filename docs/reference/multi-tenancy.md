@@ -76,12 +76,16 @@ same tenant-bearing table count.**
 | **write-blocking predicates** | n/a (`FORCE` covers writes) | **20** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
 | backstop active for an admin connection | no (`FORCE` applies to the owner) | **no** | — |
 
-MEASURED from the migration sources: `TestTheDocumentedTenantCoverageIsMeasured` and
-`TestTheTenantCoverageRatioIsConsistentEverywhereItIsCited` derive the 25/20
-coverage counts from the shipped migrations. READ (`migrations/`): the tenant-bearing
-totals include `workflow_retention_sweeps` on each dialect and
-`workflow_state_sort` on SQL Server (migration 046). UNMEASURED: fresh live
-SQL Server and MySQL catalog counts at this head. The queries below measure them.
+No cell above is a live catalog count. DERIVED by a test from the shipped migration sources, with
+no database: `TestTheDocumentedTenantCoverageIsMeasured` and
+`TestTheTenantCoverageRatioIsConsistentEverywhereItIsCited` derive the "RLS / filter
+predicates" row (25 and 20; the document row they check is that one only) and
+PostgreSQL's 33. READ from `migrations/` and checked by nothing but the "none" half
+of the write-blocking row: the policies row, SQL Server's 20 write-blocking
+predicates, and the SQL Server 31 and MySQL 29 totals, which include
+`workflow_retention_sweeps` on each dialect and `workflow_state_sort` on SQL Server
+(migration 046). UNMEASURED: fresh live SQL Server and MySQL catalog counts at this
+head. The queries below measure them.
 
 Three things that table is meant to make impossible to miss:
 
@@ -91,7 +95,7 @@ Three things that table is meant to make impossible to miss:
 a write from placing a row outside the caller's tenant, or from moving one out
 of it — so the backstop was read-side only. 103 adds `BLOCK` predicates,
 reusing the same `dbo.fn_tenant_filter` predicate function FILTER already
-uses, to every FILTER-bound table (READ from `migrations/mssql/`: 19 at 2026-12-06): `AFTER INSERT` and
+uses, to every FILTER-bound table (READ from `migrations/mssql/`: 20 since migration 046 added `workflow_state_sort`, 19 at 2026-12-06; re-derive with `grep -ohE 'ADD BLOCK PREDICATE dbo\.fn_tenant_filter\(tenant_id\) ON dbo\.\w+' migrations/mssql/*.sql | sort -u | wc -l`, which printed 20 on 2026-12-27): `AFTER INSERT` and
 `AFTER UPDATE` refuse a write whose new row fails the predicate, `BEFORE
 UPDATE` refuses one whose old row does. Re-derive the live count with:
 
