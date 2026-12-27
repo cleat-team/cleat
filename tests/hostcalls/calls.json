@@ -46,7 +46,7 @@
       "identities": {"core": "cleat_start_detached"},
       "ops": ["start_detached"],
       "step": null,
-      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:923"},
+      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:932"},
       "cases": "required"
     },
     {
@@ -75,7 +75,7 @@
       "identities": {"wit": "durable-await-all-children", "core": "cleat_await_all_children"},
       "ops": ["await_all_children"],
       "step": "await_all_children",
-      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/children.go:673"},
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/children.go:674"},
       "cases": "required"
     },
     {
@@ -84,7 +84,7 @@
       "identities": {"wit": "durable-await-any-child", "core": "cleat_await_any_child"},
       "ops": ["await_any_child"],
       "step": "await_any_child",
-      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/children.go:564"},
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/children.go:565"},
       "cases": "required"
     },
     {
@@ -269,7 +269,7 @@
       "identities": {"wit": "durable-poll-child", "core": "cleat_poll_child"},
       "ops": ["poll_child"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/children.go:422"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/children.go:423"},
       "cases": "required"
     },
     {
@@ -353,7 +353,7 @@
       "identities": {"wit": "durable-run-detached", "core": "cleat_run_detached"},
       "ops": ["run_detached"],
       "step": null,
-      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:923"},
+      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:932"},
       "cases": "required",
       "returns_word": true
     },

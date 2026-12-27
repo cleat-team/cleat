@@ -26,7 +26,7 @@ func TestCallTableControls(t *testing.T) {
 		{"default cannot answer", "side-effect-recorded", "spec-default at engine/step_dispatcher.go:645 requires the dispatcher default line, a non-pure spec without Refuse, and D0.refused", func(r *CallRow) { r.DSlot.ID = "D3.answers" }},
 		{"spec refusal cites wrong line", "side-effect-recorded", "requires the Refuse field of step \"side_effect_recorded\"", func(r *CallRow) { r.DSlot.By = "spec-refuse"; r.DSlot.Cite = "engine/lifecycle.go:543" }},
 		{"inline citation moved", "durable-child-workflow", "inline at engine/children.go:170 requires a host stopBeforeNewWork() call", func(r *CallRow) { r.DSlot.Cite = "engine/children.go:170" }},
-		{"neverRefuse cites another spec", "durable-await-child", "requires the Refuse field of step \"await_child\" at engine/children.go:316", func(r *CallRow) { r.DSlot.Cite = "engine/children.go:564" }},
+		{"neverRefuse cites another spec", "durable-await-child", "requires the Refuse field of step \"await_child\" at engine/children.go:316", func(r *CallRow) { r.DSlot.Cite = "engine/children.go:565" }},
 		{"duplicate service", "durable-send", "op service is in two rows: durable-call and durable-send", func(r *CallRow) { r.Ops = append(r.Ops, "service") }},
 		{"no stop condition", "durable-defer", "requires D3.answers with when: stop_armed: false", func(r *CallRow) { r.DSlot.When = nil }},
 		{"flipped stop condition", "durable-defer", "requires D3.answers with when: stop_armed: false", func(r *CallRow) { *r.DSlot.When.StopArmed = true }},

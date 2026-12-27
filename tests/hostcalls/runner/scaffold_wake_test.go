@@ -131,7 +131,7 @@ func TestScaffoldTwoChildWake(t *testing.T) {
 }
 
 // TestScaffoldFirstPendingReason: await_all_children's terminal reason names the first PENDING child, not the first one listed, which is what
-// the engine formats (engine/children.go:791-803). A case seeding c1 completed and c2 running suspends on c2, and the template's reason must say
+// the engine formats (engine/children.go:792-812). A case seeding c1 completed and c2 running suspends on c2, and the template's reason must say
 // so — a handles-only derivation would name c1 and fail a correct guest.
 func TestScaffoldFirstPendingReason(t *testing.T) {
 	c := guard.Case{ID: "g1/first-pending", Host: guard.Host{SeedValues: map[string]json.RawMessage{
