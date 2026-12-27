@@ -1521,6 +1521,11 @@ impl HostCalls {
     /// (READ: engine/wait_for_event_interrupt.go; MEASURED by the engine with a Go and a cgo guest, UNMEASURED with a Rust guest). With external dispatch on, or inside an update handler, this calls
     /// `cleat_wait_for_event` and keeps the old behaviour (READ: updates::dispatch_is_inert; MEASURED 2026-12-03:
     /// go test ./engine/ -run '^TestRustAWaitWhoseUpdatesAreDispatchedElsewhereKeepsTheOldBehaviour$' -count=1).
+    ///
+    /// A failure is a [`CallError`] carrying the host's call-error code (cleat#5270): a timeout, or an output with no boolean
+    /// `found`, is `Host { code: 2, .. }` and so `retryable()` (MEASURED 2026-12-27 on both imports,
+    /// `go test ./engine/ -run '^TestRustAWaitForEventHostFailureReadsAsItDidBefore$'`), and a replay divergence is `Host { code: 0, .. }`
+    /// (READ: `engine/wait_for_event.go`). An oversize claimed output is `OutputTruncated`, whose text is fixed, not the host's.
     pub fn wait_for_event_ms(
         &self,
         plugin: &str,
@@ -1603,6 +1608,8 @@ impl HostCalls {
     /// and ABI.md 2.61 -- the host leaves the interrupted slice's await row unconsumed for that poll. UNMEASURED: what a resumed
     /// call made WITHOUT the poll does; the mutant of engine/rust_wait_for_event_update_wake_test.go's T4 records one case.
     /// A Rust workflow calls `wait_for_event`, which calls this in a loop and dispatches updates between calls.
+    /// Failures carry the host's call-error code, as in [`wait_for_event_ms`](Self::wait_for_event_ms) (cleat#5270). An interruption
+    /// whose "D,K" payload cannot be parsed is `CallError::Failed` with no code: call-error 9 is not a failure on the wire.
     ///
     /// First call: `deadline_ms = 0`, `start_attempt = 0`. `timeout_ms` is the budget of the whole wait, passed on every
     /// call (READ: engine/wait_for_event.go waitForEventLoop checks it on every call).
