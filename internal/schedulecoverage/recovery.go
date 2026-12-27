@@ -38,12 +38,31 @@ func (c *Controller) quiesce(ctx context.Context, pub PermitPublisher, rd Eviden
 			return err
 		}
 	}
+	// The incarnation the journal names. The fence needs nothing else to start, so it does
+	// not wait on the database: every early return below that follows an evidence failure
+	// still fences it (idempotently), and a fence that fails then is not reported over the
+	// evidence error, which is the one the retry must clear.
+	set := []uuid.UUID{uuid.Nil}
+	if latest, ok := h.Latest(); ok {
+		set[0] = latest.Incarnation
+	}
+	fenceAll := func(ctx context.Context) error {
+		for _, inc := range set {
+			if err := c.fenceIncarnation(ctx, lineage, inc, kind); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	// The recovery context may be the thing that ran out, so the fallback fence gets its own.
+	fenceAfterEvidenceFailure := func() { _ = fenceAll(context.WithoutCancel(ctx)) }
 	// 2. Read the state row BEFORE withdrawing anything: a row the journal never issued is
 	// the only trace of a rolled-back ledger, and deleting it first would erase it.
 	rctx, cancel := context.WithTimeout(ctx, c.markTimeout())
 	rows, err := rd.Permits(rctx)
 	cancel()
 	if err != nil {
+		fenceAfterEvidenceFailure()
 		return evidenceErr(err)
 	}
 	var row *PermitRow
@@ -52,26 +71,11 @@ func (c *Controller) quiesce(ctx context.Context, pub PermitPublisher, rd Eviden
 			row = &rows[i]
 		}
 	}
-	set := []uuid.UUID{uuid.Nil}
-	if latest, ok := h.Latest(); ok {
-		set[0] = latest.Incarnation
-	}
 	if row != nil && row.Incarnation != set[0] {
 		set = append(set, row.Incarnation)
 	}
-	fenceAll := func() error {
-		for _, inc := range set {
-			if err := c.fence(ctx, Binding{Deployment: lc.cfg.Deployment, Lineage: lineage, Incarnation: inc}, kind); err != nil {
-				return err
-			}
-			if err := c.journal(Event{Type: EventFenceEstablished, Lineage: lineage.String(), Kind: kind, Incarnation: inc.String()}); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
 	if row != nil && !h.Explains(row.Deployment, row.Incarnation, row.Generation) {
-		if err := fenceAll(); err != nil {
+		if err := fenceAll(ctx); err != nil {
 			return err
 		}
 		return ErrLostHistory
@@ -82,10 +86,11 @@ func (c *Controller) quiesce(ctx context.Context, pub PermitPublisher, rd Eviden
 		err := pub.Withdraw(wctx, lc.cfg.Deployment, lineage)
 		cancel()
 		if err != nil {
+			fenceAfterEvidenceFailure()
 			return evidenceErr(err)
 		}
 	}
-	if err := fenceAll(); err != nil {
+	if err := fenceAll(ctx); err != nil {
 		return err
 	}
 	if g, open := lc.j.History(lineage).Open(); open {

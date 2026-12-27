@@ -64,7 +64,7 @@ type lifecycle struct {
 	cfg     LifecycleConfig
 	j       Journal
 	fencer  Fencer
-	lmu     sync.Mutex // lineage states and admissions; never held across I/O or a wait
+	lmu     sync.Mutex // lineage states and admissions; never held across I/O or a wait, except Admit and Redeem's in-memory journal read, which may wait out one in-flight journal append (the journal never calls back into the lifecycle)
 	lin     map[uuid.UUID]*lineageRT
 	nextAdm uint64
 }
@@ -304,9 +304,12 @@ func (c *Controller) Admit(lineage uuid.UUID) (Admission, error) {
 		return Admission{}, ErrNotConfigured
 	}
 	lc := c.lc
-	marked := len(lc.j.History(lineage).Marks) > 0
 	lc.lmu.Lock()
 	defer lc.lmu.Unlock()
+	// The mark set is read under lmu, in the same critical section as the state check: a
+	// mark the journal holds when the state is read vetoes, and one that lands after is
+	// followed by enrollBarrier's abort, which Redeem sees as a dead admission.
+	marked := len(lc.j.History(lineage).Marks) > 0
 	st := lc.rt(lineage)
 	switch {
 	case st.state == StateUnreconciled:
@@ -330,9 +333,9 @@ func (c *Controller) Redeem(a Admission) error {
 		return ErrNotConfigured
 	}
 	lc := c.lc
-	marked := len(lc.j.History(a.Lineage).Marks) > 0
 	lc.lmu.Lock()
 	defer lc.lmu.Unlock()
+	marked := len(lc.j.History(a.Lineage).Marks) > 0 // under lmu, as in Admit
 	st := lc.rt(a.Lineage)
 	if st.state != StateActive || st.gen.Generation != a.Generation || st.gen.Incarnation != a.Incarnation {
 		return ErrStaleGeneration
@@ -496,20 +499,29 @@ func (c *Controller) FinishRevoke(drain, lock context.Context, lineage uuid.UUID
 	return c.CompleteRevoke(lock, lineage)
 }
 
+// fenceIncarnation fences one incarnation of a lineage and journals the fence.
+func (c *Controller) fenceIncarnation(ctx context.Context, lineage, incarnation uuid.UUID, kind string) error {
+	if err := c.fence(ctx, Binding{Deployment: c.lc.cfg.Deployment, Lineage: lineage, Incarnation: incarnation}, kind); err != nil {
+		return err
+	}
+	return c.journal(Event{Type: EventFenceEstablished, Lineage: lineage.String(), Kind: kind, Incarnation: incarnation.String()})
+}
+
 // retire is steps 3-5 of a revocation, the caller holding the operation lock: withdraw the
-// row, fence the generation's incarnation, journal both. Withdraw comes first, so a failure
-// of the fence leaves no positive evidence behind it.
+// row, fence the generation's incarnation, journal both. On the success path withdraw comes
+// first, so a failure of the fence leaves no positive evidence behind it. When the withdraw
+// fails the fence is still tried, under its own bound: the journal names the incarnation, a
+// database the controller cannot reach says nothing about the binding, and a fence is
+// idempotent. The withdraw's error is the one returned, and the retry repeats every step.
 func (c *Controller) retire(ctx context.Context, pub PermitPublisher, lineage uuid.UUID, g GenerationRecord, kind string) error {
 	wctx, cancel := context.WithTimeout(ctx, c.markTimeout())
 	err := pub.Withdraw(wctx, c.lc.cfg.Deployment, lineage)
 	cancel()
 	if err != nil {
+		_ = c.fenceIncarnation(context.WithoutCancel(ctx), lineage, g.Incarnation, kind)
 		return evidenceErr(err)
 	}
-	if err := c.fence(ctx, Binding{Deployment: c.lc.cfg.Deployment, Lineage: lineage, Incarnation: g.Incarnation}, kind); err != nil {
-		return err
-	}
-	if err := c.journal(Event{Type: EventFenceEstablished, Lineage: lineage.String(), Kind: kind, Incarnation: g.Incarnation.String()}); err != nil {
+	if err := c.fenceIncarnation(ctx, lineage, g.Incarnation, kind); err != nil {
 		return err
 	}
 	return c.journal(Event{Type: EventGenerationRevoked, Lineage: lineage.String(), Generation: g.Generation.String()})
