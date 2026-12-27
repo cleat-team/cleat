@@ -79,6 +79,9 @@ type Metrics struct {
 	stateVersionWaiterRefusals   metric.Int64Counter
 	residentEvictions            metric.Int64Counter
 	residentRechecks             metric.Int64Counter
+	residentHoldDuration         metric.Float64Histogram
+	residentRefusedHistoryEvents metric.Int64Counter
+	residentEvictedHistoryEvents metric.Int64Counter
 	replayShortHistories         metric.Int64Counter
 	replayChecksumFailures       metric.Int64Counter
 	ambiguousCalls               metric.Int64Counter
@@ -351,6 +354,34 @@ func New(cfg Config) (*Metrics, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cleat_resident_rechecks_total: %w", err)
+	}
+
+	m.residentHoldDuration, err = meter.Float64Histogram(
+		"cleat_resident_hold_duration_seconds",
+		metric.WithDescription("How long a HELD wait was held, by what it waited for and how the hold ended (the same kind and outcome labels as cleat_resident_parks_total), observed from admission to the end of the hold and BEFORE the worker's wake gate. A hold that ended evicted, cancelled or recheck_failed is a TRUNCATED duration, not the wait's length. A wait that was refused is not observed. It appears on the first hold: a histogram cannot be started at zero without adding an observation. The top finite bucket is 3600 s, so a quantile that falls in +Inf (a --resident-window-cap above an hour) reads 3600 (cleat#5049)"),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(
+			0.1, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600,
+		),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_resident_hold_duration_seconds: %w", err)
+	}
+
+	m.residentRefusedHistoryEvents, err = meter.Int64Counter(
+		"cleat_resident_refused_history_events_total",
+		metric.WithDescription("Events in the history of a run whose wait was refused, as it stood when the run was claimed, summed per refusal and by the same kind and reason as cleat_resident_refusals_total. It is the least the replay that follows a refusal re-reads: events the run appended in the refused segment are not counted. An ESTIMATE input, not a measured replay (cleat#5049)"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_resident_refused_history_events_total: %w", err)
+	}
+
+	m.residentEvictedHistoryEvents, err = meter.Int64Counter(
+		"cleat_resident_evicted_history_events_total",
+		metric.WithDescription("Events in the history of a held run the worker sent back, as it stood when the run was claimed, summed per eviction and by the same reason as cleat_resident_evictions_total. The least the replay that follows an eviction re-reads (cleat#5049)"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_resident_evicted_history_events_total: %w", err)
 	}
 
 	m.replayShortHistories, err = meter.Int64Counter(
@@ -1263,6 +1294,24 @@ func (m *Metrics) RecordResidentEviction(ctx context.Context, reason string) {
 	m.residentEvictions.Add(ctx, 1, metric.WithAttributes(attrs...))
 }
 
+// RecordResidentHoldDuration observes how long one held wait was held, by the kind and outcome it is counted under in cleat_resident_parks_total (cleat#5049).
+func (m *Metrics) RecordResidentHoldDuration(ctx context.Context, kind, outcome string, d time.Duration) {
+	attrs := m.mergeAttrs(attribute.String("kind", kind), attribute.String("outcome", outcome))
+	m.residentHoldDuration.Record(ctx, d.Seconds(), metric.WithAttributes(attrs...))
+}
+
+// RecordResidentRefusedHistoryEvents adds the history length of one refused run, under the kind and reason it is counted under in cleat_resident_refusals_total (cleat#5049).
+func (m *Metrics) RecordResidentRefusedHistoryEvents(ctx context.Context, kind, reason string, events int64) {
+	attrs := m.mergeAttrs(attribute.String("kind", kind), attribute.String("reason", reason))
+	m.residentRefusedHistoryEvents.Add(ctx, events, metric.WithAttributes(attrs...))
+}
+
+// RecordResidentEvictedHistoryEvents adds the history length of one evicted run, under the reason it is counted under in cleat_resident_evictions_total (cleat#5049).
+func (m *Metrics) RecordResidentEvictedHistoryEvents(ctx context.Context, reason string, events int64) {
+	attrs := m.mergeAttrs(attribute.String("reason", reason))
+	m.residentEvictedHistoryEvents.Add(ctx, events, metric.WithAttributes(attrs...))
+}
+
 // AddResidentRuns moves the number of runs held right now by delta: +1 when a run is admitted, -1 when it leaves.
 func (m *Metrics) AddResidentRuns(ctx context.Context, delta int64) {
 	m.residentRuns.Add(ctx, delta, metric.WithAttributes(m.defaultAttrs...))
@@ -1287,7 +1336,9 @@ type ResidentSeries struct {
 
 // StartResidentSeriesAtZero records a 0 for each residency instrument and for each series in s. The exporter writes an instrument out only after its first measurement, so without
 // this a worker that has held nothing has no cleat_resident_runs, no evictions counter and no series for any outcome it has not yet seen, and an operator cannot tell "nothing held"
-// from "the exporter is broken". A 0 is an Add of 0: it creates the series the first real event then increments, and changes no total.
+// from "the exporter is broken". A 0 is an Add of 0: it creates the series the first real event then increments, and changes no total. The two history-events counters (cleat#5049)
+// start on the refusal pairs and eviction reasons they mirror. The one exception is cleat_resident_hold_duration_seconds: a histogram cannot be started at zero without adding an
+// observation, so it appears on the first hold and its absence beside a parks total of 0 means "nothing held".
 func (m *Metrics) StartResidentSeriesAtZero(ctx context.Context, s ResidentSeries) {
 	m.AddResidentRuns(ctx, 0)
 	m.AddResidentMemoryCharged(ctx, 0)
@@ -1296,12 +1347,14 @@ func (m *Metrics) StartResidentSeriesAtZero(ctx context.Context, s ResidentSerie
 	}
 	for _, r := range s.Refusals {
 		m.residentRefusals.Add(ctx, 0, metric.WithAttributes(m.mergeAttrs(attribute.String("kind", r[0]), attribute.String("reason", r[1]))...))
+		m.residentRefusedHistoryEvents.Add(ctx, 0, metric.WithAttributes(m.mergeAttrs(attribute.String("kind", r[0]), attribute.String("reason", r[1]))...))
 	}
 	for _, r := range s.Rechecks {
 		m.residentRechecks.Add(ctx, 0, metric.WithAttributes(m.mergeAttrs(attribute.String("kind", r[0]), attribute.String("result", r[1]))...))
 	}
 	for _, reason := range s.Evictions {
 		m.residentEvictions.Add(ctx, 0, metric.WithAttributes(m.mergeAttrs(attribute.String("reason", reason))...))
+		m.residentEvictedHistoryEvents.Add(ctx, 0, metric.WithAttributes(m.mergeAttrs(attribute.String("reason", reason))...))
 	}
 }
 
