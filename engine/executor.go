@@ -375,14 +375,8 @@ func (e *Engine) executeWithBackend(
 		// makes every check after it meaningless: the checksum is computed over
 		// the rows that ARE there, and version validation says nothing about
 		// completeness. cleat#1507.
-		if derr := validateReplayStepDensity(replayHistory); derr != nil {
-			if e.Metrics != nil {
-				e.Metrics.RecordReplayFailure(ctx)
-			}
-			e.log().ErrorContext(ctx, "replay history is not dense", "workflow_id", e.workflowID,
-				"tenant_id", e.tenantID, "events", len(replayHistory), "error", derr)
-			return "", nil, nil, nil, nil, fmt.Errorf(
-				"host: workflow %s: replay history is incomplete: %w", e.workflowID, derr)
+		if derr := validateReplayHistory(replayHistory, e.compactionState); derr != nil {
+			return "", nil, nil, nil, nil, e.refuseReplayHistory(ctx, replayHistory, derr)
 		}
 
 		// (a0b) Tail length. The density check above cannot see a missing tail
@@ -712,14 +706,8 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 		// makes every check after it meaningless: the checksum is computed over
 		// the rows that ARE there, and version validation says nothing about
 		// completeness. cleat#1507.
-		if derr := validateReplayStepDensity(replayHistory); derr != nil {
-			if e.Metrics != nil {
-				e.Metrics.RecordReplayFailure(ctx)
-			}
-			e.log().ErrorContext(ctx, "replay history is not dense", "workflow_id", e.workflowID,
-				"tenant_id", e.tenantID, "events", len(replayHistory), "error", derr)
-			return "", nil, nil, nil, nil, fmt.Errorf(
-				"host: workflow %s: replay history is incomplete: %w", e.workflowID, derr)
+		if derr := validateReplayHistory(replayHistory, e.compactionState); derr != nil {
+			return "", nil, nil, nil, nil, e.refuseReplayHistory(ctx, replayHistory, derr)
 		}
 
 		// (a0b) Tail length. The density check above cannot see a missing tail
@@ -1163,6 +1151,23 @@ func guestLanguageDisplayName(lang string) string {
 		return "AssemblyScript"
 	}
 	return lang
+}
+
+// refuseReplayHistory records and words the refusal of a replay history that validateReplayHistory rejected, for both executor paths. A history a compaction by
+// an earlier build truncated (cleat#5059) is named for what it is; any other failure is the density error it always was.
+func (e *Engine) refuseReplayHistory(ctx context.Context, replayHistory []EventRecord, derr error) error {
+	if e.Metrics != nil {
+		e.Metrics.RecordReplayFailure(ctx)
+	}
+	if errors.Is(derr, errReplayHistoryTruncated) {
+		e.log().ErrorContext(ctx, "replay history is truncated", "workflow_id", e.workflowID,
+			"tenant_id", e.tenantID, "events", len(replayHistory),
+			"truncated_compacted_events", truncatedCompactedEvents(e.compactionState), "first_step", replayHistory[0].Step, "error", derr)
+		return fmt.Errorf("host: workflow %s: replay refused: %w", e.workflowID, derr)
+	}
+	e.log().ErrorContext(ctx, "replay history is not dense", "workflow_id", e.workflowID,
+		"tenant_id", e.tenantID, "events", len(replayHistory), "error", derr)
+	return fmt.Errorf("host: workflow %s: replay history is incomplete: %w", e.workflowID, derr)
 }
 
 // replayHistoryFor is the history a replay runs against: the tail the store handed back, preceded by the compacted prefix when the run has been compacted, and the step

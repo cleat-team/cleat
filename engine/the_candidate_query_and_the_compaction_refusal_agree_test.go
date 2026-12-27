@@ -154,9 +154,9 @@ func TestTheCandidateQueryAndTheCompactionRefusalAgreeOnEveryStore(t *testing.T)
 				}
 			})
 
-			// No outside edit at all: a run whose first compaction crosses the
-			// DefaultMaxCompactedEvents cap, so its state is truncated. Query and
-			// refusal must still agree, on every dialect.
+			// No outside edit at all: a run whose state a build before cleat#5059 truncated
+			// at the DefaultMaxCompactedEvents cap. Query and refusal must still agree, on
+			// every dialect.
 			t.Run("truncated-no-edit", func(t *testing.T) {
 				id := fmt.Sprintf("agree-trunc-%d", time.Now().UnixNano())
 				if _, _, err := store.StartNewRun(ctx, id, "test-workflow", 1, json.RawMessage(`{}`), "", DefaultTenantUUID, 0); err != nil {
@@ -174,9 +174,9 @@ func TestTheCandidateQueryAndTheCompactionRefusalAgreeOnEveryStore(t *testing.T)
 					}
 				}
 				appendChunks(all[:n])
-				if err := CompactWorkflowHistory(ctx, store, id, threshold, nil); err != nil {
-					t.Fatalf("first CompactWorkflowHistory: %v", err)
-				}
+				// The first pass is written as a build before cleat#5059 wrote it: CompactWorkflowHistory no longer truncates a state, and a run compacted by an earlier
+				// build still holds one.
+				writeTruncatedStateAsBeforeCleat5059(ctx, t, store, id, all[:n], n-threshold/2)
 				if truncatedCompactedEvents(state(t, id)) == 0 {
 					t.Fatal("control: the cap was not crossed, so the state is not truncated")
 				}
@@ -195,6 +195,45 @@ func TestTheCandidateQueryAndTheCompactionRefusalAgreeOnEveryStore(t *testing.T)
 				}
 				if err := store.VerifyWorkflowEvents(ctx, id); err != nil {
 					t.Fatalf("after the second compaction: %v", err)
+				}
+			})
+			// cleat#5059: a state at the cap, never truncated. The candidate query offers it (it counts rows past the threshold and knows nothing of the cap) and
+			// the compaction refuses it by name, every time. This is the disagreement the query's own comment calls a defect (cleat#3838), pinned so the follow-up
+			// that excludes such a run from GetCompactionCandidates has a test to flip.
+			t.Run("at-cap-no-edit", func(t *testing.T) {
+				id := fmt.Sprintf("agree-cap-%d", time.Now().UnixNano())
+				if _, _, err := store.StartNewRun(ctx, id, "test-workflow", 1, json.RawMessage(`{}`), "", DefaultTenantUUID, 0); err != nil {
+					t.Fatalf("StartNewRun: %v", err)
+				}
+				n := DefaultMaxCompactedEvents + 20
+				all := chainEventMix(n + 30)
+				for i := 0; i < n+30; i += 1000 {
+					if err := store.AppendEventHistoryBatch(ctx, id, all[i:min(i+1000, n+30)]); err != nil {
+						t.Fatalf("AppendEventHistoryBatch: %v", err)
+					}
+				}
+				if err := CompactWorkflowHistory(ctx, store, id, threshold, nil); err != nil {
+					t.Fatalf("first CompactWorkflowHistory: %v", err)
+				}
+				if cs := state(t, id); truncatedCompactedEvents(cs) != 0 || len(cs.Events) != DefaultMaxCompactedEvents {
+					t.Fatalf("control: the state holds %d events with %d truncated, want %d and none", len(cs.Events), truncatedCompactedEvents(cs), DefaultMaxCompactedEvents)
+				}
+				if got, want := state(t, id).firstRetainedStep(), firstRow(t, id); got != want {
+					t.Fatalf("the loaded state's first retained step is %d but the first row is step %d", got, want)
+				}
+				if !offered(t, id) {
+					t.Fatal("a run at the cap with rows over the threshold is not offered")
+				}
+				before := state(t, id)
+				err := CompactWorkflowHistory(ctx, store, id, threshold, nil)
+				if !errors.Is(err, ErrCompactionAtCap) || !errors.Is(err, ErrCompactionRefused) {
+					t.Fatalf("err = %v, want ErrCompactionAtCap and ErrCompactionRefused", err)
+				}
+				if after := state(t, id); after.CompactedStep != before.CompactedStep || len(after.Events) != len(before.Events) {
+					t.Fatalf("a refused pass changed the state: %d/%d events, step %d/%d", len(before.Events), len(after.Events), before.CompactedStep, after.CompactedStep)
+				}
+				if err := store.VerifyWorkflowEvents(ctx, id); err != nil {
+					t.Fatalf("a run at the cap does not verify: %v", err)
 				}
 			})
 		})

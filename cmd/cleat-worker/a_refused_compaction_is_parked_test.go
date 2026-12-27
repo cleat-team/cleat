@@ -9,9 +9,11 @@ package main
 // survives the engine's own wrapping.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +25,7 @@ import (
 //
 //	mismatch: the stored state says the history starts at step 1, the rows start at 0
 //	unmapped: the first row is an event type compaction has no code for
+//	atcap:    the stored state holds the whole event cap untruncated (cleat#5059)
 func newRefusingProbe(cands []string, how string) *boundedProbe {
 	p := newBoundedProbe(cands, func(string) error { return nil })
 	okState := p.mockStore.loadCompactionStateFn
@@ -44,13 +47,21 @@ func newRefusingProbe(cands []string, how string) *boundedProbe {
 			}
 			return ev, err
 		}
+	case "atcap":
+		p.mockStore.loadCompactionStateFn = func(ctx context.Context, id string) (*engine.CompactionState, error) {
+			st, err := okState(ctx, id) // records the attempt
+			if err != nil || !strings.HasPrefix(id, "poison-") {
+				return st, err
+			}
+			return &engine.CompactionState{CompactedStep: engine.DefaultMaxCompactedEvents, Events: make([]engine.CompactedEvent, engine.DefaultMaxCompactedEvents)}, nil
+		}
 	default:
 		panic("newRefusingProbe: unknown refusal " + how)
 	}
 	return p
 }
 
-var refusalKinds = []string{"mismatch", "unmapped"}
+var refusalKinds = []string{"mismatch", "unmapped", "atcap"}
 
 func TestARefusedCompactionIsLeftOutOfTheBatch(t *testing.T) {
 	for _, how := range refusalKinds {
@@ -258,5 +269,36 @@ func TestATransientFailureBesideRefusedRunsIsNotParked(t *testing.T) {
 	}
 	if p.wasCompacted("fresh") {
 		t.Error("fresh was compacted, so a transient run was parked")
+	}
+}
+
+// cleat#5059: a run at the compaction cap is refused on every window for the rest of its life, which is correct behaviour and not a fault, so the worker says so
+// at Info. Any other refusal stays at Error.
+func TestARunAtTheCompactionCapIsRefusedAtInfoAndOtherRefusalsAtError(t *testing.T) {
+	for _, tc := range []struct{ how, level string }{{"atcap", "level=INFO"}, {"mismatch", "level=ERROR"}, {"unmapped", "level=ERROR"}} {
+		t.Run(tc.how, func(t *testing.T) {
+			p := newRefusingProbe([]string{"poison-0"}, tc.how)
+			w := newSkipTestWorker(p)
+			defer w.cancel()
+			var buf bytes.Buffer
+			w.logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+			w.compactOnce()
+			var line string
+			for _, l := range strings.Split(buf.String(), "\n") {
+				if strings.Contains(l, "was refused for compaction") {
+					line = l
+				}
+			}
+			if line == "" {
+				t.Fatalf("no refusal was logged: %q", buf.String())
+			}
+			if !strings.Contains(line, tc.level+" ") {
+				t.Errorf("the %s refusal was logged as %q, want %s", tc.how, line, tc.level)
+			}
+			if !w.compactionSkipSetFor().skipped(tenantSelf, "poison-0") {
+				t.Error("the refused run was not parked")
+			}
+		})
 	}
 }

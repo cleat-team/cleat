@@ -8396,7 +8396,16 @@ func (w *Worker) compactStoreOnce(tenant string, st engine.WorkflowStore) (int, 
 					// rows/state mismatch can also fire once on a healthy run when
 					// another worker compacts between the two reads; see
 					// engine.ErrCompactionRefused.)
-					w.logger.ErrorContext(w.ctx, "compaction: the run's history was refused for compaction; leaving it out of the batch for the skip window",
+					//
+					// The exception is a run at the compaction cap (cleat#5059): that is
+					// correct behaviour, not a fault, and it recurs on every window for
+					// the rest of the run, so at Error it would emit a line per full run
+					// per worker per window. Info.
+					level := slog.LevelError
+					if errors.Is(err, engine.ErrCompactionAtCap) {
+						level = slog.LevelInfo
+					}
+					w.logger.Log(w.ctx, level, "compaction: the run's history was refused for compaction; leaving it out of the batch for the skip window",
 						"worker_id", w.id, "workflow_id", wfID, "tenant_id", tenant,
 						"skipped_for", compactionSkipWindow.String(), "error", err)
 				}

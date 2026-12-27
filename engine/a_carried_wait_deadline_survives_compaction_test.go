@@ -86,61 +86,6 @@ func TestACompactedSeededRunStillCarriesItsSeedAndItsStamp(t *testing.T) {
 	}
 }
 
-// T12c: undecidedCarry, the deferral's predicate, on its rows.
-func TestUndecidedCarryDecidesByTheRecordedVisibleCount(t *testing.T) {
-	seedAt := func(pathLen int) EventRecord {
-		e := waitTestEntry(1_900_000_000_000)
-		e.PathLen = pathLen
-		b, _ := json.Marshal(waitDeadlineCarry{V: 1, Waits: []carriedWait{e}})
-		return EventRecord{Step: 0, EventType: EventTypeAdminAction, Request: string(b)}
-	}
-	rows := func(seed EventRecord, n int) []EventRecord {
-		out := []EventRecord{seed}
-		for i := 1; i <= n; i++ {
-			out = append(out, EventRecord{Step: i, EventType: EventTypeCall, Service: "svc", Op: "op"})
-		}
-		return out
-	}
-	for _, tc := range []struct {
-		name          string
-		pathLen, rows int
-		undecided     bool
-	}{
-		{"claim not recorded yet", 10, 10, true}, // 10 visible rows, the claim is the 11th
-		{"claim just recorded", 10, 11, false},
-		{"well past", 10, 500, false},
-		{"path_len 0, first claim not yet recorded", 0, 0, true},
-		{"path_len 0, first claim recorded", 0, 1, false},
-	} {
-		_, visible, got := undecidedCarry(nil, rows(seedAt(tc.pathLen), tc.rows))
-		if got != tc.undecided {
-			t.Errorf("%s: undecided=%v (visible %d), want %v", tc.name, got, visible, tc.undecided)
-		}
-	}
-	// No seed, a malformed seed and an operator's own audit row never defer.
-	if _, _, got := undecidedCarry(nil, []EventRecord{{EventType: EventTypeCall}}); got {
-		t.Error("an unseeded run was deferred")
-	}
-	if _, _, got := undecidedCarry(nil, []EventRecord{{EventType: EventTypeAdminAction, Request: `{"v":1,"waits":[]}`}}); got {
-		t.Error("a malformed seed was deferred")
-	}
-	if _, _, got := undecidedCarry(nil, []EventRecord{{EventType: EventTypeAdminAction, Service: "operator", Op: "force_fail", Err: "x"}}); got {
-		t.Error("an operator's audit row was taken for a seed")
-	}
-	// A state a build before this change truncated has lost its seed: nothing to protect.
-	if _, _, got := undecidedCarry(&CompactionState{Summary: &TruncationSummary{TruncatedCount: 3}}, rows(seedAt(10), 5)); got {
-		t.Error("a state with a recorded truncation was deferred")
-	}
-	// A state compacted before: the seed is its first compacted event, and the count includes its events.
-	prev, err := extractCompactionStateFrom(nil, rows(seedAt(10), 5))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, v, got := undecidedCarry(prev, []EventRecord{{Step: 6, EventType: EventTypeCall}}); !got || v != 6 {
-		t.Errorf("a compacted seed: undecided=%v visible=%d, want true and 6", got, v)
-	}
-}
-
 // T7: the strict parse, the builder and the seed row it makes.
 func TestTheSeedParseIsStrictAndTheBuilderReadsNothing(t *testing.T) {
 	good := waitTestEntry(1_900_000_000_000)

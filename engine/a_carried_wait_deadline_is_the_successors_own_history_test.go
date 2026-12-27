@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 )
@@ -127,9 +126,9 @@ func TestACarriedWaitDeadlineIsTheSuccessorsOwnHistory(t *testing.T) {
 	}
 }
 
-// Step 7 and T12c: a seeded state is not front-truncated while an entry is undecided, a deferred pass writes nothing, and the deferral ends once the
-// recorded history passes the carried wait.
-func TestACompactionDefersTruncatingASeedUntilItsWaitHasClaimed(t *testing.T) {
+// Step 7 (cleat#5059): a seeded state is filled to the compaction cap and no further, so its seed is never truncated away, and a pass over a state at the cap is
+// refused by name and writes nothing. Until cleat#5059 the pass was deferred (cleat#5050) while an entry was undecided and truncated once it was decided.
+func TestACompactionOfASeededStateStopsAtTheCapWithTheSeedKept(t *testing.T) {
 	const D = int64(1_900_000_000_000)
 	for _, backend := range registeredBackends {
 		backend := backend
@@ -164,27 +163,33 @@ func TestACompactionDefersTruncatingASeedUntilItsWaitHasClaimed(t *testing.T) {
 			}
 			appendRange(0, n)
 
-			before, _ := store.LoadEventHistory(ctx, next)
-			err = CompactWorkflowHistory(ctx, store, next, threshold, nil)
-			if !errors.Is(err, ErrCompactionRefused) {
-				t.Fatalf("a pass that would truncate an undecided seed returned %v, want ErrCompactionRefused (a deferral)", err)
+			// Pass 1 has n+1-5 rows to remove and room for the cap. It removes the cap's worth.
+			if err := CompactWorkflowHistory(ctx, store, next, threshold, nil); err != nil {
+				t.Fatalf("the pass over a seeded run: %v", err)
 			}
-			after, _ := store.LoadEventHistory(ctx, next)
-			cs, _ := store.LoadCompactionState(ctx, next)
-			if cs != nil || len(after) != len(before) || after[0].EventType != EventTypeAdminAction {
-				t.Fatalf("a deferred pass wrote something: state=%v rows %d -> %d, first row %v", cs != nil, len(before), len(after), after[0].EventType)
+			cs, err := store.LoadCompactionState(ctx, next)
+			if err != nil || cs == nil {
+				t.Fatalf("no compaction state after the pass: state=%v err=%v", cs, err)
+			}
+			if truncatedCompactedEvents(cs) != 0 || len(cs.Events) != DefaultMaxCompactedEvents {
+				t.Fatalf("the state holds %d events with %d truncated, want %d and none", len(cs.Events), truncatedCompactedEvents(cs), DefaultMaxCompactedEvents)
+			}
+			if cs.Events[0].Type != eventTypeToCode[EventTypeAdminAction] || !isCarrySeed(EventTypeAdminAction, cs.Events[0].Request) {
+				t.Fatalf("the seed is not the state's first event: %+v", cs.Events[0])
 			}
 
-			// Past the wait's claim: the entry is decided, and the same pass truncates as it does for any run.
+			// The run goes on past the cap (the wait has still not claimed). The next pass stops at the cap and changes nothing.
 			appendRange(n, n+200)
-			if err := CompactWorkflowHistory(ctx, store, next, threshold, nil); err != nil {
-				t.Fatalf("a pass over a decided seed: %v", err)
+			before, _ := store.LoadEventHistory(ctx, next)
+			err = CompactWorkflowHistory(ctx, store, next, threshold, nil)
+			if !errors.Is(err, ErrCompactionAtCap) || !errors.Is(err, ErrCompactionRefused) {
+				t.Fatalf("a pass over a state at the cap returned %v, want ErrCompactionAtCap and ErrCompactionRefused", err)
 			}
-			cs, err = store.LoadCompactionState(ctx, next)
-			if err != nil || cs == nil || truncatedCompactedEvents(cs) == 0 {
-				t.Fatalf("the deferral did not lift: state=%v err=%v (want a truncating compaction)", cs, err)
+			after, _ := store.LoadEventHistory(ctx, next)
+			cs2, _ := store.LoadCompactionState(ctx, next)
+			if len(after) != len(before) || len(after) == 0 || after[0].Step != before[0].Step || cs2 == nil || len(cs2.Events) != len(cs.Events) || cs2.CompactedStep != cs.CompactedStep {
+				t.Fatalf("a refused pass wrote something: rows %d -> %d, state %+v -> %+v", len(before), len(after), cs.CompactedStep, cs2)
 			}
-			_ = fmt.Sprint
 		})
 	}
 }
