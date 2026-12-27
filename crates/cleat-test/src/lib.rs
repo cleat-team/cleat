@@ -68,8 +68,8 @@
 
 pub use cleat_macro::cleat_test;
 
-pub use cleat_sdk::CallError;
 use cleat_sdk::signal_envelope::{decode_signal_envelope, encode_signal_envelope};
+pub use cleat_sdk::CallError;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;

@@ -47,8 +47,8 @@
 use std::collections::HashMap;
 
 use crate::host_calls::{AwaitedSignal, FetchResult, RetryPolicy};
-use crate::CallError;
 use crate::signal_envelope::{decode_signal_envelope, encode_signal_envelope};
+use crate::CallError;
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Public types
@@ -282,10 +282,7 @@ impl MockHostCalls {
         }
 
         // No stub registered
-        let err = CallError::Failed(format!(
-            "no stub registered for {}.{}",
-            service, operation
-        ));
+        let err = CallError::Failed(format!("no stub registered for {}.{}", service, operation));
         self.call_history.push(CallRecord {
             service: service.to_string(),
             operation: operation.to_string(),
@@ -1549,7 +1546,8 @@ mod tests {
 
         let result = env.run_workflow(
             |host: &mut MockHostCalls, input: &str| -> String {
-                host.cleat_call("greeter", "hello", input).unwrap_or_default()
+                host.cleat_call("greeter", "hello", input)
+                    .unwrap_or_default()
             },
             r#"{"name":"test"}"#,
         );

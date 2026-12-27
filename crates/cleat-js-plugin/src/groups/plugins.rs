@@ -79,7 +79,8 @@ pub(crate) fn install(g: &Object<'_>) {
                     // What `wait_for_event_ms` does on its inert path (this plugin dispatches updates itself), through the coded
                     // twin so the host's own text reaches TypeScript for every code (cleat#5270: the method's code 7 text is fixed).
                     HostCalls.dispatch_updates();
-                    match coded_wait_for_event(&plugin, &function, &input, &refs, timeout_ms as i64) {
+                    match coded_wait_for_event(&plugin, &function, &input, &refs, timeout_ms as i64)
+                    {
                         Ok(v) => pair((v, None)),
                         Err(CodedCallError::Failed { message, .. }) => {
                             pair((String::new(), Some(message)))

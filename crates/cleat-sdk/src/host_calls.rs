@@ -722,8 +722,10 @@ fn resumable_outcome(
             }),
         };
     }
-    coded_outcome(result, buf, || wait_for_event_fallback(plugin, function, result))
-        .map(WaitForEventOutcome::Event)
+    coded_outcome(result, buf, || {
+        wait_for_event_fallback(plugin, function, result)
+    })
+    .map(WaitForEventOutcome::Event)
 }
 
 /// A [`CodedCallError`] as the [`CallError`] a `HostCalls` method returns: the one place that decides how a wait's wire code
@@ -1179,15 +1181,20 @@ impl HostCalls {
     ///
     /// The host answers `true` only when the run's time or fuel budget is nearly spent, and a guest that stops on it gets to end
     /// before the hard trap does. Read the rest of this before using it, because what the guest does on `true` decides what the
-    /// run reports (READ, not measured: `engine/backend_wasmtime.go` `interruptError`, `runGuestDefersAfterKill`):
+    /// run reports. MEASURED 2026-12-27 on a real wasmtime run with the time arm (cleat#5273), `go test ./engine/ -run
+    /// '^TestRustInterruptRequestedTrue$' -count=10`, 10 of 10 for each case: the result, the error and that the defer ran exactly
+    /// once. Which drain ran it, and the fuel arm, are READ from `engine/backend_wasmtime.go` (`interruptError`,
+    /// `runGuestDefersAfterKill`); the engine's own log line names the host drain for the trap case:
     ///
-    /// - **`std::process::abort()`** is the one way to end the run as the host's kill. On `wasm32` it is a trap in which this SDK
-    ///   holds no borrow; the host reports the run as failed with its time (or fuel) limit error, and runs the workflow's defers
-    ///   in the host drain (ABI.md 2.10c, R2). That is the kill with the cleanup kept, which is what this call exists for. This
-    ///   SDK's targets have no unwinding (`panic=abort`), so a panic is an abort too, but one that reports a panic where the
-    ///   limit error was due.
-    /// - **Returning `Err(..)` or `Ok(..)`** is not a trap. The run ends with the workflow's own result, and the defers run in the
-    ///   guest drain (R1), so a timeout kill becomes an ordinary failed or completed run.
+    /// - **A trap** is the way to end the run as the host's kill. Spell it `core::arch::wasm32::unreachable()`: the other spelling,
+    ///   `std::process::abort()`, is refused by the determinism gate (R003, `cmd/cleat/vet_rust.go`) in a guest `cleat build`
+    ///   accepts, and UNMEASURED here is whether the two lower to the same trap. The host reports the run as failed with its time
+    ///   (or fuel) limit error ("execution time limit exceeded" in the measured case), and runs the workflow's defers in the host
+    ///   drain (ABI.md 2.10c, R2). That is the kill with the cleanup kept, which is what this call exists for. This SDK's targets
+    ///   have no unwinding (`panic=abort`), so a panic is a trap too, but one that reports a panic where the limit error was due
+    ///   (READ, not measured).
+    /// - **Returning `Err(..)` or `Ok(..)`** is not a trap. The run ends with the workflow's own result (`{"returned":true}` in the
+    ///   measured case), and the defers run in the guest drain (R1), so a timeout kill becomes an ordinary failed or completed run.
     ///
     /// The answer is not deterministic: it depends on wall-clock time and fuel, and nothing is recorded, so a replay may answer
     /// differently. Never gate a durable call on it, and never let it decide which durable call a workflow makes next. It starts
@@ -1583,8 +1590,10 @@ impl HostCalls {
             return Err(suspend());
         }
         // The decode keeps the host's call-error code (cleat#5270): a timeout reads `Host { code: 2, .. }`, as `cleat_call` does.
-        coded_outcome(result, &out_buf, || wait_for_event_fallback(plugin, function, result))
-            .map_err(call_error_from_coded)
+        coded_outcome(result, &out_buf, || {
+            wait_for_event_fallback(plugin, function, result)
+        })
+        .map_err(call_error_from_coded)
     }
 
     /// One call of `cleat_wait_for_event_resumable` (ABI 2.61), WITHOUT the loop and WITHOUT dispatching updates.

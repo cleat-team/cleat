@@ -189,6 +189,9 @@ tier1:
     - "^TestRustAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline$"
     - "^TestRustAWaitForEventHostFailureReadsAsItDidBefore$"
     - "^TestRustAWaitWhoseUpdatesAreDispatchedElsewhereKeepsTheOldBehaviour$"
+    # tier 2 -- rust. cleat#5273: what a Rust guest reports when the host answers interrupt_requested true. Builds examples/rust-workflow (its interrupt_probe entry) like the
+    # entries above, and would skip in the tier-1 gate (no cargo there), where a skip is a failure.
+    - "^TestRustInterruptRequestedTrue$"
     # tier 2 -- rust. cleat#4183: a Rust guest's own defer drain stops at a suspending body (ABI.md 2.10c). Builds examples/rust-workflow like the entries
     # above, and would skip in the tier-1 gate (no cargo there), where a skip is a failure. The guard requires an entry for any test that reaches buildRustWasm.
     - "^TestRustDeferSuspensionRule(Termination)?$"
