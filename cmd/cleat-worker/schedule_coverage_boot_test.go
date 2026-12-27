@@ -676,31 +676,38 @@ func TestCoverageConfigRefusals(t *testing.T) {
 	const url, tok = "http://127.0.0.1:8480", "t"
 	pdsn := "postgres://u@h/plugins"
 	for _, tc := range []struct {
-		name                                                 string
-		driver, shards, plugin, url, token, engine, pluginAl string
-		want                                                 string
+		name                                                      string
+		driver, shards, plugin, url, token, engine, pluginAl, adm string
+		want                                                      string
 	}{
-		{"off by default", "postgres", "", "", "", "", "", "", ""},
-		{"off with a plugin database", "postgres", "", pdsn, "", "", "", "", ""},
-		{"off with shards", "postgres", "s.json", "", "", "", "", "", ""},
-		{"an alias without a url", "postgres", "", "", "", "", "e", "", "--coverage-engine-alias requires --coverage-controller-url"},
-		{"a plugin alias without a url", "postgres", "", "", "", "", "", "p", "--coverage-plugin-alias requires --coverage-controller-url"},
-		{"mysql", "mysql", "", "", url, tok, "", "", "not supported with --driver=mysql"},
-		{"no token", "postgres", "", "", url, "", "", "", coverageTokenHint},
-		{"plaintext off loopback", "postgres", "", "", "http://example.com", tok, "", "", "plaintext"},
-		{"split without a plugin alias", "postgres", "", pdsn, url, tok, "e", "", "requires --coverage-plugin-alias"},
-		{"unsharded split without an engine alias", "postgres", "", pdsn, url, tok, "", "p", "requires --coverage-engine-alias"},
-		{"a plugin alias without a plugin database", "postgres", "", "", url, tok, "", "p", "requires --plugin-db"},
-		{"an engine alias on a sharded worker", "postgres", "s.json", pdsn, url, tok, "e", "p", "unsharded"},
-		{"an engine alias without a plugin database", "postgres", "", "", url, tok, "e", "", "only used with --plugin-db"},
-		{"sharded, no split", "postgres", "s.json", "", url, tok, "", "", ""},
-		{"sharded and split", "postgres", "s.json", pdsn, url, tok, "", "p", ""},
-		{"unsharded split", "postgres", "", pdsn, url, tok, "e", "p", ""},
-		{"co-located checks only", "mssql", "", "", url, tok, "", "", ""},
-		{"https anywhere", "postgres", "", "", "https://ctl.example.com", tok, "", "", ""},
+		{"off by default", "postgres", "", "", "", "", "", "", "", ""},
+		{"off with a plugin database", "postgres", "", pdsn, "", "", "", "", "", ""},
+		{"off with shards", "postgres", "s.json", "", "", "", "", "", "", ""},
+		{"an alias without a url", "postgres", "", "", "", "", "e", "", "", "--coverage-engine-alias requires --coverage-controller-url"},
+		{"a plugin alias without a url", "postgres", "", "", "", "", "", "p", "", "--coverage-plugin-alias requires --coverage-controller-url"},
+		{"mysql", "mysql", "", "", url, tok, "", "", "", "not supported with --driver=mysql"},
+		{"no token", "postgres", "", "", url, "", "", "", "", coverageTokenHint},
+		{"plaintext off loopback", "postgres", "", "", "http://example.com", tok, "", "", "", "plaintext"},
+		{"split without a plugin alias", "postgres", "", pdsn, url, tok, "e", "", "", "requires --coverage-plugin-alias"},
+		{"unsharded split without an engine alias", "postgres", "", pdsn, url, tok, "", "p", "", "requires --coverage-engine-alias"},
+		{"a plugin alias without a plugin database", "postgres", "", "", url, tok, "", "p", "", "requires --plugin-db"},
+		{"an engine alias on a sharded worker", "postgres", "s.json", pdsn, url, tok, "e", "p", "", "unsharded"},
+		{"an engine alias without a plugin database or a token", "postgres", "", "", url, tok, "e", "", "", "set both or neither"},
+		{"an admission token without an alias", "postgres", "", "", url, tok, "", "", "adm", "set both or neither"},
+		{"a co-located worker with an alias and a token", "postgres", "", "", url, tok, "e", "", "adm", ""},
+		{"a co-located worker on mssql", "mssql", "", "", url, tok, "e", "", "adm", ""},
+		{"an admission token equal to the enrollment token", "postgres", "", "", url, tok, "e", "", tok, "must differ"},
+		{"an admission token on a sharded worker", "postgres", "s.json", "", url, tok, "", "", "adm", "co-located worker"},
+		{"an admission token on a split worker", "postgres", "", pdsn, url, tok, "e", "p", "adm", "co-located worker"},
+		{"an admission token without a url is ignored", "postgres", "", "", "", "", "", "", "adm", ""},
+		{"sharded, no split", "postgres", "s.json", "", url, tok, "", "", "", ""},
+		{"sharded and split", "postgres", "s.json", pdsn, url, tok, "", "p", "", ""},
+		{"unsharded split", "postgres", "", pdsn, url, tok, "e", "p", "", ""},
+		{"co-located checks only", "mssql", "", "", url, tok, "", "", "", ""},
+		{"https anywhere", "postgres", "", "", "https://ctl.example.com", tok, "", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateCoverageConfig(tc.driver, tc.shards, tc.plugin, tc.url, tc.token, tc.engine, tc.pluginAl, time.Minute)
+			err := validateCoverageConfig(tc.driver, tc.shards, tc.plugin, tc.url, tc.token, tc.adm, tc.engine, tc.pluginAl, time.Minute)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("unexpected refusal: %v", err)
@@ -712,7 +719,7 @@ func TestCoverageConfigRefusals(t *testing.T) {
 			}
 		})
 	}
-	if err := validateCoverageConfig("postgres", "", "", "http://127.0.0.1:1", "t", "", "", 0); err == nil {
+	if err := validateCoverageConfig("postgres", "", "", "http://127.0.0.1:1", "t", "", "", "", 0); err == nil {
 		t.Fatal("a zero --coverage-enrollment-timeout was accepted")
 	}
 }

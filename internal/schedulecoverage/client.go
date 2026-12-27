@@ -66,6 +66,21 @@ func NewClient(rawURL, token string) (*Client, error) {
 	if token == "" {
 		return nil, errors.New("the enrollment token is empty")
 	}
+	u, err := controllerURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	u.Path, u.RawQuery, u.Fragment = strings.TrimRight(u.Path, "/")+EnrollPath, "", ""
+	return &Client{
+		endpoint: u.String(), token: token,
+		http:           &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		requestTimeout: defaultRequestTimeout, perTarget: DefaultMarkTimeout, initialBackoff: defaultInitialBackoff, maxBackoff: defaultMaxBackoff,
+	}, nil
+}
+
+// controllerURL validates the controller URL for both clients. Its errors never echo the
+// URL (it may carry userinfo).
+func controllerURL(rawURL string) (*url.URL, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
 		return nil, errors.New("the coverage controller URL is not a valid URL")
@@ -82,12 +97,7 @@ func NewClient(rawURL, token string) (*Client, error) {
 	default:
 		return nil, errors.New("the coverage controller URL scheme must be http or https")
 	}
-	u.Path, u.RawQuery, u.Fragment = strings.TrimRight(u.Path, "/")+EnrollPath, "", ""
-	return &Client{
-		endpoint: u.String(), token: token,
-		http:           &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		requestTimeout: defaultRequestTimeout, perTarget: DefaultMarkTimeout, initialBackoff: defaultInitialBackoff, maxBackoff: defaultMaxBackoff,
-	}, nil
+	return u, nil
 }
 
 func isLoopbackHost(h string) bool {

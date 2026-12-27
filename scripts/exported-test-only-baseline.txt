@@ -87,9 +87,6 @@ engine/wasm_cache.go	func NewWASMCache
 engine/wasm_disk_cache.go	func WasmDiskCache.LookupBytes
 engine/wasmtime_hostfuncs.go	func InterruptStats
 engine/wasmtime_hostfuncs.go	func MeasureInterrupt
-internal/schedulecoverage/lifecycle.go	func Controller.Admit
-internal/schedulecoverage/lifecycle.go	func Controller.Redeem
-internal/schedulecoverage/lifecycle.go	func Controller.Release
 internal/telemetry/tracing.go	func InitTracing
 internal/tenantdrop/testutil/audit_mssql.go	func StageAuditPairMSSQL
 migration/catalogdiff/catalogdiff.go	func AssertNoPluginObjects

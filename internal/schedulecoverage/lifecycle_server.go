@@ -36,20 +36,23 @@ const (
 	maxDrainMS     = 30_000
 )
 
-// Server serves the worker enrollment route (unchanged) and the operator lifecycle routes.
+// Server serves the worker enrollment route (unchanged), the operator lifecycle routes and,
+// once EnableAdmissions is called, the per-lineage admission routes.
 type Server struct {
 	// OperatorDeadline overrides DefaultOperatorDeadline; set it before serving.
 	OperatorDeadline time.Duration
 
-	c        *Controller
-	worker   http.Handler
-	operator [32]byte
-	hasOp    bool
+	c          *Controller
+	worker     http.Handler
+	workerHash [32]byte
+	operator   [32]byte
+	hasOp      bool
+	adm        *admissions // nil until EnableAdmissions
 }
 
 // NewServer builds the handler. An empty operatorToken serves no operator route.
 func NewServer(c *Controller, workerToken, operatorToken string) *Server {
-	s := &Server{c: c, worker: NewHandler(c, workerToken)}
+	s := &Server{c: c, worker: NewHandler(c, workerToken), workerHash: sha256.Sum256([]byte(workerToken))}
 	if operatorToken != "" {
 		s.operator, s.hasOp = sha256.Sum256([]byte(operatorToken)), true
 	}
@@ -104,6 +107,10 @@ type lineageDrain struct {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.hasOp && strings.HasPrefix(r.URL.Path, LifecyclePrefix) {
 		s.operatorRoute(w, r)
+		return
+	}
+	if s.adm != nil && strings.HasPrefix(r.URL.Path, AdmissionsPath) {
+		s.admissionRoute(w, r)
 		return
 	}
 	s.worker.ServeHTTP(w, r)

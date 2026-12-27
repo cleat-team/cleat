@@ -12,7 +12,10 @@
 // CLEAT_COVERAGE_OPERATOR_TOKEN is set, a bearer of its own that must differ from the
 // worker's. A target that can be activated also names publisher_dsn_env (the
 // cleat_coverage_publisher login) and reader_dsn_env (a runtime-role login), and the
-// registry names deployment_id. --fence-command is the program that fences a binding:
+// registry names deployment_id. A target that admits co-located workers names
+// admission_token_env, the per-lineage credential those workers present to the admission
+// routes (CLEAT_COVERAGE_ADMISSION_TOKEN on the worker side); it must differ from both
+// tokens above and from every other lineage's. --fence-command is the program that fences a binding:
 // without one every revoke and recovery refuses, because nothing could be fenced.
 package main
 
@@ -90,6 +93,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stderr 
 	writers := map[uuid.UUID]sc.MarkWriter{}
 	publishers := map[uuid.UUID]sc.PermitPublisher{}
 	readers := map[uuid.UUID]sc.EvidenceReader{}
+	admissionTokens := map[uuid.UUID]string{}
 	open := func(t *sc.EngineTarget, envName, what string) (*sql.DB, error) {
 		dsn := getenv(envName)
 		if dsn == "" {
@@ -133,6 +137,19 @@ func run(ctx context.Context, args []string, getenv func(string) string, stderr 
 			defer rdb.Close()
 			readers[t.Lineage] = sc.SQLEvidenceReader{DB: rdb, Dialect: t.Dialect}
 		}
+		if t.AdmissionTokenEnv != "" {
+			// A credential this lineage's workers present to admit. It is never logged, and
+			// an empty one refuses start: a registry that names a credential nobody holds
+			// would silently admit no worker.
+			tok := getenv(t.AdmissionTokenEnv)
+			if tok == "" {
+				return fmt.Errorf("lineage %s: the environment variable named by admission_token_env (%s) is empty", t.Lineage, t.AdmissionTokenEnv)
+			}
+			if sameSecret(tok, token) || (operatorToken != "" && sameSecret(tok, operatorToken)) {
+				return fmt.Errorf("lineage %s: the admission token (%s) must differ from the worker and operator tokens", t.Lineage, t.AdmissionTokenEnv)
+			}
+			admissionTokens[t.Lineage] = tok
+		}
 	}
 	ledger, err := sc.OpenFileLedger(*ledgerDir)
 	if err != nil {
@@ -152,13 +169,19 @@ func run(ctx context.Context, args []string, getenv func(string) string, stderr 
 	if err := ctl.EnableLifecycle(cfg); err != nil {
 		return err
 	}
+	handler := sc.NewServer(ctl, token, operatorToken)
+	if len(admissionTokens) > 0 {
+		if err := handler.EnableAdmissions(ctx, admissionTokens); err != nil {
+			return err
+		}
+	}
 	srv := &http.Server{
-		Handler:           sc.NewServer(ctl, token, operatorToken),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 	}
-	logger.Info("coverage controller listening", "addr", ln.Addr().String(), "engine_targets", len(reg.Engines), "plugin_targets", len(reg.Plugins))
+	logger.Info("coverage controller listening", "addr", ln.Addr().String(), "engine_targets", len(reg.Engines), "plugin_targets", len(reg.Plugins), "admission_targets", len(admissionTokens))
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	select {

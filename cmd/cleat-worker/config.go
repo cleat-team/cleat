@@ -682,7 +682,7 @@ var (
 	pluginDBURL             = flag.String("plugin-db", "", "Plugin runtime database as a postgres:// or postgresql:// URL with a database name. Must be distinct on the same cluster as --db or the admin shard, and requires --max-plugin-connections > 0. Empty uses the engine/admin database. Startup checks require EXECUTE on pg_catalog.pg_control_system() in each target database. Credentials can appear in process listings. No environment fallback. Not releasable yet (cleat#4879). --migrate-only initialises it. The login must be cleat_app itself; --schema must be a lowercase name.")
 	pluginMigrateDBURL      = flag.String("plugin-migrate-db", "", "Migration owner's postgres:// or postgresql:// URL with the same database name as --plugin-db. Use an owner distinct from the runtime role, which lacks DDL rights. Empty defaults to the runtime connection; requires --plugin-db when set. Startup probes the override using its own credentials. Initialisation and every later plugin migration, including each --migrate-on-start boot, need an owner distinct from cleat_app that can SET ROLE cleat_sweep; without this flag such a boot refuses. Credentials can appear in process listings. No environment fallback.")
 	coverageControllerURL   = flag.String("coverage-controller-url", "", "Registry-aware mode (cleat#5142): the base URL of the schedule coverage admission controller. Empty (the default; env CLEAT_COVERAGE_CONTROLLER_URL when the flag is empty) leaves the worker unchanged. When set, the worker verifies the coverage evidence schema and that no core migration is pending on every shard, then enrolls its resolved shard set (and plugin target) and stays closed until the controller reports every mark committed. Needs CLEAT_COVERAGE_ENROLLMENT_TOKEN. Plain http is accepted only to a loopback host. PostgreSQL and SQL Server only.")
-	coverageEngineAlias     = flag.String("coverage-engine-alias", "", "The controller's alias for this worker's engine database. Required only with --plugin-db on an unsharded worker; a sharded worker's aliases are its shards-file names. Requires --coverage-controller-url.")
+	coverageEngineAlias     = flag.String("coverage-engine-alias", "", "The controller's alias for this worker's engine database. Required with --plugin-db on an unsharded worker; on an unsharded worker without --plugin-db it is the admission alias and needs CLEAT_COVERAGE_ADMISSION_TOKEN (nothing is enrolled). A sharded worker's aliases are its shards-file names. Requires --coverage-controller-url.")
 	coveragePluginAlias     = flag.String("coverage-plugin-alias", "", "The controller's alias for this worker's plugin target. Required with --plugin-db when --coverage-controller-url is set; refused without --plugin-db.")
 	coverageEnrollTimeout   = flag.Duration("coverage-enrollment-timeout", 5*time.Minute, "How long the worker keeps retrying ONE enrollment request before exiting with status 1; a sharded and split boot sends two requests (shards, then plugin), so it can wait up to twice this. Each restart is a new enrollment. Only used with --coverage-controller-url.")
 	heartbeatMaxConnections = flag.Int("heartbeat-max-connections", 3, "Maximum database connections reserved for heartbeat writes, isolated from the execution pool so a burst of long-held connections cannot queue a heartbeat behind them (0 = no separate pool, share the execution pool as before). cleat#2009 investigation. On a sharded deployment (--shards-file), this is a PER-SHARD ceiling: each shard gets its own reserved heartbeat pool of this size (cleat#2195).")
@@ -804,12 +804,18 @@ func resolveCoverageControllerURL() {
 // CLEAT_INTERNAL_AUTH_KEY, which is the hold-veto secret.
 const coverageEnrollmentTokenEnv = "CLEAT_COVERAGE_ENROLLMENT_TOKEN" //nolint:gosec // G101: the NAME of an environment variable, not a credential; the token is read from the environment at run time and is never held in source.
 
+// coverageAdmissionTokenEnv names the per-lineage credential a co-located worker presents to
+// the controller's admission routes (cleat#5142 D-I task 5). It is environment only, like the
+// enrollment token, and is a different credential from it: the controller refuses to start
+// when the two are equal, and so does this worker.
+const coverageAdmissionTokenEnv = "CLEAT_COVERAGE_ADMISSION_TOKEN" //nolint:gosec // G101: the NAME of an environment variable, not a credential; the token is read from the environment at run time and is never held in source.
+
 // validateCoverageConfig refuses an inconsistent registry-aware configuration at boot.
 // An empty url is off: it accepts every combination except an alias that names a mode
 // that is not on. The timeout is not checked while the url is empty: it carries a
 // non-zero default, so "was it set" is not observable (see the PR's Deviations). It
 // never echoes the url or the token.
-func validateCoverageConfig(driver, shardsFile, pluginDSN, url, token, engineAlias, pluginAlias string, timeout time.Duration) error {
+func validateCoverageConfig(driver, shardsFile, pluginDSN, url, token, admissionToken, engineAlias, pluginAlias string, timeout time.Duration) error {
 	if url == "" {
 		switch {
 		case engineAlias != "":
@@ -841,8 +847,12 @@ func validateCoverageConfig(driver, shardsFile, pluginDSN, url, token, engineAli
 		return errors.New("an unsharded --plugin-db worker with --coverage-controller-url requires --coverage-engine-alias")
 	case shardsFile != "" && engineAlias != "":
 		return errors.New("--coverage-engine-alias is for an unsharded worker: a sharded worker's aliases are its shards-file names")
-	case !split && engineAlias != "":
-		return errors.New("--coverage-engine-alias is only used with --plugin-db")
+	case admissionToken != "" && (split || shardsFile != ""):
+		return fmt.Errorf("%s is for a co-located worker (unsharded, no --plugin-db): a sharded or split worker can never hold positive coverage", coverageAdmissionTokenEnv)
+	case admissionToken != "" && admissionToken == token:
+		return fmt.Errorf("%s must differ from %s", coverageAdmissionTokenEnv, coverageEnrollmentTokenEnv)
+	case !split && shardsFile == "" && (engineAlias != "") != (admissionToken != ""):
+		return fmt.Errorf("a co-located worker names its lineage with --coverage-engine-alias and proves it with %s: set both or neither", coverageAdmissionTokenEnv)
 	}
 	return nil
 }

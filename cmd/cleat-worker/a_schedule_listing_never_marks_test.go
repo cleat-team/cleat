@@ -26,6 +26,10 @@ type scheduleListingFixture struct {
 	owner   *sql.DB
 	factory engine.StoreFactory
 	mux     *http.ServeMux
+	// app is the runtime-role pool (cleat_app on PostgreSQL, a login only in cleat_app_role on
+	// SQL Server): the same pool the routes read through.
+	app     *sql.DB
+	dialect testutil.Dialect
 }
 
 func newScheduleListingFixture(t *testing.T, dialect testutil.Dialect, tenant uuid.UUID) scheduleListingFixture {
@@ -101,7 +105,7 @@ func newScheduleListingFixture(t *testing.T, dialect testutil.Dialect, tenant uu
 	if err := p.RegisterRoutes(&pluginBodyLimitRouter{mux: mux, defaultLimit: *pluginMaxBodySize, currentPlugin: p.Info().Name}); err != nil {
 		t.Fatal(err)
 	}
-	return scheduleListingFixture{owner: owner, factory: factory, mux: mux}
+	return scheduleListingFixture{owner: owner, factory: factory, mux: mux, app: app, dialect: dialect}
 }
 
 func requestScheduleListing(handler http.Handler, tenant uuid.UUID, path string) *httptest.ResponseRecorder {
@@ -210,6 +214,15 @@ func seedSQLServerPeerSchedule(t *testing.T, owner *sql.DB, tenant, scheduleID u
 }
 
 func TestScheduleListingsNeverMarkWithLegacyShardedPostgresWorker(t *testing.T) {
+	legacyShardedStates(t, nil)
+}
+
+// legacyShardedStates is the legacy [B, A] sharded scenario through its running, stopped and
+// restarted states. perState, when set, runs inside each state's subtest after the listing
+// assertions, with A (the worker under test) and the tenant; the scenario's own assertions
+// are unchanged by it.
+func legacyShardedStates(t *testing.T, perState func(t *testing.T, state string, a, b scheduleListingFixture, tenant uuid.UUID)) {
+	t.Helper()
 	tenant := uuid.New()
 	a := newScheduleListingFixture(t, testutil.DialectPostgres, tenant)
 	b := newScheduleListingFixture(t, testutil.DialectPostgres, tenant)
@@ -298,6 +311,9 @@ func TestScheduleListingsNeverMarkWithLegacyShardedPostgresWorker(t *testing.T) 
 			}
 			assertLegacySchedule(t, shardB, false)
 			assertScheduleListingsNeverMark(t, a.mux, tenant)
+			if perState != nil {
+				perState(t, state, a, b, tenant)
+			}
 		})
 	}
 }

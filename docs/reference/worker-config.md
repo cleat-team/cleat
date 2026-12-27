@@ -1031,9 +1031,22 @@ profile.
 |------|---------|-------------|
 | string | `""` | The controller's alias for this worker's engine database |
 
-Requires `--coverage-controller-url`, and is used only by an unsharded worker
-with `--plugin-db`, where it is required. A sharded worker's aliases are the
-`name` fields of its shards file, so the flag is refused there.
+Requires `--coverage-controller-url`. An unsharded worker with `--plugin-db`
+requires it: it is that worker's engine alias, and the worker enrolls it. An
+unsharded worker **without** `--plugin-db` (co-located) may set it together with
+`CLEAT_COVERAGE_ADMISSION_TOKEN`, and then it is only the alias the worker asks
+the controller to admit it under: nothing is enrolled and no mark is written. The
+alias and the token are set together or not at all. A sharded worker's aliases
+are the `name` fields of its shards file, so the flag is refused there.
+
+`CLEAT_COVERAGE_ADMISSION_TOKEN` is environment only, like
+`CLEAT_COVERAGE_ENROLLMENT_TOKEN`, and is a different credential from it: boot
+refuses the two equal, refuses the token with `--shards-file` or `--plugin-db`
+(such a worker can never hold positive coverage), and ignores it without
+`--coverage-controller-url`. It is the registry's `admission_token_env` value
+for that lineage. At boot a co-located worker logs `schedule coverage eligible`
+or `schedule coverage withheld` and releases its admission; nothing reads the
+result yet, and no listing is marked (cleat#5142 task 5).
 
 ---
 
@@ -2686,8 +2699,8 @@ The sections above carry the full description of each flag that has one.
 | `--concurrency-key-expiry-window` | duration | `5m0s` | How far ahead cleat_concurrency_keys_expiring_soon looks. A key inside this window is one the sweep owes shortly; a rising count is the leading indicator of a sweep falling behind. |
 | `--connection-budget` | int | `0` | Total database connections this worker may open across ALL its pools (0 = unset, no check). The census includes core, plugin, adaptive flusher, shard, migration, heartbeat, tenant role provisioning and per-tenant pools where configured. When set, the worker logs the breakdown at startup and refuses to start if its fixed pools alone exceed it. cleat#1486 |
 | `--cors-allowed-origins` | string | `""` | Comma-separated list of exact origins (e.g. https://app.example.com) allowed to make cross-origin requests to this worker's HTTP API. Empty (default) disables CORS entirely -- no preflight handling, no Access-Control-* response headers. Never "*"; origins are matched by exact string equality. See docs/reference/worker-config.md before enabling this on a deployment that is not behind the recommended same-origin proxy (#2344) |
-| `--coverage-controller-url` | string | `""` | Registry-aware mode (cleat#5142): the base URL of the schedule coverage admission controller. Empty (the default; env CLEAT_COVERAGE_CONTROLLER_URL when the flag is empty) leaves the worker unchanged. When set, the worker verifies the coverage evidence schema and that no core migration is pending on every shard, then enrolls its resolved shard set (and plugin target) and stays closed until the controller reports every mark committed. Needs CLEAT_COVERAGE_ENROLLMENT_TOKEN. Plain http is accepted only to a loopback host. PostgreSQL and SQL Server only. |
-| `--coverage-engine-alias` | string | `""` | The controller's alias for this worker's engine database. Required only with --plugin-db on an unsharded worker; a sharded worker's aliases are its shards-file names. Requires --coverage-controller-url. |
+| `--coverage-controller-url` | string | `""` | Registry-aware mode (cleat#5142): the base URL of the schedule coverage admission controller. Empty (the default; env CLEAT_COVERAGE_CONTROLLER_URL when the flag is empty) leaves the worker unchanged. When set, the worker verifies the coverage evidence schema and that no core migration is pending on every shard, then enrolls its resolved shard set (and plugin target) and stays closed until the controller reports every mark committed. Needs CLEAT_COVERAGE_ENROLLMENT_TOKEN (and, for a co-located worker, CLEAT_COVERAGE_ADMISSION_TOKEN with --coverage-engine-alias). Plain http is accepted only to a loopback host. PostgreSQL and SQL Server only. |
+| `--coverage-engine-alias` | string | `""` | The controller's alias for this worker's engine database. Required with --plugin-db on an unsharded worker; on an unsharded worker without --plugin-db it is the admission alias and needs CLEAT_COVERAGE_ADMISSION_TOKEN (nothing is enrolled); a sharded worker's aliases are its shards-file names. Requires --coverage-controller-url. |
 | `--coverage-enrollment-timeout` | duration | `5m0s` | How long the worker keeps retrying ONE enrollment request before exiting with status 1; a sharded and split boot sends two requests (shards, then plugin), so it can wait up to twice this. Each restart is a new enrollment. Only used with --coverage-controller-url. |
 | `--coverage-plugin-alias` | string | `""` | The controller's alias for this worker's plugin target. Required with --plugin-db when --coverage-controller-url is set; refused without --plugin-db. |
 | `--create-org` | string | `""` | Create an org with the given name, print its UUID, and exit (PostgreSQL and SQL Server; MySQL is single-tenant) |
