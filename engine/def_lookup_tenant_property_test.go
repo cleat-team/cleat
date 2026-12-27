@@ -44,7 +44,7 @@ package engine
 //     `USING (tenant_id = assert_tenant_set() OR tenant_id = '00000000-...')`,
 //     so a default-tenant definition was readable by every tenant -- the read
 //     side of the adoption window. **That clause is gone**, dropped by
-//     migration 035 along with canAdoptDef when D7 landed, exactly as this
+//     the D7 tenant-key migration (retired by the schema rebaseline) along with canAdoptDef when D7 landed, exactly as this
 //     comment predicted. The policy is now plain
 //     `tenant_id = cleat.assert_tenant_set()`. Confirm with
 //     `grep -rn "assert_tenant_set() OR" migrations/postgres/*.sql`, which

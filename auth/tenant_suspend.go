@@ -33,7 +33,7 @@ import (
 // PostgreSQL's is not, and a predicate would make the same principal string mean two things.
 //
 // Suspending a tenant that is already suspended succeeds and changes nothing, including when an admin made
-// the suspension: it takes nothing from anyone.
+// the suspension: it takes nothing from anyone. A suspend never moves the tenant's drain fence.
 //
 // PostgreSQL and SQL Server only: created_by exists on neither of MySQL's tables.
 func (s *TenantStore) SuspendTenantByCreator(ctx context.Context, tenantID uuid.UUID, creator string) error {
@@ -59,7 +59,7 @@ func (s *TenantStore) SuspendTenantByCreator(ctx context.Context, tenantID uuid.
 	if createdBy == "" || createdBy != creator {
 		return ErrTenantNotFound
 	}
-	if _, err := tx.ExecContext(ctx, setTenantSuspendedStmt(s.dialect), true, tenantID); err != nil {
+	if _, err := setTenantSuspendedOn(ctx, tx, s.dialect, true, tenantID); err != nil {
 		return err
 	}
 	return tx.Commit()

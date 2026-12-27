@@ -4,9 +4,9 @@ package engine
 // not a leak but WRONG CODE EXECUTING.
 //
 // D7 (3.77) made this reachable, which is worth stating plainly: before
-// migration 035 two tenants could not both hold a definition called
+// the D7 tenant-key migration two tenants could not both hold a definition called
 // "order-processor", so `WHERE name = @p1 AND version = @p2` identified exactly
-// one row even on a connection with no tenant filtering. After 035 it does not.
+// one row even on a connection with no tenant filtering. After it, it does not.
 // On a dbo.cleat_admin login -- AT THE TIME this was written, the login a
 // multi-tenant SQL Server deployment's dispatch loop had to use, because
 // GetDueSchedulesAcrossTenants and the cross-tenant claim required it. #1926

@@ -171,7 +171,7 @@ func TestTwoTenantsEachHoldTheirOwnDefinitionOfOneName(t *testing.T) {
 // tenant by design (`tenant_id = cleat.assert_tenant_set() OR tenant_id =
 // '000…'`), every definition was a shared definition.
 //
-// THAT CLAUSE IS GONE, dropped by migration 035 when D7 landed (#594,
+// THAT CLAUSE IS GONE, dropped by the D7 tenant-key migration when D7 landed (#594,
 // 2026-09-02) -- see engine/def_lookup_tenant_property_test.go's fuller
 // note on the same removal, and cleat#2620, which found a CHANGELOG entry
 // still advising the now-nonexistent behaviour.
