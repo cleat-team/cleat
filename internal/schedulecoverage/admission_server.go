@@ -125,9 +125,11 @@ func (a *admissions) sweep(lineage uuid.UUID) {
 	}
 }
 
-// drop is the one way a handle leaves the table: it releases the controller's admission,
-// then deletes the entry, so an admission can never outlive its handle. Release is
-// idempotent and wakes a draining revoke.
+// drop is the one way a handle leaves the table: it deletes the entry under the lock, then
+// releases the controller's admission straight after, outside it. The order is
+// delete-then-release so no later redeem or release can find the handle while its admission
+// is being released; the admission is released on this same call, so it does not outlive the
+// call that dropped its handle. Release is idempotent and wakes a draining revoke.
 func (a *admissions) drop(handle string, e *handleEntry) {
 	a.mu.Lock()
 	if cur, ok := a.handles[handle]; ok && cur == e {
