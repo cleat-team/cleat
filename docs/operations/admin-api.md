@@ -418,7 +418,9 @@ tenant data for [complete tenant deletion](#dropping-a-tenant).
 `POST /api/admin/tenants/{tenant}/suspend` and `POST /api/admin/tenants/{tenant}/resume` set and clear a tenant's
 `suspended` flag. A suspended tenant may not start new workflows; `cleatctl suspend-tenant` documents exactly what
 else it does and does not stop (runs already executing are not stopped). Suspending deletes nothing, and resume
-undoes it. Both answer `200 {"tenant_id": "...", "suspended": true|false}` and are idempotent. They exist because
+undoes it. Both answer `200 {"tenant_id": "...", "suspended": true|false}`. Suspend is idempotent. Resume is idempotent
+for the flag only: every resume also moves the tenant's `fence` (see [Planning a drop](#planning-a-drop)), including a
+repeated resume and a resume of a tenant that was never suspended. They exist because
 dropping a tenant (a later step) requires the tenant to be suspended first, and a service that creates tenants must
 be able to take that step for the ones it made without holding a key that can suspend anyone's.
 
@@ -454,7 +456,8 @@ will require, without removing anything (cleat#3552). It is `cleatctl drop-tenan
 service that provisioned the tenant. It answers `200` with counts only, never a row:
 
 ```json
-{"tenant_id": "...", "name": "acme", "suspended": true, "unsettled_runs": 0, "unsettled_internal_runs": 0,
+{"tenant_id": "...", "name": "acme", "suspended": true, "fence": 4, "now": "2026-12-27T10:00:00.123456Z",
+ "unsettled_runs": 0, "unsettled_internal_runs": 0,
  "tables": [{"table": "workflow_instances", "rows": 12}, ...], "total_rows": 140,
  "plugin_tables": [{"table": "public.my_plugin_rows", "rows": 3}],
  "uncounted_plugin_tables": [], "skipped_plugin_tables": [],
@@ -462,6 +465,11 @@ service that provisioned the tenant. It answers `200` with counts only, never a 
               {"table": "admin.plugin_dep_overrides", "reason": "append-only audit record of an operator using ..."}]}
 ```
 
+- `now` is the database's clock at the moment the plan's header was read (`clock_timestamp()` on PostgreSQL,
+  `SYSUTCDATETIME()` on SQL Server), in UTC. Compare a deadline against it, never against the caller's own clock.
+- `fence` is the tenant's drain fence: a value of one global sequence that every resume moves, to the next value of the
+  sequence, and no suspend moves. A resume of a tenant that was never suspended moves it too. In this release no
+  route compares it; it is reported so a later step can detect that a resume happened between two reads.
 - `unsettled_runs` is the number of the tenant's runs that have not reached a terminal status (not `done`, `failed`,
   `dead_lettered`, `terminated` or `cancelled`). A drop will require it to be `0` and `suspended` to be `true`. Note that
   suspending a tenant does not make runs that were already started finish; it stops new ones.

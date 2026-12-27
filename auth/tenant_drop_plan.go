@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,6 +19,13 @@ type DropPlanHeader struct {
 	Name        string
 	Suspended   bool
 	Incarnation int64
+
+	// DrainFence is the tenant row's drain_fence at this read (cleat#3552, S5c-2a).
+	DrainFence int64
+
+	// Now is the database's clock at this read, in UTC: clock_timestamp() on PostgreSQL, SYSUTCDATETIME() on
+	// SQL Server. It comes from the same statement as the rest of the header.
+	Now time.Time
 
 	// CreatedBy is the principal that created the tenant, or "" for one made offline. The caller
 	// compares it, as the suspend and confirm routes do.
@@ -33,18 +41,20 @@ func (s *TenantStore) DropPlanHeader(ctx context.Context, tenantID uuid.UUID) (D
 	var q string
 	switch s.dialect {
 	case DialectPostgres:
-		q = `SELECT name, suspended, COALESCE(created_by, ''), incarnation FROM admin.tenants WHERE tenant_id = $1`
+		q = `SELECT name, suspended, COALESCE(created_by, ''), incarnation, drain_fence, clock_timestamp() FROM admin.tenants WHERE tenant_id = $1`
 	case DialectMSSQL:
-		q = `SELECT name, suspended, ISNULL(created_by, N''), incarnation FROM admin.tenants WHERE tenant_id = @p1`
+		q = `SELECT name, suspended, ISNULL(created_by, N''), incarnation, drain_fence, SYSUTCDATETIME() FROM admin.tenants WHERE tenant_id = @p1`
 	default:
 		return h, fmt.Errorf("auth: a drop plan is not available on %s", s.dialect)
 	}
-	if err := s.db.QueryRowContext(ctx, q, tenantID.String()).Scan(&h.Name, &h.Suspended, &h.CreatedBy, &h.Incarnation); err != nil {
+	if err := s.db.QueryRowContext(ctx, q, tenantID.String()).Scan(&h.Name, &h.Suspended, &h.CreatedBy, &h.Incarnation, &h.DrainFence, &h.Now); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return h, ErrTenantNotFound
 		}
 		return h, err
 	}
+	// SYSUTCDATETIME() scans without a location, and a PostgreSQL timestamptz scans in the session's.
+	h.Now = h.Now.UTC()
 	return h, nil
 }
 

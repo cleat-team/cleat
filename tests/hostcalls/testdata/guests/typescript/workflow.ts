@@ -193,7 +193,9 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       // host's text (`valueText`), which Go and Python return; `value` is the SDK's decoded form of it (cleat#5211).
       const snap = await ctx.pollChild(str(st, step, "run_id", ""));
       if (snap.status === "pending") return ok({ status: "running" });
-      if (snap.status === "rejected") return ok({ status: "failed" });
+      // cleat#5227: a failed child is an answer with the child's error beside the status, as every guest states it; `reason` is the SDK's own
+      // CleatError, built from the host's message.
+      if (snap.status === "rejected") return ok(document({ status: "failed", error: snap.reason.message }));
       return ok(document({ status: "completed", result: snap.valueText }));
     }
     case "side_effect_recorded": {
@@ -306,8 +308,16 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       );
     }
     case "await_any_child": {
-      const won = await ctx.awaitAny(strings(st, step, "run_ids"));
-      return ok(document({ run_id: won.runId, result: won.valueText }));
+      try {
+        const won = await ctx.awaitAny(strings(st, step, "run_ids"));
+        return ok(document({ run_id: won.runId, result: won.valueText }));
+      } catch (e) {
+        // cleat#5227: a failed WINNER is an answer, not a host error. The SDK rejects it with the child's own error tagged with the child it
+        // came from (`childRunId`, groups/children.ts `tag`); a host error is untagged and stays a raise.
+        const runId = (e as { childRunId?: unknown }).childRunId;
+        if (e instanceof Error && typeof runId === "string") return ok(document({ run_id: runId, error: e.message }));
+        throw e;
+      }
     }
     case "await_promise": {
       const got = await ctx.awaitPromise(str(st, step, "promise_id", ""), timeout(st, step, "timeout_ms", 0));

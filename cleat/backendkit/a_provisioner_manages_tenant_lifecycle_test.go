@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 var _ func(*Provisioner, context.Context, string, AuditDisposition) (DropTenantReply, error) = (*Provisioner).DropTenant
@@ -84,6 +85,16 @@ func TestProvisionerTenantLifecycle(t *testing.T) {
 		got, err := p.DropPlan(t.Context(), lifecycleTenantID)
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("plan = %+v, %v, want %+v", got, err, want)
+		}
+	})
+	t.Run("plan-fence-and-clock", func(t *testing.T) {
+		p, _ := lifecycleWorker(t, http.MethodGet, "/drop-plan", http.StatusOK, `{"fence":7,"now":"2026-12-27T10:00:00.123456Z"}`)
+		plan, err := p.DropPlan(t.Context(), lifecycleTenantID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Fence == nil || *plan.Fence != 7 || plan.Now == nil || !plan.Now.Equal(time.Date(2026, 12, 27, 10, 0, 0, 123456000, time.UTC)) {
+			t.Fatalf("plan fence/now = %v / %v, want 7 and 2026-12-27T10:00:00.123456Z", plan.Fence, plan.Now)
 		}
 	})
 	for _, tc := range []struct {

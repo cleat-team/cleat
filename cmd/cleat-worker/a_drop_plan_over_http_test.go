@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/cleat/backendkit"
@@ -249,5 +250,53 @@ func TestADropPlanCarriesTheTenantIncarnation(t *testing.T) {
 	got, err := sdk.DropPlan(t.Context(), planTenantID)
 	if err != nil || got.Incarnation == nil || *got.Incarnation != 42 {
 		t.Fatalf("backendkit plan = %+v, %v", got, err)
+	}
+}
+
+// TestADropPlanCarriesTheFenceAndTheDatabaseClock pins the two wire fields S5c-2a adds: the plan copies the
+// header's fence and clock, and both are always emitted, a zero fence included.
+func TestADropPlanCarriesTheFenceAndTheDatabaseClock(t *testing.T) {
+	path := "/api/admin/tenants/" + planTenantID + "/drop-plan"
+	now := time.Date(2026, 12, 27, 10, 0, 0, 123456789, time.UTC)
+
+	f, fp, _ := planFixture(t)
+	fp.planHeader.DrainFence = 9
+	fp.planHeader.Now = now
+	w := doBody(f.chainFixture, http.MethodGet, path, f.adminKey, ``)
+	if w.Code != http.StatusOK {
+		t.Fatalf("admin = %d %s; want 200", w.Code, w.Body.String())
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got := string(raw["fence"]); got != "9" {
+		t.Errorf(`"fence" = %s, want 9 (body %s)`, got, w.Body.String())
+	}
+	if got, want := string(raw["now"]), `"`+now.Format(time.RFC3339Nano)+`"`; got != want {
+		t.Errorf(`"now" = %s, want %s`, got, want)
+	}
+
+	server := httptest.NewServer(f.handler)
+	defer server.Close()
+	sdk := backendkit.NewProvisioner(backendkit.New(server.URL, backendkit.WithAPIKey(f.adminKey)))
+	got, err := sdk.DropPlan(t.Context(), planTenantID)
+	if err != nil || got.Fence == nil || *got.Fence != 9 || got.Now == nil || !got.Now.Equal(now) {
+		t.Fatalf("backendkit plan = %+v, %v; want fence 9 and now %s", got, err, now)
+	}
+
+	// A zero fence is still on the wire: the field has no omitempty.
+	f, fp, _ = planFixture(t)
+	fp.planHeader.DrainFence = 0
+	w = doBody(f.chainFixture, http.MethodGet, path, f.adminKey, ``)
+	raw = nil
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got := string(raw["fence"]); got != "0" {
+		t.Errorf(`a zero fence is %q on the wire, want "0" (body %s)`, got, w.Body.String())
+	}
+	if _, ok := raw["now"]; !ok {
+		t.Errorf(`"now" is missing from %s`, w.Body.String())
 	}
 }

@@ -161,14 +161,22 @@ public sealed partial class HostCalls
     /// workflow completes or is cancelled. Nothing comes back, not even the run id.
     /// </summary>
     /// <remarks>
-    /// <b>A start that failed is not reported.</b> The host records the call and answers success even when its child-workflow store refused
-    /// the start or there is no store at all, and the run id it records is then a made-up one (cleat#4114). Check for the run by other means
-    /// when it matters.
+    /// <b>A start the child-workflow store refuses is reported.</b> The call throws <see cref="CleatCallException"/> with
+    /// <see cref="CleatCallException.Code"/> 0 and the message <c>run-detached failed: host status code 3</c>. The engine's own message
+    /// (<c>detached run "name": start failed: ...</c>) does not reach this method: the component call returns a bare 64-bit word, and the
+    /// text here is built from its low byte. The engine records the refusal as an event with its message and no run id, so a replay
+    /// refuses again with the same word instead of finding nothing at that step (cleat#4114). Until that fix the host dropped the store's
+    /// error, recorded a made-up run id and answered success.
+    /// <para>
+    /// <b>With no child-workflow store configured at all, nothing is started and nothing is reported.</b> An embedding that has none (a
+    /// development runner, a unit test) cannot start a run; the host records a synthesised run id and answers success, exactly as
+    /// <c>child_workflow</c> does without a store. A worker configures a store, so this does not arise there.
+    /// </para>
     /// </remarks>
     /// <param name="name">The definition's name: letters, digits, <c>.</c>, <c>_</c>, <c>-</c>.</param>
     /// <param name="inputJson">The new run's input as JSON.</param>
-    /// <exception cref="CleatCallException">The host refused the name, or this call is not the one the history recorded at this step (a replay
-    /// divergence): the base type, <see cref="CleatCallException.Code"/> 0.</exception>
+    /// <exception cref="CleatCallException">The host refused the name or the input, the child-workflow store refused the start, or this call is
+    /// not the one the history recorded at this step (a replay divergence): the base type, <see cref="CleatCallException.Code"/> 0.</exception>
     public void RunDetached(string name, string inputJson)
     {
         ArgumentNullException.ThrowIfNull(name);

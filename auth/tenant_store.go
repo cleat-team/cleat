@@ -474,7 +474,21 @@ func (s *TenantStore) RevokeExpiredOAuthAPIKeys(ctx context.Context) (int64, err
 	return res.RowsAffected()
 }
 
-// SetTenantSuspended sets or clears a tenant's suspended flag.
+// TenantFence is what a write of a tenant's suspended flag leaves on its row: the tenant's drain fence and
+// its incarnation (cleat#3552, S5c-2a). PostgreSQL and SQL Server only; MySQL's tenants has neither column
+// (D41), so a MySQL write answers the zero value.
+type TenantFence struct {
+	// DrainFence is a value of one global sequence. Every write of suspended = false moves it, to the
+	// sequence's next value and whatever the old value was; a write of suspended = true never does.
+	DrainFence int64
+
+	// Incarnation is the tenant's incarnation, which no write of the flag changes.
+	Incarnation int64
+}
+
+// SetTenantSuspended sets or clears a tenant's suspended flag. It is SetTenantSuspendedReturning without
+// the row it answers: every caller that does not need the fence still bumps it, because there is one
+// statement.
 //
 // Extracted from cmd/cleatctl/suspendtenant.go, which used to inline this
 // UPDATE directly. cleatctl calls this now, and so does
@@ -484,9 +498,7 @@ func (s *TenantStore) RevokeExpiredOAuthAPIKeys(ctx context.Context) (int64, err
 // where a row lives looks like; this table has no reason to risk it a second
 // time.
 //
-// Works on every dialect. Unlike CreateTenant and the API-key writes above,
-// an UPDATE ... SET suspended = ? WHERE tenant_id = ? needs no
-// RETURNING-shaped workaround, so there is no dialect this refuses.
+// Works on every dialect.
 //
 // Returns ErrTenantNotFound when the update affects zero rows, rather than
 // succeeding silently. A caller acting on a tenant id it did not just read
@@ -494,32 +506,95 @@ func (s *TenantStore) RevokeExpiredOAuthAPIKeys(ctx context.Context) (int64, err
 // be able to tell "suspended" from "no such tenant" rather than getting the
 // same nil error for both.
 func (s *TenantStore) SetTenantSuspended(ctx context.Context, tenantID uuid.UUID, suspended bool) error {
-	res, err := s.db.ExecContext(ctx, setTenantSuspendedStmt(s.dialect), suspended, tenantID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return fmt.Errorf("%w: %s", ErrTenantNotFound, tenantID)
-	}
-	return nil
+	_, err := s.SetTenantSuspendedReturning(ctx, tenantID, suspended)
+	return err
 }
 
-// setTenantSuspendedStmt mirrors createAPIKeyStmt's per-dialect table naming:
-// admin.tenants on PostgreSQL and SQL Server, the unqualified tenants on
-// MySQL, which has no admin schema.
-func setTenantSuspendedStmt(dialect string) string {
-	switch dialect {
+// SetTenantSuspendedReturning is SetTenantSuspended, and answers the tenant's drain fence and incarnation as
+// the write left them (cleat#3552, S5c-2a).
+//
+// Every write of suspended = false moves the drain fence to the next value of admin.tenant_drain_fence_seq,
+// including a resume of a tenant that was never suspended and a repeated resume; a write of true leaves it
+// alone. "Idempotent" therefore describes the flag only, not the fence. Until S5c-2a a resume wrote one bit
+// and needed no RETURNING-shaped workaround; it now does on PostgreSQL and SQL Server, and MySQL keeps the
+// old write.
+//
+// On MySQL the answer is the zero TenantFence: MySQL's tenants has no such columns (D41).
+//
+// Returns ErrTenantNotFound when no row matches.
+func (s *TenantStore) SetTenantSuspendedReturning(ctx context.Context, tenantID uuid.UUID, suspended bool) (TenantFence, error) {
+	switch s.dialect {
 	case DialectMySQL:
-		return `UPDATE tenants SET suspended = ? WHERE tenant_id = ?`
+		res, err := s.db.ExecContext(ctx, `UPDATE tenants SET suspended = ? WHERE tenant_id = ?`, suspended, tenantID)
+		if err != nil {
+			return TenantFence{}, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return TenantFence{}, err
+		}
+		if n == 0 {
+			return TenantFence{}, fmt.Errorf("%w: %s", ErrTenantNotFound, tenantID)
+		}
+		return TenantFence{}, nil
 	case DialectMSSQL:
-		return `UPDATE admin.tenants SET suspended = @p1 WHERE tenant_id = @p2`
+		// One transaction: the statement draws a sequence value and then writes it or not.
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return TenantFence{}, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		f, err := setTenantSuspendedOn(ctx, tx, s.dialect, suspended, tenantID)
+		if err != nil {
+			return TenantFence{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return TenantFence{}, err
+		}
+		return f, nil
 	default:
-		return `UPDATE admin.tenants SET suspended = $1 WHERE tenant_id = $2`
+		return setTenantSuspendedOn(ctx, s.db, s.dialect, suspended, tenantID)
 	}
+}
+
+// setTenantSuspendedOn is the one statement that writes admin.tenants.suspended on PostgreSQL and SQL Server,
+// run on q, which is the pool or a transaction. It scans the row the statement answers, so no caller leaves it
+// unread.
+//
+// PostgreSQL moves the fence in a CASE, which evaluates nextval only for a resume. SQL Server does not take
+// NEXT VALUE FOR inside a CASE, so the batch draws @f first: a suspend spends a sequence value and writes
+// none, and a gap is harmless because a fence only has to differ. The SQL Server UPDATE answers through
+// OUTPUT ... INTO a table variable: admin.tenants has an AFTER UPDATE trigger
+// (admin.trg_tenants_org_id_immutable), and SQL Server refuses a bare OUTPUT on such a table (Msg 334).
+//
+// MySQL has neither column and is refused here, so that a caller cannot route it through a statement whose
+// no-row answer is not an UPDATE's.
+func setTenantSuspendedOn(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, dialect string, suspended bool, id uuid.UUID) (TenantFence, error) {
+	var stmt string
+	switch dialect {
+	case DialectMSSQL:
+		stmt = `DECLARE @f bigint = NEXT VALUE FOR admin.tenant_drain_fence_seq;
+DECLARE @out TABLE (drain_fence bigint NOT NULL, incarnation bigint NOT NULL);
+UPDATE admin.tenants
+   SET suspended = @p1, drain_fence = CASE WHEN @p1 = 1 THEN drain_fence ELSE @f END
+OUTPUT INSERTED.drain_fence, INSERTED.incarnation INTO @out
+ WHERE tenant_id = @p2;
+SELECT drain_fence, incarnation FROM @out;`
+	case DialectMySQL:
+		return TenantFence{}, errors.New("auth: the drain fence does not exist on MySQL")
+	default:
+		stmt = `UPDATE admin.tenants SET suspended = $1, drain_fence = CASE WHEN $1 THEN drain_fence ELSE nextval('admin.tenant_drain_fence_seq') END WHERE tenant_id = $2 RETURNING drain_fence, incarnation`
+	}
+	var f TenantFence
+	if err := q.QueryRowContext(ctx, stmt, suspended, id).Scan(&f.DrainFence, &f.Incarnation); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return TenantFence{}, fmt.Errorf("%w: %s", ErrTenantNotFound, id)
+		}
+		return TenantFence{}, err
+	}
+	return f, nil
 }
 
 // SetTenantAllowsPublicExposure sets or clears a tenant's operator opt-in for
@@ -549,8 +624,9 @@ func (s *TenantStore) SetTenantAllowsPublicExposure(ctx context.Context, tenantI
 	return nil
 }
 
-// setTenantAllowsPublicExposureStmt mirrors setTenantSuspendedStmt's per-dialect
-// table naming exactly.
+// setTenantAllowsPublicExposureStmt mirrors the per-dialect table naming of
+// setTenantSuspendedOn: admin.tenants on PostgreSQL and SQL Server, the unqualified
+// tenants on MySQL.
 func setTenantAllowsPublicExposureStmt(dialect string) string {
 	switch dialect {
 	case DialectMySQL:

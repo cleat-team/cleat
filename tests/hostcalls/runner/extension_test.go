@@ -202,6 +202,43 @@ func TestEffectsWildcardMeansExactlyOne(t *testing.T) {
 	}
 }
 
+// TestCheckEffectsUnordered (cleat#5187): a key named in effects_unordered compares as a MULTISET, and nothing else about the comparison relaxes.
+// The rows are the ones a flaky concurrent read would produce, plus the two ways a too-loose comparison would hide a real departure.
+func TestCheckEffectsUnordered(t *testing.T) {
+	get := func(keys ...string) []Access {
+		var out []Access
+		for _, k := range keys {
+			out = append(out, Access{"child", "get", k})
+		}
+		return out
+	}
+	want := guard.Effects{"child": {"get a", "get b"}}
+	unordered := []string{"child"}
+	departs := func(got []guard.Departure) bool { return len(got) != 0 }
+	if departs(checkEffectsWith(want, unordered, get("a", "b"))) || departs(checkEffectsWith(want, unordered, get("b", "a"))) {
+		t.Error("the same two reads in either order departed under effects_unordered")
+	}
+	if !departs(checkEffectsWith(want, nil, get("b", "a"))) || !departs(checkEffects(want, get("b", "a"))) {
+		t.Error("[b,a] against [a,b] did not depart when ordered: the ordered comparison was weakened")
+	}
+	if !departs(checkEffectsWith(want, unordered, get("a", "a"))) {
+		t.Error("[a,a] against [a,b] passed as unordered: duplicates must count, so this is a multiset and not a set")
+	}
+	// The row that separates a multiset from a SET: both sides collapse to {a,b}, so only a count-aware comparison sees the difference.
+	if !departs(checkEffectsWith(guard.Effects{"child": {"get a", "get b", "get b"}}, unordered, get("a", "a", "b"))) {
+		t.Error("[a,a,b] against [a,b,b] passed as unordered: the comparison deduplicates, so it is a set and not a multiset")
+	}
+	if !departs(checkEffectsWith(want, unordered, get("a"))) || !departs(checkEffectsWith(want, unordered, get("a", "b", "c"))) {
+		t.Error("a missing or an extra read passed as unordered")
+	}
+	// Another key in the same block keeps its order, and a key not named keeps it even when a sibling is relaxed.
+	mixed := guard.Effects{"child": {"get a", "get b"}, "service": {"svc/x", "svc/y"}}
+	acc := append(get("b", "a"), Access{"service", "call", "svc/y"}, Access{"service", "call", "svc/x"})
+	if got := checkEffectsWith(mixed, unordered, acc); len(got) != 1 || got[0].Assertion != "effects.service" {
+		t.Errorf("a service list in the wrong order under an unordered child list: %v, want exactly one departure, on effects.service", got)
+	}
+}
+
 // --- 4d: a signal-store failure mode ---
 
 // TestSignalDeliveryFailureReachesTheGuestAsCode3: a delivery the store fails is reported to the guest (cleat#4102), and the failed delivery is

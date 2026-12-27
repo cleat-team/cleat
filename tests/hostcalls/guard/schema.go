@@ -78,7 +78,9 @@ type Effects map[string][]string
 type Replay struct {
 	Expect  string  `json:"expect"`
 	Effects Effects `json:"effects"`
-	Steps   []Step  `json:"steps"`
+	// EffectsUnordered names effect keys of Effects whose list compares as a multiset (cleat#5187; guard/unordered.go has the rules).
+	EffectsUnordered []string `json:"effects_unordered"`
+	Steps            []Step   `json:"steps"`
 }
 
 type Want struct {
@@ -89,6 +91,7 @@ type Want struct {
 	Answer           map[string]json.RawMessage   `json:"answer"`
 	Outcomes         []Outcome                    `json:"outcomes"`
 	Effects          Effects                      `json:"effects"`
+	EffectsUnordered []string                     `json:"effects_unordered"`
 	Suspended        *Suspension                  `json:"suspended"`
 	Trace            map[Mode]Trace               `json:"trace"`
 }
