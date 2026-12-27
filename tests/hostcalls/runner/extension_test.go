@@ -224,6 +224,10 @@ func TestCheckEffectsUnordered(t *testing.T) {
 	if !departs(checkEffectsWith(want, unordered, get("a", "a"))) {
 		t.Error("[a,a] against [a,b] passed as unordered: duplicates must count, so this is a multiset and not a set")
 	}
+	// The row that separates a multiset from a SET: both sides collapse to {a,b}, so only a count-aware comparison sees the difference.
+	if !departs(checkEffectsWith(guard.Effects{"child": {"get a", "get b", "get b"}}, unordered, get("a", "a", "b"))) {
+		t.Error("[a,a,b] against [a,b,b] passed as unordered: the comparison deduplicates, so it is a set and not a multiset")
+	}
 	if !departs(checkEffectsWith(want, unordered, get("a"))) || !departs(checkEffectsWith(want, unordered, get("a", "b", "c"))) {
 		t.Error("a missing or an extra read passed as unordered")
 	}
