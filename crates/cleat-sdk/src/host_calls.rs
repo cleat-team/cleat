@@ -572,9 +572,9 @@ mod imports {
 
 // set_defer_phase reports the start and end of the guest's defer drain.
 //
-// A free function rather than a HostCalls method: defer::run_deferred
-// has no HostCalls value in scope, and `imports` is private to this module. It
-// is not a workflow-author API -- a generated drain calls it -- but it is `pub`
+// A free function: defer::run_deferred has no HostCalls value in scope, and
+// `imports` is private to this module. A workflow calls HostCalls::defer_phase,
+// which delegates here; the generated drain calls this directly. It is `pub`
 // because a bridge whose drain is not written in Rust needs it: cleat-js-plugin
 // drains a JavaScript registry, and without this a defer body's durable calls
 // would be indistinguishable from the workflow body's in the recorded history,
@@ -1058,6 +1058,28 @@ impl HostCalls {
     /// nothing, so it has no stop test (ABI.md 2.10c) and answers inside a defer segment.
     pub fn interrupt_requested(&self) -> bool {
         unsafe { imports::cleat_interrupt_requested() != 0 }
+    }
+
+    /// Tell the host that the code running next is, or is no longer, a defer drain.
+    ///
+    /// This is the low-level bracket [`crate::defer`]'s drain already makes around every deferred function, exposed so a program
+    /// can make it itself. Workflow code should not need it, and calling it is the unusual case. It is a supported call, not a
+    /// test hook, but a low-level one.
+    ///
+    /// What it does, read from the engine and not from a run: it sets the host's per-session defer-phase flag and the host
+    /// answers 0 whatever the value, so there is no result to return. It records no event and takes no step. Called outside a
+    /// drain it has these consequences:
+    ///
+    /// - Events the host records while the flag is on carry `in_defer_phase`, which dead-letter classification reads and which
+    ///   the stoppable-event scans skip.
+    /// - After a suspension, calls made while a phase that began earlier is still on are exempt from the cleat#4285 refusal. A
+    ///   guest that keeps calling after a swallowed suspension can record calls that run again on resume. Pair every
+    ///   `defer_phase(true)` with a `defer_phase(false)` and call nothing that can suspend between them.
+    ///
+    /// The SDK's own guard flag ([`crate::defer::in_defer_phase`], which makes `continue_as_new` and `defer_func` refuse inside a
+    /// drain) is not touched: this method only tells the host. Off WASM it is a no-op, like the function it delegates to.
+    pub fn defer_phase(&self, on: bool) {
+        set_defer_phase(on);
     }
 
     /// Check for cancellation. Mirrors Go's PollCancellation.
@@ -4056,5 +4078,23 @@ mod coded_outcome_tests {
     fn a_word_without_an_error_is_the_response() {
         let got = coded_outcome(word(2, 0, 0), &buf_with("{}x"), || "fallback".into());
         assert_eq!(got, Ok("{}".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod defer_phase_binding_tests {
+    use super::*;
+
+    // The public call tells the host only. It must not touch the SDK's own guard flag, because that flag makes
+    // continue_as_new and defer_func refuse, and a workflow that brackets a phase by hand has not entered the drain.
+    // Off wasm32 the host call is a no-op, so this pins the half a host-target test can see: the call links, does not
+    // panic, and leaves the flag false both after `true` and after `false`.
+    #[test]
+    fn defer_phase_tells_the_host_only() {
+        let h = HostCalls;
+        h.defer_phase(true);
+        assert!(!crate::defer::in_defer_phase());
+        h.defer_phase(false);
+        assert!(!crate::defer::in_defer_phase());
     }
 }

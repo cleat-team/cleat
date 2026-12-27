@@ -77,6 +77,8 @@ class AllHostCallsCompileTest {
         h.continueAsNew("{}");
         h.continueAsNewVersioned("{}", 2);
         h.sideEffect("computed");
+        h.deferPhase(true);
+        h.deferPhase(false);
 
         // ---- signals ----
         h.pollCancellation();
