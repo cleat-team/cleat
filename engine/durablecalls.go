@@ -195,6 +195,13 @@ func callRequestIdentity(verb string, a stepArgs, rec *EventRecord) string {
 }
 
 // atEventCap reports whether this session has recorded as many durable events as --max-quota-events allows.
+//
+// THE RULE (cleat#5108). The database's event_count is authoritative across segments: the highest step + 1, every record, written when a segment ends. The count
+// compared here is what the cap is checked against WITHIN a segment, and it counts three families of recorded event: `call` (freshCall), the no-wait awaits
+// (refuseAtEventCap), and a WaitForEvent loop's claims, await slices and deliveries (waitForEventCall). A plain plugin_call, a timed await and a sleep are not
+// counted (docs/design/replay-step-dispatcher.md, the deferral). The two agree at the seed, because replay ending raises the count to the highest replayed step + 1
+// (exitReplay), and again after the segment-end append when every fresh record was a counted kind; otherwise memory lags by the uncounted ones until the next seed.
+// Replay adds nothing, so a replay from a compacted state (which keeps steps numbered and the highest step) arrives at the count the live run had.
 func (s *execSession) atEventCap() bool {
 	// The seed row (cleat#5050) is the engine's, not the guest's, so it costs the guest no event budget.
 	return s.engine.maxEventsPerWorkflow > 0 && s.eventCount-s.seedRows >= s.engine.maxEventsPerWorkflow
@@ -212,7 +219,7 @@ func (s *execSession) triggerEventCapContinueAsNew(ctx context.Context, m api.Mo
 	s.ContinueAsNew(ctx, m, s.originalInput)
 }
 
-// refuseAtEventCap is the cap check for a recorded event that does not go through freshCall (the no-wait awaits). At the cap it
+// refuseAtEventCap is the cap check for a recorded event that does not go through freshCall (the no-wait awaits, and the await slice of a WaitForEvent). At the cap it
 // triggers the continue-as-new once and reports true, and the caller returns the stop the continue-as-new set: every SDK reads
 // suspendingAwaitResult as a stop and unwinds. Below the cap it counts the event it is about to record and reports false.
 func (s *execSession) refuseAtEventCap(c *stepCtx) bool {

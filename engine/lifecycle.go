@@ -155,7 +155,16 @@ func init() { registerStepSpec(&registerUpdateHandlerStep) }
 // detect resume-from-sleep. That flag is gone: sleep now decides from elapsed
 // time, which does not require another call to have crossed the frontier
 // first. See DurableSleep and IMPROVEMENT-PLAN 3.67.
+//
+// It also reseeds the event count from the history just replayed (cleat#5108): the count becomes the larger of what the claim seeded from the database's
+// event_count and the highest replayed step + 1. event_count is written when a segment ends and read when one starts, so a segment whose worker was lost
+// leaves it short of rows that ARE in history, and a count seeded from it alone would let the next claim write past the cap. The rows are the truth. Replay
+// itself adds nothing: this raises the count once, at the point replay ends, and it is idempotent across claims (a replay of the same history lands on
+// the same number) and equal to the seed in the normal case. Compaction keeps steps numbered and keeps the highest, so a compacted replay gets the same.
 func (s *execSession) exitReplay() {
+	if s.isReplay && len(s.history) > 0 {
+		s.eventCount = max(s.eventCount, s.history[len(s.history)-1].Step+1)
+	}
 	s.isReplay = false
 }
 

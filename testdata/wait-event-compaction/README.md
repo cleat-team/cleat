@@ -147,6 +147,10 @@ So **while a run stays held, a `WaitForEvent` is not bounded by the event quota 
 at any count, and there is no horizon to give (the 84 h figure of the second draft is withdrawn). It is bounded only in live rows, by
 compaction. The ~597 checks/h L measured (199 checks in 1,199.6 s, MEASURED) is a row-production rate, not a quota clock.
 
+**Closed by cleat#5108 (2026-12-27), for the two bullets above that say the loop is not counted.** A `WaitForEvent`'s claim, await slice and delivery now increment
+`eventCount` and are checked against the cap (`execSession.waitForEventCall`, set by `waitForEventLoop` around its own `PluginCall` and await only), so the 50,000 cap is
+reached by held re-checks. This section's measurements (L's 0 at all 118 samples, Q's missing cap) were taken before it and are kept as measured. Rule: `atEventCap`'s doc comment.
+
 **How arm Q rolled over, READ:** a run that **parks** has its events written by the batch append, which sets `event_count`
 (`store_event_write.go:84`). At the cap the flush-time quota check refuses the write (`flush.go:640-641`), and that refusal starts the
 continue-as-new from inside `recordEvent` (`engine/step_dispatcher.go:136-139`, `triggerEventCapContinueAsNew`). That is why Q needed a build
@@ -224,6 +228,10 @@ shows the classifier is load-bearing but not that case c asserts on its own text
    sweep, `engine/wait_for_event.go:36-53`, cleat#3835; the re-claim of a parked run is UNMEASURED), and up to the re-check cap (300 s shipped, 1,800 s if raised) without it.
 4. **Separate gap.** A held `WaitForEvent` advances neither the database `event_count` nor the in-memory counter (READ above), so no
    quota check can see it; it is unbounded by the quota and bounded only in rows, by compaction. Carry this into the follow-up.
+   **Closed by cleat#5108 (2026-12-27):** the loop's claims, await slices and deliveries now count in memory (`waitForEventCall`, `freshPluginCall`,
+   `awaitSignalsStep.Fresh`, `deliverIfWaiting`), the cap refuses the next claim or slice before the function runs, and replay ending raises the count to the
+   history's length (`exitReplay`), so a held run reaches `--max-quota-events` and continues as new. Nothing writes `event_count` per step: the database count
+   is still written at the segment-end append. The measurements above describe the code before that change.
 
 ## Deviations
 
