@@ -1011,3 +1011,26 @@ var (
 	_ WorkflowMemoryLimitReader = (*MySQLStore)(nil)
 	_ WorkflowMemoryLimitReader = (*ShardedStore)(nil)
 )
+
+// GuardedSettleStore is implemented by a store that can run a cancel under the guard of `POST /api/workflows/{id}/cancel-guarded` (cleat#3552 S5c-1). It is optional and separate from
+// SettleReceiptStore so the unguarded verbs, their receipts and every double of them stay as they were.
+//
+// A guarded cancel is the ordinary one with two refusals added, both decided inside the transaction that does the write:
+//
+//   - the caller's tenant is read under its admin.tenants row lock (the lock a tenant drop takes) and a suspended or dropped one gets ErrTenantSuspended, before any run row is
+//     touched; a store with no notion of suspension (MySQL) skips this step;
+//   - a run whose pending_terminal_status is set, read under the run row lock, gets ErrDeferPhaseInProgress.
+//
+// Lock order is the tenant row, then run rows. A caller that holds a store which does not implement this must refuse the request rather than fall back to the unguarded verb: the
+// guard is the whole point of the route.
+type GuardedSettleStore interface {
+	CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error)
+	RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error)
+}
+
+var (
+	_ GuardedSettleStore = (*PostgresStore)(nil)
+	_ GuardedSettleStore = (*MSSQLStore)(nil)
+	_ GuardedSettleStore = (*MySQLStore)(nil)
+	_ GuardedSettleStore = (*ShardedStore)(nil)
+)

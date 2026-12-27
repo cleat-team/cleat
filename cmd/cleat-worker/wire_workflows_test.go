@@ -134,6 +134,7 @@ var familyResponses = map[[2]string]familyResponseShape{
 	{http.MethodGet, "/api/workflows/{id}"}:                                {anyOf: []string{"WorkflowInstanceWire", "QueryStateKeyWire"}},
 	{http.MethodPost, "/api/workflows/{id}/signal"}:                        {ref: "SignalReplyWire"},
 	{http.MethodPost, "/api/workflows/{id}/cancel"}:                        {ref: "SettleReplyWire"},
+	{http.MethodPost, "/api/workflows/{id}/cancel-guarded"}:                {ref: "GuardedSettleReplyWire"},
 	{http.MethodPost, "/api/workflows/{id}/retry"}:                         {ref: "RetryReplyWire"},
 	{http.MethodGet, "/api/workflows/{id}/stream"}:                         {stream: true},
 	{http.MethodGet, "/api/workflows/{id}/query"}:                          {anyOf: []string{"QueryStateKeyWire", "QueryStateMapWire"}},
@@ -351,6 +352,7 @@ func TestTheRequestMirrorsRequiredLists(t *testing.T) {
 var familyRequestBodies = map[[2]string]*bool{
 	{http.MethodPost, "/api/workflows/{id}/signal"}:                        boolPtr(true),
 	{http.MethodPost, "/api/workflows/{id}/cancel"}:                        boolPtr(true),
+	{http.MethodPost, "/api/workflows/{id}/cancel-guarded"}:                boolPtr(true),
 	{http.MethodPost, "/api/workflows/{id}/promises/{promise_id}/resolve"}: boolPtr(true),
 	{http.MethodPost, "/api/workflows/{id}/promises/{promise_id}/reject"}:  boolPtr(true),
 	{http.MethodPost, "/api/workflows/{name}/routing"}:                     boolPtr(true),

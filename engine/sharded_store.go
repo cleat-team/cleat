@@ -2134,6 +2134,41 @@ func (s *ShardedStore) RequestCancellationReceipt(ctx context.Context, workflowI
 	return SettleReceipt{SettledRun: workflowID}, shard.Store.RequestCancellation(ctx, workflowID, reason)
 }
 
+// errShardCannotGuard is what a guarded cancel returns when the shard that holds the run has a store without GuardedSettleStore. It is ErrAdminOpNotImplemented (501 at the worker),
+// and nothing is written: the unguarded verb is never the fallback, because the guard is the reason the caller asked for this form (cleat#3552 S5c-1).
+func errShardCannotGuard(shard *Shard) error {
+	return adminErrorf(ErrAdminOpNotImplemented, "the shard's store (%T) cannot run a guarded cancel", shard.Store)
+}
+
+// CancelWorkflowGuardedReceipt and RequestCancellationGuardedReceipt implement GuardedSettleStore by routing exactly as the unguarded receipts do, to the shard that holds the run
+// (cleat#3552 S5c-1). The shard's own store applies the guard in its own database, so the tenant row it locks and reads is that shard's copy: a tenant suspended on some other shard is
+// not seen here. A shard whose store cannot guard fails closed (errShardCannotGuard) rather than doing the unguarded verb.
+func (s *ShardedStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+	var r SettleReceipt
+	err := s.onHolder(ctx, "cancel_workflow", workflowID, func(shard *Shard) error {
+		gs, ok := shard.Store.(GuardedSettleStore)
+		if !ok {
+			return errShardCannotGuard(shard)
+		}
+		var err error
+		r, err = gs.CancelWorkflowGuardedReceipt(ctx, workflowID, reason)
+		return err
+	})
+	return r, err
+}
+
+func (s *ShardedStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+	shard, err := s.shardHoldingRun(ctx, "request_cancellation", workflowID)
+	if err != nil {
+		return SettleReceipt{}, err
+	}
+	gs, ok := shard.Store.(GuardedSettleStore)
+	if !ok {
+		return SettleReceipt{}, errShardCannotGuard(shard)
+	}
+	return gs.RequestCancellationGuardedReceipt(ctx, workflowID, reason)
+}
+
 // LoadEventHistoryBatch returns event histories for multiple workflow IDs
 // by dispatching per-ID to the appropriate shard.
 func (s *ShardedStore) LoadEventHistoryBatch(ctx context.Context, workflowIDs []string) (map[string][]EventRecord, error) {

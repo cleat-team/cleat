@@ -79,6 +79,7 @@ var externalRouteFixture = map[string]struct{ name, body string }{
 	"POST /api/workflows/{name}/start":                       {"start a definition", ""},
 	"POST /api/workflows/{id}/signal":                        {"signal a run", `{"signal_name":"s"}`},
 	"POST /api/workflows/{id}/cancel":                        {"cancel a run", ""},
+	"POST /api/workflows/{id}/cancel-guarded":                {"cancel a run, guarded", ""},
 	"POST /api/workflows/{id}/retry":                         {"retry a run", ""},
 	"GET /api/workflows/{id}/terminal":                       {"terminal run", ""},
 	"GET /api/workflows/{id}/history":                        {"run history", ""},

@@ -1530,12 +1530,14 @@ func (s *MSSQLStore) RequestCancellation(ctx context.Context, workflowID, reason
 }
 
 func (s *MSSQLStore) requestCancellationOnce(ctx context.Context, workflowID, reason string) error {
-	return s.requestCancellationOnceTo(ctx, workflowID, reason, nil)
+	return s.requestCancellationOnceTo(ctx, workflowID, reason, nil, false)
 }
 
 // requestCancellationOnceTo sets the flag on the END of workflowID's continue-as-new chain, under the lock that orders it against that run's continue (cleat#4340). It is the body the
 // deadlock retry wraps. A flag set on a run that then continues is carried to its successor by ContinueAsNew.
-func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, reason string, settled *string) error {
+//
+// guarded is the `cancel-guarded` form (cleat#3552 S5c-1); see preemptivelySettleOnceTo.
+func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, reason string, settled *string, guarded bool) error {
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
 	if err != nil {
 		return fmt.Errorf("request cancellation: resolve the chain: %w", err)
@@ -1545,6 +1547,13 @@ func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, 
 		return fmt.Errorf("request cancellation: begin: %w", err)
 	}
 	defer tx.Rollback()
+	if guarded {
+		if suspended, err := mssqlLockTenantSuspended(ctx, tx, s.tenantID); err != nil {
+			return fmt.Errorf("request cancellation: %w", err)
+		} else if suspended {
+			return ErrTenantSuspended
+		}
+	}
 	end, err := s.lockChainEndTx(ctx, tx, workflowID, hint)
 	if err != nil {
 		return fmt.Errorf("request cancellation: lock: %w", err)
@@ -1565,6 +1574,11 @@ func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, 
 		return fmt.Errorf("request cancellation: read the end's status: %w", err)
 	}
 	workflowID = end
+	if guarded {
+		if err := mssqlRefuseIfDeferPhase(ctx, tx, end, s.tenantID, "request cancellation"); err != nil {
+			return err
+		}
+	}
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE workflow_instances

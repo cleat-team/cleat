@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -2139,6 +2140,107 @@ func (s *apiServer) handleCancel(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	s.writeJSON(w, 200, settleReply("cancellation_requested", id, rec))
+}
+
+// handleCancelGuarded handles POST /api/workflows/{id}/cancel-guarded (cleat#3552 S5c-1).
+//
+// It is /cancel with two refusals the store decides inside the transaction that does the write -- a suspended tenant (409 `tenant_suspended`, read under the tenant row's lock) and a run
+// whose pending_terminal_status is set, which is a `terminating` run or a claimed defer segment (409 `defer_phase_in_progress`) -- and with `"guarded": true` on EVERY reply it writes.
+// A reply without the field came from a worker that has no such route.
+//
+// The prelude is /cancel's, in the same order, so a foreign run and an internal run still answer the same 404 before the store is reached. Those two 404s are written by helpers /cancel
+// and other routes share, so the field is added by guardedReplyWriter rather than by editing them.
+//
+// A store that cannot guard is refused (501), never given the unguarded verb: the guard is the reason the caller chose this route.
+func (s *apiServer) handleCancelGuarded(w http.ResponseWriter, r *http.Request, id string) {
+	gw := &guardedReplyWriter{s: s, w: w}
+	defer gw.finish()
+	w = gw
+
+	st, ok := s.callerOwnsTarget(w, r, id)
+	if !ok {
+		return
+	}
+	if s.refuseIfInternalRun(w, r, st, id, "not found") {
+		return
+	}
+	var req CancelRequest
+	if !s.decodeJSONBody(w, r, signalBodyLimit(), &req) {
+		return
+	}
+	gs, ok := st.(engine.GuardedSettleStore)
+	if !ok {
+		s.writeError(w, http.StatusNotImplemented, "this store cannot run a guarded cancel")
+		return
+	}
+
+	var rec engine.SettleReceipt
+	var err error
+	status := "cancellation_requested"
+	if req.Preemptive {
+		status = "cancelled"
+		rec, err = gs.CancelWorkflowGuardedReceipt(r.Context(), id, req.Reason)
+	} else {
+		rec, err = gs.RequestCancellationGuardedReceipt(r.Context(), id, req.Reason)
+	}
+	switch {
+	case err == nil:
+		reply := settleReply(status, id, rec)
+		s.writeJSON(w, 200, GuardedSettleReplyWire{Status: reply.Status, WorkflowID: reply.WorkflowID, ForwardedFrom: reply.ForwardedFrom, Guarded: true})
+	case errors.Is(err, engine.ErrTenantSuspended):
+		s.writeJSON(w, 409, GuardedErrorWire{Error: "tenant is suspended", Detail: "tenant_suspended", Guarded: true})
+	case errors.Is(err, engine.ErrDeferPhaseInProgress):
+		s.writeJSON(w, 409, GuardedErrorWire{Error: "workflow is in its defer phase", Detail: "defer_phase_in_progress", Guarded: true})
+	case errors.Is(err, engine.ErrWorkflowNotFound):
+		// callerOwnsTarget has answered 404 for a run this tenant does not own, so reaching here means the row went away in between.
+		s.writeError(w, 404, "not found")
+	default:
+		// 409 state_conflict for a settled run, 501 for a store that does not implement a verb, otherwise what writeStoreError makes of it.
+		s.handleAdminOpError(w, r, err)
+	}
+}
+
+// guardedReplyWriter holds a handler's reply until the handler returns, then writes it with `"guarded": true` added to its JSON object body (cleat#3552 S5c-1).
+//
+// It exists because two of the replies the guarded route must mark are written by shared helpers (callerOwnsTarget, refuseIfInternalRun) before any store call, and those helpers
+// serve routes whose bodies must not change. The status and every other field are passed through as written; a body that is not a JSON object is passed through untouched.
+type guardedReplyWriter struct {
+	s      *apiServer
+	w      http.ResponseWriter
+	status int
+	buf    bytes.Buffer
+}
+
+func (g *guardedReplyWriter) Header() http.Header { return g.w.Header() }
+
+func (g *guardedReplyWriter) WriteHeader(code int) {
+	if g.status == 0 {
+		g.status = code
+	}
+}
+
+func (g *guardedReplyWriter) Write(b []byte) (int, error) {
+	if g.status == 0 {
+		g.status = http.StatusOK
+	}
+	return g.buf.Write(b)
+}
+
+// finish writes the held reply. A handler that wrote nothing leaves the response to whoever wraps it.
+func (g *guardedReplyWriter) finish() {
+	if g.status == 0 {
+		return
+	}
+	g.w.Header().Del("Content-Length")
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(g.buf.Bytes(), &obj) == nil && obj != nil {
+		obj["guarded"] = json.RawMessage("true")
+		// Through writeJSON, the one place a response is serialised (cleat#3581).
+		g.s.writeJSON(g.w, g.status, obj)
+		return
+	}
+	g.w.WriteHeader(g.status)
+	g.w.Write(g.buf.Bytes())
 }
 
 // settleWithReceipt runs a cancel or a terminate through the store's receipt form when it has one, and through the plain verb when it does not (a test double, an older store), whose
