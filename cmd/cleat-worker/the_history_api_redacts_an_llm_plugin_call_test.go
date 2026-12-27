@@ -35,6 +35,8 @@ const (
 
 	// What the dashboard test (web/src/components/EventTimeline.test.ts) renders.
 	// Regenerate with CLEAT_WRITE_PLUGIN_CALL_REDACTION_FIXTURE=1 (see the test).
+	// The file is outside this package's directory, so `go test` does not cache
+	// on it: after editing it, run with -count=1 or a "(cached)" result is stale.
 	pluginCallRedactedFixture = "../../web/src/lib/fixtures/plugin-call-planted.redacted.json"
 )
 

@@ -13,7 +13,7 @@
   // A plugin call priced from a stand-in rate (its model is not in the provider's price table) is
   // an estimate, and a total that includes one is shown as such (cleat#2572).
   let anyEstimated = $derived(llmCalls.some((c) => c.estimated));
-  const ESTIMATE_HINT = 'estimated: the model is not in the price table';
+  const ESTIMATE_HINT = 'estimated: priced from a stand-in rate, not an exact recorded cost';
 
   let totalCost = $derived(llmCalls.reduce((s, c) => s + c.cost, 0));
   let totalTokens = $derived(llmCalls.reduce((s, c) => s + c.usage.total_tokens, 0));

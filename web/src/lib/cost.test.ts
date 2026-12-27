@@ -569,12 +569,29 @@ describe('plugin_call llm events', () => {
     expect(info!.step).toBe(7);
   });
 
-  it('C3: falls back to the price table when cost is 0 or absent', () => {
+  it('C3: keeps a recorded cost of 0, and prices an absent cost as an estimate', () => {
     const usage = { prompt_tokens: 1_000_000, completion_tokens: 1_000_000, total_tokens: 2_000_000 };
     const expected = calculateCost('gpt-4o-mini', usage); // 0.15 + 0.60
     expect(expected).toBeCloseTo(0.75, 6);
-    expect(tryParseLlmEvent(pluginChat({ usage, cost: 0, model: 'gpt-4o-mini' }))!.cost).toBeCloseTo(expected, 6);
-    expect(tryParseLlmEvent(pluginChat({ usage, model: 'gpt-4o-mini' }))!.cost).toBeCloseTo(expected, 6);
+    // absent: the dashboard's price table, marked estimated
+    const absent = tryParseLlmEvent(pluginChat({ usage, model: 'gpt-4o-mini' }))!;
+    expect(absent.cost).toBeCloseTo(expected, 6);
+    expect(absent.estimated).toBe(true);
+    // present and 0 (a local ollama call): exact, free, not estimated
+    const free = tryParseLlmEvent(pluginChat({ usage, cost: 0, model: 'llama3.2' }))!;
+    expect(free.cost).toBe(0);
+    expect(free.estimated).toBeFalsy();
+    expect(extractCostFromEvents([pluginChat({ usage, cost: 0, model: 'llama3.2' })]).totalCost).toBe(0);
+  });
+
+  it('C3b: reads the provider from the input the workflow sent, then from the model name', () => {
+    const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+    const ev = (input: string | undefined, model: string) =>
+      pluginChat({ usage, cost: 0.001, model }, { plugin_input: input });
+    expect(tryParseLlmEvent(ev('{"provider":"groq","model":"llama-3.3-70b"}', 'llama-3.3-70b'))!.provider).toBe('groq');
+    expect(tryParseLlmEvent(ev('{"provider":"openai"}', 'agent-stub-1'))!.provider).toBe('openai');
+    expect(tryParseLlmEvent(ev('not json', 'gpt-4o-mini'))!.provider).toBe('openai');
+    expect(tryParseLlmEvent(ev(undefined, 'claude-3-5-sonnet'))!.provider).toBe('anthropic');
   });
 
   it('C4: carries estimated_cost through as `estimated`', () => {

@@ -164,6 +164,8 @@ function parsePluginLlmCall(ev: EventRecord): LlmCallInfo | null {
   if (funcName !== 'chat' && funcName !== 'embed') return null;
   if (!ev.plugin_output) return null;
 
+  // `any`: the plugin's answer is an untrusted JSON document whose shape differs
+  // per provider; every field read below is guarded by a typeof check.
   let out: any;
   try {
     out = JSON.parse(ev.plugin_output);
@@ -182,29 +184,41 @@ function parsePluginLlmCall(ev: EventRecord): LlmCallInfo | null {
     total_tokens: totalTokens,
   };
 
-  // An embed's output has no model; it is in the input the workflow sent.
+  // The input the workflow sent names the provider it asked for, and an embed's
+  // output has no model, so it is read from there too.
   let model = typeof out.model === 'string' ? out.model : '';
-  if (!model && funcName === 'embed' && ev.plugin_input) {
+  let sentProvider = '';
+  if (ev.plugin_input) {
     try {
       const sent = JSON.parse(ev.plugin_input);
-      if (sent && typeof sent.model === 'string') model = sent.model;
+      if (sent && typeof sent === 'object') {
+        if (typeof sent.provider === 'string') sentProvider = sent.provider;
+        if (!model && funcName === 'embed' && typeof sent.model === 'string') model = sent.model;
+      }
     } catch {
-      // keep model ''
+      // keep model '' and no provider
     }
   }
 
-  const recorded = safeNum(out, 'cost');
-  let cost = recorded > 0 ? recorded : 0;
-  if (cost === 0 && funcName === 'chat') cost = calculateCost(model, usage);
+  // A recorded cost of 0 is the plugin's own answer (a local Ollama call is
+  // free), so it is kept. Only a cost the plugin did not record at all is priced
+  // from this file's table, and that price is a guess, so it is marked estimated.
+  const recorded = typeof out.cost === 'number' && Number.isFinite(out.cost) && out.cost >= 0 ? out.cost : null;
+  let cost = recorded ?? 0;
+  let priced = false;
+  if (recorded === null && funcName === 'chat') {
+    cost = calculateCost(model, usage);
+    priced = true;
+  }
 
   return {
     step: ev.step,
     model,
-    provider: detectProvider(model),
+    provider: sentProvider || detectProvider(model),
     function_name: funcName,
     usage,
     cost,
-    estimated: out.estimated_cost === true,
+    estimated: out.estimated_cost === true || priced,
   };
 }
 
