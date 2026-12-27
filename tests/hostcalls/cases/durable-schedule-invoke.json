@@ -31,7 +31,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); this call has no policy"
     },
     "7": {
       "na": "n/a: this call has no response buffer, so it has no output that could truncate"
@@ -43,7 +43,7 @@
   "cases": [
     {
       "id": "schedule/scheduled",
-      "why": "a scheduled invocation records one durable_schedule_invoke event and returns; with no caller configured the engine starts no goroutine (engine/durablecalls.go:1293-1310)",
+      "why": "a scheduled invocation records one durable_schedule_invoke event and returns; with no caller configured the engine starts no goroutine (engine/durablecalls.go:1300-1317)",
       "host": {
         "stores": [
           "no-caller"
@@ -103,7 +103,7 @@
     },
     {
       "id": "schedule/diverge",
-      "why": "a schedule invoke's replay compares the EVENT TYPE only (engine/durablecalls.go:1236-1265), so the variant swaps the call rather than an argument: the same service and operation asked through `send` is a different event. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
+      "why": "a schedule invoke's replay compares the EVENT TYPE only (engine/durablecalls.go:1243-1272), so the variant swaps the call rather than an argument: the same service and operation asked through `send` is a different event. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
       "host": {
         "stores": [
           "no-caller"
@@ -169,7 +169,7 @@
     },
     {
       "id": "schedule/refused-in-a-defer-segment",
-      "why": "a scheduled invocation is refused inline before it is recorded (engine/durablecalls.go:1270), so the d_slot is `inline`: its flag is `stop` with no `refused`",
+      "why": "a scheduled invocation is refused inline before it is recorded (engine/durablecalls.go:1277), so the d_slot is `inline`: its flag is `stop` with no `refused`",
       "scaffold": "defer",
       "steps": [
         {
@@ -192,7 +192,7 @@
     },
     {
       "id": "schedule/records-the-delay",
-      "why": "a scheduled invocation records the service, the operation, the request and the delay in milliseconds (engine/durablecalls.go:1277-1284), so a binding that scales the delay or swaps an argument is visible in the record; the case keeps the no-caller store as schedule/scheduled does",
+      "why": "a scheduled invocation records the service, the operation, the request and the delay in milliseconds (engine/durablecalls.go:1284-1291), so a binding that scales the delay or swaps an argument is visible in the record; the case keeps the no-caller store as schedule/scheduled does",
       "host": {
         "stores": [
           "no-caller"

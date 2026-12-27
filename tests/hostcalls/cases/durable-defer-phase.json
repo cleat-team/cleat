@@ -6,9 +6,9 @@
     "D3.answers"
   ],
   "na": {
-    "S.value": "n/a: durable-defer-phase is func(on: bool) and returns nothing (WIT; the host answers 0, engine/durablecalls.go:1340-1347), so there is no value to state",
-    "N.no-store": "n/a: the call assigns a flag on the session and consults no store (engine/durablecalls.go:1340-1347), so there is no store whose absence a case could assert",
-    "V.on": "n/a: either bool is accepted and assigned to the session's phase flag (engine/durablecalls.go:1340-1347); the host refuses nothing, and the leg does not read the argument the arm passed (cleat#5192)"
+    "S.value": "n/a: durable-defer-phase is func(on: bool) and returns nothing (WIT; the host answers 0, engine/durablecalls.go:1347-1354), so there is no value to state",
+    "N.no-store": "n/a: the call assigns a flag on the session and consults no store (engine/durablecalls.go:1347-1354), so there is no store whose absence a case could assert",
+    "V.on": "n/a: either bool is accepted and assigned to the session's phase flag (engine/durablecalls.go:1347-1354); the host refuses nothing, and the leg does not read the argument the arm passed (cleat#5192)"
   },
   "codes": {
     "0": {
@@ -24,7 +24,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:608)"
     },
     "7": {
       "na": "n/a: durable-defer-phase writes no response buffer, so it has no output that could truncate"
@@ -36,7 +36,7 @@
   "cases": [
     {
       "id": "phase/on-then-off",
-      "why": "durable-defer-phase assigns the session's defer-phase flag and answers; it is not a step, so it records no event of its own (engine/durablecalls.go:1340-1347). The two calls are paired, so the later step runs outside a phase. The replay answers the same way and runs the later step again with no new access (R.recorded)",
+      "why": "durable-defer-phase assigns the session's defer-phase flag and answers; it is not a step, so it records no event of its own (engine/durablecalls.go:1347-1354). The two calls are paired, so the later step runs outside a phase. The replay answers the same way and runs the later step again with no new access (R.recorded)",
       "steps": [
         {
           "op": "defer_phase",
@@ -119,7 +119,7 @@
     },
     {
       "id": "phase/answered-in-a-defer-segment",
-      "why": "durable-defer-phase starts nothing, so a defer segment answers it and the guest goes on (D3.answers, engine/durablecalls.go:1340-1347). The value is false: the host's flag is left as the scaffold found it, so the later step and the drain see the same session as every other D3.answers row",
+      "why": "durable-defer-phase starts nothing, so a defer segment answers it and the guest goes on (D3.answers, engine/durablecalls.go:1347-1354). The value is false: the host's flag is left as the scaffold found it, so the later step and the drain see the same session as every other D3.answers row",
       "scaffold": "defer",
       "steps": [
         {

@@ -21,11 +21,11 @@
   },
   "codes": {
     "0": {
-      "produced_at": "engine/plugins.go:919"
+      "produced_at": "engine/plugins.go:932"
     },
     "1": {},
     "2": {
-      "produced_at": "engine/plugins.go:927"
+      "produced_at": "engine/plugins.go:940"
     },
     "3": {},
     "4": {
@@ -33,7 +33,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a streaming plugin call has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); a streaming plugin call has no policy"
     },
     "7": {
       "na": "UNMEASURED, not inapplicable: see L.response.over. The fake plugin registry answers a fixed size, so no case can size the response without a harness change; on the core the first call is cut at the Go adapter's 64 KiB output-buffer floor (wasm/adapter_component.go:214-216)"
@@ -45,7 +45,7 @@
   "cases": [
     {
       "id": "stream/chunks",
-      "why": "a streaming call records ONE chunk event per chunk, each at its own step, the last of them finished (engine/plugins.go:963-1003), and a replay serves that run of records without calling the function again. The chunk CONTENTS are pinned host-side by want.history, which reads the engine's own records; the guest's value is deliberately NOT pinned to a literal, because the two SDKs surface the stream differently -- Go yields the chunks one by one from a channel, Python yields the whole array once -- so the outcome asserts only that the fresh and replayed values agree with each other, and normalising either arm to the other's shape would be a fabricated conformance result (design 3.4). For the same reason S.value here is earned by the DISPATCH and not by any assertion on the guest's value: an SDK that surfaced an empty stream would give [] on both halves and still pass equal_across, so the chunk contents are want.history's to pin, not the outcome's",
+      "why": "a streaming call records ONE chunk event per chunk, each at its own step, the last of them finished (engine/plugins.go:976-1016), and a replay serves that run of records without calling the function again. The chunk CONTENTS are pinned host-side by want.history, which reads the engine's own records; the guest's value is deliberately NOT pinned to a literal, because the two SDKs surface the stream differently -- Go yields the chunks one by one from a channel, Python yields the whole array once -- so the outcome asserts only that the fresh and replayed values agree with each other, and normalising either arm to the other's shape would be a fabricated conformance result (design 3.4). For the same reason S.value here is earned by the DISPATCH and not by any assertion on the guest's value: an SDK that surfaced an empty stream would give [] on both halves and still pass equal_across, so the chunk contents are want.history's to pin, not the outcome's",
       "host": {
         "stores": [
           "plugin"
@@ -125,7 +125,7 @@
     },
     {
       "id": "stream/diverge",
-      "why": "a streaming call's replay identity is the plugin and function ALONE, not the input (engine/plugins.go:814-819), so the variant changes the plugin name and leaves the input as it was: a case that changed only the input would replay the recorded stream and assert nothing. The fresh half makes the one access; the replay diverges before reaching the fake",
+      "why": "a streaming call's replay identity is the plugin and function ALONE, not the input (engine/plugins.go:827-832), so the variant changes the plugin name and leaves the input as it was: a case that changed only the input would replay the recorded stream and assert nothing. The fresh half makes the one access; the replay diverges before reaching the fake",
       "host": {
         "stores": [
           "plugin"
@@ -190,7 +190,7 @@
     },
     {
       "id": "stream/no-registry",
-      "why": "with no stream registry the engine records ONE synthetic finished chunk carrying the refusal and its code, and answers the guest the same message (engine/plugins.go:916-919). That record is what a replay serves -- decodePluginCallStreamingRun packs the recorded code with the recorded output -- so the replay IS a recorded one and the history row is its evidence, while the credit is earned on the fresh half. The synthetic chunk is not plugin output, so it carries no stream_data: that field is what tells a failure apart from a one-chunk stream (cleat#4117)",
+      "why": "with no stream registry the engine records ONE synthetic finished chunk carrying the refusal and its code, and answers the guest the same message (engine/plugins.go:929-932). That record is what a replay serves -- decodePluginCallStreamingRun packs the recorded code with the recorded output -- so the replay IS a recorded one and the history row is its evidence, while the credit is earned on the fresh half. The synthetic chunk is not plugin output, so it carries no stream_data: that field is what tells a failure apart from a one-chunk stream (cleat#4117)",
       "steps": [
         {
           "op": "plugin_call_streaming",
@@ -251,7 +251,7 @@
     },
     {
       "id": "stream/unregistered",
-      "why": "a registered registry that does not know the function fails the lookup, and the failure is recorded and packed as code 2, the same classification the non-streaming path reports for the same deployment gap (engine/plugins.go:922-927). F.code2's evidence is the step's dispatch (guard/credit.go's EarnCredit, the host layer), not an outcome field, because the Go adapter carries no classification to the guest while Python's does. No effect is named: the fake's recorder is the REGISTERED closure, so a lookup miss never reaches it and naming a boundary here would assert an access that cannot happen",
+      "why": "a registered registry that does not know the function fails the lookup, and the failure is recorded and packed as code 2, the same classification the non-streaming path reports for the same deployment gap (engine/plugins.go:935-940). F.code2's evidence is the step's dispatch (guard/credit.go's EarnCredit, the host layer), not an outcome field, because the Go adapter carries no classification to the guest while Python's does. No effect is named: the fake's recorder is the REGISTERED closure, so a lookup miss never reaches it and naming a boundary here would assert an access that cannot happen",
       "host": {
         "stores": [
           "plugin"

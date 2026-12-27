@@ -29,7 +29,7 @@
       "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
     },
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:608)"
     },
     "7": {
       "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
@@ -44,7 +44,7 @@
   "cases": [
     {
       "id": "json-parse/value",
-      "why": "JsonParse validates the input and answers it canonicalised by the host's encoding/json, so object keys come back sorted (engine/lifecycle.go:697-711)",
+      "why": "JsonParse validates the input and answers it canonicalised by the host's encoding/json, so object keys come back sorted (engine/lifecycle.go:706-720)",
       "steps": [
         {
           "op": "json_parse",

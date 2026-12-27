@@ -30,7 +30,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); this call has no policy"
     },
     "7": {
       "na": "n/a: this call has no response buffer, so it has no output that could truncate"
@@ -42,7 +42,7 @@
   "cases": [
     {
       "id": "send/fire-and-forget",
-      "why": "a send records one durable_send event and returns; with no caller configured the engine starts no goroutine, so no service access exists to race the snapshot (engine/durablecalls.go:1210-1228)",
+      "why": "a send records one durable_send event and returns; with no caller configured the engine starts no goroutine, so no service access exists to race the snapshot (engine/durablecalls.go:1217-1235)",
       "host": {
         "stores": [
           "no-caller"
@@ -101,7 +101,7 @@
     },
     {
       "id": "send/diverge",
-      "why": "a send's replay identity compares service, operation and request (engine/durablecalls.go:1178-1185, cleat#4424), so asking for another operation diverges. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
+      "why": "a send's replay identity compares service, operation and request (engine/durablecalls.go:1185-1192, cleat#4424), so asking for another operation diverges. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
       "host": {
         "stores": [
           "no-caller"
@@ -166,7 +166,7 @@
     },
     {
       "id": "send/refused-in-a-defer-segment",
-      "why": "a send is new work and the host refuses it in a defer segment (engine/durablecalls.go:1204-1208); the case keeps the caller because the scaffold's drain dispatches a cleanup through it",
+      "why": "a send is new work and the host refuses it in a defer segment (engine/durablecalls.go:1211-1215); the case keeps the caller because the scaffold's drain dispatches a cleanup through it",
       "scaffold": "defer",
       "steps": [
         {
@@ -188,7 +188,7 @@
     },
     {
       "id": "send/records-the-request",
-      "why": "a send records one durable_send event carrying the service, the operation and the request exactly as the guest named them (engine/durablecalls.go:1210-1228), so a binding that swaps two of the arguments or rewrites the request is visible in the record even though no service is reached: the case keeps the no-caller store, so the fire-and-forget goroutine does not race the snapshot",
+      "why": "a send records one durable_send event carrying the service, the operation and the request exactly as the guest named them (engine/durablecalls.go:1217-1235), so a binding that swaps two of the arguments or rewrites the request is visible in the record even though no service is reached: the case keeps the no-caller store, so the fire-and-forget goroutine does not race the snapshot",
       "host": {
         "stores": [
           "no-caller"

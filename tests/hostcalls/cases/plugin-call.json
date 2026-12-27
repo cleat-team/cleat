@@ -21,11 +21,11 @@
   },
   "codes": {
     "0": {
-      "produced_at": "engine/plugins.go:772"
+      "produced_at": "engine/plugins.go:785"
     },
     "1": {},
     "2": {
-      "produced_at": "engine/plugins.go:776"
+      "produced_at": "engine/plugins.go:789"
     },
     "3": {},
     "4": {
@@ -33,7 +33,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a plugin call has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); a plugin call has no policy"
     },
     "7": {
       "na": "UNMEASURED, not inapplicable: see L.response.over. The fake plugin registry answers a fixed size, so no case can size the response without a harness change; on the core the first call is cut at the Go adapter's 64 KiB output-buffer floor (wasm/adapter_component.go:214-216)"
@@ -238,7 +238,7 @@
     },
     {
       "id": "plugin/no-registry",
-      "why": "a worker with no plugin registry refuses the call and records NOTHING (RecordsNothing, engine/plugins.go:630), so this is a fresh-only observation that no replay can carry: the credit is earned on the fresh half, and the replay pass is the same refusal again, live, because an empty history puts the call at the frontier (engine/step_dispatcher.go:636-638). Both legs carry the message text -- the engine writes it into the response buffer before packing, and the length rides in the word the adapters read -- so text_contains holds on both, while the classification does not and is not asserted",
+      "why": "a worker with no plugin registry refuses the call and records NOTHING (RecordsNothing, engine/plugins.go:640), so this is a fresh-only observation that no replay can carry: the credit is earned on the fresh half, and the replay pass is the same refusal again, live, because an empty history puts the call at the frontier (engine/step_dispatcher.go:636-638). Both legs carry the message text -- the engine writes it into the response buffer before packing, and the length rides in the word the adapters read -- so text_contains holds on both, while the classification does not and is not asserted",
       "steps": [
         {
           "op": "plugin_call",
@@ -385,7 +385,7 @@
     },
     {
       "id": "plugin/passes-the-input",
-      "why": "a plugin call hands the registered function the input exactly as the guest passed it and records it beside the function's output (engine/plugins.go:642-652), so a binding that drops or rewrites the input is visible in the record",
+      "why": "a plugin call hands the registered function the input exactly as the guest passed it and records it beside the function's output (engine/plugins.go:655-665), so a binding that drops or rewrites the input is visible in the record",
       "host": {
         "stores": [
           "plugin"

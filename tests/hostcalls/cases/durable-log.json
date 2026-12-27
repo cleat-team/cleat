@@ -29,7 +29,7 @@
       "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
     },
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:608)"
     },
     "7": {
       "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
@@ -41,7 +41,7 @@
   "cases": [
     {
       "id": "log/emits-once",
-      "why": "DurableLog writes one record carrying source=workflow and a replay returns before it logs (engine/durablecalls.go:1150-1158), so R.recorded is zero log accesses on the replay. The message carries no bracket prefix, so it is a step's dispatch and not a carrier",
+      "why": "DurableLog writes one record carrying source=workflow and a replay returns before it logs (engine/durablecalls.go:1157-1165), so R.recorded is zero log accesses on the replay. The message carries no bracket prefix, so it is a step's dispatch and not a carrier",
       "steps": [
         {
           "op": "log",
@@ -116,7 +116,7 @@
     },
     {
       "id": "log/answered-in-a-defer-segment",
-      "why": "durable-log records nothing and is not a step, so a defer segment never refuses it (engine/durablecalls.go:1150-1158)",
+      "why": "durable-log records nothing and is not a step, so a defer segment never refuses it (engine/durablecalls.go:1157-1165)",
       "scaffold": "defer",
       "steps": [
         {

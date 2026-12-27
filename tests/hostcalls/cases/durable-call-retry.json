@@ -32,7 +32,7 @@
     "3": {},
     "5": {},
     "6": {
-      "produced_at": "engine/durablecalls.go:601"
+      "produced_at": "engine/durablecalls.go:608"
     },
     "7": {
       "na": "UNMEASURED, not inapplicable: see L.response.over. A host.service answer over the ceiling reaches code 7 for durable-call; whether this call answers the same way is not measured. On the core the first call is cut at the Go adapter's 64 KiB output-buffer floor (wasm/adapter_component.go:214-216), not only above the 2 MiB ceiling"
@@ -50,7 +50,7 @@
   "cases": [
     {
       "id": "retry/success",
-      "why": "a retried call that succeeds records one call event whatever the attempt count (engine/durablecalls.go:1140-1160), so a replay answers it without a second attempt",
+      "why": "a retried call that succeeds records one call event whatever the attempt count (engine/durablecalls.go:1147-1167), so a replay answers it without a second attempt",
       "steps": [
         {
           "op": "call_retry",
@@ -114,7 +114,7 @@
     },
     {
       "id": "retry/policy-exhausted",
-      "why": "every attempt fails: the engine makes max_attempts attempts inside the host and hands the guest the last failure, code 2 (engine/durablecalls.go:373-395), and all three attempts are accesses",
+      "why": "every attempt fails: the engine makes max_attempts attempts inside the host and hands the guest the last failure, code 2 (engine/durablecalls.go:380-402), and all three attempts are accesses",
       "host": {
         "service": {
           "svc/fail": {
@@ -183,7 +183,7 @@
     },
     {
       "id": "retry/max-attempts-refused",
-      "why": "a policy with fewer than one attempt is refused before the host runs it (engine/durablecalls.go:576-580), with code 4 and no event recorded",
+      "why": "a policy with fewer than one attempt is refused before the host runs it (engine/durablecalls.go:583-587), with code 4 and no event recorded",
       "steps": [
         {
           "op": "call_retry",
@@ -241,7 +241,7 @@
     },
     {
       "id": "retry/budget-exceeded",
-      "why": "a policy whose worst-case backoff exceeds the tenant's host-retry budget is refused as a whole before any attempt runs (engine/durablecalls.go:676-690): two backoffs of 40000ms make 80000ms against the engine's default 60000ms budget (engine/engine.go:666), the refusal is recorded as a call_retry_refused event and packed as code 6 (engine/durablecalls.go:601), and a replay answers the recorded refusal without running the policy",
+      "why": "a policy whose worst-case backoff exceeds the tenant's host-retry budget is refused as a whole before any attempt runs (engine/durablecalls.go:683-697): two backoffs of 40000ms make 80000ms against the engine's default 60000ms budget (engine/engine.go:666), the refusal is recorded as a call_retry_refused event and packed as code 6 (engine/durablecalls.go:608), and a replay answers the recorded refusal without running the policy",
       "steps": [
         {
           "op": "call_retry",
@@ -528,7 +528,7 @@
     },
     {
       "id": "retry/one-attempt-is-one-call",
-      "why": "a policy of one attempt is no retry at all: the failing service is asked exactly once and the guest gets its failure, code 2 (engine/durablecalls.go:373-395). The case proves max_attempts is read as a count, which the three-attempt case cannot: three asks are what a count of 3 and a count wrongly read as 'at least 3' share",
+      "why": "a policy of one attempt is no retry at all: the failing service is asked exactly once and the guest gets its failure, code 2 (engine/durablecalls.go:380-402). The case proves max_attempts is read as a count, which the three-attempt case cannot: three asks are what a count of 3 and a count wrongly read as 'at least 3' share",
       "host": {
         "service": {
           "svc/fail": {
@@ -595,7 +595,7 @@
     },
     {
       "id": "retry/budget-exceeded-names-the-refusal",
-      "why": "a policy over the host-retry budget is refused with the engine's own reason, not only with code 6 (engine/durablecalls.go:689): the guest is told the retry policy was rejected, and the replay's recorded refusal carries different words beyond that phrase (engine/durablecalls.go:590), so only the shared phrase is asserted",
+      "why": "a policy over the host-retry budget is refused with the engine's own reason, not only with code 6 (engine/durablecalls.go:696): the guest is told the retry policy was rejected, and the replay's recorded refusal carries different words beyond that phrase (engine/durablecalls.go:597), so only the shared phrase is asserted",
       "steps": [
         {
           "op": "call_retry",
