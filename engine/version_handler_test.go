@@ -595,6 +595,16 @@ func (m *versionHandlerErrorStore) PurgeWorkflowDef(_ context.Context, name stri
 	return errors.New("store error")
 }
 
+// versionHandlerListErrStore fails only ListWorkflowDefs, with a chosen error.
+type versionHandlerListErrStore struct {
+	*stubWorkflowStore
+	err error
+}
+
+func (m *versionHandlerListErrStore) ListWorkflowDefs(_ context.Context, _ string) ([]WorkflowDef, error) {
+	return nil, m.err
+}
+
 func TestRegisterVersionHandler_ListAllStoreError(t *testing.T) {
 	store := &versionHandlerErrorStore{stubWorkflowStore: &stubWorkflowStore{}}
 	mux := http.NewServeMux()
@@ -1207,8 +1217,18 @@ func TestVersionTagsReadEdgeCases(t *testing.T) {
 			t.Errorf("= %d %s, want 500 with no driver text", code, body)
 		}
 	})
+	t.Run("a definitions-listing error is a 500 without its text", func(t *testing.T) {
+		// The first read in listWorkflowTags, ahead of the tags read above.
+		store := &versionHandlerListErrStore{stubWorkflowStore: &stubWorkflowStore{},
+			err: errors.New("pq: password authentication failed for user cleat")}
+		code, body := serveVersions(t, store, http.MethodGet, "/api/versions/by-name/wf/tags")
+		if code != http.StatusInternalServerError || strings.Contains(body, "password") {
+			t.Errorf("= %d %s, want 500 with no driver text", code, body)
+		}
+	})
 	t.Run("an empty name is a 400 and the store is never asked for it", func(t *testing.T) {
-		// Handler-direct: a mux would redirect the doubled slash before it got here.
+		// Handler-direct, because a mux redirects the doubled slash of
+		// by-name//tags before it got here (by-name/ alone has none).
 		for _, target := range []string{"/api/versions/by-name/", "/api/versions/by-name//tags"} {
 			store := &versionHandlerMockStore{stubWorkflowStore: &stubWorkflowStore{}, defs: versionDefs("wf", 1)}
 			h := &versionHandler{resolve: StaticVersionStore(store)}

@@ -27,7 +27,11 @@ same 404 as an unregistered path. See the [admin API guide](../operations/admin-
 for access policy and operational behavior.
 
 `cleat-mcp` builds its tool list from literal start paths and skips workflow
-path segments containing braces (`cmd/cleat-mcp/main.go`).
+path segments containing braces (`cmd/cleat-mcp/main.go`). A workflow name is
+written percent-escaped in its path key (`a/b` is `/api/workflows/a%2Fb/start`),
+and `cleat-mcp` unescapes it, then lists only a name that is already a legal MCP
+tool name (`[A-Za-z0-9_.-]`): a `tools/call` carries only the tool name, so a
+rewritten name (`a/b` as `a_b`) would start a different workflow.
 
 ## Deliberate limits
 

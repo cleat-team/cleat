@@ -301,6 +301,14 @@ func toolsFromOpenAPI(doc map[string]any) []tool {
 		if !ok {
 			continue
 		}
+		// A tool is called by its name alone, and toolsCall sends that name back
+		// as the workflow. A name toolName would rewrite is therefore one the call
+		// would reach as a DIFFERENT workflow (a/b as a_b) or none, and it could
+		// collide with a real a_b in this list: not listed, rather than listed
+		// as a tool that starts the wrong thing (cleat#5032).
+		if toolName(name) != name {
+			continue
+		}
 		item, _ := raw.(map[string]any)
 		post, _ := item["post"].(map[string]any)
 		if post == nil {
@@ -327,6 +335,10 @@ func toolsFromOpenAPI(doc map[string]any) []tool {
 // workflowNameFromStartPath recognises /api/workflows/{name}/start and returns
 // {name}. Anything else -- /api/workflows/{name}/tags, the run routes -- is not
 // a start path and is skipped rather than guessed at.
+//
+// The worker writes a name's segment percent-escaped (a/b as a%2Fb, cleat#5032),
+// so the segment is unescaped here. A raw brace in the segment is a path
+// template, not a workflow.
 func workflowNameFromStartPath(path string) (string, bool) {
 	const pre = "/api/workflows/"
 	if !strings.HasPrefix(path, pre) {
@@ -337,10 +349,11 @@ func workflowNameFromStartPath(path string) (string, bool) {
 	if len(parts) != 2 || parts[1] != "start" {
 		return "", false
 	}
-	if parts[0] == "" || strings.ContainsAny(parts[0], "{}") {
+	name, err := url.PathUnescape(parts[0])
+	if err != nil || name == "" || strings.ContainsAny(parts[0], "{}") {
 		return "", false
 	}
-	return parts[0], true
+	return name, true
 }
 
 func requestBodySchema(post map[string]any) map[string]any {
@@ -361,9 +374,9 @@ func requestBodySchema(post map[string]any) map[string]any {
 }
 
 // toolName maps a workflow name to a legal MCP tool name. The spec allows
-// [A-Za-z0-9_.-] and forbids spaces and commas; a workflow name with anything
-// else is sanitised rather than dropped, because dropping a workflow silently
-// would be a workflow that exists and cannot be called.
+// [A-Za-z0-9_.-] and forbids spaces and commas. toolsFromOpenAPI lists only a
+// workflow whose name toolName leaves unchanged: a tools/call carries nothing
+// but the tool name, so a rewritten name cannot be mapped back to its workflow.
 func toolName(name string) string {
 	var b strings.Builder
 	for _, r := range name {

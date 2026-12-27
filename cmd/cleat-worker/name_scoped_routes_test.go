@@ -97,6 +97,31 @@ func TestNameScopedRoutesAddressASlashThroughTheMux(t *testing.T) {
 	}
 }
 
+// W1b (cleat#5032): the start route is the one openapi.go writes as
+// /api/workflows/a%2Fb/start, so a slash name must reach handleStartWorkflow
+// whole through the mux -- without a database, unlike the Python-client test.
+func TestStartRouteAddressesASlashNameThroughTheMux(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string
+	ms := &mockStore{
+		listVersionsFn: func(_ context.Context, name string) ([]int, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = append(asked, name)
+			return nil, nil // undeployed: the handler stops here with a 404
+		},
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/workflows/a%2Fb/start", strings.NewReader(`{"input":{}}`))
+	req.Header.Set("Content-Type", "application/json")
+	nameScopedMux(ms).ServeHTTP(rec, asTenant(req, tenantA))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 1 || asked[0] != "a/b" {
+		t.Fatalf("ListVersions was asked for %q, want [\"a/b\"]; response %d %s", asked, rec.Code, rec.Body.String())
+	}
+}
+
 // W2 (cleat#5030): the read an internal definition's tags needs is separate from
 // the exposure-gated one, which keeps answering 404 for it.
 func TestTheInternalTagsReadIsSeparateFromTheExposureGatedRoute(t *testing.T) {
