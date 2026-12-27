@@ -2309,7 +2309,10 @@ func main() {
 			coverageGate = g
 		}
 		if coverageGate != nil {
-			go logScheduleCoverageEligibility(ctx, coverageGate, in.Info)
+			go func() {
+				defer recoverBackgroundGoroutine(logger, workerID, "schedule-coverage-readout")
+				logScheduleCoverageEligibility(ctx, coverageGate, in.Info)
+			}()
 		}
 	}
 
