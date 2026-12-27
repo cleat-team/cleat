@@ -193,7 +193,7 @@ To build and test cleat you will need:
 **Minimum (write and run Go workflows):**
 | Tool | Version | Required | Notes |
 |------|---------|----------|-------|
-| Go | 1.27.0 or newer | Yes | Standard Go toolchain (go.mod pins `toolchain go1.27.4`; with `GOTOOLCHAIN=auto`, the default, Go downloads it for you **only if yours is older**, see the note below) |
+| Go | 1.27.0 or newer | Yes | Standard Go toolchain (go.mod pins `toolchain go1.27.5`; with `GOTOOLCHAIN=auto`, the default, Go downloads it for you **only if yours is older**, see the note below) |
 | PostgreSQL | 14+ (16 recommended) | Yes | Or MySQL 8.0+, or SQL Server 2017+ |
 | Docker | Latest | No | Only if using Docker for the database |
 
@@ -209,13 +209,16 @@ To build and test cleat you will need:
 > `core.hooksPath` (above), `.githooks/post-checkout` prints this reminder when you create one without it. A job that
 > only lists packages and builds nothing can use `GOWORK=off go list ...` instead.
 
-> **Go 1.27.4 and newer build a checkout, and cannot `go install` by version.** Their cgo refuses the `libwasmtime.a`
-> that the wasmtime-go module ships (`disallowed LTO section ".llvmbc" in #cgo LDFLAGS` on Linux, `disallowed LTO
-> section __LLVM,__bitcode in #cgo LDFLAGS` on macOS; upstream bytecodealliance/wasmtime-go#299). A checkout does not
-> link that copy: `make wasmtime-archive` prepares the official release with the LLVM sections removed, and the
-> `toolchain` line in `go.mod` is go1.27.4. `go install pkg@version` ignores `go.work` and builds against the module's own
-> copy, so for that command use `GOTOOLCHAIN=go1.27.3`. The `toolchain` line is a minimum, so a machine that already
-> has a newer Go keeps it, which is fine for a checkout.
+> **`go install` by version needs Go 1.27.5 or newer; Go 1.27.4 alone cannot do it.** Go 1.27.4's cgo refused the
+> `libwasmtime.a` that the wasmtime-go module ships (`disallowed LTO section ".llvmbc" in #cgo LDFLAGS` on Linux,
+> `disallowed LTO section __LLVM,__bitcode in #cgo LDFLAGS` on macOS; upstream bytecodealliance/wasmtime-go#299), and
+> Go 1.27.5 accepts it again (cleat#4954: `go install .../cmd/cleat-worker@latest` on Go 1.27.5 linked and passed
+> `--verify-backend` on macOS arm64 and Linux arm64, and failed on Go 1.27.4 with that message on both). A checkout never
+> linked that copy: `make wasmtime-archive` prepares the official release with the LLVM sections removed, and the
+> `toolchain` line in `go.mod` is go1.27.5. `go install pkg@version` ignores `go.work` and builds against the module's own
+> copy, so for that command use `GOTOOLCHAIN=go1.27.5` (Go 1.27.3 links it too but lacks the standard-library fixes of
+> 1.27.4 and 1.27.5). The `toolchain` line is a minimum, so a machine that already has a newer Go keeps it, which is fine
+> for a checkout.
 
 **Full (develop cleat itself):**
 | Tool | Version | Required | Notes |

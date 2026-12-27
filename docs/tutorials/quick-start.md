@@ -15,8 +15,8 @@ install the latest release, and step 1 gives both.
 
 - **Go 1.27+** -- [Download](https://go.dev/dl/). Needed in step 5, which
   compiles your workflow to WebAssembly. Any Go 1.27 release does that. (Installing
-  cleat with `go install` by version is limited to Go 1.27.3 -- see the next item;
-  building it from a checkout is not.)
+  cleat with `go install` by version needs Go 1.27.5 or newer -- see the next item;
+  building it from a checkout does not.)
 - **Docker** -- for running Postgres locally
 - **The `cleat` CLI and `cleat-worker`** -- on Linux, take the prebuilt release
   assets: no Go and no compiler needed, and it took ten seconds on a machine with
@@ -39,9 +39,10 @@ it; see [Installation](../../README.md#installation).
 > macOS: `xcode-select --install`): without one Go turns cgo off silently, the
 > install exits 0, and you get a worker that refuses to start, with a message saying
 > what to install (it stops at step 3, `--migrate-only`, before touching the
-> database). And `go install` by version needs **Go 1.27.3, not 1.27.4 or newer**, whose cgo
-> rejects the wasmtime library that install fetches (`disallowed LTO section`):
-> `export GOTOOLCHAIN=go1.27.3` first. A checkout has no such limit.
+> database). And `go install` by version needs **Go 1.27.5 or newer**: Go 1.27.4's cgo
+> rejected the wasmtime library that install fetches (`disallowed LTO section`) and 1.27.5
+> accepts it (measured, cleat#4954), so `export GOTOOLCHAIN=go1.27.5` first on a machine
+> with an older Go. A checkout has no such limit.
 >
 > **Testing your own project.** On Go 1.27.5 or newer, a project that imports cleat's
 > test packages (the `workflow` and `fullstack` templates do) links wasmtime with no
@@ -52,8 +53,8 @@ it; see [Installation](../../README.md#installation).
 > command no longer writes anything. `cleat setup-wasmtime --check` verifies that a
 > project links the library a release `cleat` carries. A project's `go.mod` carries no
 > `toolchain` line, so its tests use the Go you have installed: `go env GOVERSION` in
-> the project says which. The `go install` by version item just above still names
-> Go 1.27.3; whether Go 1.27.5 makes it unnecessary is tracked in cleat#4954.
+> the project says which. The `go install` by version item just above names
+> Go 1.27.5 or newer (cleat#4954).
 > Details are in the README's
 > [From source](../../README.md#from-source-go-and-a-c-toolchain) section
 > (cleat#3787, cleat#4928).

@@ -54,7 +54,7 @@ Cleat's architecture imposes four non-negotiable constraints on the VM:
 
 - **Immature non-Go toolchains.** The 38 fork/port issues are direct evidence —
   TeaVM has 6 blockers, Python WASM binaries are ~20MB.
-- **Go version lock-in.** cleat requires Go 1.27+ (go.mod pins `toolchain go1.27.4`; `go install` by version still needs Go 1.27.3, see CONTRIBUTING.md);
+- **Go version lock-in.** cleat requires Go 1.27+ (go.mod pins `toolchain go1.27.5`; `go install` by version needs Go 1.27.5 or newer, see CONTRIBUTING.md);
   `//go:wasmimport` and `//go:wasmexport` themselves need Go 1.24+. This is
   bleeding-edge.
 - **Debugging is primitive.** No step-through debugger for WASM workflows.

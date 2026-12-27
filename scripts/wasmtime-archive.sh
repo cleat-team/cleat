@@ -207,7 +207,7 @@ strip_archive() {
   before=$(lto_sections_in "$tool" "$in")
   if [ "$before" = unverified ]; then
     # Not a pass with a warning: a strip nobody could count is a strip nobody verified, and a 0 here would be an unmeasured green. The go build would catch a
-    # section that remained, but only on go1.27.4 and newer and only where the library sits under a directory go scans, so it is not this script's evidence.
+    # section that remained, but only on go1.27.4 (the one release that refused it) and only where the library sits under a directory go scans, so it is not this script's evidence.
     unmeasured "no objdump was found beside $tool or on this machine, so the LLVM sections in the $plat archive cannot be counted before or after the strip (looked for the objdump that matches the objcopy, llvm-objdump[-N], objdump); install binutils or LLVM"
   elif [ "$before" -eq 0 ]; then
     unmeasured "the section count finds no LLVM section in the UNSTRIPPED $plat archive, so it cannot be trusted to find any in the stripped one (objdump beside $tool)"
