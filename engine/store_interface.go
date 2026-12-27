@@ -1018,7 +1018,7 @@ var (
 // A guarded cancel is the ordinary one with two refusals added, both decided inside the transaction that does the write:
 //
 //   - the caller's tenant is read under its admin.tenants row lock (the lock a tenant drop takes) and a suspended or dropped one gets ErrTenantSuspended, before any run row is
-//     touched; a store with no notion of suspension (MySQL) skips this step;
+//     touched; a store with no notion of suspension (MySQL) skips this step. A ShardedStore adds an unlocked read of every OTHER shard's copy (refuseIfSuspendedElsewhere): suspended on any shard is refused;
 //   - a run whose pending_terminal_status is set, read under the run row lock, gets ErrDeferPhaseInProgress.
 //
 // Lock order is the tenant row, then run rows. A caller that holds a store which does not implement this must refuse the request rather than fall back to the unguarded verb: the

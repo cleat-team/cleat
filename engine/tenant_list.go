@@ -165,6 +165,13 @@ func (s *PostgresStore) IsTenantSuspended(ctx context.Context, tenantID string) 
 	return suspended, nil
 }
 
+// scopedTenantID is the tenant a store is scoped to. A ShardedStore reads it off a shard's store to ask the OTHER shards whether that tenant is suspended before a guarded cancel
+// (cleat#3552 S5c-1); it is unexported because no caller outside the engine should depend on how a scoped store names its tenant.
+func (s *PostgresStore) scopedTenantID() string { return s.tenantID }
+
+// scopedTenantID is the SQL Server form. See the PostgreSQL implementation.
+func (s *MSSQLStore) scopedTenantID() string { return s.tenantID }
+
 // IsTenantSuspended is the SQL Server form. See the PostgreSQL implementation.
 func (s *MSSQLStore) IsTenantSuspended(ctx context.Context, tenantID string) (bool, error) {
 	var suspended bool

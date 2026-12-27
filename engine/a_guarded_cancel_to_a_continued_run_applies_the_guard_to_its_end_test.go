@@ -203,3 +203,72 @@ func guardedLeaseRow(t *testing.T, db *sql.DB, id string) string {
 	}
 	return s
 }
+
+// S3 (cleat#3552 S5c-1): a tenant suspended on a shard OTHER than the one that holds the run is refused. The holding shard's store reads its own copy of admin.tenants, which here says
+// "not suspended"; only the other shard's copy says suspended. Control: with no shard suspended, the same cancel acts. Both forms, with the run on each shard in turn.
+func TestAShardedGuardedCancelRefusesATenantSuspendedOnAnotherShard(t *testing.T) {
+	rs := newRealShards(t, []string{"a", "b"})
+	ctx := context.Background()
+	const name = "intent-workflow"
+	if err := rs.store.DeployWorkflowDef(ctx, &WorkflowDef{Name: name, Version: 1, WASMBytes: []byte{0x00, 0x61, 0x73, 0x6d}, ABIVersion: 1, MinVersion: 1}); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	setSuspended := func(i int, v bool) {
+		t.Helper()
+		res, err := rs.dbs[i].Exec(`UPDATE admin.tenants SET suspended = $1 WHERE tenant_id = $2`, v, DefaultTenantUUID)
+		if err != nil {
+			t.Fatalf("UNMEASURED: set suspended=%v on shard %d: %v", v, i, err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("UNMEASURED: shard %d has %d admin.tenants row(s) for the tenant, want 1", i, n)
+		}
+	}
+	forms := []struct {
+		name string
+		do   func(id string) (SettleReceipt, error)
+	}{
+		{"pre-emptive", func(id string) (SettleReceipt, error) { return rs.store.CancelWorkflowGuardedReceipt(ctx, id, "r") }},
+		{"cooperative", func(id string) (SettleReceipt, error) {
+			return rs.store.RequestCancellationGuardedReceipt(ctx, id, "r")
+		}},
+	}
+	for holder := range rs.names {
+		other := 1 - holder
+		for _, form := range forms {
+			holder, other, form := holder, other, form
+			t.Run(rs.names[holder]+"/"+form.name, func(t *testing.T) {
+				setSuspended(holder, false)
+				setSuspended(other, false)
+				// CONTROL: nothing suspended, so the cancel acts.
+				ctl := rs.idOnShard(t, holder, "susp-ctl-"+form.name)
+				if _, _, err := rs.store.StartNewRun(ctx, ctl, name, 1, []byte(`{}`), "", DefaultTenantUUID, 0); err != nil {
+					t.Fatalf("StartNewRun: %v", err)
+				}
+				before := guardedLeaseRow(t, rs.dbs[holder], ctl)
+				if _, err := form.do(ctl); err != nil {
+					t.Fatalf("CONTROL: the guarded cancel with no shard suspended = %v", err)
+				}
+				if guardedLeaseRow(t, rs.dbs[holder], ctl) == before {
+					t.Fatal("CONTROL: the guarded cancel with no shard suspended changed nothing, so a refusal below proves nothing")
+				}
+				// The tenant is suspended on the OTHER shard only.
+				id := rs.idOnShard(t, holder, "susp-"+form.name)
+				if _, _, err := rs.store.StartNewRun(ctx, id, name, 1, []byte(`{}`), "", DefaultTenantUUID, 0); err != nil {
+					t.Fatalf("StartNewRun: %v", err)
+				}
+				setSuspended(other, true)
+				defer setSuspended(other, false)
+				if s, err := TenantSuspended(ctx, rs.store.Shards()[holder].Store, DefaultTenantUUID); err != nil || s {
+					t.Fatalf("UNMEASURED: the holding shard reads suspended=%v err=%v, want false: the test needs only the OTHER shard to say suspended", s, err)
+				}
+				before = guardedLeaseRow(t, rs.dbs[holder], id)
+				if _, err := form.do(id); !errors.Is(err, ErrTenantSuspended) {
+					t.Errorf("the guarded %s cancel with the tenant suspended on the other shard = %v, want ErrTenantSuspended", form.name, err)
+				}
+				if after := guardedLeaseRow(t, rs.dbs[holder], id); after != before {
+					t.Errorf("the run changed on a refused guarded cancel: %q -> %q", before, after)
+				}
+			})
+		}
+	}
+}
