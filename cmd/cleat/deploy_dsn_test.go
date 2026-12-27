@@ -55,7 +55,7 @@ var refusalCause = map[string]string{
 	"mixed zone, pipe in the password":                  errAmbiguousDSN,
 	"mixed zone, failover partner after the slash":      errAmbiguousDSN,
 	"mixed zone, failover port after the slash":         errAmbiguousDSN,
-	"MySQL parse failure":                               string(string(errMySQLParseText)),
+	"MySQL parse failure":                               string(errMySQLParseText),
 	"mysql:// URL":                                      errMySQLURLText,
 	"mssql:// URL":                                      errMSSQLURLText,
 	"jdbc":                                              errMSSQLURLText,

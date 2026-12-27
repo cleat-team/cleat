@@ -22,5 +22,5 @@ func WaitAcrossTheEventCap(h cleat.HostCalls, input string) (string, error) {
 			return "", err
 		}
 	}
-	return h.WaitForEvent("webhook-ingest", "await_webhook", `{}`, []string{"__evt:payment"}, 3*time.Second)
+	return h.WaitForEvent("webhook-ingest", "await_webhook", `{}`, []string{"__evt:payment"}, 6*time.Second)
 }

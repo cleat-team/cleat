@@ -748,11 +748,11 @@ var signalWorkflowStep = stepSpec{
 		if rec.Service != SignalEventService || rec.Op != SignalOpSend {
 			return ""
 		}
-		// The TARGET is compared only when the record carries one. Compaction keeps a signal send's name and not its RunID
-		// (extractCompactionStateFrom copies SignalName, SignalPayload, Service, Op and Response for signal_received), so an expanded history
+		// The TARGET is compared only when the record carries one. Compaction kept a signal send's name and not its RunID
+		// until cleat#4231 (extractCompactionStateFrom now copies RunID too), so a history an older build compacted
 		// reads "" there, and comparing it would report a divergence on every replay of a compacted send
 		// (TestACompactedHistoryReplaysTheCallsThatCheckAnIdentity measured exactly that, res=0x1 step=0, before this condition). The cost is
-		// that on a compacted history only the signal NAME is checked.
+		// that on such a history only the signal NAME is checked.
 		if rec.SignalName != a.s2 || (rec.RunID != "" && rec.RunID != a.s1) {
 			return fmt.Sprintf("signal %q to %q, recorded %q to %q", a.s2, a.s1, rec.SignalName, rec.RunID)
 		}

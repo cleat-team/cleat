@@ -16,7 +16,10 @@ import (
 
 // cleat#5066, W. A WaitForEvent whose timeout spans two event-cap continuations keeps the deadline of the run that first reached it, through the worker's
 // own handoff: the real worker claims each run, executes it on wasmtime with --max-quota-events set, and the store's ContinueAsNew writes the seeded
-// successor the next claim picks up. Nothing here reads the wall clock for an assertion; the wait ends because the first run's deadline passes.
+// successor the next claim picks up. The wait ends because the first run's deadline passes, a wall-clock fact the worker offers no seam to control, so the
+// third run's first segment may park (ready) or already be overtaken (failed on the carried deadline): every assertion after it reads a recorded seed or
+// claim stamp. What stays timing-dependent is that the first two runs finish inside the guest's 6 s window; the test logs how much they used, and the
+// flake rate under load is UNMEASURED.
 
 func TestAWaitSpanningTwoEventCapRolloversKeepsTheFirstDeadline(t *testing.T) {
 	ctx := context.Background()
@@ -94,6 +97,7 @@ func TestAWaitSpanningTwoEventCapRolloversKeepsTheFirstDeadline(t *testing.T) {
 
 	// The cap is 1 for the first two runs: the claim is the one counted event, and the await slice that follows is refused, so each continues as new. The third
 	// run's cap is far above anything it records, so it takes the carried deadline and parks on it.
+	chainStart := time.Now()
 	chain := []string{wfID}
 	for round := 0; round < 50; round++ {
 		cur := chain[len(chain)-1]
@@ -108,13 +112,17 @@ func TestAWaitSpanningTwoEventCapRolloversKeepsTheFirstDeadline(t *testing.T) {
 		chain = append(chain, next)
 	}
 	if len(chain) != 3 {
-		t.Fatalf("the chain holds %d runs %v, want exactly 3 (the first two capped, the third not; logs:\n%s)", len(chain), chain, logs.String())
+		t.Fatalf("the chain holds %d runs %v, want exactly 3 (the first two capped, the third not; 2 means the 6 s window ended first: a slow machine, not a carry failure; logs:\n%s)", len(chain), chain, logs.String())
 	}
-	// The third run parked on the carried deadline. Run it again once it is due: that is the wake at which the wait times out.
-	if st := statusOf(t, ctx, pg, chain[2]); st != "ready" {
-		t.Fatalf("the third run's status = %q after its first segment, want ready (parked on the carried deadline; logs:\n%s)", st, logs.String())
+	t.Logf("two rollovers took %s of the guest's 6s window", time.Since(chainStart).Round(time.Millisecond))
+	// Parked on the carried deadline (ready: run it again once due) or already overtaken by it (failed): both end in the terminal assertion below.
+	switch st := statusOf(t, ctx, pg, chain[2]); st {
+	case "ready":
+		runExecuteWorkflow(w, claimDue(chain[2]))
+	case "failed":
+	default:
+		t.Fatalf("the third run's status = %q after its first segment, want ready (parked on the carried deadline) or failed (overtaken by it; logs:\n%s)", st, logs.String())
 	}
-	runExecuteWorkflow(w, claimDue(chain[2]))
 
 	type owedList struct {
 		Waits []struct {

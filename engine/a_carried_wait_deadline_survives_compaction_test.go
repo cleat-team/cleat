@@ -224,7 +224,7 @@ func TestThePathDigestOfASendToARunThePathStartedIsTheSameAfterCompaction(t *tes
 			if got, want := waitPathDigest(expanded), waitPathDigest(hist); got != want {
 				t.Errorf("the digest of the expanded history differs from the live one\n  live     %s\n  expanded %s", want, got)
 			}
-			want, got := pathTargets(hist), pathTargets(expanded)
+			want, got := pathTargets(hist, ""), pathTargets(expanded, "")
 			if len(want) == 0 || !reflect.DeepEqual(want, got) {
 				t.Errorf("the resolved send targets changed across compaction: live %v, expanded %v (a case with no send measures nothing)", want, got)
 			}

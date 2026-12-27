@@ -10,7 +10,16 @@ import (
 // cleat#5050 review round 1: the path digest must separate two prefixes that differ only in a recorded RESULT that compaction preserves (a Fetch response,
 // a SideEffect value, a lock outcome), because a guest can branch on it and reach two distinct waits with identical claim arguments at the same index.
 
+// waitPathDigest is the digest of a path with no run id of its own.
+func waitPathDigest(records []EventRecord) string { return waitPathDigestFor(records, "") }
+
 func pathTakeAt(t *testing.T, owedPrefix, successorPrefix []EventRecord) (taken bool) {
+	t.Helper()
+	return pathTakeAtRuns(t, "", "", owedPrefix, successorPrefix)
+}
+
+// pathTakeAtRuns is pathTakeAt for runs with their own ids (a continuation gives the successor a new one).
+func pathTakeAtRuns(t *testing.T, owedSelf, succSelf string, owedPrefix, successorPrefix []EventRecord) (taken bool) {
 	t.Helper()
 	const D = int64(1_900_000_000_000)
 	var clock atomic.Int64
@@ -22,10 +31,11 @@ func pathTakeAt(t *testing.T, owedPrefix, successorPrefix []EventRecord) (taken 
 			visible++
 		}
 	}
-	e.PathLen, e.PathSHA256 = visible, waitPathDigest(owedPrefix)
+	e.PathLen, e.PathSHA256 = visible, waitPathDigestFor(owedPrefix, owedSelf)
 	hist := append([]EventRecord{waitTestSeed(t, e)}, successorPrefix...)
 	s := seededWaitSession(t, &eventClaimCounter{}, &clock, hist)
 	s.stepCount = len(hist) // the frontier is past the recorded prefix
+	s.workflowID = succSelf
 	w := s.beginWaitForEvent("webhook-ingest", "await_webhook", "{}", waitTestSignals, 900_000, 0)
 	return w.bounded
 }
@@ -118,13 +128,11 @@ func TestASeededSuccessorsFrontierIsStepOne(t *testing.T) {
 // embedded nil interface panics, which is a failure here rather than a silent pass.
 type recordingChildStore struct {
 	ChildWorkflowStore
-	steps  []int
-	events []EventRecord
+	steps []int
 }
 
 func (r *recordingChildStore) StartChildWorkflowAtomic(_ context.Context, _, _, _, _ string, _ int, _ string, ev EventRecord, _ int) (string, error) {
 	r.steps = append(r.steps, ev.Step)
-	r.events = append(r.events, ev)
 	return "child-run-1", nil
 }
 
@@ -193,6 +201,26 @@ func TestACarriedDeadlineFollowsTheRunASignalSendTargeted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := pathTakeAt(t, tc.owed, tc.succ); got != tc.wantTaken {
+				t.Fatalf("taken = %v, want %v", got, tc.wantTaken)
+			}
+		})
+	}
+}
+
+// D9: a guest that signals ITSELF sends to a different id on every continuation (the successor is a new run). It is the same logical send, so the deadline is
+// taken; a send to any other run is not.
+func TestACarriedDeadlineSurvivesARunSignallingItself(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		owed, succ []EventRecord
+		wantTaken  bool
+	}{
+		{"D9a each run signals its own id: the same path", []EventRecord{sendTo("run-pred")}, []EventRecord{sendTo("run-succ")}, true},
+		{"D9b the successor signals the predecessor's id, not its own: a different path", []EventRecord{sendTo("run-pred")}, []EventRecord{sendTo("run-pred")}, false},
+		{"D9c a third run in the self send's place: a different path", []EventRecord{sendTo("run-aaaa")}, []EventRecord{sendTo("run-succ")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pathTakeAtRuns(t, "run-pred", "run-succ", tc.owed, tc.succ); got != tc.wantTaken {
 				t.Fatalf("taken = %v, want %v", got, tc.wantTaken)
 			}
 		})

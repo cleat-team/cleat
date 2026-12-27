@@ -1815,9 +1815,9 @@ sources, drain while live, then suspend.**
           the loop may be committed without the later ones. Why a printed line and not an exit status: psql's `\!` and
           sqlcmd's `:!!` print none, so the line is the one thing in the session that says the comparer ran to its end and
           agreed; whether either client shows the child's standard output in the session at all is UNMEASURED here, as `-y 0`'s
-          rendering is, so an operator whose client shows no such line reads the exit code by another route (psql's
-          `\echo :SHELL_EXIT_CODE` after the `\!`, which psql versions have it is UNMEASURED here) and treats anything but `0` as
-          `ROLLBACK`. This one checkpoint also
+          rendering is, so an operator whose client shows no such line has no commit and types `ROLLBACK`. The exit code read
+          another way (psql's `\echo :SHELL_EXIT_CODE` after the `\!`; which psql versions have it is UNMEASURED) is a
+          diagnostic for why the line is missing, never a substitute for it. This one checkpoint also
           refuses what the re-count was for: a row with no `seq`, a row in any stream other than the two files' (the
           `DELETE` is by tenant, so it reaches every stream), and a count other than the file's `events`.
           **Each record closes one hole.** The identity record keeps the
@@ -2324,7 +2324,7 @@ sources, drain while live, then suspend.**
 
      **Not on a sharded worker (D-J).** Every tenant admin route answers `501` on a sharded worker, whatever
      `--driver` says: create, confirm, suspend, resume, drop-plan, `DELETE`, tombstone and recovery-key each call
-     `provisionActor` first (`api_admin_provision.go:116`, `:229`; `api_admin_suspend.go:35-38`; **[Corrected, READ 2026-12-27: the create handler calls `requireProvisionOperator` (`api_admin_provision.go:134`) and then `requireTenantProvisioner` (`:148`), and `provisionActor` is the confirm handler's (`:270`).]**
+     `provisionActor` first (`api_admin_provision.go:116`, `:229`; `api_admin_suspend.go:35-38`; **[Corrected, READ 2026-12-27: the create handler calls `requireProvisionOperator` (`api_admin_provision.go:134`) and then `requireTenantProvisioner` (`:148`), and `provisionActor` is the confirm handler's (`:270`). The `501` holds for create too: `requireTenantProvisioner` (`:108-114`) is the same nil check, READ.]**
      `api_admin_drop_plan.go:36`; `api_admin_drop.go:59-62`; `api_admin_tombstone.go:51`;
      `api_admin_recovery_key.go:110`). `provisionActor` answers `501` when the provisioner is nil
      (`api_admin_provision.go:94-104`), and `tenantProvisionerFor` returns nil for an `*engine.ShardedStore`
@@ -4777,7 +4777,7 @@ wait.
   gate on the comparer alone would commit past a refused identity check. The published text therefore has no
   script commit: the operator types `COMMIT` at one checkpoint after the heads `DELETE` and the last identity
   check, only when every check affirmed and both `DELETE`s completed, and `ROLLBACK` otherwise (step 4, *The commit
-  gate*; UNMEASURED). A refusal
+  checkpoint*; UNMEASURED). A refusal
   by any identity check also ends in `ROLLBACK`. So the
   first relation an identity check names is `s1.audit_chain_heads` on PostgreSQL (the head lock is the first bound
   statement) and `s1.audit_events` on SQL Server (the first `OBJECT_ID` compared).
@@ -5013,17 +5013,16 @@ DERIVED from idle tick times); the per-deployment total for a bursting tenant (n
 sharded store, including a topology-wide drop: unsupported, every tenant admin route answers `501` there (D-J's separate
 issue, not designed here).
 
-## 12. Citation audit (2026-12-27, at `484413106`)
+## 12. Citation audit (2026-12-27, at `484413106`, a commit of this branch)
 
 **What was done, and what the number means.** A semantic audit of the present-day code cites in sections 1 to 9 (lines 1 to 3158 as they stood on 2026-12-27). The extractor regexes, over backtick spans, were
 `[A-Za-z0-9_./-]+\.[A-Za-z0-9]+:[0-9]+(-[0-9]+)?` for path cites and `:[0-9]+(-[0-9]+)?` for bare continuations attached to the last path, plus cites it missed (backticks pairing across lines), found by hand. Each cite was read at the
-tree and judged against its sentence: **682 cites, 368 confirmed, 306 right claim and wrong lines, 11 sentence-level claims the tree no longer supports** (the six parts' tallies; part 3's own sum to one more than its cite count and
-the doubled cite was not found). It is a reading, not a run.
+tree and judged against its sentence. **The audit's six parts reported 368 cites confirmed, 306 with the right claim and wrong lines and 11 sentence-level claims the tree no longer supports, out of 682 cites. Those do not partition the 682 (368 + 306 + 11 = 685), and whether the 11 are also counted among the cites was not kept, so this note claims no total.** What is reproducible is the two written lists: the table holds 241 corrections on 196 lines (`awk '/^\*\*Cite corrections the audit found/{f=1;next} /^\*\*Cites found wrong with no single/{f=0} f && /^- /' docs/design/tenant-provisioning-api.md | tee >(grep -c . >&2) | grep -o '→' | grep -c .` prints 196 on stderr and 241), and the no-single-replacement list holds 36 entries of about 53 cites (the cite count is the audit's). 241 + 53 = 294, not 306: about 12 of the 306 are in neither list, and which is UNMEASURED. Of the files cited here only `plugins/auditlog/chain_export_test.go` and `plugins/auditlog/testdata/audit_chain_reference.py` differ between `484413106` and base `f35cb5698` (`git diff --name-only`), so every other range holds after a squash. It is a reading, not a run.
 
 **What changed in the note.** No cite was corrected in place: 241 corrections on 196 lines were prepared and then withdrawn from the text, because rewriting that many long lines made this pull request's diff 285 KB against the 153.6 KB review limit
 (MEASURED 2026-12-27, `git diff f35cb5698 | wc -c`). They are the table below instead (each entry: the line of the note as it stands, the cite as written, the range that holds at `484413106`; 29 of the 241 were re-read against the tree afterwards and
 all 29 held, the other 212 are the audit's reading and were not read a second time). Twelve sentences the tree contradicts (the audit's 11 sentence-level findings, and the recommendation at line 3048 that describes a round now in the tree) carry a bracketed
-`**[Superseded|Narrowed|Corrected, READ 2026-12-27: …]**` note at the end of the line, in the sentence's own place (lines 62, 90, 653, 828, 944, 1172, 1492, 1913, 2327, 2372, 3021, 3048). Section 10 was not edited.
+`**[Superseded|Narrowed|Corrected, READ 2026-12-27: …]**` note at the end of the line, in the sentence's own place (lines 62, 90, 653, 828, 944, 1172, 1492, 1913, 2327, 2372, 3021, 3048). Section 10 was not edited apart from one cross-reference renamed to follow the checkpoint's new name (line 4779, *The commit gate* to *The commit checkpoint*).
 
 **Confirmed (READ), one line per file, the cite ranges as the note writes them:**
 

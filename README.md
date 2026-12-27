@@ -381,8 +381,8 @@ brew install cleat-team/tap/cleat
 Installs `cleat`, `cleat-worker` and `cleat-gen` from source -- see
 "macOS: `cleat-worker` needs a from-source install" below for why -- and the
 tap is bumped automatically on every release (cleat#2068), so there is no
-version to track by hand. It builds with whatever `go` Homebrew has, and the formula carries the
-prepared wasmtime library itself (cleat#3701, read from `packaging/homebrew/Formula/cleat.rb.tmpl`;
+version to track by hand. It builds with whatever `go` Homebrew has, and the formula's `install`
+prepares the official wasmtime c-api library itself with `scripts/wasmtime-archive.sh` (cleat#3701, read from `packaging/homebrew/Formula/cleat.rb.tmpl`;
 a `brew install` was not run), so the Go 1.27.4 refusal above does not apply to it. If a build fails, use
 the from-source commands above.
 

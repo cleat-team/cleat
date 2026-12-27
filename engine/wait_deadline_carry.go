@@ -89,6 +89,8 @@ func (w *carriedWait) sameIdentity(plugin, function, signals, inputSHA string) b
 // differ only in whom they signalled are two different paths. A guest could otherwise choose between two pre-existing runs, send the same signal and
 // payload to either with the same outcome, and enter a different WaitForEvent site on each with identical claim arguments, so the second wait would take
 // the deadline the first run owed (cleat#5066). pathTargets decides what the projection carries for it.
+//
+// A send to the run's OWN id projects as "self": the successor is a new run, so the same send replayed there names a different id.
 var pathFieldsByType = map[EventType][]string{
 	EventTypeCall:                  {"Service", "Op", "Request", "Response", "Err", "ErrNonRetryable", "ErrCode", "RetriesExhausted", "ResolvedBy"},
 	EventTypeCallAttemptFailed:     {"Service", "Op", "Err"},
@@ -162,9 +164,10 @@ func mintedRunID(rec *EventRecord) string {
 // minted itself (a child it started, a detached run) is a run-local handle: two executions of one path mint different ids for the same logical target,
 // so it projects as its origin, "local:<n>", where n is the number of VISIBLE records before the one that minted it (an operator audit row, the seed
 // included, is not counted, because a successor's history starts with one and a predecessor's does not). Any other target was not minted here and
-// already existed, so it is external and projects as itself, "ext:<run id>". A send recorded before the id was minted is external by construction:
-// the single pass has not met the mint yet.
-func pathTargets(records []EventRecord) map[int]string {
+// already existed, so it is external and projects as itself, "ext:<run id>". A send to self (the id of the run whose path this is) projects as "self",
+// because the id of the predecessor's run and of its successor's differ. A send recorded before the id was minted is external by construction: the
+// single pass has not met the mint yet. self "" (a session with no run id) matches nothing.
+func pathTargets(records []EventRecord, self string) map[int]string {
 	var out map[int]string
 	var minted map[string]int
 	visible := 0
@@ -187,6 +190,8 @@ func pathTargets(records []EventRecord) map[int]string {
 			}
 			if n, ok := minted[rec.RunID]; ok {
 				out[i] = "local:" + strconv.Itoa(n)
+			} else if self != "" && rec.RunID == self {
+				out[i] = "self"
 			} else {
 				out[i] = "ext:" + rec.RunID
 			}
@@ -196,11 +201,12 @@ func pathTargets(records []EventRecord) map[int]string {
 	return out
 }
 
-// waitPathDigest is sha256 over the length-framed projection of every VISIBLE record (an operator audit row, the seed included, is not visible).
-func waitPathDigest(records []EventRecord) string {
+// waitPathDigestFor is sha256 over the length-framed projection of every VISIBLE record (an operator audit row, the seed included, is not visible). self is the
+// id of the run whose path this is (s.workflowID), which a send to itself projects as; "" for a path with no run.
+func waitPathDigestFor(records []EventRecord, self string) string {
 	h := sha256.New()
 	var lenBuf [8]byte
-	targets := pathTargets(records)
+	targets := pathTargets(records, self)
 	for i := range records {
 		if isOperatorAuditRow(&records[i]) {
 			continue
@@ -237,7 +243,7 @@ func (s *execSession) pathDigestAt(n int) string {
 		n = len(s.history)
 	}
 	s.pathProjections += n
-	return waitPathDigest(s.history[:n])
+	return waitPathDigestFor(s.history[:n], s.workflowID)
 }
 
 // inFlightWait is one WaitForEvent call that has not returned, or has yielded to an update handler and not resumed.
@@ -415,7 +421,7 @@ func (s *execSession) waitDeadlinesToOwe() string {
 			continue
 		}
 		e := w.carriedWait
-		e.PathSHA256 = waitPathDigest(s.history[:w.startStep])
+		e.PathSHA256 = waitPathDigestFor(s.history[:w.startStep], s.workflowID)
 		out = append(out, e)
 	}
 	type key struct {
