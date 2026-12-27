@@ -87,6 +87,7 @@ func (v *violations) checkCaseFile(t Tree, f CaseFile, codes []codeRule, row Cal
 		targets := v.caseTargets(label, row, c, index)
 		v.checkHandles(label, c)
 		v.checkLimit(label, c)
+		v.checkUnordered(label, f, c)
 		for _, credit := range c.Credits {
 			v.checkSlotCredit(label, row, c, credit)
 		}

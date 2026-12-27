@@ -45,7 +45,7 @@
   "cases": [
     {
       "id": "await-all-children/completed",
-      "why": "an await on children that have all finished answers every result in the order asked (one child here: the engine reads the children concurrently, so the order of the store reads of two is not stable and a case that names them would flake), and records the answer: the replay answers from the record and does not read the child store again (R.recorded). One child only: an all-children await reads its children concurrently, so the order of two store reads is not stable and an ordered effects list could not name them (cleat#5187)",
+      "why": "an await on children that have all finished answers every result in the order asked (the two-child cases state the same answer for two children), and records the answer: the replay answers from the record and does not read the child store again (R.recorded).",
       "host": {
         "seed": {
           "child:c1": {
@@ -138,7 +138,7 @@
     },
     {
       "id": "await-all-children/wake",
-      "why": "the await suspends while any child is still running and nothing after it runs (U.wait); completing the child wakes it, and the replay answers it and runs the later step once (R.wake). One child, for the reason the completing case gives. One child only: an all-children await reads its children concurrently, so the order of two store reads is not stable and an ordered effects list could not name them (cleat#5187)",
+      "why": "the await suspends while any child is still running and nothing after it runs (U.wait); completing the child wakes it, and the replay answers it and runs the later step once (R.wake). The two-child cases state the same wait for two children.",
       "host": {
         "seed": {
           "child:c1": {
@@ -241,6 +241,373 @@
             "get await-all-children_wake-c1"
           ]
         }
+      }
+    },
+    {
+      "id": "await-all-children/completed-two",
+      "why": "an await on two finished children answers both results in the order ASKED (here c2 then c1, which is not the sorted order, so a sorted or arrival-order answer is a different value), and records the answer: the replay answers from the record and reads no child (R.recorded). The engine reads the two children concurrently (engine/children.go), so the ORDER of the two store reads is not stable (measured [c2,c1] and then [c1,c2], cleat#5187); the case states them as an unordered effect and the answer's order as an ordered value",
+      "host": {
+        "seed": {
+          "child:c1": {
+            "state": "completed",
+            "result": "\"r1\""
+          },
+          "child:c2": {
+            "state": "completed",
+            "result": "\"r2\""
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_all_children",
+          "args": {
+            "run_ids": [
+              {
+                "$handle": "c2"
+              },
+              {
+                "$handle": "c1"
+              }
+            ]
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": [
+              {
+                "run_id": "await-all-children_completed-two-c2",
+                "result": "\"r2\""
+              },
+              {
+                "run_id": "await-all-children_completed-two-c1",
+                "result": "\"r1\""
+              }
+            ]
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "child": [
+            "get await-all-children_completed-two-c1",
+            "get await-all-children_completed-two-c2"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_all_children",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        },
+        "effects_unordered": [
+          "child"
+        ]
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "child": []
+        }
+      }
+    },
+    {
+      "id": "await-all-children/wake-two",
+      "why": "an await on two children suspends while both are running and nothing after it runs (U.wait); completing both wakes it, and the replay answers both in the order asked and runs the later step once (R.wake). The two reads of one pass are concurrent, so their order is not stable (cleat#5187) and is stated as an unordered effect",
+      "host": {
+        "seed": {
+          "child:c1": {
+            "state": "running"
+          },
+          "child:c2": {
+            "state": "running"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_all_children",
+          "args": {
+            "run_ids": [
+              {
+                "$handle": "c1"
+              },
+              {
+                "$handle": "c2"
+              }
+            ]
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "U.wait",
+          "step": "0"
+        },
+        {
+          "outcome": "R.wake",
+          "step": "0"
+        }
+      ],
+      "wake": {
+        "complete_child": [
+          {
+            "name": "c1",
+            "result": "\"r1\""
+          },
+          {
+            "name": "c2",
+            "result": "\"r2\""
+          }
+        ]
+      },
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": [
+              {
+                "run_id": "await-all-children_wake-two-c1",
+                "result": "\"r1\""
+              },
+              {
+                "run_id": "await-all-children_wake-two-c2",
+                "result": "\"r2\""
+              }
+            ]
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [],
+          "child": [
+            "get await-all-children_wake-two-c1",
+            "get await-all-children_wake-two-c2"
+          ]
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_all_children suspends",
+              "end suspended await_all_children(await-all-children_wake-two-c1)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "wake": {
+            "sequence": [
+              "open 0",
+              "0 await_all_children",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        },
+        "effects_unordered": [
+          "child"
+        ]
+      },
+      "replay": {
+        "expect": "wake",
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "child": [
+            "get await-all-children_wake-two-c1",
+            "get await-all-children_wake-two-c2"
+          ]
+        },
+        "effects_unordered": [
+          "child"
+        ]
+      }
+    },
+    {
+      "id": "await-all-children/waits-for-every-child",
+      "why": "an await on two children does not answer while ONE of them is still running, even though the other has finished: it suspends (U.wait), where an any-child await would have answered the finished one. Completing the second child wakes it and both answers come back in the order asked (R.wake). The wake block names both children because the guard requires every handle of an all-children wait to be settled by it; completing c1 again writes the same result over its row. The two reads of one pass are concurrent (cleat#5187). The suspension names the first child still running, in the order asked (engine/children.go), here c2 and not the finished c1",
+      "host": {
+        "seed": {
+          "child:c1": {
+            "state": "completed",
+            "result": "\"r1\""
+          },
+          "child:c2": {
+            "state": "running"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_all_children",
+          "args": {
+            "run_ids": [
+              {
+                "$handle": "c1"
+              },
+              {
+                "$handle": "c2"
+              }
+            ]
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "U.wait",
+          "step": "0"
+        },
+        {
+          "outcome": "R.wake",
+          "step": "0"
+        }
+      ],
+      "wake": {
+        "complete_child": [
+          {
+            "name": "c1",
+            "result": "\"r1\""
+          },
+          {
+            "name": "c2",
+            "result": "\"r2\""
+          }
+        ]
+      },
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": [
+              {
+                "run_id": "await-all-children_waits-for-every-child-c1",
+                "result": "\"r1\""
+              },
+              {
+                "run_id": "await-all-children_waits-for-every-child-c2",
+                "result": "\"r2\""
+              }
+            ]
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [],
+          "child": [
+            "get await-all-children_waits-for-every-child-c1",
+            "get await-all-children_waits-for-every-child-c2"
+          ]
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_all_children suspends",
+              "end suspended await_all_children(await-all-children_waits-for-every-child-c2)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "wake": {
+            "sequence": [
+              "open 0",
+              "0 await_all_children",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        },
+        "effects_unordered": [
+          "child"
+        ]
+      },
+      "replay": {
+        "expect": "wake",
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "child": [
+            "get await-all-children_waits-for-every-child-c1",
+            "get await-all-children_waits-for-every-child-c2"
+          ]
+        },
+        "effects_unordered": [
+          "child"
+        ]
       }
     },
     {

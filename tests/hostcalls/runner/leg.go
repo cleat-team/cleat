@@ -1377,7 +1377,7 @@ func (e *Env) checkWant(t guard.Tuple, c guard.Case, steps []guard.Step, fresh, 
 	}
 	out = append(out, checkHandleIn(c.ID, primary, handles)...)
 	out = append(out, e.checkPairs(primary)...)
-	out = append(out, checkEffects(effects, primary.obs.Accesses)...)
+	out = append(out, checkEffectsWith(effects, unorderedOf(c, mode), primary.obs.Accesses)...)
 	for _, msg := range Unnamed(primary.obs.Accesses, effects) {
 		out = append(out, departure("effects."+strings.Fields(strings.TrimPrefix(msg, "boundary "))[0], msg))
 	}
@@ -1464,6 +1464,21 @@ func keysOf(all []Access, boundary string) []string {
 // checkEffects compares each named effect with the accesses made. A key is a boundary (`service`, `log`) or `<boundary>.<op>`; its list is the keys
 // of that boundary's accesses with that op, in order. A bare non-service, non-log boundary lists `<op> <key>`.
 func checkEffects(named guard.Effects, accesses []Access) []guard.Departure {
+	return checkEffectsWith(named, nil, accesses)
+}
+
+// unorderedOf is the effects_unordered list a tuple asserts, chosen the way effectsOf chooses the block it belongs to.
+func unorderedOf(c guard.Case, mode guard.Mode) []string {
+	if (mode == "replay" || mode == "wake") && c.Replay != nil {
+		return c.Replay.EffectsUnordered
+	}
+	return c.Want.EffectsUnordered
+}
+
+// checkEffectsWith is checkEffects with the keys in `unordered` compared as MULTISETS: the same accesses in any order, duplicates counting, so
+// [a,a] is not [a,b]. The guard allows a key there only for a call whose engine reads are concurrent (guard/unordered.go, cleat#5187); every
+// other key keeps the ordered comparison and the "*" rule below.
+func checkEffectsWith(named guard.Effects, unordered []string, accesses []Access) []guard.Departure {
 	var out []guard.Departure
 	keys := make([]string, 0, len(named))
 	for k := range named {
@@ -1495,6 +1510,9 @@ func checkEffects(named guard.Effects, accesses []Access) []guard.Departure {
 				out = append(out, departure("effects."+strings.ReplaceAll(strings.ReplaceAll(key, ".", "_"), "-", "_"), got))
 			}
 			continue
+		}
+		if guard.IsUnordered(unordered, key) {
+			got, want = slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))
 		}
 		if !slices.Equal(got, want) {
 			out = append(out, departure("effects."+strings.ReplaceAll(strings.ReplaceAll(key, ".", "_"), "-", "_"), got))
