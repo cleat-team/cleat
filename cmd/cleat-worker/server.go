@@ -2153,7 +2153,7 @@ func (s *apiServer) handleCancel(w http.ResponseWriter, r *http.Request, id stri
 //
 // A store that cannot guard is refused (501), never given the unguarded verb: the guard is the reason the caller chose this route.
 func (s *apiServer) handleCancelGuarded(w http.ResponseWriter, r *http.Request, id string) {
-	gw := &guardedReplyWriter{s: s, w: w}
+	gw := &guardedReplyWriter{writeJSON: s.writeJSON, w: w}
 	defer gw.finish()
 	w = gw
 
@@ -2204,11 +2204,15 @@ func (s *apiServer) handleCancelGuarded(w http.ResponseWriter, r *http.Request, 
 //
 // It exists because two of the replies the guarded route must mark are written by shared helpers (callerOwnsTarget, refuseIfInternalRun) before any store call, and those helpers
 // serve routes whose bodies must not change. The status and every other field are passed through as written; a body that is not a JSON object is passed through untouched.
+//
+// It holds the one method it needs as a func value, not the *apiServer. This value is boxed into an http.ResponseWriter, and `deadcode` (scripts/check-unreachable-main.sh) follows a boxed
+// type's fields through reflection, so a *apiServer field made every exported method of everything the server holds look reachable, and two baseline entries (Worker.DrainComplete,
+// MemoryController.WorkflowMemoryEstimate) dropped out of the scan with nothing wired up.
 type guardedReplyWriter struct {
-	s      *apiServer
-	w      http.ResponseWriter
-	status int
-	buf    bytes.Buffer
+	writeJSON func(http.ResponseWriter, int, any)
+	w         http.ResponseWriter
+	status    int
+	buf       bytes.Buffer
 }
 
 func (g *guardedReplyWriter) Header() http.Header { return g.w.Header() }
@@ -2236,7 +2240,7 @@ func (g *guardedReplyWriter) finish() {
 	if json.Unmarshal(g.buf.Bytes(), &obj) == nil && obj != nil {
 		obj["guarded"] = json.RawMessage("true")
 		// Through writeJSON, the one place a response is serialised (cleat#3581).
-		g.s.writeJSON(g.w, g.status, obj)
+		g.writeJSON(g.w, g.status, obj)
 		return
 	}
 	g.w.WriteHeader(g.status)
