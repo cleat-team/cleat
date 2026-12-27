@@ -131,3 +131,106 @@ func TestRunServesWithoutPingingItsDatabases(t *testing.T) {
 		t.Fatal("the connection string reached the log")
 	}
 }
+
+const operatorSentinel = "OperatorTokenSentinelValue"
+
+func lifecycleRegistry() string {
+	return `{"deployment_id":"` + uuid.NewString() + `","engine_targets":[{"aliases":["s0"],"lineage_id":"` + uuid.NewString() + `","destination_id":"` + uuid.NewString() +
+		`","dialect":"postgres","mark_writer_dsn_env":"COV_DSN_0","publisher_dsn_env":"COV_PUB_0","reader_dsn_env":"COV_RD_0"}]}`
+}
+
+func TestRunNeverLogsTheOperatorToken(t *testing.T) {
+	reg := writeRegistry(t, lifecycleRegistry())
+	dsn := "postgres://x:" + sentinel + "@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
+	env := map[string]string{"CLEAT_COVERAGE_CONTROLLER_TOKEN": "tok", "CLEAT_COVERAGE_OPERATOR_TOKEN": operatorSentinel,
+		"COV_DSN_0": dsn, "COV_PUB_0": dsn, "COV_RD_0": dsn}
+	getenv := func(k string) string { return env[k] }
+
+	// A variable named by reader_dsn_env that is empty fails startup naming the variable.
+	empty := map[string]string{}
+	for k, v := range env {
+		empty[k] = v
+	}
+	empty["COV_RD_0"] = ""
+	var stderr bytes.Buffer
+	err := run(context.Background(), []string{"--listen", "127.0.0.1:0", "--registry", reg, "--ledger-dir", t.TempDir()}, func(k string) string { return empty[k] }, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "COV_RD_0") || strings.Contains(err.Error()+stderr.String(), sentinel) {
+		t.Fatalf("an empty reader variable: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var out lockedBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"--listen", "127.0.0.1:0", "--registry", reg, "--ledger-dir", t.TempDir()}, getenv, &out)
+	}()
+	var addr string
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && addr == "" {
+		if m := regexp.MustCompile(`addr=(127\.0\.0\.1:\d+)`).FindStringSubmatch(out.String()); m != nil {
+			addr = m[1]
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("run returned early: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if addr == "" {
+		t.Fatal("the controller never reported its address")
+	}
+	post := func(path, token string) int {
+		req, _ := http.NewRequest("POST", "http://"+addr+path, strings.NewReader(`{"lineage_id":"`+uuid.NewString()+`"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// A request with the operator token reaches the route (422: an unknown lineage), with a
+	// wrong one or the worker's token it does not (401); nothing logs the value.
+	if got := post("/v1/lifecycle/activate", operatorSentinel); got != http.StatusUnprocessableEntity {
+		t.Fatalf("operator token: %d", got)
+	}
+	if got := post("/v1/lifecycle/activate", "tok"); got != http.StatusUnauthorized {
+		t.Fatalf("worker token on a lifecycle route: %d", got)
+	}
+	if got := post("/v1/lifecycle/activate", "wrong-"+operatorSentinel); got != http.StatusUnauthorized {
+		t.Fatalf("wrong token: %d", got)
+	}
+	if got := post("/v1/enrollments", operatorSentinel); got != http.StatusUnauthorized {
+		t.Fatalf("operator token on the enrollment route: %d", got)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("run did not return")
+	}
+	if strings.Contains(out.String(), operatorSentinel) || strings.Contains(out.String(), sentinel) {
+		t.Fatalf("a credential reached the log:\n%s", out.String())
+	}
+}
+
+func TestRunRefusesAnOperatorTokenEqualToTheWorkerToken(t *testing.T) {
+	reg := writeRegistry(t, lifecycleRegistry())
+	var stderr bytes.Buffer
+	err := run(context.Background(), []string{"--listen", "127.0.0.1:0", "--registry", reg, "--ledger-dir", t.TempDir()}, func(k string) string {
+		switch k {
+		case "CLEAT_COVERAGE_CONTROLLER_TOKEN", "CLEAT_COVERAGE_OPERATOR_TOKEN":
+			return operatorSentinel
+		}
+		return "postgres://x:y@127.0.0.1:1/none"
+	}, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "CLEAT_COVERAGE_OPERATOR_TOKEN") || !strings.Contains(err.Error(), "CLEAT_COVERAGE_CONTROLLER_TOKEN") {
+		t.Fatalf("got %v", err)
+	}
+	if strings.Contains(err.Error()+stderr.String(), operatorSentinel) {
+		t.Fatal("the token value reached the output")
+	}
+}

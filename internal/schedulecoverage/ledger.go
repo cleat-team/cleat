@@ -20,6 +20,18 @@ const (
 	EventMarkCommitted = "mark_committed"
 )
 
+// Lifecycle event types (task 4). Each carries a fresh event_id of its own and is
+// fsynced before the action it authorizes, so a torn last line has no action behind it.
+const (
+	EventGenerationIssued    = "generation_issued"
+	EventGenerationActivated = "generation_activated"
+	EventGenerationRevoking  = "generation_revoking"
+	EventGenerationRevoked   = "generation_revoked"
+	EventRecoveryPrepared    = "recovery_prepared"
+	EventFenceEstablished    = "fence_established"
+	EventLineageReconciled   = "lineage_reconciled"
+)
+
 // LedgerFileName is the journal's name inside the ledger directory.
 const LedgerFileName = "coverage-ledger.jsonl"
 
@@ -45,8 +57,13 @@ type Event struct {
 	Request  *EnrollRequest `json:"request,omitempty"`
 	Targets  []Target       `json:"targets,omitempty"`
 	Evidence *Evidence      `json:"evidence,omitempty"`
-	// mark_committed
+	// mark_committed, and every lifecycle event
 	Lineage string `json:"lineage,omitempty"`
+	// lifecycle events
+	Deployment  string `json:"deployment,omitempty"`
+	Incarnation string `json:"incarnation,omitempty"`
+	Generation  string `json:"generation,omitempty"`
+	Kind        string `json:"kind,omitempty"`
 }
 
 // Record is an enrollment as the ledger knows it.
@@ -78,6 +95,7 @@ type FileLedger struct {
 	poisoned bool
 	byKey    map[string]*Record
 	byEvent  map[string]string
+	lc       lifecycleIndex
 }
 
 // OpenFileLedger opens (creating, 0700 dir / 0600 file) and replays the journal. It
@@ -106,7 +124,7 @@ func openFileLedger(dir string, wrap func(*os.File) appendFile) (*FileLedger, er
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("read ledger: %w", err)
 	}
-	l := &FileLedger{byKey: map[string]*Record{}, byEvent: map[string]string{}, size: int64(len(data))}
+	l := &FileLedger{byKey: map[string]*Record{}, byEvent: map[string]string{}, size: int64(len(data)), lc: newLifecycleIndex()}
 	if err := l.replay(data); err != nil {
 		return nil, err
 	}
@@ -184,8 +202,15 @@ func (l *FileLedger) replay(data []byte) error {
 				return fmt.Errorf("ledger line %d: mark_committed for an event that no earlier line enrolled", n)
 			}
 			l.byKey[key].Committed[e.Lineage] = true
+			l.indexMark(e)
 		default:
-			return fmt.Errorf("ledger line %d: unknown event type", n)
+			if !isLifecycleType(e.Type) {
+				return fmt.Errorf("ledger line %d: unknown event type", n)
+			}
+			if err := l.lc.check(e); err != nil {
+				return fmt.Errorf("ledger line %d: %w", n, err)
+			}
+			l.lc.apply(e)
 		}
 	}
 	return nil
@@ -194,6 +219,27 @@ func (l *FileLedger) replay(data []byte) error {
 func (l *FileLedger) index(e Event) {
 	l.byKey[e.Key] = &Record{Enrolled: e, Committed: map[string]bool{}}
 	l.byEvent[e.EventID] = e.Key
+	id, err := uuid.Parse(e.EventID)
+	if err != nil || e.Evidence == nil {
+		return
+	}
+	for _, t := range e.Targets {
+		if lineage, err := uuid.Parse(t.Lineage); err == nil {
+			l.lc.addMark(lineage, id, *e.Evidence)
+		}
+	}
+}
+
+// indexMark records that a mark_committed event put the enrolled event's evidence under
+// the event's lineage. A lineage that is not a UUID is ignored: nothing can ask for it.
+func (l *FileLedger) indexMark(e Event) {
+	lineage, err := uuid.Parse(e.Lineage)
+	id, err2 := uuid.Parse(e.EventID)
+	ev := l.byKey[l.byEvent[e.EventID]].Enrolled.Evidence
+	if err != nil || err2 != nil || ev == nil {
+		return
+	}
+	l.lc.addMark(lineage, id, *ev)
 }
 
 // Lookup implements Ledger.
@@ -230,7 +276,15 @@ func (l *FileLedger) Append(e Event) error {
 			return errors.New("ledger: mark_committed for an unknown event")
 		}
 	default:
-		return errors.New("ledger: unknown event type")
+		if !isLifecycleType(e.Type) {
+			return errors.New("ledger: unknown event type")
+		}
+		if _, err := uuid.Parse(e.EventID); err != nil {
+			return errors.New("ledger: a lifecycle event needs an event_id")
+		}
+		if err := l.lc.check(e); err != nil {
+			return fmt.Errorf("ledger: %w", err)
+		}
 	}
 	if e.At == "" {
 		e.At = time.Now().UTC().Format(time.RFC3339Nano)
@@ -261,8 +315,25 @@ func (l *FileLedger) Append(e Event) error {
 		l.index(e)
 	case EventMarkCommitted:
 		l.byKey[l.byEvent[e.EventID]].Committed[e.Lineage] = true
+		l.indexMark(e)
+	default:
+		l.lc.apply(e)
 	}
 	return nil
+}
+
+// History implements Journal.
+func (l *FileLedger) History(lineage uuid.UUID) LineageHistory {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lc.history(lineage)
+}
+
+// Issued implements Journal: whether the id was ever issued as an incarnation or a generation.
+func (l *FileLedger) Issued(id uuid.UUID) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lc.issued[id]
 }
 
 // Close closes the journal file.

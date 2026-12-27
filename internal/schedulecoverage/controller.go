@@ -2,7 +2,7 @@ package schedulecoverage
 
 import (
 	"context"
-	"sync"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,21 +21,52 @@ func (e *LedgerError) Unwrap() error { return e.Err }
 
 // Controller admits enrollments: ledger first, then every mark.
 type Controller struct {
-	// MarkTimeout bounds one mark write; zero means DefaultMarkTimeout.
+	// MarkTimeout bounds one mark write, one permit publish or withdraw and one evidence
+	// read; zero means DefaultMarkTimeout.
 	MarkTimeout time.Duration
+	// FenceTimeout bounds one fence call; zero means DefaultFenceTimeout.
+	FenceTimeout time.Duration
+	// RecoverTimeout bounds one PrepareRecovery or Recover; zero means DefaultRecoverTimeout.
+	RecoverTimeout time.Duration
 
 	reg     *Registry
 	ledger  Ledger
 	writers map[uuid.UUID]MarkWriter
 	newID   func() uuid.UUID
-	// mu serialises enrollments. One controller instance owns its ledger.
-	mu sync.Mutex
+	// op serialises every operation that changes the ledger or a database: Enroll,
+	// Activate, BeginRevoke, the retirement half of a revocation, PrepareRecovery and
+	// Recover. It is a one-slot channel so a waiter can give up when its context ends.
+	// One controller instance owns its ledger.
+	op chan struct{}
+	lc *lifecycle
 }
+
+// ErrBusy means the operation lock was not free before the caller's context ended. Nothing
+// changed; the call can be retried.
+var ErrBusy = errors.New("another operation holds the controller; nothing changed, retry")
+
+// acquire takes the operation lock, or returns ErrBusy when ctx ends first. A free lock is
+// taken even when ctx is already done.
+func (c *Controller) acquire(ctx context.Context) error {
+	select {
+	case c.op <- struct{}{}:
+		return nil
+	default:
+	}
+	select {
+	case c.op <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ErrBusy
+	}
+}
+
+func (c *Controller) releaseOp() { <-c.op }
 
 // NewController builds a controller. writers is keyed by lineage; a lineage with no
 // writer cannot be marked, so an enrollment naming it stays incomplete.
 func NewController(reg *Registry, ledger Ledger, writers map[uuid.UUID]MarkWriter) *Controller {
-	return &Controller{reg: reg, ledger: ledger, writers: writers, newID: uuid.New}
+	return &Controller{reg: reg, ledger: ledger, writers: writers, newID: uuid.New, op: make(chan struct{}, 1)}
 }
 
 // Enroll resolves, records and marks. A rejected or incomplete result is a normal return;
@@ -44,8 +75,10 @@ func (c *Controller) Enroll(ctx context.Context, req EnrollRequest) (EnrollRespo
 	if err := req.Validate(); err != nil {
 		return rejected(err.Error()), nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := c.acquire(ctx); err != nil {
+		return EnrollResponse{}, err
+	}
+	defer c.releaseOp()
 
 	key := req.Key()
 	var rec Record
@@ -109,11 +142,15 @@ func (c *Controller) plan(req EnrollRequest) (Event, error) {
 	}, nil
 }
 
-func (c *Controller) mark(ctx context.Context, req EnrollRequest, rec Record) EnrollResponse {
-	timeout := c.MarkTimeout
-	if timeout <= 0 {
-		timeout = DefaultMarkTimeout
+func (c *Controller) markTimeout() time.Duration {
+	if c.MarkTimeout > 0 {
+		return c.MarkTimeout
 	}
+	return DefaultMarkTimeout
+}
+
+func (c *Controller) mark(ctx context.Context, req EnrollRequest, rec Record) EnrollResponse {
+	timeout := c.markTimeout()
 	eventID := uuid.MustParse(rec.Enrolled.EventID)
 	resp := EnrollResponse{EventID: rec.Enrolled.EventID}
 	byAlias := map[string]MarkResult{}
@@ -122,7 +159,11 @@ func (c *Controller) mark(ctx context.Context, req EnrollRequest, rec Record) En
 		lineage := uuid.MustParse(t.Lineage)
 		res := MarkResult{LineageID: t.Lineage}
 		w, ok := c.writers[lineage]
-		if !ok {
+		if berr := c.enrollBarrier(ctx, lineage); berr != nil {
+			// A permit row must never stand beside a mark: the mark is not attempted until
+			// the generation is revoked. The retry re-runs the (idempotent) barrier.
+			res.Error = "the lineage's open generation could not be revoked before its mark"
+		} else if !ok {
 			res.Error = "no mark writer is configured for this lineage"
 		} else {
 			mctx, cancel := context.WithTimeout(ctx, timeout)
