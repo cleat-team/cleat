@@ -11,12 +11,13 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/cleat-team/cleat/engine"
 )
 
-const hostTextEntries = "host_text_defer,host_text_signal,host_text_promise,host_text_children,host_text_scope"
+const hostTextEntries = "host_text_defer,host_text_signal,host_text_promise,host_text_children,host_text_scope,host_text_scope_refused"
 
 func buildHostText(t *testing.T) []byte {
 	t.Helper()
@@ -190,5 +191,48 @@ func TestTypeScriptSetScopeCarriesTheHostsTextForThePreviousScope(t *testing.T) 
 		if c.got != c.want {
 			t.Errorf("setScope call %d resolved %+v, want %+v", i+1, c.got, c.want)
 		}
+	}
+}
+
+// cleat#5250: a name the host refuses (a `:`, or one longer than it accepts) used to reject with 64 KiB of NUL characters, because the
+// host writes no text for a refused argument and the SDK read its whole zeroed answer buffer as the previous scope. It now rejects with
+// a message that names the call and the rule, a long key is clipped in it, and the scope held before it still holds.
+func TestTypeScriptSetScopeRefusesANameTheHostRefuses(t *testing.T) {
+	wasm := buildHostText(t)
+	raw, history := runHostText(t, wasm, "host_text_scope_refused", engine.WithConcurrencyKeyStore(acquiringKeys{grant: true}))
+	var got struct {
+		Refused []string `json:"refused"`
+		Scope   struct {
+			ObjectType  string `json:"objectType"`
+			InstanceKey string `json:"instanceKey"`
+		} `json:"scope"`
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Refused) != 3 {
+		t.Fatalf("want 3 refusal messages, got %d: %q", len(got.Refused), got.Refused)
+	}
+	for i, msg := range got.Refused {
+		if !strings.Contains(msg, "the host refused setScope") || !strings.Contains(msg, "contain only ASCII letters") {
+			t.Errorf("refusal %d = %.200q, want the call and the rule named", i, msg)
+		}
+		if strings.ContainsRune(msg, 0) {
+			t.Errorf("refusal %d carries a NUL character (%d bytes)", i, len(msg))
+		}
+	}
+	// The long key is clipped to its first 80 characters, quoted, then a `…`: the message must not grow with the argument. Pin the clipped
+	// key itself rather than the message length, so rewording the fixed text cannot redden this.
+	if want := `"a:` + strings.Repeat("b", 78) + `"…`; !strings.Contains(got.Refused[2], want) {
+		t.Errorf("the long refusal does not echo the key as its first 80 characters and a …: %.300q", got.Refused[2])
+	}
+	if strings.Contains(got.Refused[2], strings.Repeat("b", 79)) {
+		t.Errorf("the long refusal carries more than 78 of the key's b characters: %d bytes", len(got.Refused[2]))
+	}
+	if got.Scope.ObjectType != "order" || got.Scope.InstanceKey != "o-1" {
+		t.Errorf("getScope() after the refusals = %+v, want order/o-1: a refusal takes no scope", got.Scope)
+	}
+	if n := len(eventsOfType(history, engine.EventTypeScopeAcquired)); n != 1 {
+		t.Errorf("the history holds %d scope_acquired events, want 1 (only the accepted call)", n)
 	}
 }

@@ -188,6 +188,14 @@ pub extern "C" fn cleat_run_drain() -> i64 {
     DRAINED.with(|d| std::mem::take(&mut *d.borrow_mut()))
 }
 
+/// At most 80 characters of `s`, quoted with `{:?}` and ending in `…` when anything was cut. An error message that echoes a
+/// caller's argument must not grow with it. (`{:.80?}` would not do: `str`'s `Debug` ignores precision.)
+fn clip(s: &str) -> String {
+    let head: String = s.chars().take(80).collect();
+    let cut = s.chars().nth(80).is_some();
+    format!("{:?}{}", head, if cut { "…" } else { "" })
+}
+
 fn json_string(message: &str) -> String {
     Value::String(message.to_string()).to_string()
 }
@@ -439,9 +447,18 @@ fn modify_runtime(runtime: Runtime) -> Runtime {
             Func::from(|object_type: String, instance_key: String| -> String {
                 guarded(|| match HostCalls.set_scope(&object_type, &instance_key) {
                     prev if prev.is_empty() => json!({ "ok": { "objectType": "", "instanceKey": "", "text": "" } }),
+                    // The host answers an argument it refuses with an error code and writes NO text, so the SDK reads its whole
+                    // zeroed answer buffer (see `host_message_or` in cleat-sdk, which documents this signature): a first byte of
+                    // NUL is a refusal, not a scope. The host validates the names before it records anything (cleat#5250), so the
+                    // previous scope still holds. A `:` is one such name: the engine accepts only ASCII letters, digits, `.`, `_`, `-`.
+                    prev if prev.starts_with('\0') => json!({ "err": format!(
+                        "cleat: the host refused setScope({}, {}) and took no scope: an object type and an instance key must be non-empty, at most the host's string limit, and contain only ASCII letters, digits, '.', '_' and '-'",
+                        clip(&object_type),
+                        clip(&instance_key)
+                    ) }),
                     prev => match prev.strip_prefix("vo:").and_then(|s| s.strip_suffix(':')).and_then(|s| s.split_once(':')) {
                         Some((t, k)) => json!({ "ok": { "objectType": t, "instanceKey": k, "text": prev } }),
-                        None => json!({ "err": format!("the host reported a previous scope in a form this binding does not know: {prev}") }),
+                        None => json!({ "err": format!("the host reported a previous scope in a form this binding does not know: {}", clip(&prev)) }),
                     },
                 })
             }),

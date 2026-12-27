@@ -38,10 +38,17 @@ var permanentFor = map[string]map[string]string{
 		"core:cleat_interrupt_requested": "wasm/hostfunctions_completeness_test.go:40",
 		"core:cleat_fetch":               "wasm/hostfunctions_completeness_test.go:49",
 	},
-	// TypeScript's one permanent identity: the plugin's own interrupt handler polls it and no `__cleat_*` global does, so there is no binding to measure.
-	// The cite is the host-calls.json line that records the export unbound (cleat_interrupt_requested).
+	// TypeScript's permanent identities. interrupt_requested: the plugin's own interrupt handler polls it and no `__cleat_*` global does, so there is
+	// no binding to measure; the cite is the host-calls.json line that records the export unbound. The other five (cleat#5200, #5201, #5239) are
+	// dispatched only through the SDK's intended path, and each cite is the line of that path which carries the export's binding: `ctx.child` (starts
+	// AND awaits), `dispatchUpdates` (polls and completes), and `drainDefers` (the drain bracket).
 	"typescript": {
 		"core:cleat_interrupt_requested": "packages/cleat-ts/host-calls.json:62",
+		"core:cleat_child_workflow":      "packages/cleat-ts/index.ts:355",
+		"core:cleat_await_child":         "packages/cleat-ts/index.ts:355",
+		"core:cleat_poll_update":         "packages/cleat-ts/groups/updates.ts:103",
+		"core:cleat_complete_update":     "packages/cleat-ts/groups/updates.ts:144",
+		"core:cleat_defer_phase":         "packages/cleat-ts/index.ts:444",
 	},
 }
 

@@ -12,3 +12,8 @@ export const sideEffectOnce = workflow<Record<string, never>, { value: string; r
   });
   return { value, ran };
 });
+
+// cleat#5243. `sideEffectWrite` dispatches the write alone: no lookup first, so on a replay the text it resolves with is the RECORDED one.
+export const sideEffectWriteDirect = workflow<{ v: string }, { value: string }>(async (ctx, input) => {
+  return { value: await ctx.sideEffectWrite(input.v) };
+});
