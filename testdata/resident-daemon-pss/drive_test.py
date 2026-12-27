@@ -54,7 +54,7 @@ class Fake:
 
     def __call__(self, argv, timeout=30, stdin=None, gate=None, before_release=None, after_exit=None, env=None, deadline=None):
         """Like drive.run: a gated call runs before_release first and after_exit last, as run() does."""
-        self.calls.append(list(argv)); self.kws.append(dict(gate=gate, before_release=before_release, after_exit=after_exit, env=env))
+        self.calls.append(list(argv)); self.kws.append(dict(gate=gate, before_release=before_release, after_exit=after_exit, env=env, deadline=deadline))
         if before_release: before_release()
         r = self._do(argv, timeout, stdin)
         if after_exit: after_exit(r[0], r[2])
@@ -579,6 +579,22 @@ def sched_case():
     return rc, dispatched
 rc_, disp_ = sched_case()
 chk("scheduler: two fast failures in one clock second: exactly two dispatches with distinct attempt ids, then stop (rc 3)", rc_ == 3 and len(disp_) == 2 and len(set(disp_)) == 2)
+
+# ---- a gated create carries the deadline run() clips the client's release to (cleat#5063): the preflight deadline until the memory gate passes, the row deadline after, none once the row's evidence phase starts
+td, f = setup(); r = drive.Row(td, CAMP, "idle", 4, "a", "dl", [], "t"); pre = time.monotonic() + 100; r.pre_deadline = pre
+r.create("pg", "rdpss-t-dl-pg", ["img"])
+dl_pre = [k for c, k in zip(f.calls, f.kws) if c[1] == "create"][-1]["deadline"]
+chk("deadline: a gated create before the gate passes carries the preflight deadline", dl_pre == pre)
+row_dl = time.monotonic() + 200; r.deadline = row_dl
+r.create("w", "rdpss-t-dl-w", ["img"])
+dl_row = [k for c, k in zip(f.calls, f.kws) if c[1] == "create"][-1]["deadline"]
+chk("deadline: a gated create after the gate passes carries the row deadline, not the preflight one", dl_row == row_dl and dl_row != pre)
+r.docker(["ps"])
+chk("deadline: an ungated call carries no deadline (run() already bounds it by its own timeout)", f.kws[-1]["deadline"] is None)
+r.deadline_active = False
+r.create("x", "rdpss-t-dl-x", ["img"])
+dl_off = [k for c, k in zip(f.calls, f.kws) if c[1] == "create"][-1]["deadline"]
+chk("deadline: once deadline_active is false (the evidence phase) a gated create carries none", dl_off is None)
 
 print("drive_test:", "FAIL " + ", ".join(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)
