@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/tetratelabs/wazero"
@@ -146,9 +147,10 @@ func (s *execSession) invokeStepCallback(ctx context.Context, rec *EventRecord) 
 //
 // WHY THIS IS A CHECK AND NOT A COMMENT. The invariant is already relied on and
 // already written down -- buildFullHistoryFromCompaction reconstructs its
-// virtual prefix as `Step: i` and appends the tail with "their Step fields
-// already reflect their original positions, which align with the reconstructed
-// array indices". Nothing verified it. On the write side it holds by
+// virtual prefix at the steps it was recorded at, and the tail keeps its stored
+// steps, which align with the array indices when nothing was dropped from the
+// front of the compaction state (validateReplayHistory covers the case where
+// something was). Nothing verified it. On the write side it holds by
 // construction: fifty sites record `Step: s.stepCount` and recordEvent
 // increments that counter, so a run that completes normally produces a dense
 // history. It is the READ side, after rows have been through a database, that
@@ -194,17 +196,53 @@ func (s *execSession) invokeStepCallback(ctx context.Context, rec *EventRecord) 
 // than a corrupted one. A step gap has no benign reading: the array index and
 // the recorded step number are written by the same counter in the same process.
 func validateReplayStepDensity(history []EventRecord) error {
+	return validateReplayStepDensityFrom(history, 0)
+}
+
+// validateReplayStepDensityFrom is validateReplayStepDensity for a history whose
+// first record carries step base: the record at index i must carry step base+i.
+// With base 0 the message is byte-identical to the original.
+func validateReplayStepDensityFrom(history []EventRecord, base int) error {
 	for i := range history {
-		if history[i].Step != i {
+		if history[i].Step != base+i {
 			return fmt.Errorf(
 				"event %d of %d carries step %d: the history is missing at least one record, "+
 					"so replay would consume step %d's result where step %d's is expected and "+
 					"then re-execute the remainder as though the workflow had reached the end "+
 					"of its history",
-				i, len(history), history[i].Step, history[i].Step, i)
+				i, len(history), history[i].Step, history[i].Step, base+i)
 		}
 	}
 	return nil
+}
+
+// errReplayHistoryTruncated marks a replay history that is dense but starts at a
+// step above 0: a compaction by an earlier build dropped the run's oldest
+// records (cleat#5059). They are the results of the guest's FIRST calls, and
+// they exist nowhere, so a replay from the start has nothing to hand those
+// calls.
+var errReplayHistoryTruncated = errors.New("replay history is truncated")
+
+// validateReplayHistory is the check both executor paths make before a replay
+// reaches guest code. Untruncated, it is validateReplayStepDensity and nothing
+// else. When cs records dropped records (T of them), the history must still be
+// dense from step T, and a replay is refused with errReplayHistoryTruncated:
+// a replay hands call k the record of step k, so the guest's first call would
+// get step T's record (a wrong answer where the call types coincide, a
+// re-executed effect where they do not). Not replaying is the only honest
+// answer, and a refusal names the cause where the density check would have
+// named a symptom.
+func validateReplayHistory(history []EventRecord, cs *CompactionState) error {
+	truncated := truncatedCompactedEvents(cs)
+	if truncated == 0 {
+		return validateReplayStepDensity(history)
+	}
+	if err := validateReplayStepDensityFrom(history, truncated); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: compaction by an earlier build dropped the oldest %d record(s) (steps 0..%d), so the history starts at step %d; "+
+		"the results of those calls exist nowhere and the run cannot be replayed from its start",
+		errReplayHistoryTruncated, truncated, truncated-1, truncated)
 }
 
 // truncatedCompactedEvents returns how many compacted events were dropped to
