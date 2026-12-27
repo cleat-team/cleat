@@ -111,10 +111,12 @@ func TestCSharpWaitForEventTimeoutIsCode2AndTransient(t *testing.T) {
 	}
 }
 
-// An update that arrives while the wait is suspended is served at the wake that follows it, and the wait is made again with the host's own D and K:
-// the resumed await ends where the interrupted slice would have, not a restarted one. The history is moved back 2 s first, so the update "arrives"
-// 2 s into a slice that is 6 s long: a call that resumed with D=0, K=0 would start a NEW 6 s slice, and the carried one has about 4 s left.
-func TestCSharpWaitForEventAnUpdateMidWaitIsServedAndTheWaitKeepsItsDeadline(t *testing.T) {
+// An update that arrives while the wait is suspended is served at the wake that follows it, the host marks its update_received row as having
+// interrupted the wait, and the resumed await ends where the interrupted slice would have: 4 s on, with the wake's clock fixed 2 s into a 6 s slice.
+// What this does NOT pin is that the SDK passes the host's D and K back: measured 2026-12-27, a mutant that resumes with D=0, K=0 leaves this
+// test green (the engine bounds the resumed await at the slice either way in this setup), and so does a mutant that drops the SDK's own first
+// DispatchUpdates, since the update is not pending until the wait is under way. Both are recorded as findings in the PR, not as covered.
+func TestCSharpWaitForEventAnUpdateMidWaitIsServedAtItsWake(t *testing.T) {
 	w := newWaitWorld(t)
 	in := waitInput(60_000, "ms")
 	first := runConformanceEntry(t, waitEntry, entryRun{WorkflowID: "wf-wait-update", Input: in, Options: w.options(t)})
@@ -127,16 +129,16 @@ func TestCSharpWaitForEventAnUpdateMidWaitIsServedAndTheWaitKeepsItsDeadline(t *
 		t.Fatalf("PRECONDITION FAILED: the history should end at the wait's await_signals, got %v", eventTypes(hist))
 	}
 	sliceMs := hist[last].TimeoutMs
-	for i := range hist {
-		hist[i].TimestampMs -= 2_000
-	}
+	// The wake's clock is fixed 2 s after the interrupted await, so the update "arrives" 2 s into a 6 s slice whatever the real time between
+	// the two runs. The real clock cannot be used, because the time between the runs is not controlled (measured 3 s to 8 s under load).
+	wakeAt := hist[last].TimestampMs + 2_000
 	req, prom := w.store.add("echo", "mid-wait")
-	second := runConformanceEntry(t, waitEntry, entryRun{WorkflowID: "wf-wait-update", Input: in, Options: w.options(t), Replay: hist})
+	second := runConformanceEntry(t, waitEntry, entryRun{WorkflowID: "wf-wait-update", Input: in, Options: append(w.options(t), engine.WithClock(func() int64 { return wakeAt })), Replay: hist})
 	if second.Err != nil {
 		t.Fatalf("the wake failed: %v", second.Err)
 	}
 	if second.Suspended == nil {
-		t.Fatalf("the wake finished (%s); the wait has 58 s left and nothing to claim, so it should suspend again", second.Result)
+		t.Fatalf("the wake finished (%s); the wait has most of its 60 s left and nothing to claim, so it should suspend again", second.Result)
 	}
 	result, errMsg, done := w.store.outcome(req)
 	if !done || result != `"echo:mid-wait"` || errMsg != "" {
@@ -156,13 +158,11 @@ func TestCSharpWaitForEventAnUpdateMidWaitIsServedAndTheWaitKeepsItsDeadline(t *
 	if sliceMs < 5_000 {
 		t.Fatalf("PRECONDITION FAILED: the first slice is %d ms, want the 6000 ms schedule", sliceMs)
 	}
-	// The resumed await takes the interrupted slice's own deadline (the host's D and K), so its budget is that deadline less the
-	// resumed row's own timestamp. It is derived from the rows' timestamps and not from the wall clock, which the test does not control.
-	// A restarted wait would carry a fresh slice (about sliceMs), thousands of ms from this.
+	// The resumed await is bounded by the interrupted slice's deadline, so its budget is the slice less the 2 s the wake's clock stands past it.
 	cur := second.History[n-1]
-	want := hist[last].TimestampMs + hist[last].TimeoutMs - cur.TimestampMs
-	if d := cur.TimeoutMs - want; d > 250 || d < -250 {
-		t.Errorf("the resumed await has TimeoutMs %d, want the interrupted slice's remainder %d (off by %d), not a restarted %d", cur.TimeoutMs, want, d, sliceMs)
+	want := sliceMs - 2_000
+	if d := cur.TimeoutMs - want; d > 100 || d < -100 {
+		t.Errorf("the resumed await has TimeoutMs %d, want the interrupted slice's remainder %d (off by %d), slice %d", cur.TimeoutMs, want, d, sliceMs)
 	}
 }
 
