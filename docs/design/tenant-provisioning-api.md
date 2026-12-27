@@ -1764,7 +1764,7 @@ sources, drain while live, then suspend.**
             file the comparer cannot read is its exit 2). Then, **from the same session, so the transaction stays open**
             (`\!` in psql, `:!!` in sqlcmd), run `python3 -I plugins/auditlog/testdata/audit_chain_reference.py
             compare-deleted --tenant <id> --deleted <schema>-deleted.jsonl --kept access=<access file> --kept
-            domain=<domain file>` (S5t adds the subcommand). It exits 0 only if **every deleted row** has a `seq`;
+            domain=<domain file>` (the subcommand shipped with S5t, `27b96049a`, in `v0.8.0`). It exits 0 only if **every deleted row** has a `seq`;
             **hashes, from its own fields and `prev_hash`, to its own stored `row_hash`** (the script's `row_hash`,
             `audit_chain_reference.py:129-135`, the one `verify-export` uses, with the timestamp rendered from
             `micros`); and the deleted rows' `(stream, id, row_hash)` set **equals** the kept files' `(stream, id,
@@ -1772,27 +1772,24 @@ sources, drain while live, then suspend.**
             A verified file's every event hashes from its own fields, so two equal hashes for one
             id mean the deleted row's hashed fields are the file's, field for field (a SHA-256 collision aside). Exit 1
             names the first deleted row or file event that fails; exit 2 says it could not read an input. Either →
-            **`ROLLBACK`**, `disposal_content`, `phase: rows`.
-            **The commit gate.** `\!` and `:!!` run the comparer but neither stops a script when it fails (psql's `\!`
+            **`ROLLBACK`**, `disposal_content`, `phase: rows`. On exit 0, and only then, it prints one line on stdout,
+            `compare-deleted: ok <n> rows (access=<a> domain=<d>)` (counts keyed on the `--kept` stream names, `domain=0`
+            printed when that stream had no deleted row; `plugins/auditlog/testdata/audit_chain_reference.py`,
+            `TestCompareDeletedAgainstRealExport`), which is what the operator reads at the checkpoint below:
+            `\!` and `:!!` print no exit status, so a bare exit code is not visible in the session.
+            **No script gates the commit.** `\!` and `:!!` run the comparer but neither stops a script when it fails (psql's `\!`
             does not abort the script, and sqlcmd cannot branch on `:!!`), and the comparer is only one of the checks:
             the PostgreSQL lock-diffs, the SQL Server `OBJECT_ID` comparisons and the head-row comparison are queries
             whose results a script does not read. A script gate that tested the comparer alone would commit a disposal
             whose relation identity check had refused, so **no script may issue the `COMMIT`**. The procedure runs in an
-            interactive session, and the `COMMIT` is typed by the operator at one checkpoint, **after** the heads `DELETE`
-            and after the last identity check below (the lock-diff after the heads `DELETE` on PostgreSQL; the two
-            `OBJECT_ID` reads on SQL Server, repeated once more after the heads `DELETE`). The operator types `COMMIT`
-            only if **every** one of these holds: the reservation record matched; every identity check returned exactly
-            what it must, including the last one; every stream's head row equalled its file; both `DELETE`s completed
-            without error (on SQL Server the session runs with `sqlcmd -b` and `SET XACT_ABORT ON`, so an error ends
-            the batch rather than letting the session run on); and the comparer exited 0. Anything else, a check
-            that did not complete or one that completed and refused, is `ROLLBACK`. The statements may be
+            interactive session, and the `COMMIT` is typed once by the operator, at **the commit checkpoint** after the
+            last schema (below), not here and not per schema; on SQL Server the session runs with `sqlcmd -b` and
+            `SET XACT_ABORT ON`, so an error ends the batch rather than letting the session run on. The statements may be
             loaded into the open session from a file (`\i`, `:r`) so long as the file holds no `COMMIT`; a client run
             with a script as its whole input ends the session, and an open transaction ends with it, rolled back
             (UNMEASURED per client). Closing the deleted-rows file before the comparer reads it, on
-            sqlcmd, is `:out STDOUT`. This one check also refuses what the re-count was for: a row with no `seq`, a row
-            in any stream other than the two files' (the `DELETE` is by tenant, so it reaches every stream), and a
-            count other than the file's `events`.
-          - `DELETE FROM <schema>.audit_chain_heads WHERE tenant_id = '<id>'`. Then the identity check below, then the operator's `COMMIT` at the checkpoint above, and at no other point.
+            sqlcmd, is `:out STDOUT`.
+          - `DELETE FROM <schema>.audit_chain_heads WHERE tenant_id = '<id>'`. Then the identity check below, then the next schema; the `COMMIT` is the checkpoint after the last one.
           - *The identity check on PostgreSQL*: run 5a (vi)'s lock query once after the reservation lock, and again after
             each of these statements. Each statement must add exactly (the recorded oid for the name it uses, its mode):
             `RowShareLock` for the head lock, `RowExclusiveLock` for each `DELETE`, the
@@ -1805,6 +1802,24 @@ sources, drain while live, then suspend.**
             `OBJECT_ID` reads above, `audit_events` first, must equal the record, or **`ROLLBACK`** with
             `disposal_identity`, naming `audit_events` for a substitute of both. Only then are the head rows compared with
             the files, and then the two `DELETE`s run, the first bound as above.
+          **The commit checkpoint** (one, after the loop over every schema in the record; the operator types the `COMMIT` here and
+          at no other point). The operator types `COMMIT` only if **every** one of these holds, for **every** schema, the last
+          included: the reservation record matched; every identity check returned exactly what it must, including the last one
+          (the lock-diff after the heads `DELETE` on PostgreSQL; the two `OBJECT_ID` reads on SQL Server, repeated once more
+          after the heads `DELETE`); every stream's head row equalled its file; both `DELETE`s completed without error in
+          that schema; and the operator **saw the comparer's success line** for that schema,
+          `compare-deleted: ok <n> rows (access=<a> domain=<d>)`, with `<a>` and `<d>` each equal to that stream's kept file's
+          `events` and `<n>` their sum (the bound `DELETE` is by tenant and reaches every stream, and the comparer is given both
+          kept files). A schema with no success line, a different count, an exit-code echo alone, or a check that did not
+          complete or that completed and refused, is `ROLLBACK`: one schema's pass is not another's, and nothing earlier in
+          the loop may be committed without the later ones. Why a printed line and not an exit status: psql's `\!` and
+          sqlcmd's `:!!` print none, so the line is the one thing in the session that says the comparer ran to its end and
+          agreed; whether either client shows the child's standard output in the session at all is UNMEASURED here, as `-y 0`'s
+          rendering is, so an operator whose client shows no such line reads the exit code by another route (psql's
+          `\echo :SHELL_EXIT_CODE` after the `\!`, which psql versions have it is UNMEASURED here) and treats anything but `0` as
+          `ROLLBACK`. This one checkpoint also
+          refuses what the re-count was for: a row with no `seq`, a row in any stream other than the two files' (the
+          `DELETE` is by tenant, so it reaches every stream), and a count other than the file's `events`.
           **Each record closes one hole.** The identity record keeps the
           statements on one relation per name, so a substitute swapped in before or during the transaction is not what
           the reads check and the `DELETE`s reach. The verified files and the locked heads bind the exported rows to that
@@ -1817,10 +1832,13 @@ sources, drain while live, then suspend.**
           it was exported under: a disposal delayed across a release, a reuse and a second drop of the id refuses before
           it reads an audit row. Without any one of them, events are deleted though no export holds them, and nothing
           afterwards recovers them, a release's refusal included (S5t's (t3) and (t5) are the cases). **The disposal
-          needs `compare-deleted`, which S5t adds**: run `verify-export` from a checkout of the release the fleet runs,
-          and `compare-deleted` from a checkout of S5t's release or later, which reads only the deleted-rows file and the
+          needs `compare-deleted`, which S5t added (`27b96049a`, in `v0.8.0`)**: run `verify-export` from a checkout of the release the fleet runs,
+          and `compare-deleted` from a checkout that prints its success line (below), which reads only the deleted-rows file and the
           kept files' event lines (`id`, `hash`), whose fields are unchanged since the export was added
-          (`git show c4304a51:plugins/auditlog/export.go`, lines 64-79, READ). Until S5t's release exists, a post-drop
+          (`git show c4304a51:plugins/auditlog/export.go`, lines 64-79, READ). **The checkpoint needs the success line, and `v0.8.0`'s
+          comparer does not print one** (it prints nothing on exit 0; `git show v0.8.0:plugins/auditlog/testdata/audit_chain_reference.py`,
+          READ): run it from the first release after `v0.8.0` (none exists as of this edit), or, until then, from a `develop` checkout
+          where `grep -n 'compare-deleted: ok' plugins/auditlog/testdata/audit_chain_reference.py` prints a line. Until a comparer that prints it is available, a post-drop
           chain is kept, not disposed, and the id is not reused (*The reservation*). **The disposal never deletes the tombstone**
          : the reservation is released only through the tombstone route (*The reservation*).
         - **Repeating the HTTP `DELETE` does not do this:** it answers `already_dropped` from the tombstone before it
@@ -1881,9 +1899,9 @@ sources, drain while live, then suspend.**
         - **The tombstone route is the only way to release, once such a full stop has ended**: every
           process then
           running started after the drop, so none holds an event of it, and the route is called on that fleet after
-          the re-inventory. S5t makes the call safe against rows already written. Today it checks no audit row
-          (`auth/tenant_tombstone_delete.go:40-50`). After S5t it takes the tombstone row (deleting it first, which a
-          refusal rolls back), then locks the id's heads
+          the re-inventory. S5t (`27b96049a`, in `v0.8.0`) made the call safe against rows already written. Before it, the route
+          checked no audit row. Now `DeleteTombstone` takes the tombstone row (deleting it first, which a
+          refusal rolls back; `auth/tenant_tombstone_delete.go:78`), then locks the id's heads
           in every registered audit schema, and refuses `409 audit_rows_remain` while any row of the id remains; and a
           disposal that holds the row's lock makes it wait. That stops a release from passing a row that is already
           written. It cannot see a queued one, which is why the exit rule above comes first. The break-glass writes no

@@ -12,14 +12,9 @@ agreeing is evidence; one implementation agreeing with its own output is not.
     python3 audit_chain_reference.py compare-deleted --tenant <id> --deleted <file> \
         --kept access=<file> --kept domain=<file>
 
-The disposal comparer exits 0 when the deleted rows match the kept exports,
-1 with a row and rule (unchained, own_hash, or set) on mismatch, and 2 when
-an input cannot be read or decoded. On exit 0, and only then, it prints one line
-on stdout, `compare-deleted: ok <n> rows (access=<a> domain=<d>)`: the number of
-deleted rows, then the count per --kept stream name in sorted order (0 prints as
-`domain=0`). A failure prints nothing on stdout. psql's shell escape and sqlcmd's `:!!` print
-no exit status, so that line is what an operator reads to know the comparison
-passed (docs/design/tenant-provisioning-api.md, "The commit checkpoint").
+The disposal comparer exits 0 (and prints `compare-deleted: ok <n> rows (access=<a> domain=<d>)`) when the deleted
+rows match the kept exports, 1 with a row and rule (unchained, own_hash, or set) on mismatch, and 2 when an input
+cannot be read or decoded; the success line is described at compare_deleted().
 
 The hash of a row is
 
@@ -565,6 +560,9 @@ def normalized_hash(value):
 
 
 def compare_deleted():
+    # On exit 0, and only then, one line on stdout: `compare-deleted: ok <n> rows (access=<a> domain=<d>)`, <n> the deleted rows and the counts per
+    # --kept stream name in sorted order (0 prints as `domain=0`). A failure prints nothing on stdout. psql's shell escape and sqlcmd's `:!!` print no
+    # exit status, so that line is what an operator reads to know the comparison passed (docs/design/tenant-provisioning-api.md, "The commit checkpoint").
     parser = argparse.ArgumentParser(prog="audit_chain_reference.py compare-deleted")
     parser.add_argument("--tenant", required=True, type=uuid.UUID)
     parser.add_argument("--deleted", required=True)
