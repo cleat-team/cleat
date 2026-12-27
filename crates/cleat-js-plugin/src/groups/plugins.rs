@@ -8,6 +8,7 @@
 use cleat_sdk::HostCalls;
 use cleat_sdk::host_calls::{
     CodedCallError, WaitForEventOutcome, coded_plugin_call, coded_plugin_call_streaming,
+    coded_wait_for_event, coded_wait_for_event_resumable,
 };
 use javy_plugin_api::javy::quickjs::{Object, prelude::Func};
 use serde_json::json;
@@ -75,15 +76,17 @@ pub(crate) fn install(g: &Object<'_>) {
                 guarded(|| {
                     let names: Vec<String> = serde_json::from_str(&names_json).unwrap_or_default();
                     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-                    match HostCalls.wait_for_event_ms(
-                        &plugin,
-                        &function,
-                        &input,
-                        &refs,
-                        timeout_ms as i64,
-                    ) {
+                    // What `wait_for_event_ms` does on its inert path (this plugin dispatches updates itself), through the coded
+                    // twin so the host's own text reaches TypeScript for every code (cleat#5270: the method's code 7 text is fixed).
+                    HostCalls.dispatch_updates();
+                    match coded_wait_for_event(&plugin, &function, &input, &refs, timeout_ms as i64) {
                         Ok(v) => pair((v, None)),
-                        Err(e) => pair((String::new(), Some(e.to_string()))),
+                        Err(CodedCallError::Failed { message, .. }) => {
+                            pair((String::new(), Some(message)))
+                        }
+                        Err(CodedCallError::Suspended) => {
+                            pair((String::new(), Some("workflow suspended".into())))
+                        }
                     }
                 })
             },
@@ -125,7 +128,7 @@ pub(crate) fn install(g: &Object<'_>) {
                     };
                     let names: Vec<String> = serde_json::from_str(&names_json).unwrap_or_default();
                     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-                    match HostCalls.wait_for_event_resumable_ms(
+                    match coded_wait_for_event_resumable(
                         &plugin,
                         &function,
                         &input,
@@ -141,7 +144,8 @@ pub(crate) fn install(g: &Object<'_>) {
                                 "attempt": attempt.to_string(),
                             } }
                         }),
-                        Err(e) => json!({ "err": e.to_string() }),
+                        Err(CodedCallError::Failed { message, .. }) => json!({ "err": message }),
+                        Err(CodedCallError::Suspended) => json!({ "err": "workflow suspended" }),
                     }
                 })
             },
