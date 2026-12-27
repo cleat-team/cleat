@@ -91,6 +91,7 @@ func (w *carriedWait) sameIdentity(plugin, function, signals, inputSHA string) b
 // the deadline the first run owed (cleat#5066). pathTargets decides what the projection carries for it.
 //
 // A send to the run's OWN id projects as "self": the successor is a new run, so the same send replayed there names a different id.
+// A send to an EARLIER run of the own chain projects as external: cleat#4340 delivers it to the successor, but the session knows only its own id.
 var pathFieldsByType = map[EventType][]string{
 	EventTypeCall:                  {"Service", "Op", "Request", "Response", "Err", "ErrNonRetryable", "ErrCode", "RetriesExhausted", "ResolvedBy"},
 	EventTypeCallAttemptFailed:     {"Service", "Op", "Err"},

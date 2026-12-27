@@ -10,7 +10,7 @@ import (
 // cleat#5050 review round 1: the path digest must separate two prefixes that differ only in a recorded RESULT that compaction preserves (a Fetch response,
 // a SideEffect value, a lock outcome), because a guest can branch on it and reach two distinct waits with identical claim arguments at the same index.
 
-// waitPathDigest is the digest of a path with no run id of its own.
+// waitPathDigest is the digest of a path with no run id (self ""): a send to the run's own id would project as external here, not "self".
 func waitPathDigest(records []EventRecord) string { return waitPathDigestFor(records, "") }
 
 func pathTakeAt(t *testing.T, owedPrefix, successorPrefix []EventRecord) (taken bool) {
@@ -208,7 +208,8 @@ func TestACarriedDeadlineFollowsTheRunASignalSendTargeted(t *testing.T) {
 }
 
 // D9: a guest that signals ITSELF sends to a different id on every continuation (the successor is a new run). It is the same logical send, so the deadline is
-// taken; a send to any other run is not.
+// taken; a send to any other run is not. D9b is the known residual (cleat#4340 delivers that send to
+// the successor itself; the session knows only its own id).
 func TestACarriedDeadlineSurvivesARunSignallingItself(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -216,7 +217,7 @@ func TestACarriedDeadlineSurvivesARunSignallingItself(t *testing.T) {
 		wantTaken  bool
 	}{
 		{"D9a each run signals its own id: the same path", []EventRecord{sendTo("run-pred")}, []EventRecord{sendTo("run-succ")}, true},
-		{"D9b the successor signals the predecessor's id, not its own: a different path", []EventRecord{sendTo("run-pred")}, []EventRecord{sendTo("run-pred")}, false},
+		{"D9b KNOWN RESIDUAL: a send to an earlier run of the chain projects as external, so the deadline is not taken", []EventRecord{sendTo("run-pred")}, []EventRecord{sendTo("run-pred")}, false},
 		{"D9c a third run in the self send's place: a different path", []EventRecord{sendTo("run-aaaa")}, []EventRecord{sendTo("run-succ")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

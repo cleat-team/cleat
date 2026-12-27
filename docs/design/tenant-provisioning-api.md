@@ -5022,7 +5022,7 @@ tree and judged against its sentence. **The audit's six parts reported 368 cites
 **What changed in the note.** No cite was corrected in place: 241 corrections on 196 lines were prepared and then withdrawn from the text, because rewriting that many long lines made this pull request's diff 285 KB against the 153.6 KB review limit
 (MEASURED 2026-12-27, `git diff f35cb5698 | wc -c`). They are the table below instead (each entry: the line of the note as it stands, the cite as written, the range that holds at `484413106`; 29 of the 241 were re-read against the tree afterwards and
 all 29 held, the other 212 are the audit's reading and were not read a second time). Twelve sentences the tree contradicts (the audit's 11 sentence-level findings, and the recommendation at line 3048 that describes a round now in the tree) carry a bracketed
-`**[Superseded|Narrowed|Corrected, READ 2026-12-27: …]**` note at the end of the line, in the sentence's own place (lines 62, 90, 653, 828, 944, 1172, 1492, 1913, 2327, 2372, 3021, 3048). Section 10 was not edited apart from one cross-reference renamed to follow the checkpoint's new name (line 4779, *The commit gate* to *The commit checkpoint*).
+`**[Superseded|Narrowed|Corrected, READ 2026-12-27: …]**` note at the end of the line, in the sentence's own place (lines 62, 90, 653, 828, 944, 1172, 1492, 1913, 2327, 2372, 3021, 3048). Section 10 was not edited apart from one cross-reference renamed to follow the checkpoint's new name (lines 4779-4780, *The commit gate* to *The commit checkpoint*).
 
 **Confirmed (READ), one line per file, the cite ranges as the note writes them:**
 
