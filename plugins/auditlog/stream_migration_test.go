@@ -37,8 +37,9 @@ func newChainEnvAtV3(t *testing.T, d chainDialect) *chainEnv {
 	return buildChainEnvWith(t, d, t.Cleanup, v3Plugin{&Plugin{}})
 }
 
-// migrateToV4 applies every version the shipping plugin has, which on a v3 database means
-// version 4 alone.
+// migrateToV4 applies every version the shipping plugin has. On a v3 database that is version 4
+// and, since cleat#3884, version 5 (MySQL only; a no-op on the other two dialects). The name is
+// older than version 5 and the tests that call it all want "the shipping plugin's migrations".
 func migrateToV4(t *testing.T, e *chainEnv) {
 	t.Helper()
 	if err := plugin.RunMigrations(context.Background(), e.owner, e.d.dialect, nil,

@@ -1998,6 +1998,8 @@ func main() {
 		Done:       ctx.Done(),
 		Dialect:    plugin.Dialect(factory.Dialect()),
 		EventsLost: pluginEventsLostHook(metricsInstance),
+		// cleat#3874: the counters a plugin keeps for an operator, labelled by tenant.
+		CountOperation: pluginOperationHook(metricsInstance),
 		StartWorkflow: func(ctx context.Context, req plugin.StartRequest) (string, error) {
 			return startPluginWorkflow(ctx, store, req)
 		},

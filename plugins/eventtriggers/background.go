@@ -135,7 +135,7 @@ func (p *Plugin) retryEvent(ctx context.Context, eventID uuid.UUID, tenantID uui
 	if err != nil {
 		p.logger.Warn("event-triggers: retry failed to query subscriptions",
 			"event_id", eventID, "error", err)
-		p.markRetryFailed(ctx, eventID, retryCount, "subscription query failed: "+err.Error())
+		p.markRetryFailed(ctx, eventID, tenantID, retryCount, "subscription query failed: "+err.Error())
 		return
 	}
 
@@ -146,7 +146,7 @@ func (p *Plugin) retryEvent(ctx context.Context, eventID uuid.UUID, tenantID uui
 			SET dispatch_processed = true, status = 'completed', error_msg = NULL
 			WHERE id = $1
 		`, eventID)
-		p.eventsProcessed.Add(1)
+		p.count(tenantID, opEventRetryDispatched)
 		p.logger.Info("event-triggers: retry successful",
 			"event_id", eventID,
 			"workflows_started", matched,
@@ -172,14 +172,14 @@ func (p *Plugin) retryEvent(ctx context.Context, eventID uuid.UUID, tenantID uui
 			)
 		} else {
 			// Subscriptions exist but dispatch failed (filters or StartWorkflow).
-			p.markRetryFailed(ctx, eventID, retryCount, "no workflows started (filters or dispatch failures)")
+			p.markRetryFailed(ctx, eventID, tenantID, retryCount, "no workflows started (filters or dispatch failures)")
 		}
 	}
 }
 
 // markRetryFailed updates the event with retry information. If retry_count
 // has reached max_retries, the event is moved to dead_letter status.
-func (p *Plugin) markRetryFailed(ctx context.Context, eventID uuid.UUID, currentRetryCount int, errMsg string) {
+func (p *Plugin) markRetryFailed(ctx context.Context, eventID, tenantID uuid.UUID, currentRetryCount int, errMsg string) {
 	newRetryCount := currentRetryCount + 1
 
 	// Determine max_retries from the subscriptions for this event type.
@@ -203,7 +203,7 @@ func (p *Plugin) markRetryFailed(ctx context.Context, eventID uuid.UUID, current
 			SET retry_count = $2, error_msg = $3, last_retry_at = NOW(), status = 'dead_letter', dispatch_processed = true
 			WHERE id = $1
 		`, eventID, newRetryCount, errMsg)
-		p.eventsDeadLetter.Add(1)
+		p.count(tenantID, opEventDeadLettered)
 		p.logger.Warn("event-triggers: event moved to dead letter",
 			"event_id", eventID,
 			"retry_count", newRetryCount,

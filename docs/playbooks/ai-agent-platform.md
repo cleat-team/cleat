@@ -156,7 +156,7 @@ Look at how the shipped plugins actually declare themselves:
 | Call | `Idempotent` | `SameValueOnReplay` | Consequence on replay |
 |---|---|---|---|
 | `llm.chat` | false | false | **Never re-invoked.** The recorded answer is returned. |
-| `llm.embed` | true | true | May be re-invoked — near-deterministic for a fixed model and input |
+| `llm.embed` | true | false | **Never re-invoked.** The recorded vectors are returned (cleat#3891) |
 | `pgvector.search` | true | false | Not re-invoked: the index is mutable, so a later insert would change the result set |
 | `pgvector.upsert` | false | false | Not re-invoked — it is a write |
 
@@ -175,12 +175,15 @@ Contrast what you would otherwise build: a cache keyed on the prompt, which is w
 prompt contains a timestamp; or a "replay mode" flag threaded through your agent loop, which is
 wrong the first time someone forgets it.
 
-Two honest caveats, both already written down in the tree rather than by me:
+Two notes, both written down in the tree rather than by me:
 
-- `llm.embed`'s registration carries its own warning (`plugins/llm/host_functions.go`): the
-  "near" in near-deterministic is load-bearing, a hosted model can change behind a stable name, and
-  re-invoking costs money — "a real cost, though not a workflow side effect. Both halves are
-  asserted here rather than derived from the code."
+- Until cleat#3891 `llm.embed` was registered `true | true`, so every replay re-called the embedding
+  provider, re-paid for it, and returned whatever the model said that day, which is not necessarily
+  the vector the workflow had used. It is now served from history like `llm.chat`. The vector was
+  already in `event_history` (the first call records its output whatever its replay policy), so
+  nothing new is stored. It is large: a 1536-float vector is about 21 KB at 9 significant digits
+  and about 33 KB at full `float64` spelling (measured 2026-12-27 through `p.embed`: 21,268 and
+  32,938 bytes of output), per input, so a run that embeds many inputs carries that much history for each.
 - `pgvector.search` returning `SameValueOnReplay: false` means a long agent run that retrieves,
   then pauses for a day, then resumes, replays against **recorded** retrieval results rather than
   the index as it stands. That is correct for determinism and may be surprising to a product

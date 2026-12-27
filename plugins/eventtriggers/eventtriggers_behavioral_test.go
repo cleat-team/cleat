@@ -4127,7 +4127,20 @@ func TestRetryEventBackground(t *testing.T) {
 		})
 		store.mu.Unlock()
 
+		// cleat#3874: a retry that starts a workflow is reported to the host, labelled with the
+		// event's tenant. The counter it replaced was an atomic nothing read.
+		ops := &operationLog{}
+		p.env = &plugin.Environment{
+			CountOperation: ops.count,
+			StartWorkflow: func(context.Context, plugin.StartRequest) (string, error) {
+				return "run-1", nil
+			},
+		}
 		p.retryEvent(context.Background(), eventID, etTestTenantID, "test.event", []byte(`{"key":"value"}`), 0)
+		want := operationCount{"event-triggers", etTestTenantStr, "event_retry_dispatched", 1}
+		if got := ops.all(); len(got) != 1 || got[0] != want {
+			t.Errorf("CountOperation calls = %+v, want exactly %+v", got, want)
+		}
 	})
 }
 
@@ -4274,7 +4287,13 @@ func TestMarkRetryFailed(t *testing.T) {
 		})
 		store.mu.Unlock()
 
-		p.markRetryFailed(context.Background(), eventID, 1, "some error")
+		ops := &operationLog{}
+		p.env = &plugin.Environment{CountOperation: ops.count}
+		p.markRetryFailed(context.Background(), eventID, etTestTenantID, 1, "some error")
+		// Below the retry cap the event goes back to pending, which is not a dead letter.
+		if got := ops.all(); len(got) != 0 {
+			t.Errorf("an event that will be retried was reported: %+v", got)
+		}
 	})
 
 	t.Run("at max retries moves to dead_letter", func(t *testing.T) {
@@ -4300,6 +4319,37 @@ func TestMarkRetryFailed(t *testing.T) {
 		})
 		store.mu.Unlock()
 
-		p.markRetryFailed(context.Background(), eventID, 1, "reached max retries")
+		ops := &operationLog{}
+		p.env = &plugin.Environment{CountOperation: ops.count}
+		// currentRetryCount 2, not 1: this fake's queryMaxRetries never answers below the default of
+		// 3, so the subscription's max_retries of 1 above is not what decides, and a count of 1
+		// would only reach 2 of 3 and leave the event pending. The status check below is what
+		// says the dead-letter branch ran.
+		p.markRetryFailed(context.Background(), eventID, etTestTenantID, 2, "reached max retries")
+		store.mu.RLock()
+		var status string
+		for _, e := range store.events {
+			if e.id == eventID.String() {
+				status = e.status
+			}
+		}
+		store.mu.RUnlock()
+		if status != "dead_letter" {
+			t.Fatalf("the event's status is %q, want dead_letter: this test did not reach the branch it counts", status)
+		}
+		// cleat#3874: the dead letter is reported with the event's tenant.
+		want := operationCount{"event-triggers", etTestTenantStr, "event_dead_lettered", 1}
+		if got := ops.all(); len(got) != 1 || got[0] != want {
+			t.Errorf("CountOperation calls = %+v, want exactly %+v", got, want)
+		}
+	})
+
+	t.Run("a host that does not count is not an error", func(t *testing.T) {
+		// cleattest, the embedded runner and a plugin's own unit tests leave CountOperation nil,
+		// and so does a Plugin built without Init (env nil).
+		p, _, _ := setupETPlugin(t)
+		p.count(etTestTenantID, opEventDeadLettered)
+		p.env = &plugin.Environment{}
+		p.count(etTestTenantID, opEventDeadLettered)
 	})
 }

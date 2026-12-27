@@ -105,6 +105,7 @@ type Metrics struct {
 	backgroundLoops              metric.Int64Counter
 	backgroundLoopRestarts       metric.Int64Counter
 	pluginEventsLost             metric.Int64Counter
+	pluginOperations             metric.Int64Counter
 	secretKeyReloads             metric.Int64Counter
 
 	// Database reachability (cleat#2007), fed by the worker's deadline-bounded probes.
@@ -573,6 +574,14 @@ func New(cfg Config) (*Metrics, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cleat_plugin_events_lost_total: %w", err)
+	}
+
+	m.pluginOperations, err = meter.Int64Counter(
+		"cleat_plugin_operations_total",
+		metric.WithDescription("Operations a plugin reports having performed, by plugin, tenant and operation (event-triggers: event_retry_dispatched, event_dead_lettered, awaiter_reconciled). cleat#3874: counters a plugin used to keep in memory with no reader"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_plugin_operations_total: %w", err)
 	}
 
 	m.secretKeyReloads, err = meter.Int64Counter(
@@ -1573,6 +1582,25 @@ func (m *Metrics) RecordPluginEventsLost(ctx context.Context, pluginName, reason
 		attribute.String("reason", reason),
 	}, extraAttrs...)...)
 	m.pluginEventsLost.Add(ctx, count, metric.WithAttributes(attrs...))
+}
+
+// RecordPluginOperation adds to the plugin-operations counter (cleat#3874).
+//
+// A plugin reports an operation through plugin.Environment.CountOperation, which the worker points
+// here. The tenant is a label so that tenants never share a series (cleat#1097: a gauge keyed by
+// definition name alone blended every tenant's workflows of that name). The operation is a short fixed
+// word chosen by the plugin, never error text, so the series count is tenants x the plugin's
+// operations. A count of zero or less records nothing.
+func (m *Metrics) RecordPluginOperation(ctx context.Context, pluginName, tenantID, operation string, count int64, extraAttrs ...attribute.KeyValue) {
+	if count <= 0 {
+		return
+	}
+	attrs := m.mergeAttrs(append([]attribute.KeyValue{
+		attribute.String("plugin", pluginName),
+		attribute.String("tenant_id", tenantID),
+		attribute.String("operation", operation),
+	}, extraAttrs...)...)
+	m.pluginOperations.Add(ctx, count, metric.WithAttributes(attrs...))
 }
 
 // RecordSecretKeyReload increments the SIGHUP key-reload counter, labelled by

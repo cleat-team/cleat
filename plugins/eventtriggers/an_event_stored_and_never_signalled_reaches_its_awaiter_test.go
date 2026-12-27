@@ -82,6 +82,7 @@ type reconcileFixture struct {
 	quiet     *slog.Logger
 	logBuf    *bytes.Buffer
 	signals   *signalLog
+	ops       *operationLog // what every worker built by newWorker reports through CountOperation
 	newWorker func() *Plugin
 }
 
@@ -127,6 +128,7 @@ func newReconcileFixture(t *testing.T, be testutil.PluginTestBackend) *reconcile
 		quiet:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		logBuf:  &bytes.Buffer{},
 		signals: &signalLog{},
+		ops:     &operationLog{},
 	}
 	f.ctx = plugin.ForTenant(ctx, f.tenant)
 	// strand() publishes against a dead engine, and PublishEvent would sleep
@@ -145,6 +147,7 @@ func newReconcileFixture(t *testing.T, be testutil.PluginTestBackend) *reconcile
 			DB: f.db, Dialect: dialect,
 			Logger:         slog.New(slog.NewTextHandler(f.logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})),
 			SignalWorkflow: f.signals.signal,
+			CountOperation: f.ops.count,
 		}); err != nil {
 			t.Fatalf("Init worker: %v", err)
 		}
@@ -260,8 +263,11 @@ func TestAStoredEventNeverSignalledReachesItsAwaiter(t *testing.T) {
 		if got := f.awaiterCount(t, "wf-stranded"); got != 0 {
 			t.Errorf("awaiter rows left after a delivery: %d, want 0", got)
 		}
-		if got := w.awaitersReconciled.Load(); got != 1 {
-			t.Errorf("awaitersReconciled = %d, want 1", got)
+		// cleat#3874: the delivery is reported to the host, labelled with the event's tenant,
+		// where it used to be added to an atomic nothing read.
+		want := []operationCount{{"event-triggers", f.tenant.String(), "awaiter_reconciled", 1}}
+		if got := f.ops.all(); len(got) != 1 || got[0] != want[0] {
+			t.Errorf("CountOperation calls = %+v, want %+v", got, want)
 		}
 		for _, want := range []string{`level=INFO`, `reconciled a stranded event`, `tenant_id=` + f.tenant.String(), `event_type=` + eventType, `event_age_ms=`} {
 			if !bytes.Contains(f.logBuf.Bytes(), []byte(want)) {

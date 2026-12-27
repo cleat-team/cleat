@@ -375,7 +375,7 @@ func (p *Plugin) reconcileOne(parent context.Context, awaiterID string, k awaite
 	switch deliverToAwaiter(ctx, p.db, p.logger, p.env, k.workflowID, k.eventType, string(payload), k.key1, k.key2, k.key3, true) {
 	case awaiterDelivered:
 		p.backoff.clear(k)
-		p.awaitersReconciled.Add(1)
+		p.count(k.tenantID, opAwaiterReconciled)
 		p.logger.Info("event-triggers: reconciled a stranded event to its awaiter",
 			"tenant_id", k.tenantID,
 			"event_type", k.eventType,

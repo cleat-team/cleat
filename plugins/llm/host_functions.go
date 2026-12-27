@@ -38,15 +38,18 @@ func (p *Plugin) RegisterHostFunctions(scope plugin.FuncRegistry) error {
 	}
 	if err := scope.Register(plugin.FuncOptions{
 		Name: "embed",
-		// Near-deterministic for a fixed model and input, which is the property
-		// replay needs rather than mere absence of side effects.
-		//
-		// CAVEAT: "near". A hosted model can change behind a stable name, and
-		// re-invoking costs money -- a real cost, though not a workflow side
-		// effect. Both halves are asserted here rather than derived from the
-		// code, which is what makes this the second entry to re-examine.
+		// Idempotent -- an embedding request has no effect on the workflow's
+		// world. NOT served live on replay: until cleat#3891 this registration
+		// also set SameValueOnReplay, so every replay re-invoked the provider,
+		// re-paid for the call, and returned whatever the model said now. A
+		// hosted model can change behind a stable name, so the replayed vector
+		// was not necessarily the one the workflow had used. It is served from
+		// history like chat. The vector is already in event_history -- the fresh
+		// path records every plugin call's output whatever its replay policy --
+		// at roughly 21 KB per 1536-float vector at 9 significant digits and
+		// 33 KB at full float64 spelling, per input.
 		Idempotent:        true,
-		SameValueOnReplay: true,
+		SameValueOnReplay: false,
 	}, p.embed); err != nil {
 		return err
 	}
