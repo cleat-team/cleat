@@ -139,6 +139,7 @@ type Environment struct {
     Done          <-chan struct{}        // closes on shutdown
     Dialect       Dialect                // which database this deployment runs, for dialect-specific SQL
     EventsLost    func(pluginName, reason string, n int64) // report events your plugin gave up on; nil means nobody is counting
+    CountOperation func(pluginName, tenantID, operation string, n int64) // report an operation an operator wants counted; nil means nobody is counting
     HTTPTransport EgressTransport        // the egress-guarded RoundTripper -- every outbound HTTP request must go through this
 }
 ```
@@ -159,6 +160,16 @@ type Environment struct {
 > `Dispatcher` -- `ServeHTTP` only, for a plugin's own tests to dispatch an
 > already-registered request -- and registering routes is `RegisterRoutes`'s
 > job, same as before. Breaking change, pre-authorized; see cleat#2279 item 3.
+
+**Counting something an operator should see.** A counter kept in a field of your plugin has no
+reader: nothing scrapes it. Report it through `env.CountOperation(pluginName, tenantID, operation, n)`
+instead, once per occurrence, and the worker exposes it as
+`cleat_plugin_operations_total{plugin,tenant_id,operation}`. `operation` is a short fixed word, never
+error text or anything unbounded, because the series count is tenants times your operations;
+`tenantID` is the tenant the operation was for (`""` if it has none), so tenants never share a series.
+`CountOperation` is nil under cleattest, the embedded runner and your own unit tests: check it, as
+`EventsLost` asks. event-triggers reports `event_retry_dispatched`, `event_dead_lettered` and
+`awaiter_reconciled` this way (cleat#3874).
 
 No wrappers, no abstractions for `DB`: it is a narrower interface
 (`Begin`/`Exec`/`Query`/`QueryRow`/`Ping`) scoped to your plugin's declared

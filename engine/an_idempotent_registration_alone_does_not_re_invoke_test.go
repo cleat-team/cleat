@@ -55,8 +55,8 @@ func TestAnIdempotentRegistrationAloneDoesNotReInvokeOnReplay(t *testing.T) {
 	}
 
 	t.Run("idempotent only: the recorded output is used", func(t *testing.T) {
-		// Exactly what RegisterIdempotent produces, and what five of the seven
-		// registrations in plugins/ now declare.
+		// Exactly what RegisterIdempotent produces, and what most registrations
+		// in plugins/ declare.
 		s := newSession(t, ReplayPolicy{Idempotent: true})
 		errCode, callErrorCode := call(s)
 		if errCode != 0 || callErrorCode != 0 {

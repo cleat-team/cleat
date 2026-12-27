@@ -7,9 +7,9 @@ package eventtriggers
 import (
 	"context"
 	"log/slog"
-	"sync/atomic"
 
 	"github.com/cleat-team/cleat/plugin"
+	"github.com/google/uuid"
 )
 
 var currentDialect plugin.Dialect
@@ -37,15 +37,32 @@ type Plugin struct {
 	env     *plugin.Environment
 	dialect plugin.Dialect
 
-	// Background retry metrics.
-	eventsProcessed  atomic.Int64
-	eventsDeadLetter atomic.Int64
+	// Awaiter reconciler (reconcile.go): backoff is its per-worker delay table.
+	//
+	// The three counters this plugin kept (events retried, events dead-lettered, awaiters
+	// reconciled) were atomics with a writer and no reader (cleat#3874). They are reported through
+	// plugin.Environment.CountOperation now, by count below.
+	backoff reconcileBackoff
+}
 
-	// Awaiter reconciler (reconcile.go). awaitersReconciled counts stored
-	// events the sweep delivered to a waiter; backoff is its per-worker delay
-	// table.
-	awaitersReconciled atomic.Int64
-	backoff            reconcileBackoff
+// The operations this plugin reports through plugin.Environment.CountOperation, as the "operation"
+// label of cleat_plugin_operations_total. Fixed words: never error text.
+const (
+	// opEventRetryDispatched is a stored event the background retry sweep dispatched to at least one workflow.
+	opEventRetryDispatched = "event_retry_dispatched"
+	// opEventDeadLettered is an event the retry sweep gave up on.
+	opEventDeadLettered = "event_dead_lettered"
+	// opAwaiterReconciled is a stored event the reconcile sweep delivered to a waiter nobody signalled.
+	opAwaiterReconciled = "awaiter_reconciled"
+)
+
+// count reports one occurrence of op for tenantID. A plugin built without Init, or in a host that
+// does not count (cleattest, the embedded runner), reports nothing.
+func (p *Plugin) count(tenantID uuid.UUID, op string) {
+	if p.env == nil || p.env.CountOperation == nil {
+		return
+	}
+	p.env.CountOperation("event-triggers", tenantID.String(), op, 1)
 }
 
 // Info returns plugin metadata for discovery and documentation.

@@ -231,6 +231,19 @@ type Environment struct {
 	// it, and cleattest, the embedded runner and a plugin's own unit tests do not.
 	EventsLost func(pluginName, reason string, n int64)
 
+	// CountOperation is how a plugin reports an operation it performed that an operator wants a count
+	// of, so the host can expose it where an operator looks (cleat#3874): the worker registers it as
+	// cleat_plugin_operations_total{plugin,tenant_id,operation}. pluginName is the plugin's own name,
+	// tenantID the tenant the operation was for ("" when it has none), operation a short fixed word
+	// (event-triggers uses event_retry_dispatched, event_dead_lettered and awaiter_reconciled) and n how
+	// many. It is called once per occurrence and must not block. operation is never error text, a path or
+	// anything unbounded: the series count is tenants x plugin operations, and tenant is a label on
+	// purpose so that tenants never share a series (cleat#1097).
+	//
+	// NIL MEANS "NOBODY IS COUNTING": the worker sets it, and cleattest, the embedded runner and a
+	// plugin's own unit tests do not, so a plugin must tolerate nil.
+	CountOperation func(pluginName, tenantID, operation string, n int64)
+
 	// HTTPTransport is the egress-guarded RoundTripper a plugin must use for
 	// every outbound HTTP request. cleat#1565.
 	//

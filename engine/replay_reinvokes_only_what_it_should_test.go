@@ -33,14 +33,12 @@ var reInvokedOnReplay = map[string]string{
 		"write-once so a replay reads what the original read. The convention " +
 		"is NOT enforced by the plugin -- blobGet takes a key and no version " +
 		"-- so this is an assertion about how callers use keys",
-	"llm.embed": "near-deterministic for a fixed model and input, which is " +
-		"the property replay needs rather than mere absence of side effects. " +
-		"\"Near\" is doing work: a hosted model can change behind a stable name",
 }
 
 // notReInvokedOnReplay is the other half, and it exists so the REASONS survive.
 //
-// These five were re-invoked on replay before cleat#1318 and are not any more.
+// These were re-invoked on replay before cleat#1318 (llm.embed: before
+// cleat#3891) and are not any more.
 // Deleting them from this file would leave the change looking like an absence,
 // and an absence is what a broken scan reports too. Asserting them positively
 // means a regression -- someone adding SameValueOnReplay back -- fails here
@@ -60,6 +58,9 @@ var notReInvokedOnReplay = map[string]string{
 		"event\" output. So it is neither idempotent nor stable",
 	"webhookingest.await_webhook": "an await over mutable state, same shape " +
 		"as await_event",
+	"llm.embed": "a hosted model can change behind a stable name, and " +
+		"re-invoking re-pays the provider; the recorded vectors are what the " +
+		"workflow used. cleat#3891",
 }
 
 // TestReplayReInvokesOnlyWhatIsAllowlisted.
@@ -105,8 +106,8 @@ func TestReplayReInvokesOnlyWhatIsAllowlisted(t *testing.T) {
 
 // TestTheDeliberatelyNotReInvokedStayThatWay asserts the other half POSITIVELY.
 //
-// The five below were re-invoked on replay until cleat#1318. A test that only
-// checked the allowlist would pass if they were silently restored to it and
+// The ones below were re-invoked on replay until cleat#1318 (llm.embed: until
+// cleat#3891). A test that only checked the allowlist would pass if they were silently restored to it and
 // someone added matching entries -- and would pass equally if the scan broke
 // and returned nothing. Naming them makes the regression loud and gives the
 // next author the argument rather than making them re-derive it.

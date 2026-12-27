@@ -8542,6 +8542,14 @@ than properties of the code — `blobGet` takes a key and no version, and every 
 overwrite that key. If either convention fails in a deployment, those are the next wrong entries
 and they will be wrong the same way.
 
+⬛ **SUPERSEDED 2026-12-27 (cleat#3891):** `llm.embed` is no longer a survivor. Its registration is
+now `✅ | ❌`, served from history like `chat`, and `blobstore.get` is the one remaining
+`✅ | ✅` entry. "Near-deterministic" was the claim the table flagged as doing work; a hosted model
+can change behind a stable name, and every replay re-paid the provider. The original row and
+paragraph above are left as written. The vector was already recorded on the original run, so the
+change adds no history; measured through `p.embed`, one 1536-float vector is 21,268 bytes of output
+at 9 significant digits and 32,938 at full `float64` spelling.
+
 **Three findings that changed the work, each recorded on the issue:**
 
 - **The set was seven, not eight.** #1408 had already removed `pgvector.delete` — the headline case.
