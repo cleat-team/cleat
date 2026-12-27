@@ -1,7 +1,6 @@
 package schedulecoverage
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -278,13 +277,4 @@ func (x *lifecycleIndex) apply(e Event) {
 	case EventLineageReconciled:
 		x.of(lineage).pending = ""
 	}
-}
-
-// jsonLine renders an event as one journal line.
-func jsonLine(e Event) ([]byte, error) {
-	b, err := json.Marshal(e)
-	if err != nil {
-		return nil, err
-	}
-	return append(b, '\n'), nil
 }

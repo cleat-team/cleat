@@ -1,6 +1,7 @@
 package schedulecoverage
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -264,4 +265,13 @@ func TestDeletingATornLifecycleTailIsSafe(t *testing.T) {
 			t.Fatalf("after a torn %s (event %d): Activate: %v", p.typ, i+1, err)
 		}
 	}
+}
+
+// jsonLine renders an event as one journal line, as Append would write it.
+func jsonLine(e Event) ([]byte, error) {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
 }
