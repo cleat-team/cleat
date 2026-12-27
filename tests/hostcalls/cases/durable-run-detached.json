@@ -6,13 +6,13 @@
     "R.diverge",
     "D0.refused",
     "L.payload.at",
-    "L.payload.over"
+    "L.payload.over",
+    "V.name"
   ],
   "na": {
     "L.response.over": "n/a: this call's response is a fixed-size id or a bare word, with no host-supplied variable string, so there is nothing that could exceed the response ceiling",
     "S.value": "n/a: this call returns no value (`returns_word`): the engine reports success as a word with no payload",
     "N.no-store": "n/a: the child store is always configured by the runner (the engine mints an id and succeeds when it is not; children.go:959-961), so there is no no-store message to assert",
-    "V.name": "n/a: any string is a valid workflow name; a missing definition is the store's answer, not a refused parameter",
     "V.input": "n/a: an input is opaque text; the host records and forwards it without parsing it"
   },
   "codes": {
@@ -25,7 +25,7 @@
     },
     "3": {},
     "4": {
-      "na": "n/a: this call validates no parameter the host could refuse as invalid, so nothing produces code 4 here. An oversize payload is refused as well, but as errBadParam, a plain error word, on both ABIs, so payload-over asserts a raise and not code 4"
+      "na": "n/a: this call refuses a name that is not a service name (bad-name) and an input over the payload limit (payload-over), and both are errBadParam: a plain error word with low byte 1 on both ABIs, never GuestCallErrorCode 4, so no case here can observe code 4"
     },
     "5": {},
     "6": {
@@ -300,6 +300,54 @@
         "effects": {
           "child": []
         }
+      }
+    },
+    {
+      "id": "run-detached/bad-name",
+      "why": "a `name` that is not a service name (here a space) is refused BEFORE the child store is asked, so no child is started and no event is recorded: the core ABI answers errBadParam in wasmtimeReadServiceName (engine/wasmtime_hostfuncs_workflow.go:617-620) and the component ABI in dispatchRunDetached (engine/component_callbacks.go:1394-1396), a plain error word that carries no code and no message of its own",
+      "steps": [
+        {
+          "op": "run_detached",
+          "args": {
+            "name": "bad name",
+            "input": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "V.name",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 run_detached",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
       }
     },
     {
