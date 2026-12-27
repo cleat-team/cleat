@@ -920,7 +920,7 @@ continuation: the predecessor records it on its continuation, the store writes i
 its own timeout). **Limit: the wait is matched by its identity (plugin, function, signal names, claim input) and by the recorded path that
 reached it.** A guest whose path to the wait depends on data that differs between runs, such as a generated id or timestamp, or an earlier
 wait answered on a different slice, is not matched, and its wait keeps a restarting window as before. A wait that is shorter than the time to
-the cap is unchanged. A wait held by the scheduler still advances no quota counter, so this does not bound a held wait's rows.
+the cap is unchanged. A held wait counts toward the cap too (cleat#5108): its claims, re-check slices and deliveries each count, so at `--max-quota-events` the run continues as new with the wait's original deadline, and a held wait's rows are bounded by the cap as well. A plain `plugin_call` and a timed `await_signals` outside a `WaitForEvent` are still not counted.
 
 An update already pending when the workflow calls `WaitForEvent` is handled before the wait. For Go
 this is **measured for this SDK**
