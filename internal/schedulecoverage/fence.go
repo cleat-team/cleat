@@ -56,6 +56,7 @@ func (f CommandFencer) Fence(ctx context.Context, b Binding, kind string) error 
 	if b.Incarnation != uuid.Nil {
 		inc = b.Incarnation.String()
 	}
+	//nolint:gosec // G204: Path is the operator's own --fence-command flag, run with an empty environment; the arguments are a fixed kind word and three UUIDs this process generated. Nothing a worker or caller sends reaches it.
 	cmd := exec.CommandContext(ctx, f.Path, kind, b.Deployment.String(), b.Lineage.String(), inc)
 	cmd.Env = []string{}
 	cmd.WaitDelay = time.Second

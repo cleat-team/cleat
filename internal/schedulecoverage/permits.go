@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 
 	"github.com/google/uuid"
 )
@@ -43,40 +42,43 @@ type SQLPermitPublisher struct {
 	Dialect string
 }
 
-func (p SQLPermitPublisher) param(n int) (string, error) {
-	switch p.Dialect {
-	case DialectPostgres:
-		return fmt.Sprintf("$%d", n), nil
-	case DialectSQLServer:
-		return fmt.Sprintf("@p%d", n), nil
-	}
-	return "", errors.New("unknown dialect")
-}
+// Each statement is a whole literal per dialect: nothing is spliced into SQL text, so there is no
+// fragment for a taint scan to follow and the placeholder style cannot drift from the text.
+const (
+	publishPermitPostgres   = "INSERT INTO admin.schedule_coverage_state (deployment_id, engine_lineage_id, destination_incarnation_id, generation_id) VALUES ($1, $2, $3, $4)"
+	publishPermitSQLServer  = "INSERT INTO admin.schedule_coverage_state (deployment_id, engine_lineage_id, destination_incarnation_id, generation_id) VALUES (@p1, @p2, @p3, @p4)"
+	withdrawPermitPostgres  = "DELETE FROM admin.schedule_coverage_state WHERE deployment_id = $1 AND engine_lineage_id = $2"
+	withdrawPermitSQLServer = "DELETE FROM admin.schedule_coverage_state WHERE deployment_id = @p1 AND engine_lineage_id = @p2"
+)
 
 // Publish implements PermitPublisher.
 func (p SQLPermitPublisher) Publish(ctx context.Context, permit Permit) error {
-	if _, err := p.param(1); err != nil {
-		return err
+	var q string
+	switch p.Dialect {
+	case DialectPostgres:
+		q = publishPermitPostgres
+	case DialectSQLServer:
+		q = publishPermitSQLServer
+	default:
+		return errors.New("unknown dialect")
 	}
-	q := "INSERT INTO admin.schedule_coverage_state (deployment_id, engine_lineage_id, destination_incarnation_id, generation_id) VALUES (" +
-		mustParam(p, 1) + ", " + mustParam(p, 2) + ", " + mustParam(p, 3) + ", " + mustParam(p, 4) + ")"
 	_, err := p.DB.ExecContext(ctx, q, permit.Deployment.String(), permit.Lineage.String(), permit.Incarnation.String(), permit.Generation.String())
 	return sanitize("publish permit", err)
 }
 
 // Withdraw implements PermitPublisher.
 func (p SQLPermitPublisher) Withdraw(ctx context.Context, deployment, lineage uuid.UUID) error {
-	if _, err := p.param(1); err != nil {
-		return err
+	var q string
+	switch p.Dialect {
+	case DialectPostgres:
+		q = withdrawPermitPostgres
+	case DialectSQLServer:
+		q = withdrawPermitSQLServer
+	default:
+		return errors.New("unknown dialect")
 	}
-	q := "DELETE FROM admin.schedule_coverage_state WHERE deployment_id = " + mustParam(p, 1) + " AND engine_lineage_id = " + mustParam(p, 2)
 	_, err := p.DB.ExecContext(ctx, q, deployment.String(), lineage.String())
 	return sanitize("withdraw permit", err)
-}
-
-func mustParam(p SQLPermitPublisher, n int) string {
-	s, _ := p.param(n)
-	return s
 }
 
 // SQLEvidenceReader is the EvidenceReader over database/sql. Ids are read as text: the
@@ -86,37 +88,34 @@ type SQLEvidenceReader struct {
 	Dialect string
 }
 
-func (r SQLEvidenceReader) cast(col string) (string, error) {
+// The evidence reads are whole literals per dialect, like the permit writes: ids are read as text
+// (::text, CONVERT(varchar(36), ...)) and nothing is spliced into the SQL.
+const (
+	readMarksPostgres    = "SELECT engine_lineage_id::text, event_id::text FROM admin.schedule_coverage_marks"
+	readMarksSQLServer   = "SELECT CONVERT(varchar(36), engine_lineage_id), CONVERT(varchar(36), event_id) FROM admin.schedule_coverage_marks"
+	readPermitsPostgres  = "SELECT deployment_id::text, engine_lineage_id::text, destination_incarnation_id::text, generation_id::text FROM admin.schedule_coverage_state"
+	readPermitsSQLServer = "SELECT CONVERT(varchar(36), deployment_id), CONVERT(varchar(36), engine_lineage_id), CONVERT(varchar(36), destination_incarnation_id), CONVERT(varchar(36), generation_id) FROM admin.schedule_coverage_state"
+)
+
+func (r SQLEvidenceReader) read(ctx context.Context, what, postgres, sqlserver string, ncols int) ([][]string, error) {
+	var q string
 	switch r.Dialect {
 	case DialectPostgres:
-		return col + "::text", nil
+		q = postgres
 	case DialectSQLServer:
-		return "CONVERT(varchar(36), " + col + ")", nil
+		q = sqlserver
+	default:
+		return nil, errors.New("unknown dialect")
 	}
-	return "", errors.New("unknown dialect")
-}
-
-func (r SQLEvidenceReader) read(ctx context.Context, what, table string, cols ...string) ([][]string, error) {
-	sel := ""
-	for i, c := range cols {
-		x, err := r.cast(c)
-		if err != nil {
-			return nil, err
-		}
-		if i > 0 {
-			sel += ", "
-		}
-		sel += x
-	}
-	rows, err := r.DB.QueryContext(ctx, "SELECT "+sel+" FROM admin."+table)
+	rows, err := r.DB.QueryContext(ctx, q)
 	if err != nil {
 		return nil, sanitize(what, err)
 	}
 	defer rows.Close()
 	var out [][]string
 	for rows.Next() {
-		vals := make([]string, len(cols))
-		ptrs := make([]any, len(cols))
+		vals := make([]string, ncols)
+		ptrs := make([]any, ncols)
 		for i := range vals {
 			ptrs[i] = &vals[i]
 		}
@@ -142,7 +141,7 @@ func parseAll(vals []string) ([]uuid.UUID, error) {
 
 // Marks implements EvidenceReader.
 func (r SQLEvidenceReader) Marks(ctx context.Context) ([]MarkRow, error) {
-	rows, err := r.read(ctx, "read marks", "schedule_coverage_marks", "engine_lineage_id", "event_id")
+	rows, err := r.read(ctx, "read marks", readMarksPostgres, readMarksSQLServer, 2)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +158,7 @@ func (r SQLEvidenceReader) Marks(ctx context.Context) ([]MarkRow, error) {
 
 // Permits implements EvidenceReader.
 func (r SQLEvidenceReader) Permits(ctx context.Context) ([]PermitRow, error) {
-	rows, err := r.read(ctx, "read permits", "schedule_coverage_state", "deployment_id", "engine_lineage_id", "destination_incarnation_id", "generation_id")
+	rows, err := r.read(ctx, "read permits", readPermitsPostgres, readPermitsSQLServer, 4)
 	if err != nil {
 		return nil, err
 	}
