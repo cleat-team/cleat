@@ -29,7 +29,7 @@
       "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
     },
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:608)"
     },
     "7": {
       "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
@@ -41,7 +41,7 @@
   "cases": [
     {
       "id": "uuid/same-seed-same-value",
-      "why": "UUID is deterministic from the workflow id and the seed (python-sdk/wit/cleat.wit:477-479, engine/lifecycle.go:432-445), so two calls with one seed answer one value and a replay answers it again; it cannot state the value, so it states a shape and the equality",
+      "why": "UUID is deterministic from the workflow id and the seed (python-sdk/wit/cleat.wit:477-479, engine/lifecycle.go:441-454), so two calls with one seed answer one value and a replay answers it again; it cannot state the value, so it states a shape and the equality",
       "steps": [
         {
           "op": "uuid",

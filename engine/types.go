@@ -761,6 +761,10 @@ type execSession struct {
 	visCount        int
 	// claimStampMs is the carried deadline the WaitForEvent claim in progress took; freshPluginCall writes it onto that claim's record (cleat#5050).
 	claimStampMs int64
+	// waitForEventCall is set by waitForEventLoop around the claim and the await slice it makes, and cleared after each (cleat#5108). A held WaitForEvent
+	// writes plugin_call, await_signals and signal_received rows that no other call counts, so with the flag set freshPluginCall, the timed await and the
+	// delivery count them toward --max-quota-events (see atEventCap). A plain plugin_call or timed await never sees it set, so neither changes.
+	waitForEventCall bool
 
 	// cancelObserved is set once this execution has answered a cancel poll TRUE: fresh, when it recorded the cancellation_observed, or in replay, when it
 	// consumed one. Later polls answer from it and record nothing (cleat#4691). cancelPollAt is the stepCount at which cancelPollOrdinal was last reset, and

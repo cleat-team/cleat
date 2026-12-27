@@ -14,8 +14,8 @@
     "L.timeout.max"
   ],
   "na": {
-    "D2.continue": "n/a: inside a host-run drain the engine answers this wait with the TIMEOUT word and not a stop (engine/signaller.go:391-396), so the body goes on past it and no suspension signal reaches the drain: measured, h's trace reads `close 1.1` where the template has `open 0.0`. That is an engine answer inside a drain that ABI.md:714 does not name (issue #5184)",
-    "N.no-store": "n/a: with no signal store the wait reads the store as nothing found and suspends (engine/signaller.go:136-137, :265), so there is no message a case could assert and no refusal to observe",
+    "D2.continue": "n/a: inside a host-run drain the engine answers this wait with the TIMEOUT word and not a stop (engine/signaller.go:403-408), so the body goes on past it and no suspension signal reaches the drain: measured, h's trace reads `close 1.1` where the template has `open 0.0`. That is an engine answer inside a drain that ABI.md:714 does not name (issue #5184)",
+    "N.no-store": "n/a: with no signal store the wait reads the store as nothing found and suspends (engine/signaller.go:136-137, :277), so there is no message a case could assert and no refusal to observe",
     "L.timeout.wrap": "n/a: a timeout above 2^63-1 is a u64 on the component ABI and an i64 on core, so no one case states it for both; the schema has no per-ABI value (issue #5182)",
     "V.names": "n/a: any string is a valid signal name to wait for; a name no delivery carries simply never completes",
     "V.timeout-ms": "n/a: every timeout is accepted: zero or negative does not wait (ABI.md:811) and a huge one is clamped, so the host refuses nothing"
@@ -34,7 +34,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a signal wait has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); a signal wait has no policy"
     },
     "7": {
       "na": "n/a: truncation needs a delivered signal larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling; no case file carries a payload that large"

@@ -625,6 +625,16 @@ func (s *execSession) freshPluginCall(c *stepCtx) int64 {
 	pluginName, functionName, inputJSON := c.args.s1, c.args.s2, c.args.s3
 	responsePtr, responseMaxLen := c.args.outPtr, c.args.outMaxLen
 
+	// cleat#5108: a WaitForEvent claim (and only that: the flag is set by waitForEventLoop around its own PluginCall) is checked against the event cap BEFORE
+	// the function runs, as freshCall checks a call, and not after. Invoked first, the claim would consume the event and the write that records it would be
+	// refused at the cap, so the successor would wait again for an event this run had already taken. A re-invoked claim (c.Reinvoking) is already in history
+	// and is neither checked nor counted, and a worker with no registry records nothing; both are left as they were.
+	if s.waitForEventCall && s.engine.pluginRegistry != nil && !c.Reinvoking() && s.atEventCap() && !s.autoContinueAsNewTriggered {
+		c.ContinueAsNewAtEventCap()
+		written, _ := s.writeResult(ctx, m, responsePtr, eventCapCallError, responseMaxLen)
+		return packDurableCallResult(int(written), callErrorUnknown, 1)
+	}
+
 	inv := s.invokePlugin(ctx, pluginName, functionName, inputJSON)
 	if inv.noRegistry != "" {
 		c.RecordsNothing(pluginCallRecordsNothingNoRegistry)
@@ -634,6 +644,9 @@ func (s *execSession) freshPluginCall(c *stepCtx) int64 {
 		// A replayed call whose function may be re-invoked: the event is already in history and already consumed.
 		c.RecordsNothing(pluginCallRecordsNothingReinvoked)
 		return s.writePluginResult(ctx, m, inv, responsePtr, responseMaxLen)
+	}
+	if s.waitForEventCall {
+		s.eventCount++ // the claim's plugin_call row counts toward the event cap (cleat#5108)
 	}
 
 	// Record in event history BEFORE checking for errors, so that all

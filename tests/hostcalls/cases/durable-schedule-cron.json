@@ -31,7 +31,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a schedule create has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); a schedule create has no policy"
     },
     "7": {
       "na": "n/a: truncation needs a value larger than the guest's output buffer, and the answer here is a 25-character schedule id the engine writes into the buffer the SDK supplies"
@@ -43,7 +43,7 @@
   "cases": [
     {
       "id": "cron/creates",
-      "why": "creating a schedule lists the tenant's schedules once, creates the row and returns the id the engine DERIVED from the call site (engine/schedules.go:57-60, :174 then :193) rather than a random value, so the id is a literal a case can state: sha256(\"\" \\x00 \"w\" \\x00 \"0\")[:10] with no tenant and the run's workflow id \"w\". The premise is that this call is the run's first RECORDED event, so stepCount is 0: the guest's brackets go through DurableLog, which records nothing (engine/durablecalls.go:1157-1168), and guestStepAt subtracts only operator audit rows, of which the runner produces none (engine/operator_audit_rows.go:183-195). A replay answers the recorded id and reaches no store",
+      "why": "creating a schedule lists the tenant's schedules once, creates the row and returns the id the engine DERIVED from the call site (engine/schedules.go:57-60, :174 then :193) rather than a random value, so the id is a literal a case can state: sha256(\"\" \\x00 \"w\" \\x00 \"0\")[:10] with no tenant and the run's workflow id \"w\". The premise is that this call is the run's first RECORDED event, so stepCount is 0: the guest's brackets go through DurableLog, which records nothing (engine/durablecalls.go:1164-1175), and guestStepAt subtracts only operator audit rows, of which the runner produces none (engine/operator_audit_rows.go:183-195). A replay answers the recorded id and reaches no store",
       "host": {
         "stores": [
           "workflow-store"

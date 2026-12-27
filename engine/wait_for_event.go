@@ -157,7 +157,9 @@ func (s *execSession) waitForEventLoop(ctx context.Context, m api.Module,
 		// place that asks it. The output lands in the caller's own buffer, so
 		// the last successful attempt is already where the caller will read it.
 		s.claimStampMs = claimStampMs // read by freshPluginCall for THIS claim only (cleat#5050)
+		s.waitForEventCall = true     // freshPluginCall counts this claim toward the event cap, and refuses it at the cap (cleat#5108)
 		res := s.PluginCall(ctx, m, pluginName, functionName, inputJSON, outPtr, outMaxLen)
+		s.waitForEventCall = false
 		s.claimStampMs = 0
 		if res == callSuspendSentinel {
 			return res
@@ -231,7 +233,9 @@ func (s *execSession) waitForEventLoop(ctx context.Context, m api.Module,
 		// buffer of none and logged "host call output truncated needed=13 capacity=0" once per replayed wake.
 		// durableAwaitSignals, not the public DurableAwaitSignals: `resumable` marks the await as a slice of THIS loop, whose hold may also be ended by a pending
 		// update (cleat#4750). The loop's check F is what takes that update at the next claim, so the marker is set here and nowhere else.
+		s.waitForEventCall = true // the slice and any delivery it finds count toward the event cap (cleat#5108)
 		aw := s.durableAwaitSignals(ctx, m, signalNames, waitMs, outPtr, outMaxLen, outPtr, outMaxLen, resumable, boundMs)
+		s.waitForEventCall = false
 		if aw == callSuspendSentinel {
 			// DurableAwaitSignals refused the wait outright (a defer segment, or
 			// a session that has already suspended) or, since cleat#3378,

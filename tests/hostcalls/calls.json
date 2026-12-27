@@ -22,7 +22,7 @@
       "identities": {"core": "cleat_json_parse"},
       "ops": ["json_parse"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:697"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:706"},
       "cases": "required"
     },
     {
@@ -31,7 +31,7 @@
       "identities": {"core": "cleat_json_stringify"},
       "ops": ["json_stringify"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:715"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:724"},
       "cases": "required"
     },
     {
@@ -194,7 +194,7 @@
       "identities": {"wit": "durable-defer", "core": "cleat_defer"},
       "ops": ["defer"],
       "step": "defer",
-      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/durablecalls.go:1086", "when": {"stop_armed": false}},
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/durablecalls.go:1093", "when": {"stop_armed": false}},
       "cases": "required"
     },
     {
@@ -203,7 +203,7 @@
       "identities": {"wit": "durable-defer-phase", "core": "cleat_defer_phase"},
       "ops": ["defer_phase"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/durablecalls.go:1340"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/durablecalls.go:1347"},
       "cases": "required"
     },
     {
@@ -230,7 +230,7 @@
       "identities": {"wit": "durable-log", "core": "cleat_log"},
       "ops": ["log"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/durablecalls.go:1157"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/durablecalls.go:1164"},
       "cases": "required",
       "returns_word": false
     },
@@ -250,7 +250,7 @@
       "identities": {"wit": "durable-now", "core": "cleat_now"},
       "ops": ["now"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:392"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:401"},
       "cases": "required",
       "returns_word": false
     },
@@ -260,7 +260,7 @@
       "identities": {"wit": "durable-poll-cancellation", "core": "cleat_poll_cancellation"},
       "ops": ["poll_cancellation"],
       "step": "poll_cancellation",
-      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/signaller.go:481"},
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/signaller.go:493"},
       "cases": "required"
     },
     {
@@ -278,7 +278,7 @@
       "identities": {"wit": "durable-poll-signal", "core": "cleat_poll_signal"},
       "ops": ["poll_signal"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/signaller.go:579"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/signaller.go:591"},
       "cases": "required"
     },
     {
@@ -296,7 +296,7 @@
       "identities": {"wit": "durable-random", "core": "cleat_random"},
       "ops": ["random"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:422"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:431"},
       "cases": "required",
       "returns_word": false
     },
@@ -363,7 +363,7 @@
       "identities": {"wit": "durable-run-id", "core": "cleat_run_id"},
       "ops": ["run_id"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:568"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:577"},
       "cases": "required"
     },
     {
@@ -381,7 +381,7 @@
       "identities": {"wit": "durable-schedule-invoke", "core": "cleat_schedule_invoke"},
       "ops": ["schedule_invoke"],
       "step": null,
-      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/durablecalls.go:1270"},
+      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/durablecalls.go:1277"},
       "cases": "required",
       "returns_word": true
     },
@@ -411,7 +411,7 @@
       "identities": {"wit": "durable-sleep", "core": "cleat_sleep"},
       "ops": ["sleep"],
       "step": null,
-      "d_slot": {"id": "D0.suspends", "by": "no-refusal", "cite": "engine/durablecalls.go:948"},
+      "d_slot": {"id": "D0.suspends", "by": "no-refusal", "cite": "engine/durablecalls.go:955"},
       "cases": "required",
       "returns_word": false
     },
@@ -449,7 +449,7 @@
       "identities": {"wit": "durable-workflow-id", "core": "cleat_workflow_id"},
       "ops": ["workflow_id"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:558"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:567"},
       "cases": "required"
     },
     {
@@ -531,7 +531,7 @@
       "identities": {"wit": "uuid", "core": "cleat_uuid"},
       "ops": ["uuid"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:432"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:441"},
       "cases": "required"
     }
   ]

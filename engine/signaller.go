@@ -142,6 +142,11 @@ var awaitSignalsStep = stepSpec{
 					// The caller recorded on the row at admission (cleat#4514), copied onto the event BEFORE the consume below deletes the row: after
 					// that the event is the only durable copy, and a replay reads the caller from it and never from the store. "" writes no key, so an
 					// unrecorded delivery keeps the checksum it had before this field existed.
+					if s.waitForEventCall {
+						// cleat#5108: a WaitForEvent's delivery is a recorded event that counts toward the cap. Counted and never refused: refusing would change which
+						// delivery the run answers, and the next claim's cap check stops the run one row later.
+						s.eventCount++
+					}
 					c.Record(EventRecord{Step: s.stepCount, EventType: EventTypeSignalReceived, SignalName: name, SignalPayload: d.Payload, Caller: d.Caller})
 					s.consumeDelivered(ctx, name, d)
 					return awaitDelivery(c, name, d.Payload), true
@@ -218,6 +223,13 @@ var awaitSignalsStep = stepSpec{
 		// Record the await, then wait: it is written BEFORE the call blocks or suspends, once, and never per iteration of a park.
 		//
 		// The first wait after an update that interrupted a wait of these names keeps THAT wait's deadline (cleat#4511, waitCarry): the guest called once.
+		//
+		// cleat#5108: a slice of a WaitForEvent loop counts toward the event cap, and at the cap it is refused as the no-wait await is: the continue-as-new
+		// is started (it owes the in-flight deadline, wait_deadline_carry.go) and the stop is returned. A plain timed await is not counted (the deferral in
+		// docs/design/replay-step-dispatcher.md), so it never reaches this.
+		if s.waitForEventCall && s.refuseAtEventCap(c) {
+			return s.suspendingAwaitResult()
+		}
 		var recTimeoutMs, recStampMs int64
 		var carriedUntil time.Time
 		var carried, expired bool
