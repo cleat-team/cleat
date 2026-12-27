@@ -1064,14 +1064,12 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
-        "core:cleat_await_child": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200",
-        "core:cleat_child_workflow": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200",
-        "core:cleat_complete_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201",
-        "core:cleat_defer_phase": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, the SDK's own drain bracket, so no Ctx member an arm can call dispatches it; the guest deliberately has no arm #5239",
+        "core:cleat_await_child": "permanent: TypeScript awaits a child by run id through awaitAll and awaitAny (covered identities) and through ctx.child, which starts and awaits in one call, and that is the intended path; no public member dispatches only core:cleat_await_child, and one would duplicate them",
+        "core:cleat_child_workflow": "permanent: TypeScript starts a child through ctx.child (packages/cleat-ts/index.ts), which starts it and awaits it in one call, and that is the intended path; the single-purpose members are startChildWithOptions (core:cleat_child_workflow_with_options) and awaitAll/awaitAny, which are covered identities, so a public start-alone member would only duplicate them",
+        "core:cleat_complete_update": "permanent: an update is completed by the SDK's own dispatch (dispatchUpdates in groups/updates.ts completes what it polled), and that is the intended path; a public complete-by-request-id member would let user code answer a request the SDK still owns, so no member dispatches core:cleat_complete_update alone",
+        "core:cleat_defer_phase": "permanent: core:cleat_defer_phase is the SDK's own drain bracket, set by drainDefers in the entry wrapper (packages/cleat-ts/index.ts) and mirrored by the guest's inDeferPhase flag, and that is the intended path; a public toggle would let the host's flag and the guest's disagree, so no Ctx member dispatches it",
         "core:cleat_interrupt_requested": "permanent: polled by the plugin's own QuickJS interrupt handler (crates/cleat-js-plugin/src/lib.rs), never through a __cleat_* global (packages/cleat-ts/host-calls.json)",
-        "core:cleat_poll_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201",
-        "core:cleat_random": "pending: ctx.random() returns the i64 as a decimal string where Go and Python return a number, which the u64 shape refuses since cleat#5255; the guest has no arm until the SDK's type is decided #5219",
-        "core:cleat_side_effect": "pending: ctx.sideEffect asks __cleat_side_effect_recorded first, and no public member dispatches only the write #5243"
+        "core:cleat_poll_update": "permanent: an update is delivered by the SDK's own dispatch (dispatchUpdates in groups/updates.ts polls, runs the handler and completes in one pass), and that is the intended path; a public poll would take a delivery dispatchUpdates owns, so no member dispatches core:cleat_poll_update alone"
       },
       "ambient": {
         "outside": {
@@ -1102,7 +1100,7 @@
         },
         "core:cleat_await_child": {
           "status": "listed",
-          "reason": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200"
+          "reason": "permanent: TypeScript awaits a child by run id through awaitAll and awaitAny (covered identities) and through ctx.child, which starts and awaits in one call, and that is the intended path; no public member dispatches only core:cleat_await_child, and one would duplicate them"
         },
         "core:cleat_await_promise": {
           "status": "covered"
@@ -1121,7 +1119,7 @@
         },
         "core:cleat_child_workflow": {
           "status": "listed",
-          "reason": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200"
+          "reason": "permanent: TypeScript starts a child through ctx.child (packages/cleat-ts/index.ts), which starts it and awaits it in one call, and that is the intended path; the single-purpose members are startChildWithOptions (core:cleat_child_workflow_with_options) and awaitAll/awaitAny, which are covered identities, so a public start-alone member would only duplicate them"
         },
         "core:cleat_child_workflow_with_options": {
           "status": "covered"
@@ -1132,7 +1130,7 @@
         },
         "core:cleat_complete_update": {
           "status": "listed",
-          "reason": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201"
+          "reason": "permanent: an update is completed by the SDK's own dispatch (dispatchUpdates in groups/updates.ts completes what it polled), and that is the intended path; a public complete-by-request-id member would let user code answer a request the SDK still owns, so no member dispatches core:cleat_complete_update alone"
         },
         "core:cleat_continue_as_new": {
           "status": "covered"
@@ -1148,7 +1146,7 @@
         },
         "core:cleat_defer_phase": {
           "status": "listed",
-          "reason": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, so no Ctx member an arm can call dispatches it; the guest deliberately has no arm #5239"
+          "reason": "permanent: core:cleat_defer_phase is the SDK's own drain bracket, set by drainDefers in the entry wrapper (packages/cleat-ts/index.ts) and mirrored by the guest's inDeferPhase flag, and that is the intended path; a public toggle would let the host's flag and the guest's disagree, so no Ctx member dispatches it"
         },
         "core:cleat_delete_cron": {
           "status": "covered"
@@ -1192,15 +1190,14 @@
         },
         "core:cleat_poll_update": {
           "status": "listed",
-          "reason": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201"
+          "reason": "permanent: an update is delivered by the SDK's own dispatch (dispatchUpdates in groups/updates.ts polls, runs the handler and completes in one pass), and that is the intended path; a public poll would take a delivery dispatchUpdates owns, so no member dispatches core:cleat_poll_update alone"
         },
         "core:cleat_poll_work": {
           "status": "listed",
           "reason": "pending: legacy worker polling handshake has no workflow guest entry #4193"
         },
         "core:cleat_random": {
-          "status": "listed",
-          "reason": "pending: ctx.random() returns the i64 as a decimal string where Go and Python return a number, which the u64 shape refuses since cleat#5255; the guest has no arm until the SDK's type is decided #5219"
+          "status": "covered"
         },
         "core:cleat_register_query_handler": {
           "status": "listed",
@@ -1237,8 +1234,7 @@
           "status": "covered"
         },
         "core:cleat_side_effect": {
-          "status": "listed",
-          "reason": "pending: ctx.sideEffect asks __cleat_side_effect_recorded first, and no public member dispatches only the write #5243"
+          "status": "covered"
         },
         "core:cleat_side_effect_recorded": {
           "status": "covered"

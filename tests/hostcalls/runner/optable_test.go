@@ -435,12 +435,13 @@ func TestArmImportsDropsExactlyTheNoArmIdentities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all := map[string]bool{"cleat_log": true, "cleat_uuid": true, "plugin_call": true}
-	for _, id := range []string{"cleat_child_workflow", "cleat_await_child", "cleat_poll_update", "cleat_complete_update", "cleat_interrupt_requested", "cleat_random"} {
+	all := map[string]bool{"cleat_log": true, "cleat_uuid": true, "plugin_call": true, "cleat_random": true, "cleat_side_effect": true}
+	for _, id := range []string{"cleat_child_workflow", "cleat_await_child", "cleat_poll_update", "cleat_complete_update", "cleat_interrupt_requested", "cleat_defer_phase"} {
 		all[id] = true
 	}
 	got := ArmImports(tree, "typescript", all)
-	want := map[string]bool{"cleat_log": true, "cleat_uuid": true, "plugin_call": true}
+	// `cleat_random` and `cleat_side_effect` stay: the guest has an arm for each since cleat#5219 and #5243.
+	want := map[string]bool{"cleat_log": true, "cleat_uuid": true, "plugin_call": true, "cleat_random": true, "cleat_side_effect": true}
 	if !maps.Equal(got, want) {
 		t.Errorf("ArmImports(typescript) = %v, want %v", got, want)
 	}

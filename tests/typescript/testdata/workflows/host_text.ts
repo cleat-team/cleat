@@ -43,9 +43,30 @@ export const hostTextChildren = workflow(async (ctx) => {
 });
 
 // setScope resolves with the previous scope's text: "" when none, then `vo:<type>:<key>:`.
+// `a-b` is the row that round-trips a dash; a `:` in a name is refused by the host (cleat#5250, hostTextScopeRefused below).
 export const hostTextScope = workflow(async (ctx) => {
   const first = await ctx.setScope("order", "o-1");
   const second = await ctx.setScope("order", "a-b");
   const third = await ctx.setScope("", "");
   return { first, second, third };
+});
+
+// cleat#5250: a name the host refuses rejects readably, and the scope held before it still holds. Each message is returned, with the
+// scope read back at the end.
+export const hostTextScopeRefused = workflow(async (ctx) => {
+  await ctx.setScope("order", "o-1");
+  const refused: string[] = [];
+  for (const [type, key] of [
+    ["order", "a:b"],
+    ["a:b", "k"],
+    ["order", "a:" + "b".repeat(1000)],
+  ]) {
+    try {
+      await ctx.setScope(type, key);
+      refused.push("accepted");
+    } catch (e) {
+      refused.push((e as Error).message);
+    }
+  }
+  return { refused, scope: ctx.getScope() };
 });

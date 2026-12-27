@@ -9,5 +9,5 @@ export const journey = workflow<{ sleepMs?: number; childMs?: number }, Record<s
   await ctx.sleep(input?.sleepMs ?? 1500);
   const signal = await ctx.waitForSignal("go", 10 * 60 * 1000);
   const child = await ctx.child("sleeper", { ms: input?.childMs ?? 1500 });
-  return { id, signal: signal.payload, child, uuid: ctx.uuid("journey"), random: ctx.random(), now: ctx.now() > 0 };
+  return { id, signal: signal.payload, child, uuid: ctx.uuid("journey"), random: String(ctx.random()), now: ctx.now() > 0 };
 });

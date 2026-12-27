@@ -446,7 +446,14 @@ tier1:
   #     cross-SDK promotion bar is advisory: `hostcalls aggregate` prints a `promotion:`
   #     line to stdout and it is not a finding (see `writePromotion`'s doc comment in
   #     tests/hostcalls/cmd/hostcalls-aggregate/aggregate.go). For TypeScript it reads BLOCKED, and the owner accepts the rows
-  #     it blocks on for 0.8.0 as a recorded waiver, each with its open issue:
+  #     it blocks on for 0.8.0 as a recorded waiver, each with its open issue.
+  #     UPDATED 2026-12-26 (cleat#5219 and cleat#5243 closed, cleat#5200, #5201 and #5239 decided): seven of the nine
+  #     rows below, and all six `expected_unsupported` entries, left the waiver. `cleat_random` and `cleat_side_effect` are `covered`
+  #     (ctx.random() answers a bigint; ctx.sideEffectWrite dispatches the write alone), and the five identities of #5200, #5201
+  #     and #5239 are `permanent:` records, each naming the intended path (ctx.child, dispatchUpdates, drainDefers), so a
+  #     public single-half member is not owed. What remains of the waiver is clause 1's two rows,
+  #     core:cleat_wait_for_event (cleat#5181) and core:cleat_wait_for_event_resumable (cleat#5183). The text below is the
+  #     2026-12-24 record as measured, kept as history; the command at the end of this block re-derives the current rows:
   #       - clause 1, nine pending K1-K4 identities (tests/hostcalls/inventory.json,
   #         sdks.typescript.identities, status `listed`, reason `pending:`):
   #         core:cleat_await_child and core:cleat_child_workflow (cleat#5200);
