@@ -291,10 +291,10 @@ func TestAGenerationChangeInvalidatesAnInFlightCoverageRequest(t *testing.T) {
 		// admission leaves the controller with its handle, so the revoke is not held by it.
 		h.must(h.ctl.BeginRevoke(h.ctx(), l), "BeginRevoke")
 		if a.Recheck(t.Context()) {
-			t.Fatal("a request admitted under G1 rechecked true while G1 was revoking")
+			t.Error("a request admitted under G1 rechecked true while G1 was revoking")
 		}
 		if n := inflight(); n != 1 {
-			t.Fatalf("a refused recheck left %d admissions in flight, want 1 (only the other request)", n)
+			t.Errorf("a refused recheck left %d admissions in flight, want 1 (only the other request)", n)
 		}
 		// The other request never rechecks: the drain deadline aborts its admission.
 		drain, cancelDrain := context.WithTimeout(t.Context(), 300*time.Millisecond)
