@@ -50,6 +50,8 @@ func NewHandler(c *Controller, token string) http.Handler {
 		resp, err := c.Enroll(r.Context(), req)
 		var le *LedgerError
 		switch {
+		case errors.Is(err, ErrBusy):
+			write(w, http.StatusServiceUnavailable, EnrollResponse{Status: StatusUnavailable, Reason: "the controller is busy; retry"})
 		case errors.As(err, &le):
 			write(w, http.StatusServiceUnavailable, EnrollResponse{Status: StatusUnavailable, Reason: "the enrollment could not be recorded"})
 		case resp.Status == StatusCommitted:

@@ -26,6 +26,26 @@
 // enrollment, or a mark_committed event for an unknown event refuses to open and is not
 // repaired automatically.
 //
+// The generation lifecycle and the recovery barrier (task 4, "Task 4 as built"). The same
+// ledger also journals generations: a fresh, never-reused incarnation and generation are
+// journaled, then published as the lineage's permit through the publisher login, and a
+// revocation closes admission, drains or aborts what was admitted, withdraws the row and
+// fences the binding. A recovery (rollback, restore, failover, in-place, or the controller's
+// own) is PrepareRecovery before the platform operation and Recover after it: fence, replay
+// the marks the ledger holds and the database lacks, and reopen only inactive. Every lineage
+// starts unreconciled, because a restarted controller looks like a rolled-back one. A journal
+// rolled back together with every database it describes leaves nothing to detect.
+//
+// Lifecycle events are fsynced before the action they authorize, so the torn-tail repair
+// above holds for them too: a deleted torn line has no action behind it. generation_issued
+// has no INSERT after it; generation_activated leaves a row that a revoke deletes;
+// generation_revoked leaves the generation revoking, and a retry repeats the withdraw and
+// the fence; recovery_prepared leaves no recovery pending, so prepare again.
+//
+// If a recovery refuses with ErrLostHistory over a permit row, the row is left in place (it
+// is the only trace of a rolled-back ledger) and its incarnation is fenced: delete it as the
+// database owner, then retry the recovery.
+//
 // Transport. The controller has no TLS listener and the worker client refuses a
 // plaintext non-loopback URL, so as shipped it is loopback-only unless a TLS terminator
 // fronts it. A terminator that answers 502 or 504 while the controller restarts is
