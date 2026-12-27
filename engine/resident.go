@@ -450,6 +450,10 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 	refuse := func(reason string) parkOutcome {
 		if m := s.cfg.Metrics; m != nil {
 			m.RecordResidentRefusal(ctx, req.Kind.String(), reason)
+			// What the replay after this refusal will least re-read (cleat#5049); once per decision, because every refusal goes through this closure.
+			if r.info.EventCount > 0 {
+				m.RecordResidentRefusedHistoryEvents(ctx, req.Kind.String(), reason, int64(r.info.EventCount))
+			}
 		}
 		return parkRefused
 	}
@@ -532,6 +536,8 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 	s.parked[slot] = struct{}{}
 	s.bytes += cost
 	s.mu.Unlock()
+	// The set's own clock, so a fake one decides the recorded hold duration too (cleat#5049).
+	heldAt := s.cfg.clock.Now()
 	if m := s.cfg.Metrics; m != nil {
 		m.AddResidentRuns(ctx, 1)
 		m.AddResidentMemoryCharged(ctx, int64(cost))
@@ -578,8 +584,12 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 		m.AddResidentRuns(ctx, -1)
 		m.AddResidentMemoryCharged(ctx, -int64(cost))
 		m.RecordResidentPark(ctx, req.Kind.String(), ended)
+		m.RecordResidentHoldDuration(ctx, req.Kind.String(), ended, s.cfg.clock.Now().Sub(heldAt))
 		if ended == residentEndedEvicted {
 			m.RecordResidentEviction(ctx, reason)
+			if r.info.EventCount > 0 {
+				m.RecordResidentEvictedHistoryEvents(ctx, reason, int64(r.info.EventCount))
+			}
 		}
 	}
 	if gated {

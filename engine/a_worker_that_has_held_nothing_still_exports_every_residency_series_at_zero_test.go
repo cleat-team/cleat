@@ -57,6 +57,16 @@ func residentSeriesWanted() []string {
 	for _, reason := range []string{"shutdown", "pressure", "code"} {
 		want = append(want, `cleat_resident_evictions_total{reason="`+reason+`"`)
 	}
+	// cleat#5049: the two history-events counters mirror the refusal pairs and the eviction reasons one to one, written out here by name and not derived from the engine's list.
+	// The hold-duration histogram is not here on purpose: it cannot start at zero, and TestARefusedWaitRecordsNoHoldDuration pins that it is absent until a hold.
+	for _, w := range append([]string(nil), want...) {
+		switch {
+		case strings.HasPrefix(w, "cleat_resident_refusals_total{"):
+			want = append(want, strings.Replace(w, "cleat_resident_refusals_total", "cleat_resident_refused_history_events_total", 1))
+		case strings.HasPrefix(w, "cleat_resident_evictions_total{"):
+			want = append(want, strings.Replace(w, "cleat_resident_evictions_total", "cleat_resident_evicted_history_events_total", 1))
+		}
+	}
 	return want
 }
 
