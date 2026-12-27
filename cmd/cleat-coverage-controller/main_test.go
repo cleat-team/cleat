@@ -234,3 +234,113 @@ func TestRunRefusesAnOperatorTokenEqualToTheWorkerToken(t *testing.T) {
 		t.Fatal("the token value reached the output")
 	}
 }
+
+const admissionSentinel = "AdmissionTokenSentinelValue"
+
+// admissionRegistry has one or two targets, each naming its own admission_token_env.
+func admissionRegistry(targets int) string {
+	var ts []string
+	for i := 0; i < targets; i++ {
+		n := string(rune('0' + i))
+		ts = append(ts, `{"aliases":["s`+n+`"],"lineage_id":"`+uuid.NewString()+`","destination_id":"`+uuid.NewString()+
+			`","dialect":"postgres","mark_writer_dsn_env":"COV_DSN_`+n+`","admission_token_env":"COV_ADM_`+n+`"}`)
+	}
+	return `{"engine_targets":[` + strings.Join(ts, ",") + `]}`
+}
+
+func TestRunRefusesAnEmptyOrSharedAdmissionToken(t *testing.T) {
+	dsn := "postgres://x:" + sentinel + "@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
+	base := map[string]string{"CLEAT_COVERAGE_CONTROLLER_TOKEN": "tok", "CLEAT_COVERAGE_OPERATOR_TOKEN": "optok", "COV_DSN_0": dsn, "COV_DSN_1": dsn}
+	for _, tc := range []struct {
+		name    string
+		targets int
+		env     map[string]string
+		want    string
+	}{
+		{"an empty variable", 1, map[string]string{}, "COV_ADM_0"},
+		{"the worker token", 1, map[string]string{"COV_ADM_0": "tok"}, "COV_ADM_0"},
+		{"the operator token", 1, map[string]string{"COV_ADM_0": "optok"}, "COV_ADM_0"},
+		{"two lineages sharing one", 2, map[string]string{"COV_ADM_0": admissionSentinel, "COV_ADM_1": admissionSentinel}, "share"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{}
+			for k, v := range base {
+				env[k] = v
+			}
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			var stderr bytes.Buffer
+			err := run(context.Background(), []string{"--listen", "127.0.0.1:0", "--registry", writeRegistry(t, admissionRegistry(tc.targets)), "--ledger-dir", t.TempDir()},
+				func(k string) string { return env[k] }, &stderr)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want an error containing %q, got %v", tc.want, err)
+			}
+			if strings.Contains(err.Error()+stderr.String(), admissionSentinel) || strings.Contains(err.Error()+stderr.String(), "optok") {
+				t.Fatalf("a token value reached the output: %v", err)
+			}
+		})
+	}
+}
+
+func TestRunNeverLogsAnAdmissionToken(t *testing.T) {
+	reg := writeRegistry(t, admissionRegistry(1))
+	env := map[string]string{"CLEAT_COVERAGE_CONTROLLER_TOKEN": "tok", "COV_ADM_0": admissionSentinel,
+		"COV_DSN_0": "postgres://x:" + sentinel + "@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"}
+	ctx, cancel := context.WithCancel(context.Background())
+	var out lockedBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"--listen", "127.0.0.1:0", "--registry", reg, "--ledger-dir", t.TempDir()}, func(k string) string { return env[k] }, &out)
+	}()
+	var addr string
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && addr == "" {
+		if m := regexp.MustCompile(`addr=(127\.0\.0\.1:\d+)`).FindStringSubmatch(out.String()); m != nil {
+			addr = m[1]
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("run returned early: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if addr == "" {
+		t.Fatal("the controller never reported its address")
+	}
+	post := func(token string) int {
+		req, _ := http.NewRequest("POST", "http://"+addr+"/v1/admissions", strings.NewReader(`{"alias":"s0"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// Every lineage starts unreconciled, so the route answers 409 to its own token and 401 to
+	// every other, which is what shows it is served and authenticated.
+	if got := post(admissionSentinel); got != http.StatusConflict {
+		t.Fatalf("the lineage's own token: %d", got)
+	}
+	for _, other := range []string{"tok", "wrong-" + admissionSentinel, ""} {
+		if got := post(other); got != http.StatusUnauthorized {
+			t.Fatalf("token %q on an admission route: %d", other, got)
+		}
+	}
+	if !strings.Contains(out.String(), "admission_targets=1") {
+		t.Fatalf("the listening line does not count its admission targets:\n%s", out.String())
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("run did not return")
+	}
+	if strings.Contains(out.String(), admissionSentinel) || strings.Contains(out.String(), sentinel) {
+		t.Fatalf("a credential reached the log:\n%s", out.String())
+	}
+}

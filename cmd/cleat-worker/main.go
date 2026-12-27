@@ -654,11 +654,12 @@ func main() {
 		os.Exit(1)
 	}
 	coverageToken := os.Getenv(coverageEnrollmentTokenEnv)
+	coverageAdmissionToken := os.Getenv(coverageAdmissionTokenEnv)
 	// A --migrate-only job exits before the gate and never enrolls, so a deploy job that
 	// carries the controller's environment is not refused for a registry-aware
 	// configuration it will not use.
 	if !*migrateOnly {
-		if err := validateCoverageConfig(*driver, *shardsFile, *pluginDBURL, *coverageControllerURL, coverageToken,
+		if err := validateCoverageConfig(*driver, *shardsFile, *pluginDBURL, *coverageControllerURL, coverageToken, coverageAdmissionToken,
 			*coverageEngineAlias, *coveragePluginAlias, *coverageEnrollTimeout); err != nil {
 			logger.ErrorContext(context.Background(), "schedule coverage configuration refused", "worker_id", workerID, "error", err)
 			os.Exit(1)
@@ -2290,6 +2291,28 @@ func main() {
 		if err := runCoverageStartup(ctx, in); err != nil {
 			logger.ErrorContext(ctx, "refusing to start (schedule coverage): "+err.Error(), "worker_id", workerID)
 			os.Exit(1)
+		}
+		// The runtime coverage predicate and admission gate (cleat#5142 D-I task 5). Nothing
+		// serves covered access through it yet: S5e wires the routes. Until then this is a
+		// boot readout, run beside startup and bounded, so a slow controller never delays
+		// the worker and the gate's only production caller is real.
+		var coverageGate *schedulecoverage.Gate
+		switch {
+		case len(in.Shards) > 0 || in.Split:
+			coverageGate = schedulecoverage.WithheldGate(coverageTopologyReason)
+		case *coverageEngineAlias != "" && coverageAdmissionToken != "":
+			g, gerr := newScheduleCoverageGate(*coverageControllerURL, coverageAdmissionToken, *coverageEngineAlias, db, in.Dialect)
+			if gerr != nil {
+				logger.ErrorContext(ctx, "refusing to start (schedule coverage): "+gerr.Error(), "worker_id", workerID)
+				os.Exit(1)
+			}
+			coverageGate = g
+		}
+		if coverageGate != nil {
+			go func() {
+				defer recoverBackgroundGoroutine(logger, workerID, "schedule-coverage-readout")
+				logScheduleCoverageEligibility(ctx, coverageGate, in.Info)
+			}()
 		}
 	}
 

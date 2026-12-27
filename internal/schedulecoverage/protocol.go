@@ -134,3 +134,39 @@ func equalRequests(a, b EnrollRequest) bool {
 	}
 	return true
 }
+
+// Admission routes (cleat#5142 D-I task 5). They are served only when the controller has
+// admission tokens (Server.EnableAdmissions), and each authenticates the caller by a
+// per-lineage admission token BEFORE it reads a body: the shared worker token opens none
+// of them, and neither does the operator token.
+const (
+	AdmissionsPath = "/v1/admissions"
+	RedeemPath     = AdmissionsPath + "/redeem"
+	ReleasePath    = AdmissionsPath + "/release"
+)
+
+// AdmitRequest names the lineage a worker asks to be admitted under, by registry alias.
+type AdmitRequest struct {
+	Alias string `json:"alias"`
+}
+
+// AdmissionRequest is a redeem: the handle Admit returned and the four ids it carried.
+type AdmissionRequest struct {
+	AdmissionID string     `json:"admission_id"`
+	Permit      PermitBody `json:"permit"`
+}
+
+// ReleaseRequest ends one admission by handle.
+type ReleaseRequest struct {
+	AdmissionID string `json:"admission_id"`
+}
+
+// AdmissionResponse is every admission route's body. AdmissionID is an opaque handle:
+// 128 random bits, never the controller's sequential id.
+type AdmissionResponse struct {
+	Status      string      `json:"status"` // ok, refused, unavailable, rejected, error
+	Code        string      `json:"code,omitempty"`
+	Reason      string      `json:"reason,omitempty"`
+	AdmissionID string      `json:"admission_id,omitempty"`
+	Permit      *PermitBody `json:"permit,omitempty"`
+}

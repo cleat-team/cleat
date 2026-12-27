@@ -46,6 +46,17 @@
 // is the only trace of a rolled-back ledger) and its incarnation is fenced: delete it as the
 // database owner, then retry the recovery.
 //
+// Admission (task 5, "Task 5 as built"). A co-located worker obtains an admission over
+// POST /v1/admissions, /redeem and /release, answered by Controller.Admit, Redeem and
+// Release. Each route authenticates a PER-LINEAGE admission token (the registry's
+// admission_token_env) before it reads a body; the shared worker token and the operator
+// token open none of them, so a legacy process holding a retained worker token is not an
+// admitted worker. The handle on the wire is 128 random bits, never the controller's
+// sequential id. A handle has a 30 s lease renewed by each successful Redeem, so a worker
+// that dies costs one lease before its admission leaves the drain set, and a restart of the
+// controller drops every handle (fail closed). The gate (gate.go) pairs the controller's
+// Redeem with a read of the engine database's own permit, through a callback.
+//
 // Transport. The controller has no TLS listener and the worker client refuses a
 // plaintext non-loopback URL, so as shipped it is loopback-only unless a TLS terminator
 // fronts it. A terminator that answers 502 or 504 while the controller restarts is

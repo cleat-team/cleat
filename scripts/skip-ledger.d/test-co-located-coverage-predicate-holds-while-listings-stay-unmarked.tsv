@@ -1,0 +1,1 @@
+test-go/commands	1	^TestCoLocatedCoveragePredicateHoldsWhileListingsStayUnmarked/sqlserver$	cleat#5142 task 5: SQL Server requires CLEAT_TEST_MSSQL, which is absent in this job; one skip expected.

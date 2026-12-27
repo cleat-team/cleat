@@ -32,6 +32,10 @@ type EngineTarget struct {
 	// Both are optional: a lineage without them cannot be activated or recovered.
 	PublisherDSNEnv string `json:"publisher_dsn_env,omitempty"`
 	ReaderDSNEnv    string `json:"reader_dsn_env,omitempty"`
+	// AdmissionTokenEnv names the variable holding the admission credential of workers
+	// co-located with this lineage's database. Optional: a lineage without it admits no
+	// worker. The registry never holds the credential itself.
+	AdmissionTokenEnv string `json:"admission_token_env,omitempty"`
 	// AncestorLineageIDs are the registered lineages this database was cloned or restored
 	// from. They are declared by the operator, never discovered.
 	AncestorLineageIDs []string `json:"ancestor_lineage_ids,omitempty"`
