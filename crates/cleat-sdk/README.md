@@ -161,7 +161,7 @@ The `HostCalls` struct wraps all WASM imports from the `"env"` module.
 | Method | Description |
 |--------|-------------|
 | `call` / `cleat_call` | Recorded API call, returns `Result<String, CallError>` |
-| `cleat_call_typed` | Typed variant: `(service, op, &T) -> Result<R, String>` |
+| `cleat_call_typed` | Typed variant: `(service, op, &T) -> Result<R, CallError>`, keeping the host's `code()` |
 | `cleat_call_with_retry` / `cleat_call_with_host_retry` | Retry with `RetryPolicy`: SDK-level fallback, or the host's loop. Return `Result<R, CallError>` |
 | `cleat_call_with_retry_json` / `cleat_call_with_host_retry_json` | The same, taking the request as JSON text, passed to the host byte for byte |
 | `cleat_call_heartbeat` | Long-running call with progress heartbeats, returns `Result<String, CallError>` |
@@ -226,7 +226,7 @@ Published state is how an app finds a run: see [Find a run by a value it publish
 
 | Method | Description |
 |--------|-------------|
-| `plugin_call` / `plugin_call_typed` | Call host plugin function, returns `Result<String, CallError>` |
+| `plugin_call` / `plugin_call_typed` | Call host plugin function, returns `Result<String, CallError>` (typed: `Result<R, CallError>`) |
 | `plugin_call_streaming` | Streaming plugin call, returns `Result<String, CallError>` |
 | `json_parse` / `json_stringify` | Validate/canonicalize JSON via host (WASM only) |
 
@@ -375,8 +375,8 @@ fn test_payment_workflow() {
     // Run the workflow with mock HostCalls
     let result = env.run_workflow(
         |host: &mut MockHostCalls, input: &str| -> String {
-            let (resp, err) = host.cleat_call("payment", "charge", input);
-            resp
+            // The same `Result<String, CallError>` the real `HostCalls::cleat_call` returns.
+            host.cleat_call("payment", "charge", input).unwrap_or_default()
         },
         r#"{"amount":5000}"#,
     );
@@ -391,7 +391,8 @@ Key test harness methods:
 | Method | Description |
 |--------|-------------|
 | `register_call_stub(service, op, response)` | Stub a call response |
-| `register_call_error(service, op, error)` | Stub a call error |
+| `register_call_error(service, op, error)` | Stub a call error (`CallError::Failed`, no code) |
+| `register_call_failure(service, op, CallError)` | Stub a failure with its call-error code (`CallError::Host { code, .. }`) |
 | `deliver_signal(name, payload)` | Inject a signal |
 | `advance_time(ms)` | Advance simulated clock |
 | `set_retry_simulation(n)` | Simulate `n` transient failures |

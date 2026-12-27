@@ -52,6 +52,27 @@ func rustUwfeResult(t *testing.T, res string) (n int64, failed bool, errText str
 	return r.N, r.Failed, r.Error
 }
 
+// rustUwfeCode is the call-error code the guest read from the failed wait (`CallError::code()`), nil when the wait did not fail or the error had none (cleat#5270).
+func rustUwfeCode(t *testing.T, res string) *uint32 {
+	t.Helper()
+	var r struct {
+		Code *uint32 `json:"code"`
+	}
+	if err := json.Unmarshal([]byte(res), &r); err != nil {
+		t.Fatalf("the guest's result %q is not the object update_during_wait_for_event returns: %v", res, err)
+	}
+	return r.Code
+}
+
+// rustUwfeWantCode fails unless the guest's failed wait carried call-error code want. 2 is callErrorUnavailable, which the engine answers a wait timeout and a
+// non-claim-shaped output with (engine/wait_for_event.go; engine/callerrors.go), and is the one of the engine's two retryable codes a wait can give.
+func rustUwfeWantCode(t *testing.T, label, res string, want uint32) {
+	t.Helper()
+	if got := rustUwfeCode(t, res); got == nil || *got != want {
+		t.Errorf("%s: the failed wait's call-error code in %q is %v, want %d (cleat#5270: the Rust wait methods keep the host's code)", label, res, got, want)
+	}
+}
+
 // T0: pinned by this test (TestRust...; command in the PR body). The update is handled at the wake that follows it, not when the wait returns, and the wait still ends at its original deadline.
 func TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake(t *testing.T) {
 	wasm, rt, wt := rustUwfeSetup(t)
@@ -183,6 +204,7 @@ func TestRustAWaitForEventHostFailureReadsAsItDidBefore(t *testing.T) {
 		if !strings.Contains(e, `no boolean "found"`) {
 			t.Errorf("mode %q: the error %q does not carry the host's message", mode, e)
 		}
+		rustUwfeWantCode(t, fmt.Sprintf("mode %q", mode), w.result, 2)
 		errs[mode] = e
 	}
 	if errs[""] != errs["external"] {
@@ -206,4 +228,5 @@ func TestRustAWaitWhoseUpdatesAreDispatchedElsewhereKeepsTheOldBehaviour(t *test
 	if n != 0 || !failed {
 		t.Errorf("the guest's result is %q, want n=0 and the wait timed out (failed:true)", m.result)
 	}
+	rustUwfeWantCode(t, "the old import's timeout", m.result, 2)
 }

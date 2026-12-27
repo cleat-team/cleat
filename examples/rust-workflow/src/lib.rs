@@ -475,20 +475,59 @@ fn update_during_wait_for_event(
         },
         None::<fn(&str) -> Result<(), String>>,
     );
-    let (event, error) = match h.wait_for_event(
+    let (event, error, code) = match h.wait_for_event(
         &input.plugin,
         "claim",
         "{}",
         &["__evt:claim"],
         std::time::Duration::from_secs(60),
     ) {
-        Ok(e) => (e, String::new()),
+        Ok(e) => (e, String::new(), None),
         // #[cleat_entry]'s suspended flag decides the outcome, not this value.
         Err(cleat_sdk::CallError::Suspended) => return Err("suspended".into()),
-        Err(e) => (String::new(), e.to_string()),
+        // The host's call-error code (cleat#5270), which engine/rust_wait_for_event_update_wake_test.go asserts on.
+        Err(e) => (String::new(), e.to_string(), e.code()),
     };
     h.dispatch_updates();
     Ok(
-        serde_json::json!({"n": applied.get(), "event": event, "failed": !error.is_empty(), "error": error}),
+        serde_json::json!({"n": applied.get(), "event": event, "failed": !error.is_empty(), "error": error, "code": code}),
     )
+}
+
+#[derive(Deserialize, Default)]
+struct InterruptProbeInput {
+    /// "abort" traps once the host asks the run to stop; anything else returns.
+    #[serde(default)]
+    mode: String,
+}
+
+/// A wasm trap with no panic machinery around it. `std::process::abort()` is the other spelling, and `cleat build` refuses it
+/// (R003, cmd/cleat/vet_rust.go forbids the `std::process` prefix), so a guest the build gate accepts uses this one.
+fn trap() -> ! {
+    #[cfg(target_arch = "wasm32")]
+    {
+        core::arch::wasm32::unreachable()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        unreachable!("interrupt_probe traps only on wasm32")
+    }
+}
+
+/// cleat#5273: a guest that spins until the host answers `interrupt_requested` true, then either traps (mode "abort") or
+/// returns (any other mode). engine/rust_interrupt_requested_test.go measures what each reports; keep this entry point, it has
+/// no other caller. The defer is the cleanup the kill is supposed to keep.
+#[cleat_entry]
+fn interrupt_probe(h: &HostCalls, input: InterruptProbeInput) -> Result<serde_json::Value, String> {
+    h.defer_func(|| {
+        let _ = HostCalls.cleat_call("inventory", "cleanup", "{}");
+        Ok(())
+    });
+    while !h.interrupt_requested() {
+        core::hint::spin_loop();
+    }
+    if input.mode == "abort" {
+        trap();
+    }
+    Ok(serde_json::json!({"returned": true}))
 }
