@@ -501,9 +501,27 @@ var versionsRoute = &apiRoute{
 		},
 		{
 			method: http.MethodGet, template: "/api/versions/{name}", examplePath: "/api/versions/wfd",
-			auth: authTenant, tags: []string{"versions"}, summary: "List one definition's versions",
+			auth: authTenant, tags: []string{"versions"},
+			summary: "List one definition's versions (cannot address a definition named stale; use by-name)",
 			responses: map[string]any{
 				"2XX": jsonBodyResponse("One definition's deployed versions.", refArray("WorkflowDefWire"), nil),
+			},
+		},
+		{
+			method: http.MethodGet, template: "/api/versions/by-name/{name}", examplePath: "/api/versions/by-name/wfd",
+			auth: authTenant, tags: []string{"versions"},
+			summary: "List one definition's versions, for any name (including stale and a name containing a slash)",
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("One definition's deployed versions.", refArray("WorkflowDefWire"), nil),
+			},
+		},
+		{
+			method: http.MethodGet, template: "/api/versions/by-name/{name}/tags", examplePath: "/api/versions/by-name/wfd/tags",
+			auth: authTenant, tags: []string{"versions"},
+			summary: "Read one definition's channel tags, whatever the exposure of its versions",
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("Channel tag to version; {} when the definition has no tags (404: no such definition).",
+					refSchema("WorkflowTagsWire"), nil),
 			},
 		},
 		{

@@ -159,10 +159,10 @@ func TestABuildResolvesChildrenOverAWorker(t *testing.T) {
 	buildEnv(t)
 	t.Setenv("CLEAT_API_KEY", "k")
 	f := newFakeWorker(t, map[string]fakeReply{
-		"GET /api/workflows/a/tags": {200, `{"stable":2}`},
-		"GET /api/workflows/b/tags": {200, `{}`},
-		"GET /api/versions/b":       {200, `[{"version":3,"disabled_at":"2026-01-01T00:00:00Z"},{"version":1}]`},
-		"GET /api/versions/c":       {200, `[{"version":9}]`},
+		"GET /api/versions/by-name/a/tags": {200, `{"stable":2}`},
+		"GET /api/versions/by-name/b/tags": {200, `{}`},
+		"GET /api/versions/by-name/b":      {200, `[{"version":3,"disabled_at":"2026-01-01T00:00:00Z"},{"version":1}]`},
+		"GET /api/versions/by-name/c":      {200, `[{"version":9}]`},
 	})
 	writeLock(t, map[string]int{"x": 5})
 	res, so, se, err := resolveE(t, workerTarget(f, "--worker-url"), []string{"a", "b"}, "stable")
@@ -177,7 +177,7 @@ func TestABuildResolvesChildrenOverAWorker(t *testing.T) {
 	}
 	f.Hits = nil
 	res, _, _, err = resolveE(t, workerTarget(f, "--worker-url"), []string{"c"}, "latest")
-	if err != nil || res["c"] != 9 || len(f.Hits) != 1 || f.Hits[0] != "GET /api/versions/c" {
+	if err != nil || res["c"] != 9 || len(f.Hits) != 1 || f.Hits[0] != "GET /api/versions/by-name/c" {
 		t.Fatalf("res %v err %v hits %v", res, err, f.Hits)
 	}
 }
@@ -196,72 +196,95 @@ func TestABuildWithNoChildrenNeedsNoWorkerConfiguration(t *testing.T) {
 	}
 }
 
-func TestAnInternalChildOverAWorkerKeepsItsLockPinOrRefuses(t *testing.T) {
+// C3 (cleat#5030): the channel tags of an internal child are read from the
+// tenant-scoped by-name route, so the build resolves the child and neither keeps a
+// lock pin nor refuses. The old route answers 404 for it, and the fake still does:
+// reaching it would send the build to a pin or a refusal.
+func TestAnInternalChildOverAWorkerResolvesItsChannelTags(t *testing.T) {
 	buildEnv(t)
 	t.Setenv("CLEAT_API_KEY", "k")
 	f := newFakeWorker(t, map[string]fakeReply{
-		"GET /api/workflows/pinned-child/tags": {404, `{"error":"no workflow"}`},
-		"GET /api/versions/pinned-child":       {200, `[{"version":4,"exposure":"internal"}]`},
-		"GET /api/workflows/a/tags":            {200, `{"stable":5}`},
+		"GET /api/workflows/internal-child/tags":        {404, `{"error":"workflow definition not found"}`},
+		"GET /api/versions/by-name/internal-child/tags": {200, `{"stable":4}`},
+		"GET /api/versions/by-name/internal-child":      {200, `[{"version":4,"exposure":"internal"}]`},
+		"GET /api/versions/by-name/latest-child":        {200, `[{"version":7,"exposure":"internal"},{"version":6,"disabled_at":"2026-01-01T00:00:00Z"}]`},
 	})
-	// (f) no pin: refused, naming the issue and remedies that work; nothing written.
-	_, _, _, err := resolveE(t, workerTarget(f, "CLEAT_API"), []string{"pinned-child"}, "stable")
-	if err == nil {
-		t.Fatal("want a refusal")
-	}
-	for _, want := range []string{"pinned-child", fmt.Sprintf("#%d", issueInternalChildTags), "--channel latest", "cleat.lock", "unset CLEAT_API"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the message lacks %q: %v", want, err)
-		}
-	}
-	if _, serr := os.Stat("cleat.lock"); serr == nil {
-		t.Error("a refusal must not write the lock")
-	}
-	_, _, _, err = resolveE(t, workerTarget(f, "--worker-url"), []string{"pinned-child"}, "stable")
-	if err == nil || strings.Contains(err.Error(), "unset CLEAT_API") {
-		t.Errorf("--worker-url must not suggest unsetting CLEAT_API: %v", err)
-	}
-	// (f') a pin in the lock is kept, with one note.
-	writeLock(t, map[string]int{"pinned-child": 2})
-	res, _, se, err := resolveE(t, workerTarget(f, "CLEAT_API"), []string{"pinned-child", "a"}, "stable")
-	if err != nil || res["pinned-child"] != 2 || res["a"] != 5 {
+	res, _, se, err := resolveE(t, workerTarget(f, "CLEAT_API"), []string{"internal-child"}, "stable")
+	if err != nil || res["internal-child"] != 4 {
 		t.Fatalf("res %v err %v", res, err)
 	}
-	if strings.Count(se, `kept cleat.lock's pin for "pinned-child" (version 2)`) != 1 || strings.Contains(se, "Kept 1") {
-		t.Errorf("stderr %q", se)
+	if strings.Contains(se, "kept cleat.lock's pin") || strings.Contains(se, "#5030") {
+		t.Errorf("an internal child needs no pin and no refusal: %q", se)
 	}
-	if got := lockVersions(t); got["pinned-child"] != 2 || got["a"] != 5 {
-		t.Errorf("lock %v", got)
+	if _, serr := os.Stat("cleat.lock"); serr != nil {
+		t.Errorf("the build resolved the child and must write the lock: %v", serr)
 	}
-	// (f'') the --channel latest remedy, measured.
-	f.Hits = nil
-	res, _, _, err = resolveE(t, workerTarget(f, "CLEAT_API"), []string{"pinned-child"}, "latest")
-	if err != nil || res["pinned-child"] != 4 || strings.Contains(strings.Join(f.Hits, " "), "/tags") {
-		t.Fatalf("res %v err %v hits %v", res, err, f.Hits)
+	for _, h := range f.Hits {
+		if strings.HasPrefix(h, "GET /api/workflows/") {
+			t.Errorf("the exposure-gated route was used: %v", f.Hits)
+		}
+	}
+	// --channel latest reads the listing, newest non-deprecated version.
+	res, _, _, err = resolveE(t, workerTarget(f, "CLEAT_API"), []string{"latest-child"}, "latest")
+	if err != nil || res["latest-child"] != 7 {
+		t.Fatalf("res %v err %v", res, err)
 	}
 }
 
-// A 404 on the tags route is the worker's refusal only when an internal version
-// exists; a proxy's 404 beside public versions must not keep the old pin.
-func TestATags404WithNoInternalVersionDoesNotKeepAPin(t *testing.T) {
+// C4: a 404 from the tags route is confirmed against the listing and never
+// trusted. The worker answers it only for a name with no versions, so a 404 beside
+// listed versions is a proxy's, and keeping the old pin would say nothing true.
+func TestATags404IsConfirmedAgainstTheListing(t *testing.T) {
 	buildEnv(t)
 	t.Setenv("CLEAT_API_KEY", "k")
-	f := newFakeWorker(t, map[string]fakeReply{
-		"GET /api/workflows/pinned-child/tags": {404, `{"error":"no route"}`},
-		"GET /api/versions/pinned-child":       {200, `[{"version":4,"exposure":"public"},{"version":3}]`},
+	tags := "GET /api/versions/by-name/pinned-child/tags"
+	list := "GET /api/versions/by-name/pinned-child"
+
+	t.Run("no versions listed is no versions deployed", func(t *testing.T) {
+		f := newFakeWorker(t, map[string]fakeReply{
+			tags: {404, `{"error":"workflow definition not found"}`},
+			list: {200, `[]`},
+		})
+		writeLock(t, map[string]int{"pinned-child": 2})
+		before, _ := os.ReadFile("cleat.lock")
+		_, _, _, err := resolveE(t, workerTarget(f, "CLEAT_API"), []string{"pinned-child"}, "stable")
+		if err == nil || !strings.Contains(err.Error(), "no non-deprecated versions deployed") {
+			t.Fatalf("want the no-versions error: %v", err)
+		}
+		if after, _ := os.ReadFile("cleat.lock"); !bytes.Equal(before, after) {
+			t.Error("the lock changed")
+		}
 	})
-	writeLock(t, map[string]int{"pinned-child": 2})
-	before, _ := os.ReadFile("cleat.lock")
-	_, _, _, err := resolveE(t, workerTarget(f, "CLEAT_API"), []string{"pinned-child"}, "stable")
-	if err == nil || !strings.Contains(err.Error(), "pinned-child") {
-		t.Fatalf("want an error, the pin must not be kept: %v", err)
-	}
-	if after, _ := os.ReadFile("cleat.lock"); !bytes.Equal(before, after) {
-		t.Error("the lock changed")
-	}
+	t.Run("a listed version makes the 404 an error that keeps no pin", func(t *testing.T) {
+		f := newFakeWorker(t, map[string]fakeReply{
+			tags: {404, `{"error":"no route"}`},
+			list: {200, `[{"version":4},{"version":3}]`},
+		})
+		writeLock(t, map[string]int{"pinned-child": 2})
+		before, _ := os.ReadFile("cleat.lock")
+		_, _, _, err := resolveE(t, workerTarget(f, "CLEAT_API"), []string{"pinned-child"}, "stable")
+		if err == nil || !strings.Contains(err.Error(), "HTTP 404") || !strings.Contains(err.Error(), "lists 2 version(s)") {
+			t.Fatalf("want an error naming the 404 and the listing: %v", err)
+		}
+		if after, _ := os.ReadFile("cleat.lock"); !bytes.Equal(before, after) {
+			t.Error("the lock changed")
+		}
+	})
+	t.Run("a worker that predates by-name is an error with the upgrade hint, not no-versions", func(t *testing.T) {
+		// A numeric name reads as a version on the old route: tags is an unknown
+		// action (404), and the listing is a malformed legacy path (400).
+		f := newFakeWorker(t, map[string]fakeReply{
+			"GET /api/versions/by-name/123/tags": {404, `{"error":"unknown action: tags"}`},
+			"GET /api/versions/by-name/123":      {400, `{"error":"bad request"}`},
+		})
+		_, _, _, err := resolveE(t, workerTarget(f, "CLEAT_API"), []string{"123"}, "stable")
+		if err == nil || !strings.Contains(err.Error(), "predate /api/versions/by-name") || strings.Contains(err.Error(), "no non-deprecated") {
+			t.Fatalf("want the upgrade hint: %v", err)
+		}
+	})
 }
 
-func TestOnlyAConfirmed404KeepsAPinAndNoOtherFailureDoes(t *testing.T) {
+func TestOnlyAConfirmed404KeepsNoPinAndNoOtherFailureDoes(t *testing.T) {
 	buildEnv(t)
 	t.Setenv("CLEAT_API_KEY", "k")
 	for name, rep := range map[string]fakeReply{
@@ -270,8 +293,8 @@ func TestOnlyAConfirmed404KeepsAPinAndNoOtherFailureDoes(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeWorker(t, map[string]fakeReply{
-				"GET /api/workflows/pinned-child/tags": rep,
-				"GET /api/versions/pinned-child":       {200, `[{"version":4}]`},
+				"GET /api/versions/by-name/pinned-child/tags": rep,
+				"GET /api/versions/by-name/pinned-child":      {200, `[{"version":4}]`},
 			})
 			writeLock(t, map[string]int{"pinned-child": 2})
 			before, _ := os.ReadFile("cleat.lock")
@@ -280,9 +303,11 @@ func TestOnlyAConfirmed404KeepsAPinAndNoOtherFailureDoes(t *testing.T) {
 			if err == nil {
 				t.Fatal("must be an error: the pin is not kept on this failure")
 			}
+			// The tags request is the only one: no fallback follows a failure that
+			// is not a confirmed-able 404.
 			for _, h := range f.Hits {
-				if strings.Contains(h, "/api/versions/") {
-					t.Errorf("no fallback may follow: %v", f.Hits)
+				if h != "GET /api/versions/by-name/pinned-child/tags" {
+					t.Errorf("no request other than the tags read may follow: %v", f.Hits)
 				}
 			}
 			if !bytes.Equal(before, after) {
@@ -292,18 +317,29 @@ func TestOnlyAConfirmed404KeepsAPinAndNoOtherFailureDoes(t *testing.T) {
 	}
 }
 
-func TestUnaddressableChildrenAreRefusedOrKeptWithoutARequest(t *testing.T) {
+// C5: "stale" and a name containing "/" resolve like any other name; "." and ".."
+// are refused (or keep their pin) without a request.
+func TestStaleAndSlashChildrenResolveAndDotChildrenAreRefusedWithoutARequest(t *testing.T) {
 	buildEnv(t)
 	t.Setenv("CLEAT_API_KEY", "k")
-	f := newFakeWorker(t, nil)
-	_, _, _, err := resolveE(t, workerTarget(f, "--worker-url"), []string{"stale", "x/y"}, "stable")
-	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("#%d", issueVersionsStale)) || !strings.Contains(err.Error(), fmt.Sprintf("#%d", issueSlashNames)) || strings.Contains(err.Error(), "--channel latest") {
+	f := newFakeWorker(t, map[string]fakeReply{
+		"GET /api/versions/by-name/stale/tags": {200, `{"stable":3}`},
+		"GET /api/versions/by-name/x%2Fy/tags": {200, `{"stable":5}`},
+	})
+	res, _, _, err := resolveE(t, workerTarget(f, "--worker-url"), []string{"stale", "x/y"}, "stable")
+	if err != nil || res["stale"] != 3 || res["x/y"] != 5 {
+		t.Fatalf("res %v err %v hits %v", res, err, f.Hits)
+	}
+
+	g := newFakeWorker(t, nil)
+	_, _, _, err = resolveE(t, workerTarget(g, "--worker-url"), []string{"."}, "stable")
+	if err == nil || !strings.Contains(err.Error(), "'.' or '..'") || strings.Contains(err.Error(), "--channel latest") {
 		t.Fatalf("err %v", err)
 	}
-	writeLock(t, map[string]int{"stale": 1, "x/y": 2})
-	res, _, _, err := resolveE(t, workerTarget(f, "--worker-url"), []string{"stale", "x/y"}, "stable")
-	if err != nil || res["stale"] != 1 || res["x/y"] != 2 || f.hits() != 0 {
-		t.Fatalf("res %v err %v hits %d", res, err, f.hits())
+	writeLock(t, map[string]int{".": 1})
+	res, _, _, err = resolveE(t, workerTarget(g, "--worker-url"), []string{"."}, "stable")
+	if err != nil || res["."] != 1 || g.hits() != 0 {
+		t.Fatalf("res %v err %v hits %d", res, err, g.hits())
 	}
 }
 

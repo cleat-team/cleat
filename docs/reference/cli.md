@@ -69,14 +69,15 @@ versions through a target, it first prints one line naming where it reads them: 
 CLEAT_DATABASE_URL` (the connection string is never printed) or `from the worker at <url>`. A build with no child
 workflow to resolve opens nothing and validates no URL, key or DSN.
 
-Over a worker the build resolves each child from `GET /api/workflows/{name}/tags` (the channel) and
-`GET /api/versions/{name}` (the latest non-deprecated version), then writes `cleat.lock` as it does from the
-database. A worker that answers anything other than a plain "this tag is absent" is an error, never a silent
-fallback to the latest version. Three kinds of child cannot be resolved by name over a worker: one whose name
-contains `/` (#5032), one named `stale` (#5031), and one with an internal version, whose channel tags the worker does
-not serve (#5030). For these the build keeps an existing `cleat.lock` pin and says so; with none it refuses, and
-the message lists what works: add the pin to `cleat.lock` by hand, build with `--channel latest`, resolve through
-`--db`, or unset `CLEAT_API` to build from `cleat.lock` alone.
+Over a worker the build resolves each child from `GET /api/versions/by-name/{name}/tags` (the channel) and
+`GET /api/versions/by-name/{name}` (the latest non-deprecated version), then writes `cleat.lock` as it does from the
+database. Both are tenant-scoped reads that ignore exposure, so an internal child resolves like any other, and a child
+named `stale` or containing `/` does too. A worker that answers anything other than a plain "this tag is absent" is an
+error, never a silent fallback to the latest version, and a 404 from the tags read is confirmed against the listing
+before it is believed. A worker that predates `/api/versions/by-name` answers 400; the build says to upgrade it or use
+`--db`. Only a child named `.` or `..` (or empty) cannot be resolved by name: the build keeps an existing `cleat.lock`
+pin for it and says so, and with none it refuses, and the message lists what works: add the pin to `cleat.lock` by
+hand, resolve through `--db`, or unset `CLEAT_API` to build from `cleat.lock` alone.
 
 With any target set, including an ambient `CLEAT_API`, the default channel is `stable` for every build, a childless
 one included, because the channel is embedded as the workflow's run-time child binding policy.
@@ -397,11 +398,14 @@ List deployed versions of a workflow, latest first.
 
     cleat versions <workflow-name>
 
-Use direct PostgreSQL or a worker (`GET /api/versions/{name}`). Direct versions
+Use direct PostgreSQL or a worker (`GET /api/versions/by-name/{name}`). Direct versions
 uses global `--tenant`, then `CLEAT_TENANT_ID`, then the all-zero UUID. Worker versions
 uses the API key's tenant and rejects global `--tenant`. It refuses the literal names
-`.` and `..` and names containing `/` (#5032). The name `stale` is reserved for the
-stale-version report (#5031).
+`.` and `..`; a name containing `/` is sent as one escaped segment, and a workflow named
+`stale` is listed like any other (`GET /api/versions/stale` is the stale-version report, and
+`GET /api/versions/{name}` cannot address that name). A worker that predates `by-name`
+answers 400, and the command says to upgrade it or use `--db`. A proxy that decodes `%2F`
+before the worker sees it makes a name containing `/` unaddressable again.
 
 Examples:
 
@@ -436,8 +440,8 @@ CRUD management of cron-triggered workflow schedules.
 
 All five subcommands take a worker (`--worker-url` or `CLEAT_API`, through `/api/schedules`) or direct PostgreSQL.
 Validation of the cron expression, timezone and policies runs on the CLI first, so its errors read the same on both,
-and `--input` must be valid JSON. Named worker operations refuse `.`, `..` and names containing `/` (#5032).
-The worker API can store such names on create, and the CLI `list` notes existing names containing `/` that it cannot address over HTTP. The worker blanks the definition name of an internal workflow in `list`.
+and `--input` must be valid JSON. Named worker operations refuse `.` and `..`; a name containing `/` is sent as one escaped segment.
+The CLI `list` notes a name it cannot address over HTTP. The worker blanks the definition name of an internal workflow in `list`.
 
 ### add
 

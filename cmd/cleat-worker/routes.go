@@ -27,6 +27,7 @@ package main
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/cleat-team/cleat/engine"
@@ -282,8 +283,9 @@ func opsWithStage(ops []*apiOperation, stage routeStage) []*apiOperation {
 	return out
 }
 
-// walkFamily dispatches a route whose members are told apart by the path. path
-// is the request path with the route's registration pattern already stripped.
+// walkFamily dispatches a route whose members are told apart by the path. parts
+// are the decoded path segments after the route's registration pattern, from
+// routeSegments (cleat#5032: a name containing "/" arrives as ONE segment).
 // st is passed on to each operation's routeCall: the schedule subtree resolves
 // it before matching, the rest leave it nil.
 //
@@ -291,8 +293,7 @@ func opsWithStage(ops []*apiOperation, stage routeStage) []*apiOperation {
 // wrote. That includes a route that is reached with a method its own operation
 // does not take (GET /api/schedules/s-1/enable): the family's miss is 404, never
 // the dispatcher-level 405 a method walk writes.
-func (s *apiServer) walkFamily(rt *apiRoute, w http.ResponseWriter, r *http.Request, path string, st engine.WorkflowStore) {
-	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
+func (s *apiServer) walkFamily(rt *apiRoute, w http.ResponseWriter, r *http.Request, parts []string, st engine.WorkflowStore) {
 	op, args, ok := matchOperation(opsWithStage(rt.ops, stageDefault), r.Method, parts)
 	if !ok {
 		s.writeError(w, 404, "not found")
@@ -346,4 +347,41 @@ func init() {
 	instancesSubtreeRoute.serve = dispatcherServe((*apiServer).handleInstancesRoutes)
 	adminInstancesRoute.serve = dispatcherServe((*apiServer).handleAdminRoutes)
 	adminTenantsSubtreeRoute.serve = dispatcherServe((*apiServer).handleAdminRoutesForTenant)
+}
+
+// routeSegments returns the decoded path segments of r that follow pattern, one
+// per "/" in the ENCODED path, so a %2F stays inside its segment (cleat#5032).
+//
+// Splitting the decoded r.URL.Path cannot do this: it turns the %2F of a schedule
+// or definition named "team/x" into a separator, and no request then names the
+// stored row. Every segment is unescaped before the comparison against pattern's
+// own, so an encoded static prefix (/api/%73chedules/x, which the mux matches
+// decoded and has always been served) still routes. One trailing empty segment, a
+// literal trailing "/", is dropped, as TrimSuffix(path, "/") dropped it; an empty
+// result is the collection, which the caller answers itself. ok is false for a
+// prefix that does not match or an escape that does not decode.
+func routeSegments(r *http.Request, pattern string) (parts []string, ok bool) {
+	want := strings.Split(strings.TrimSuffix(pattern, "/"), "/")
+	got := strings.Split(r.URL.EscapedPath(), "/")
+	if len(got) < len(want) {
+		return nil, false
+	}
+	dec := make([]string, len(got))
+	for i, seg := range got {
+		d, err := url.PathUnescape(seg)
+		if err != nil {
+			return nil, false
+		}
+		dec[i] = d
+	}
+	for i, seg := range want {
+		if dec[i] != seg {
+			return nil, false
+		}
+	}
+	parts = dec[len(want):]
+	if n := len(parts); n > 0 && parts[n-1] == "" {
+		parts = parts[:n-1]
+	}
+	return parts, true
 }

@@ -2586,11 +2586,11 @@ func runSchedule(args []string) {
 		}
 		printScheduleTable(os.Stdout, schedules)
 		if _, onWorker := backend.(*workerScheduleBackend); onWorker {
-			for _, sch := range schedules {
-				if strings.Contains(sch.Name, "/") {
-					fmt.Fprintf(os.Stderr, "note: schedule %q cannot be enabled, disabled or deleted through the worker: its name contains '/' (#%d); use --db\n", sch.Name, issueSlashNames)
-				}
+			names := make([]string, len(schedules))
+			for i, sch := range schedules {
+				names[i] = sch.Name
 			}
+			scheduleWorkerNotes(os.Stderr, names)
 		}
 
 	case "delete":

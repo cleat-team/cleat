@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -50,11 +52,19 @@ func StaticVersionStore(store WorkflowStore) VersionStoreResolver {
 //
 //	GET    /api/versions              — list all versions with metrics
 //	GET    /api/versions/<name>       — list versions for a specific workflow
+//	                                    (cannot address a workflow named "stale":
+//	                                    that path is the alert report below)
+//	GET    /api/versions/by-name/<name>       — the same listing, for any name,
+//	                                    including "stale" and names containing "/"
+//	GET    /api/versions/by-name/<name>/tags  — channel tags of the definition, of
+//	                                    any exposure (an internal one too); 404
+//	                                    when the name has no versions
 //	POST   /api/versions/<name>/<v>/deprecate     — mark version deprecated
 //	POST   /api/versions/<name>/<v>/restore       — mark version active
 //	POST   /api/versions/<name>/<v>/purge         — delete version permanently
 //	GET    /api/versions/stale        — list stale version alerts
-//	POST   /api/versions/gc           — run garbage collection.
+//	POST   /api/versions/gc           — run garbage collection. An empty name
+//	                                    under by-name/ is a 400, never "all".
 //	                                    Query: dry_run=true, min_versions=N,
 //	                                    max_age=<Go duration, e.g. 720h>
 func RegisterVersionHandler(mux *http.ServeMux, resolve VersionStoreResolver) {
@@ -68,34 +78,56 @@ type versionHandler struct {
 }
 
 func (h *versionHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/api/versions")
-	path = strings.TrimPrefix(path, "/")
+	// Segments of the ENCODED path, each decoded on its own, so a name containing
+	// "/" arrives as one segment (cleat#5032). Splitting the decoded URL.Path made
+	// the %2F of "team/x" a separator and the name unaddressable.
+	parts, ok := versionSegments(r)
+	if !ok {
+		writeVersionError(w, 404, "not found")
+		return
+	}
 
-	// Exact match: /api/versions
-	if path == "" {
+	// Exact match: /api/versions, and /api/versions/ (one empty segment).
+	if len(parts) == 0 || (len(parts) == 1 && parts[0] == "") {
 		h.listAllVersions(w, r)
 		return
 	}
 
-	// Stale alerts: /api/versions/stale
-	if path == "stale" {
+	// Stale alerts: /api/versions/stale. A workflow named "stale" cannot be
+	// listed here; it is listed at /api/versions/by-name/stale (cleat#5031).
+	if len(parts) == 1 && parts[0] == "stale" {
 		h.listStaleAlerts(w, r)
 		return
 	}
 
 	// Garbage collection: /api/versions/gc
-	if path == "gc" && r.Method == http.MethodPost {
+	if len(parts) == 1 && parts[0] == "gc" && r.Method == http.MethodPost {
 		h.runGC(w, r)
 		return
 	}
 
-	// /api/versions/<name> or /api/versions/<name>/<v>/<action>
-	parts := strings.Split(path, "/")
-	if len(parts) == 0 {
-		writeVersionError(w, 400, "bad request")
+	// /api/versions/by-name/<name> and /api/versions/by-name/<name>/tags. Two and
+	// three segments: the legacy listing is one and the actions are three with a
+	// numeric second segment, so a workflow named "by-name" keeps both. An empty
+	// name is refused, because ListWorkflowDefs("") means every definition.
+	if len(parts) == 2 && parts[0] == "by-name" {
+		if parts[1] == "" {
+			writeVersionError(w, 400, "workflow name is required")
+			return
+		}
+		h.listWorkflowVersions(w, r, parts[1])
+		return
+	}
+	if len(parts) == 3 && parts[0] == "by-name" && parts[2] == "tags" {
+		if parts[1] == "" {
+			writeVersionError(w, 400, "workflow name is required")
+			return
+		}
+		h.listWorkflowTags(w, r, parts[1])
 		return
 	}
 
+	// /api/versions/<name> or /api/versions/<name>/<v>/<action>
 	name := parts[0]
 
 	if len(parts) == 1 {
@@ -125,6 +157,30 @@ func (h *versionHandler) handleVersions(w http.ResponseWriter, r *http.Request) 
 	default:
 		writeVersionError(w, 404, "unknown action: "+action)
 	}
+}
+
+// versionSegments returns the decoded segments of r's path after /api/versions,
+// one per "/" in the encoded path. ok is false for a path outside /api/versions
+// or an escape that does not decode. A bare "/api/versions" is no segments and
+// "/api/versions/" is one empty segment; no other trailing empty segment is
+// dropped, so by-name/ stays ["by-name", ""] and is refused as an empty name.
+func versionSegments(r *http.Request) ([]string, bool) {
+	got := strings.Split(r.URL.EscapedPath(), "/")
+	if len(got) < 3 {
+		return nil, false
+	}
+	dec := make([]string, len(got))
+	for i, seg := range got {
+		d, err := url.PathUnescape(seg)
+		if err != nil {
+			return nil, false
+		}
+		dec[i] = d
+	}
+	if dec[0] != "" || dec[1] != "api" || dec[2] != "versions" {
+		return nil, false
+	}
+	return dec[3:], true
 }
 
 func (h *versionHandler) listAllVersions(w http.ResponseWriter, r *http.Request) {
@@ -162,6 +218,55 @@ func (h *versionHandler) listWorkflowVersions(w http.ResponseWriter, r *http.Req
 		defs = []WorkflowDef{}
 	}
 	writeVersionJSON(w, 200, defs)
+}
+
+// listWorkflowTags answers GET /api/versions/by-name/<name>/tags: the channel
+// tags of a definition, whatever the exposure of its versions (cleat#5030).
+//
+// GET /api/workflows/<name>/tags answers 404 for a definition with any internal
+// version, because that route is an ingress route and exposure governs ingress.
+// Reading a tag is administration, like listing the versions beside it, which
+// has never consulted exposure; a build resolving an internal child's channel
+// needs the read. The store is the request's tenant-scoped one, so another
+// tenant's definition is as absent here as anywhere.
+//
+// A name with no versions is a 404 with the text the workflow route uses, and a
+// definition with no tags is {} rather than null.
+func (h *versionHandler) listWorkflowTags(w http.ResponseWriter, r *http.Request, name string) {
+	if r.Method != http.MethodGet {
+		writeVersionError(w, 405, "method not allowed")
+		return
+	}
+	store, ok := h.resolve(w, r)
+	if !ok {
+		return
+	}
+	defs, err := store.ListWorkflowDefs(r.Context(), name)
+	if err != nil {
+		h.writeTagsReadError(w, r, "versions", err)
+		return
+	}
+	if len(defs) == 0 {
+		writeVersionError(w, 404, "workflow definition not found")
+		return
+	}
+	tags, err := store.GetWorkflowTags(r.Context(), name)
+	if err != nil {
+		h.writeTagsReadError(w, r, "tags", err)
+		return
+	}
+	if tags == nil {
+		tags = map[string]int{}
+	}
+	writeVersionJSON(w, 200, tags)
+}
+
+// writeTagsReadError logs a failed store read and answers a fixed 500, so a
+// driver's text does not reach the client (cleat#3785).
+func (h *versionHandler) writeTagsReadError(w http.ResponseWriter, r *http.Request, what string, err error) {
+	slog.Default().ErrorContext(r.Context(), "reading a definition's tags failed",
+		"method", r.Method, "what", what, "error", err)
+	writeVersionError(w, 500, "internal error")
 }
 
 func (h *versionHandler) listStaleAlerts(w http.ResponseWriter, r *http.Request) {

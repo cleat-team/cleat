@@ -21,12 +21,9 @@ import (
 // Each deferral names the issue that tracks it. The messages format these with
 // "#%d" and the tests assert on the same constant, so renumbering is one edit.
 const (
-	issueRollbackPinRoute  = 5027
-	issuePluginCatalogue   = 5028
-	issueLockOverWorker    = 5029
-	issueInternalChildTags = 5030
-	issueVersionsStale     = 5031
-	issueSlashNames        = 5032
+	issueRollbackPinRoute = 5027
+	issuePluginCatalogue  = 5028
+	issueLockOverWorker   = 5029
 )
 
 var (
@@ -210,18 +207,18 @@ func refuseTenantOnWorker(explicit map[string]bool, getenv func(string) string, 
 }
 
 // workerAddressable reports why name cannot be addressed by a name-scoped
-// worker route, or "" if it can. The routes split the decoded URL.Path on "/",
-// and ServeMux redirects a "." or ".." segment.
-func workerAddressable(name string, forVersions bool) string {
+// worker route, or "" if it can. A name containing "/" is addressable: the routes
+// split the ENCODED path and the client sends the "/" as %2F, and a workflow named
+// "stale" is listed at /api/versions/by-name/stale (cleat#5031, cleat#5032). What
+// is left is a name that is no segment at all, and the "." and ".." that the
+// client does not encode and a router or proxy may rewrite as dot segments
+// (RFC 3986 section 5.2.4).
+func workerAddressable(name string) string {
 	switch {
 	case name == "":
 		return "an empty name"
-	case strings.Contains(name, "/"):
-		return fmt.Sprintf("the name contains '/', which the worker's routes split on (#%d)", issueSlashNames)
 	case name == "." || name == "..":
-		return "the worker's router rewrites a '.' or '..' path segment"
-	case forVersions && name == "stale":
-		return fmt.Sprintf("GET /api/versions/stale is the worker's stale-version report, not this workflow's versions (#%d)", issueVersionsStale)
+		return "a '.' or '..' path segment may be rewritten before it reaches the worker's route"
 	}
 	return ""
 }
@@ -291,6 +288,17 @@ func (e *workerHTTPError) Error() string {
 		s += " (check CLEAT_API_KEY_FILE / CLEAT_API_KEY)"
 	}
 	return s
+}
+
+// byNameSkew appends the upgrade hint to a 400 from a /api/versions/by-name
+// request. A worker that predates the route reads by-name/{name} as a malformed
+// legacy path and answers 400, which is not an answer about the workflow.
+func byNameSkew(err error) error {
+	var he *workerHTTPError
+	if errors.As(err, &he) && he.Status == http.StatusBadRequest {
+		return fmt.Errorf("%w (the worker may predate /api/versions/by-name; upgrade it or use --db)", err)
+	}
+	return err
 }
 
 // do sends one request. Path segments are escaped exactly once each and the

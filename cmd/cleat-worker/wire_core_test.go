@@ -54,7 +54,7 @@ type coreOpRow struct {
 	requestRequired  bool
 }
 
-// coreOperations is the 48 operations this child owns, keyed the way the route
+// coreOperations is the operations this child owns, keyed the way the route
 // set keys them. It is the one list the slot and requestBody tests share, so the
 // two cannot drift.
 func coreOperations() []coreOpRow {
@@ -114,6 +114,8 @@ func coreOperations() []coreOpRow {
 		{method: http.MethodGet, template: "/api/versions/stale", schema: arr("StaleVersionAlertWire")},
 		{method: http.MethodPost, template: "/api/versions/gc", schema: ref("GCResultWire")},
 		{method: http.MethodGet, template: "/api/versions/{name}", schema: arr("WorkflowDefWire")},
+		{method: http.MethodGet, template: "/api/versions/by-name/{name}", schema: arr("WorkflowDefWire")},
+		{method: http.MethodGet, template: "/api/versions/by-name/{name}/tags", schema: ref("WorkflowTagsWire")},
 		{method: http.MethodPost, template: "/api/versions/{name}/{version}/deprecate", schema: status()},
 		{method: http.MethodPost, template: "/api/versions/{name}/{version}/restore", schema: status()},
 		{method: http.MethodPost, template: "/api/versions/{name}/{version}/purge", schema: status()},
