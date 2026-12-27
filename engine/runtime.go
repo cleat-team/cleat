@@ -293,7 +293,7 @@ func (r *Runtime) InitModule(ctx context.Context, mod api.Module) error {
 			close(done)
 		}()
 		// The returned error is reported, not discarded. errCh is read in
-		// three places below, but until this it was only ever WRITTEN on
+		// two places below, but until this it was only ever WRITTEN on
 		// panic -- and wazero signals a trap by returning an error, not by
 		// panicking. So the common failure was thrown away while the rare one
 		// was caught, `close(done)` still fired, and InitModule returned nil
@@ -357,8 +357,15 @@ func (r *Runtime) InitModule(ctx context.Context, mod api.Module) error {
 		}
 	case <-grace.C:
 		// _start is still running (likely blocked on a host import in
-		// main()).
-		return nil
+		// main()). A trap that landed as the timer fired makes this case and
+		// the errCh case ready together, and Go picks at random, so errCh is
+		// drained without blocking before this is called success.
+		select {
+		case err := <-errCh:
+			return err
+		default:
+			return nil
+		}
 	}
 }
 

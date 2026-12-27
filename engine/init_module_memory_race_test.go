@@ -1,3 +1,5 @@
+//go:build cgo
+
 package engine
 
 import (
@@ -51,9 +53,9 @@ func initCodeSec(instrs ...byte) []byte {
 }
 
 // wasmStartGrowsMemory returns a module whose _start grows its memory by one
-// page and returns. The memory is min 1, max 2 and is exported as "memory":
-// without the export mod.Memory() is nil, and the unfixed InitModule never
-// reached its Size() read.
+// page and returns. The memory is min 1, max 2 and is exported as "memory" so a
+// test can read its size afterwards; wazero's Memory() returns a defined memory
+// whether or not it is exported, so the export does not gate the old poll.
 func wasmStartGrowsMemory() []byte {
 	return initModuleBytes(
 		initSec(0x01, 0x01, 0x60, 0x00, 0x00), // type 0: () -> ()
@@ -201,8 +203,11 @@ func TestInitModuleReturnsWhileStartIsStillBlocked(t *testing.T) {
 	defer cancel()
 	release := make(chan struct{})
 	rt, mod := initModuleFixture(t, ctx, wasmStartBlocksOnImport(), release)
-	// Registered last, so it runs first: _start is let go before the module and
-	// the runtime are closed.
+	// Registered last, so it runs first: the host import returns before the
+	// module and the runtime are closed. Nothing waits for the _start goroutine
+	// to finish, so mod.Close can still overlap it. This guest makes no WASI
+	// calls, so it never touches the state Close clears; a guest that does would
+	// race here, as cleat#5288's replay case does. Do not copy this for one.
 	t.Cleanup(func() { close(release) })
 
 	if err := rt.InitModule(ctx, mod); err != nil {
@@ -248,7 +253,9 @@ func memoryAccessSelectors(fset *token.FileSet, node ast.Node) []string {
 // goroutine and waits on another, so no Memory or Size selector may appear
 // anywhere in it, the goroutine literal included. A future `.Size()` here is
 // refused even if it is harmless, because it cannot be told apart from the
-// racing read without running guest code under -race.
+// racing read without running guest code under -race. It is lexical and reads
+// the body of InitModule only: a Memory or Size read moved into a helper that
+// InitModule calls passes it, and only the -race run would see that.
 func TestInitModuleReadsNoGuestMemory(t *testing.T) {
 	const path = "runtime.go"
 	src, err := os.ReadFile(path)
@@ -279,7 +286,7 @@ func TestInitModuleReadsNoGuestMemory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parsing the known-positive: %v", err)
 	}
-	if got := memoryAccessSelectors(token.NewFileSet(), pf); len(got) != 2 {
+	if got := memoryAccessSelectors(fset, pf); len(got) != 2 {
 		t.Fatalf("known-positive `mod.Memory().Size()` produced %d selector(s) %v, want 2; "+
 			"the scanner is broken", len(got), got)
 	}

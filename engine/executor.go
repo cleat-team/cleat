@@ -631,15 +631,9 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 	if e.rt == nil {
 		return "", nil, nil, nil, nil, fmt.Errorf("host: no runtime available for WASM execution")
 	}
-	mod, err := e.rt.InstantiateModule(ctx, compiled)
-	if err != nil {
-		return "", nil, nil, nil, nil, fmt.Errorf("host: instantiate module: %w", err)
-	}
-	defer mod.Close(ctx)
-
-	if err := e.rt.InitModule(ctx, mod); err != nil {
-		return "", nil, nil, nil, nil, fmt.Errorf("host: init module: %w", err)
-	}
+	// The module is instantiated, and its _start run, only after every refusal below that needs no guest (cleat#5288). A Go guest's _start runs main(), which blocks, so InitModule
+	// returns at its grace with _start still live and the deferred mod.Close then races it inside wazero. Starting it first made a replay that was about to be refused run guest
+	// code and then close the module under it.
 
 	// If compaction state is set, merge virtual compacted events with tail history
 	// to produce a complete replay history for deterministic replay.
@@ -745,6 +739,15 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 	// Consume any operator audit rows at the start of the history before the guest runs (cleat#4535). A step-callback quit has already cancelled execCtx.
 	if !session.skipOperatorAuditRows(execCtx) {
 		return "", stripCompactedEvents(session.history, compactedStep), nil, nil, nil, context.Canceled
+	}
+	mod, err := e.rt.InstantiateModule(ctx, compiled)
+	if err != nil {
+		return "", nil, nil, nil, nil, fmt.Errorf("host: instantiate module: %w", err)
+	}
+	defer mod.Close(ctx)
+
+	if err := e.rt.InitModule(ctx, mod); err != nil {
+		return "", nil, nil, nil, nil, fmt.Errorf("host: init module: %w", err)
 	}
 	result, err := e.rt.CallExport(execCtx, mod, entryPoint, input)
 	if err != nil {
