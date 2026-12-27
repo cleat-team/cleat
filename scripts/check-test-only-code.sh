@@ -178,7 +178,7 @@ scan() {
   while IFS= read -r m; do
     [ -n "$m" ] || continue
     # GOWORK=off below is the point of this pass: each module must resolve on its own requirements, without the workspace's help. It also drops go.work's
-    # replace of the wasmtime-go module, so a cgo analysis would link the library the module ships, which Go 1.27.4 and newer refuse ("disallowed LTO
+    # replace of the wasmtime-go module, so a cgo analysis would link the library the module ships, which Go 1.27.4 refused ("disallowed LTO
     # section ... (compile)", cleat#3701). A module that requires wasmtime-go therefore gets a ONE-MODULE workspace carrying only that module and that one
     # replace, in the temp dir: its own requirements are still what is resolved (no sibling module can supply a missing one), and only the library is the
     # prepared one (scripts/wasmtime-archive.sh). A `-modfile` copy of go.mod was tried first and does not work: staticcheck runs go commands outside the

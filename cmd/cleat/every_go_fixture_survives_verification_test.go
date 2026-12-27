@@ -153,6 +153,7 @@ var goFixtureExpectations = map[string]string{
 	// entry points -- so it must verify cleanly like every other fixture
 	// here.
 	"wasmnamecrossfile": "",
+	"waitacrosscap":     "",
 
 	// cleat#1614's floor assertion. The same Retrier.Wait as methodglobalh
 	// below, reaching the host through a cleat.HostCalls field on the

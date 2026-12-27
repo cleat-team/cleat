@@ -35,6 +35,34 @@ func (r *recordedOpens) String() string {
 	return "[" + strings.Join(s, " ") + "]"
 }
 
+// refusalCause is the fixed text each refused or unparseable row's error must carry (cleat#5067). It is keyed by the row's name so that adding a refusal row without
+// naming its cause fails the row instead of passing on the stage and class alone.
+var refusalCause = map[string]string{
+	"ADO after the slash":                               errAmbiguousDSN,
+	"ADO after a slash the driver rejects as a layout":  errAmbiguousDSN,
+	"ADO after the slash, bare":                         errAmbiguousDSN,
+	"lib/pq host after the slash of a keyword string":   errAmbiguousDSN,
+	"mixed zone, reviewer's string":                     errAmbiguousDSN,
+	"mixed zone, lib/pq twin":                           errAmbiguousDSN,
+	"mixed zone, catalog in the password":               errAmbiguousDSN,
+	"mixed zone, initial catalog in the password":       errAmbiguousDSN,
+	"catalog in the database name after a head server":  errAmbiguousDSN,
+	"catalog in the password, head server only":         errAmbiguousDSN,
+	"mixed zone, failover partner in the password":      errAmbiguousDSN,
+	"mixed zone, failover partner spelled with a space": errAmbiguousDSN,
+	"mixed zone, failover port in the password":         errAmbiguousDSN,
+	"mixed zone, protocol in the password":              errAmbiguousDSN,
+	"mixed zone, pipe in the password":                  errAmbiguousDSN,
+	"mixed zone, failover partner after the slash":      errAmbiguousDSN,
+	"mixed zone, failover port after the slash":         errAmbiguousDSN,
+	"MySQL parse failure":                               string(errMySQLParseText),
+	"mysql:// URL":                                      errMySQLURLText,
+	"mssql:// URL":                                      errMSSQLURLText,
+	"jdbc":                                              errMSSQLURLText,
+	"odbc":                                              errODBCText,
+	"scheme in the wrong case":                          errSchemeCase,
+}
+
 // want is "pg", "my", "ms" or "refused:<stage>" or "parse:<stage>".
 func TestDSNDispatchThroughBothEntryPoints(t *testing.T) {
 	const reviewerMixed = "server=first;database=d;uid=u;pwd=SqlPass;app=probe:MySQLPass;server=h;tag=x@tcp(m)/d"
@@ -118,10 +146,16 @@ func TestDSNDispatchThroughBothEntryPoints(t *testing.T) {
 				if len(rec.got) != 0 {
 					t.Errorf("deploy: a refused string opened %s, want no open", rec)
 				}
-				if r.want == "parse" && !strings.Contains(derr.Error(), "MySQL connection string could not be parsed") {
-					t.Errorf("deploy: F10's message = %q, want the fixed MySQL parse text", derr)
+				// The cause is asserted for every refusal, never conditionally on what the message already says: a regression that substitutes another
+				// stageSelect refusal passes the stage, class and zero-open checks above and must fail here. A row with no entry in refusalCause fails too.
+				cause, ok := refusalCause[r.name]
+				if !ok || cause == "" {
+					t.Fatalf("the %s row %q names no expected cause in refusalCause", r.want, r.name)
 				}
-				if r.want == "refused" && r.stage == stageSelect && strings.Contains(derr.Error(), "more than one database") {
+				if !strings.Contains(derr.Error(), cause) {
+					t.Errorf("deploy: the refusal's cause is not the expected one (want text %.60q...): %v", cause, derr)
+				}
+				if cause == errAmbiguousDSN {
 					for _, must := range []string{"postgres://", "sqlserver://", "user:password@tcp(", "no ';'", "no white space", "no '=' before the '?'"} {
 						if !strings.Contains(derr.Error(), must) {
 							t.Errorf("deploy: the ambiguity text lacks %q: %v", must, derr)

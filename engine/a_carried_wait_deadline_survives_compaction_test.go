@@ -43,7 +43,7 @@ func TestThePathDigestIsTheSameAfterACompactionRoundTrip(t *testing.T) {
 		t.Fatalf("expanded %d records from %d", len(expanded), len(hist))
 	}
 	for i := range hist {
-		if got, want := string(pathRecordOf(&expanded[i])), string(pathRecordOf(&hist[i])); got != want {
+		if got, want := string(pathRecordOf(&expanded[i], "")), string(pathRecordOf(&hist[i], "")); got != want {
 			t.Errorf("%s: the path projection changed across compaction:\n  live     %s\n  expanded %s", hist[i].EventType, want, got)
 		}
 	}
@@ -184,5 +184,50 @@ func TestASeedDoesNotMoveASuccessorsClock(t *testing.T) {
 	audit := EventRecord{Step: 0, EventType: EventTypeAdminAction, Service: "operator", Op: "re_replay", TimestampMs: 1_000}
 	if got := e.seedNowMs([]EventRecord{audit, {Step: 1, EventType: EventTypeCall, TimestampMs: 5_000}}); got != 1_000 {
 		t.Errorf("an unseeded run's leading audit row anchors at %d, want 1000 as before", got)
+	}
+}
+
+// cleat#5066, C1 and C2: the target of a signal send, and the ids it may resolve to (a child's RunID, a detached run's DetachedRunID), survive compaction's
+// extract and expand, so the digest of the expanded history equals the live one. The generic round trip above probes only the fields pathFieldsByType names,
+// and the target is not one of them: a RunID that compaction dropped or moved would make a compacted successor miss its carry without that test noticing.
+func TestThePathDigestOfASendToARunThePathStartedIsTheSameAfterCompaction(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hist []EventRecord
+	}{
+		{"C1 a child, its await, a send to the child", []EventRecord{
+			{EventType: EventTypeChildWorkflow, ChildName: "worker", ChildInput: `{}`, RunID: "c-0001"},
+			{EventType: EventTypeAwaitChild, RunID: "c-0001", Response: `{"ok":true}`},
+			{EventType: EventTypeSignalReceived, Service: SignalEventService, Op: SignalOpSend, SignalName: "go", SignalPayload: "p", Response: "delivered", RunID: "c-0001"},
+		}},
+		{"C2 a detached run and a send to it", []EventRecord{
+			{EventType: EventTypeRunDetached, DetachedName: "worker", DetachedInput: `{}`, DetachedRunID: "d-1"},
+			{EventType: EventTypeSignalReceived, Service: SignalEventService, Op: SignalOpSend, SignalName: "go", SignalPayload: "p", Response: "delivered", RunID: "d-1"},
+		}},
+		{"C3 a send to an external run", []EventRecord{
+			{EventType: EventTypeSignalReceived, Service: SignalEventService, Op: SignalOpSend, SignalName: "go", SignalPayload: "p", Response: "delivered", RunID: "run-aaaa"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hist := append([]EventRecord(nil), tc.hist...)
+			for i := range hist {
+				hist[i].Step = i
+			}
+			cs, err := extractCompactionStateFrom(nil, hist)
+			if err != nil {
+				t.Fatalf("extractCompactionStateFrom: %v", err)
+			}
+			expanded := buildFullHistoryFromCompaction(nil, cs)
+			if len(expanded) != len(hist) {
+				t.Fatalf("expanded %d records from %d", len(expanded), len(hist))
+			}
+			if got, want := waitPathDigest(expanded), waitPathDigest(hist); got != want {
+				t.Errorf("the digest of the expanded history differs from the live one\n  live     %s\n  expanded %s", want, got)
+			}
+			want, got := pathTargets(hist, ""), pathTargets(expanded, "")
+			if len(want) == 0 || !reflect.DeepEqual(want, got) {
+				t.Errorf("the resolved send targets changed across compaction: live %v, expanded %v (a case with no send measures nothing)", want, got)
+			}
+		})
 	}
 }

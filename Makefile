@@ -486,7 +486,7 @@ GO_MIN_VERSION := 1.27
 # rejects the libwasmtime.a that wasmtime-go ships (bytecodealliance/wasmtime-go#299).
 # A checkout no longer links that library: `make wasmtime-archive` prepares the
 # official release with the LLVM sections stripped, which those Go releases accept
-# (cleat#3701), and go.mod's toolchain is go1.27.4. The refusal was removed with the
+# (cleat#3701), and go.mod's toolchain is go1.27.5. The refusal was removed with the
 # hold; cmd/cleat-worker/a_makefile_does_not_reject_the_toolchain_gomod_pins_test.go
 # fails if a Go this repository builds with is ever refused again.
 .PHONY: tools

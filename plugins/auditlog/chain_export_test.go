@@ -714,25 +714,61 @@ RETURNING (to_jsonb(e) - 'timestamp') || jsonb_build_object(
 		}
 		return string(b) + "\n" + lines[1] + "\n"
 	}
+	// The success line is the operator's evidence that the comparison passed (psql's shell escape and sqlcmd's :!! print no exit status), so it is
+	// asserted on stdout alone, exactly, and every refusal is asserted to print nothing there.
+	const wantOK = "compare-deleted: ok 2 rows (access=1 domain=1)\n"
+	var accessLine, accessKept string
+	for _, l := range lines {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["stream"] == streamAccess {
+			accessLine = l + "\n"
+		}
+	}
+	if accessLine == "" {
+		t.Fatal("the DELETE returned no access row")
+	}
+	for i, a := range args {
+		if a == "--kept" && strings.HasPrefix(args[i+1], streamAccess+"=") {
+			accessKept = args[i+1]
+		}
+	}
+	if accessKept == "" {
+		t.Fatal("no kept access file in the arguments")
+	}
+	emptyDomain := write("empty-domain.jsonl", "")
 	for _, tc := range []struct {
-		name, data, diagnostic string
-		code                   int
+		name, data, stdout, diagnostic string
+		code                           int
+		kept                           []string // replaces the two --kept arguments when set
 	}{
-		{"equal", deleted.String(), "", 0},
-		{"own_hash", changed("path", "/forged"), "own_hash: " + row, 1},
-		{"set", lines[1] + "\n", "set: " + row, 1},
-		{"unchained", changed("seq", nil), "unchained: " + row, 1},
-		{"malformed", "{\n", "compare-deleted:", 2},
-		{"malformed_id", changed("id", 17), "expected a UUID string", 2},
-		{"unreadable", "", "compare-deleted:", 2},
+		{"equal", deleted.String(), wantOK, "", 0, nil},
+		// A stream the kept files name and the deleted rows do not touch prints 0, keyed on the --kept names and not on the rows.
+		{"a kept stream with no deleted row prints zero", accessLine, "compare-deleted: ok 1 rows (access=1 domain=0)\n", "", 0,
+			[]string{"--kept", accessKept, "--kept", streamDomain + "=" + emptyDomain}},
+		{"own_hash", changed("path", "/forged"), "", "own_hash: " + row, 1, nil},
+		{"set", lines[1] + "\n", "", "set: " + row, 1, nil},
+		{"unchained", changed("seq", nil), "", "unchained: " + row, 1, nil},
+		{"malformed", "{\n", "", "compare-deleted:", 2, nil},
+		{"malformed_id", changed("id", 17), "", "expected a UUID string", 2, nil},
+		{"unreadable", "", "", "compare-deleted:", 2, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := filepath.Join(dir, "missing.jsonl")
 			if tc.name != "unreadable" {
-				file = write(tc.name+".jsonl", tc.data)
+				file = write(strings.ReplaceAll(tc.name, " ", "_")+".jsonl", tc.data)
 			}
-			cmd := exec.CommandContext(t.Context(), py, append(slices.Clone(args), "--deleted", file)...)
-			out, err := cmd.CombinedOutput()
+			base := slices.Clone(args)
+			if tc.kept != nil {
+				base = []string{"-I", "testdata/audit_chain_reference.py", "compare-deleted", "--tenant", tenant.String()}
+				base = append(base, tc.kept...)
+			}
+			cmd := exec.CommandContext(t.Context(), py, append(base, "--deleted", file)...)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			err := cmd.Run()
 			code := 0
 			if err != nil {
 				var exit *exec.ExitError
@@ -741,8 +777,8 @@ RETURNING (to_jsonb(e) - 'timestamp') || jsonb_build_object(
 				}
 				code = exit.ExitCode()
 			}
-			if code != tc.code || !strings.Contains(string(out), tc.diagnostic) {
-				t.Fatalf("compare-deleted exit %d, output %q, want %d and %q", code, out, tc.code, tc.diagnostic)
+			if code != tc.code || stdout.String() != tc.stdout || !strings.Contains(stderr.String(), tc.diagnostic) || (tc.code == 0 && stderr.Len() != 0) {
+				t.Fatalf("compare-deleted exit %d, stdout %q, stderr %q; want %d, stdout %q, stderr containing %q (empty on exit 0)", code, stdout.String(), stderr.String(), tc.code, tc.stdout, tc.diagnostic)
 			}
 		})
 	}

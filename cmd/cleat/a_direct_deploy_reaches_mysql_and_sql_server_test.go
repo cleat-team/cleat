@@ -243,6 +243,67 @@ func TestADirectDeployReachesMySQL(t *testing.T) {
 	}
 }
 
+// directDeploySQLServerFixtureKeys is the set of query keys Tier 1's CLEAT_TEST_MSSQL fixture carries
+// (lowercase). It holds the non-TLS settings cleat#4878 allowed; a TLS setting is deliberately absent, so
+// a fixture that gains one is reported rather than silently tested as a different connection.
+var directDeploySQLServerFixtureKeys = map[string]bool{
+	"database":           true,
+	"app name":           true,
+	"connection timeout": true,
+	"dial timeout":       true,
+	"keepalive":          true,
+	"log":                true,
+	"packet size":        true,
+}
+
+// unexpectedQueryKeys returns the sorted, lower-cased names of u's query keys that are not in allowed.
+// It returns names only: a value (a password, a certificate path) never reaches a failure message.
+func unexpectedQueryKeys(u *url.URL, allowed map[string]bool) []string {
+	var names []string
+	for k := range u.Query() {
+		if lk := strings.ToLower(k); !allowed[lk] {
+			names = append(names, lk)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func TestUnexpectedQueryKeysNamesOnlyKeys(t *testing.T) {
+	parse := func(raw string) *url.URL {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	for k := range directDeploySQLServerFixtureKeys {
+		u := parse("sqlserver://sa:s3cr3t-pw@h:1433?" + url.QueryEscape(k) + "=x")
+		if got := unexpectedQueryKeys(u, directDeploySQLServerFixtureKeys); len(got) != 0 {
+			t.Errorf("allowed key %q was reported: %v", k, got)
+		}
+	}
+	// The TLS names the driver accepts, canonical and ADO-alias forms (go-mssqldb v1.12.0, msdsn/conn_str.go).
+	for _, k := range []string{
+		"servercertificate", "encrypt", "trustservercertificate", "certificate", "hostnameincertificate", "tlsmin",
+		"trust server certificate", "server certificate", "host name in certificate",
+	} {
+		u := parse("sqlserver://sa:s3cr3t-pw@h:1433?database=cleat&" + url.QueryEscape(k) + "=s3cr3t-value")
+		got := unexpectedQueryKeys(u, directDeploySQLServerFixtureKeys)
+		if len(got) != 1 || got[0] != k {
+			t.Errorf("TLS key %q: reported %v, want exactly [%q]", k, got, k)
+		}
+		if strings.Contains(strings.Join(got, ","), "s3cr3t") {
+			t.Errorf("TLS key %q: a value reached the reported names: %v", k, got)
+		}
+	}
+	// Mixed case is reported lower-cased, sorted, and a value never appears.
+	u := parse("sqlserver://sa:pw@h?Database=cleat&ServerCertificate=/etc/x.pem&ENCRYPT=disable")
+	if got := strings.Join(unexpectedQueryKeys(u, directDeploySQLServerFixtureKeys), ","); got != "encrypt,servercertificate" {
+		t.Errorf("mixed-case keys reported %q, want %q", got, "encrypt,servercertificate")
+	}
+}
+
 func TestADirectDeployReachesSQLServer(t *testing.T) {
 	dsn := os.Getenv("CLEAT_TEST_MSSQL")
 	if dsn == "" {
@@ -259,17 +320,18 @@ func TestADirectDeployReachesSQLServer(t *testing.T) {
 	if database == "" {
 		t.Fatal("UNMEASURED: the selected SQL Server DSN names no database")
 	}
-	// The Tier 1 DSN carries no TLS parameters: this reports only the unexpected names, never values.
-	var tlsNames []string
-	for k := range u.Query() {
-		switch strings.ToLower(k) {
-		case "encrypt", "trustservercertificate", "certificate", "hostnameincertificate", "tlsmin":
-			tlsNames = append(tlsNames, k)
+	// Tier 1's selected DSN (the fixture CI sets, GITHUB_ACTIONS=true) carries only keys from
+	// directDeploySQLServerFixtureKeys. Any other key, TLS ones included (encrypt, trustservercertificate,
+	// servercertificate, certificate, hostnameincertificate, tlsmin and the driver's ADO aliases), makes
+	// the fixture something this test did not measure, and is reported by name only, never by value. A
+	// local DSN is a developer's own and may carry ordinary options such as encrypt=disable: it skips
+	// this check and keeps the general conversion comparison below.
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		if names := unexpectedQueryKeys(u, directDeploySQLServerFixtureKeys); len(names) > 0 {
+			t.Fatalf("UNMEASURED: the selected SQL Server DSN carries query keys outside the Tier 1 fixture's set: %s", strings.Join(names, ", "))
 		}
-	}
-	if len(tlsNames) > 0 {
-		sort.Strings(tlsNames)
-		t.Fatalf("UNMEASURED: the selected SQL Server DSN carries TLS parameters: %s", strings.Join(tlsNames, ", "))
+	} else {
+		t.Logf("the selected SQL Server DSN is a local one (GITHUB_ACTIONS is not true): the Tier 1 fixture key check is skipped; the URL-to-ADO conversion comparison still runs")
 	}
 	// The ADO form carries every setting of the URL, each value quoted, and is then read back with
 	// the driver's own parser and compared with the URL's reading: a setting the conversion drops

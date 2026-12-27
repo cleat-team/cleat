@@ -167,6 +167,7 @@ lit "O32 ledger writer not recorded before go" gate.sh interrupt "FAIL ledger-wr
 lit "O33 client released after its deadline" drive.py drive_test "FAIL run\(\): a gated create" - '            if time.monotonic() >= end: raise subprocess.TimeoutExpired(argv, timeout)  # the last moment' '            if False: raise subprocess.TimeoutExpired(argv, timeout)  # the last moment'
 lit "O34 directory records checked before the containers" drive.py drive_test "FAIL cleanup: a delayed create lands before" - 'for line in sorted(lines, key=lambda l: l.partition(" ")[0] != "container"):' 'for line in lines:'
 lit "O35 gate ignores the caller's absolute deadline" drive.py drive_test "FAIL run\(\): the caller's absolute deadline" - 'if deadline is not None: end = min(end, deadline)' 'if False: end = min(end, deadline)'
+lit "O36 a gated create does not forward the row's deadline" drive.py drive_test "FAIL deadline: a gated create before the gate" - 'if gate_name and self.deadline_active and d is not None: kw["deadline"] = d' 'if gate_name and self.deadline_active and d is not None: pass'
 echo "--- unmutated, after the mutants"
 for b in 'python3 -I "$here/judge_test.py"' 'python3 -I "$here/drive_test.py"' 'python3 -I "$here/fit.py" --self-test' 'bash "$here/interrupt_test.sh"'; do
   bo=$(eval "$b"); brc=$?; printf '%s\n' "$bo" | tail -1
