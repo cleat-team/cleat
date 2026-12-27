@@ -201,9 +201,12 @@ def _dispatch(h, state, step, path):
         if result is None:
             value = {"status": "running"}
         elif result.error is not None:
+            # cleat#5227: a failed child is an answer with the child's error beside the status, as every guest states it.
             value = {"status": "failed"}
             if result.result:
                 value["result"] = result.result
+            if result.error:
+                value["error"] = result.error
         else:
             value = {"status": "completed"}
             if result.result:
@@ -397,6 +400,11 @@ def _dispatch(h, state, step, path):
         )
         if result.timed_out:
             return {"kind": "timed_out"}
+        if result.rejected:
+            # cleat#5227: a rejected promise is a raise with the reason in the text, as on every guest. On the core ABI the result word cannot
+            # carry a rejection at all (both a rejection and a host error pack errCode 1), so the raise is the one answer all six can give; this
+            # SDK's `rejected` flag is the native field it maps from, with no reading of the text.
+            return {"kind": "raised", "text": result.result}
         return {"kind": "ok", "value": {"result": result.result}}
     if op == "continue_as_new":
         # The run suspends with `continue_as_new` on the host's next call, so this arm's `ok` is never written. A str is passed through _marshal

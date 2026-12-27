@@ -87,6 +87,9 @@ public static partial class ConformanceScript
                     value["status"] = string.IsNullOrEmpty(result.Value.Error) ? "completed" : "failed";
                     if (result.Value.Result.Length != 0)
                         value["result"] = result.Value.Result;
+                    // cleat#5227: a failed child is an answer with the child's error beside the status, as every guest states it.
+                    if (!string.IsNullOrEmpty(result.Value.Error))
+                        value["error"] = result.Value.Error;
                 }
                 return OkValue(value);
             }
@@ -210,8 +213,12 @@ public static partial class ConformanceScript
                 var result = h.AwaitPromiseMs(Str(state, step, "promise_id", ""), Ms(state, step, "timeout_ms", 0));
                 if (result.TimedOut)
                     return new JsonObject { ["kind"] = "timed_out" };
-                // The same value Go and Python state for a resolved or a rejected promise: only "result". The rejection is the host's
-                // answer, not a key this guest adds (a C#-only key would diverge from the other legs on the first case that awaits one).
+                // cleat#5227: a rejected promise is a raise with the reason in the text, as on every guest. On the core ABI the result word
+                // cannot carry a rejection (both a rejection and a host error pack errCode 1), so the raise is the one answer all six can give;
+                // PromiseResult.Rejected is the native field this maps from. Built directly and not through Raised(): the SDK raised nothing here,
+                // so there is no CleatCallException whose code and retryable this guest could state.
+                if (result.Rejected)
+                    return new JsonObject { ["kind"] = "raised", ["text"] = result.Result };
                 return OkValue(new JsonObject { ["result"] = result.Result });
             }
             case "continue_as_new":
