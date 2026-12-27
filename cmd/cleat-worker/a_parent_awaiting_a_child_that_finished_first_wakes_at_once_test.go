@@ -175,7 +175,6 @@ func TestAParentAwaitingAChildThatFinishedFirstWakesAtOnce(t *testing.T) {
 			}
 
 			wf := claimOne(t, ctx, store, w.id, parentID)
-			start := time.Now()
 			runExecuteWorkflow(w, wf)
 			if finishErr != nil || finished == "" {
 				t.Fatalf("UNMEASURED: the child was not finished before the parent's finalize (finished=%q, err=%v), so the ordering under test did not occur (logs:\n%s)", finished, finishErr, logs.String())
@@ -188,9 +187,11 @@ func TestAParentAwaitingAChildThatFinishedFirstWakesAtOnce(t *testing.T) {
 			if got.Status != "ready" {
 				t.Fatalf("after the first segment the parent is %q, want ready (suspended on its await) (logs:\n%s)", got.Status, logs.String())
 			}
-			// (a) The stored wake. The fallback is +30 s; the fix brings it to the store's now.
-			if ahead := got.NextWakeAt.Sub(start); ahead > 5*time.Second {
-				t.Errorf("(a) the parent's next_wake_at is %s ahead of the segment's start, want it due: the child had already finished and the parent sleeps the fallback", ahead.Round(time.Millisecond))
+			// (a) The stored wake. The fallback is +30 s from the finalize; the fix brings it to the store's now, which is in the past by the time it is read here. Measured from
+			// an instant AFTER the segment, so how long the segment took (wasm load, a cold compile, -race) does not enter: a fixed run reads about zero or negative and an
+			// unfixed one reads about +30 s.
+			if ahead := time.Until(got.NextWakeAt); ahead > 5*time.Second {
+				t.Errorf("(a) the parent's next_wake_at is %s ahead of now, want it due: the child had already finished and the parent sleeps the fallback", ahead.Round(time.Millisecond))
 			}
 			// (d) The worker polls for it now. The existing nudge for next_wake_at is recorded in the same list at about +30 s, so the smallest delay is the discriminator.
 			mu.Lock()
