@@ -152,7 +152,7 @@ func TestStaleWorkflowRefs_SparesAnInFlightWorkflow_MultiBackend(t *testing.T) {
 
 			// tenant_id must match across workflow_defs and workflow_instances:
 			// workflow_instances_def_fkey / fk_instances_def is a composite
-			// (tenant_id, def_name, def_version) FK since migration 035/038
+			// (tenant_id, def_name, def_version) FK since the D7 tenant-key migration
 			// (workflow_defs_tenant_in_key).
 			if _, err := plugintest.ExecRebound(t, ctx, fixtureDB, dialect,
 				`INSERT INTO workflow_defs (name, version, wasm_bytes, tenant_id) VALUES ($1, $2, $3, $4)`,
