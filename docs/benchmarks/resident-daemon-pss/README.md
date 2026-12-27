@@ -298,9 +298,12 @@ not a real `docker create` under a gate, a TERM or a killed CLI); `fsync` durabi
 `bash testdata/resident-daemon-pss/mutate.sh`. **How the original 99 was produced (MEASURED 2026-12-15): one full run of the script as it then stood, plus a separate `MUT_ONLY` run of the 13 later `O`
 mutants; `mutate.sh` as committed has never been run to completion in a single invocation, and the full run predates the later mutants and the test edits made with them.** Per run: all red, 0 survived,
 0 not applied, 0 broke; the unmutated run afterwards printed `judge_test: all passed`, `drive_test: all passed`, `self-test: all passed`, `interrupt_test: all passed`. After review round 1, five more
-mutants (O29-O33, one per fix of that round) and, after review round 2, two more (O34, O35) were run with `MUT_ONLY='^O(29|30|31|32|33|34|35)'` only; the head now carries 106 mutants (48 `sed`, 38 `M`, 20 `O`) (see the table at the end of this section). (`MUT_ONLY=<regex>` runs the mutants whose name matches, `sed` and `lit` alike; 48 are the earlier rounds'
-`sed` mutants, 38 the round 8-12 `M` set below, 18 the optional `O` set.) A mutated copy that does not parse (`bash -n`, `compile()`) is `BROKE` before any test runs, for `lit` and `sed` mutants alike
-(until round 1 only the `sed` ones were screened, so a `lit` mutant that did not parse could score `RED` whenever the designated case name appeared: which of the 51 `lit` mutants that happened to, if any, is UNMEASURED).
+mutants (O29-O33, one per fix of that round) and, after review round 2, two more (O34, O35) were run with `MUT_ONLY='^O(29|30|31|32|33|34|35)'` only, **at a revision the task's artifacts do not record**
+(it was "this head" of that branch, with no sha written down). **The counts are derived, not carried** (the figures this paragraph used to state, 106 mutants and "18 the optional `O` set", were a census of a growing population,
+and the second was wrong beside the 20 `O` rows the table listed): `grep -c '^lit "O[0-9]' mutate.sh` (the optional `O` set), `grep -c '^lit "M' mutate.sh` (the round 8-12 `M` set), `grep -Ec '^(mutant|clause) ' mutate.sh`
+(the earlier rounds' `sed` and `clause` mutants) and `grep -c '^lit ' mutate.sh` (every literal-replacement mutant). At `cc206d084` they print 21, 38, 48 and 59, that is 107 mutants (cleat#5063 added O36, a gated create that does not
+forward the row's deadline, which `drive_test.py` pins with the `deadline:` rows). (`MUT_ONLY=<regex>` runs the mutants whose name matches, `sed` and `lit` alike.) A mutated copy that does not parse (`bash -n`, `compile()`) is `BROKE` before any test runs, for `lit` and `sed` mutants alike
+(until round 1 only the `sed` ones were screened, so a `lit` mutant that did not parse could score `RED` whenever the designated case name appeared: which of the `lit` mutants that happened to, if any, is UNMEASURED).
 The red line must name the designated case (a parse error or a crash is `BROKE`, not `RED`: **O25 was BROKE
 once** (its first form removed the guard and crashed on `int("abc")`), and was rewritten to return `dead` instead, which went red on `liveness: a malformed record and a truncated start are unknown`).
 
@@ -346,6 +349,7 @@ Earlier (review round 2) mutants, kept:
 | O33 a client released after its deadline | `FAIL run(): a gated create whose registration eats the budget` |
 | O34 directory records checked before the containers | `FAIL cleanup: a delayed create lands before the container's first inspect`: the bind source the late create recreated was left behind |
 | O35 the gate ignores the caller's absolute deadline | `FAIL run(): the caller's absolute deadline already passed`: the create was released |
+| O36 a gated create does not forward the row's deadline | `FAIL deadline: a gated create before the gate passes carries the preflight deadline`: `Row.docker` dropped `kw["deadline"] = d`, so `run()` was never told the absolute deadline (the O35 case covers `run()` itself; this one covers the call that feeds it) |
 
 **no mutation run** (named, since none was run): `blind-first-dispatch`, `progress-check-off`, `cutoff-optional`, `exec-refusal-off`, `blocked-unverified`, `exit-abort-any` (the six the
 contract revision of round 8 accepted as not run; they live in row/scheduler code neither the scripted docker nor a real row exercises). Not mutated either: **M6** (retired: `lstart`'s
@@ -357,6 +361,10 @@ emission inside `Row.execute`, and `build_retryable`.
 - `bash testdata/resident-daemon-pss/selftest.sh` (rc 0): `bash -n` and `shellcheck` on `run.sh`, `gate.sh`, `selftest.sh`, `mutate.sh`, `interrupt_test.sh` (clean); `lstart-pin` (every `-o lstart=` read is pinned
   to `TZ=UTC` or marked `# unpinned on purpose`; it enumerates with `git ls-files -co` so a new file is read, requires `gate.sh`, `drive.py` and `interrupt_test.sh` in the set, and its
   known-positive is a temp file it must report); `check_rows.py`; `judge_test.py`; `drive_test.py`; `fit.py --self-test`; `interrupt_test.sh` (29 cases).
-- `bash testdata/resident-daemon-pss/mutate.sh`: above.
+- `bash testdata/resident-daemon-pss/mutate.sh`: above. **Run to completion once, in one invocation, on this tree (MEASURED 2026-12-27, revision `cc206d084`, the commit that added O36; macOS, 704 s):**
+  `rc=0`, 107 `RED` lines (`grep -cE '^RED' `), none `SURVIVED`, `NOT APPLIED` or `BROKE`, and the unmutated block after the mutants printed `judge_test: all passed`, `drive_test: all passed`, `self-test: all passed`,
+  `interrupt_test: all passed` and `restore: working tree identical to the index`. Any later edit to `drive.py`, `drive_test.py` or `mutate.sh` makes that a statement about `cc206d084`, not about the head. **A deliberately failing
+  baseline prints `BASELINE RED` and exits non-zero (MEASURED 2026-12-27, in a copy with one added `chk("...", False)` in `drive_test.py`, `MUT_ONLY='^$' bash mutate.sh`):** `drive_test: FAIL deliberately failing baseline assertion`,
+  `BASELINE RED (rc=1): python3 -I "$here/drive_test.py"`, script `rc=1`; the same copy with the assertion removed exits `rc=0`. (Before this, the `BASELINE RED` branch had never been exercised.)
 - `bash scripts/check-doc-consistency.sh`: OK. No Go file is added (the `.txt` is not compiled), so no skip-ledger fragment applies; no production file changed.
 - `grep -cE 'no owner revision records|requires docker to say "No such"|The lock covers the scheduler' docs/benchmarks/resident-daemon-pss/README.md` -> **0** (3 on `ec913b40`'s README, MEASURED).
