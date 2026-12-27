@@ -10,8 +10,7 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
-        "wit:durable-defer-phase": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206",
-        "wit:side-effect": "pending: C# binds the direct write publicly as HostCalls.SideEffect(string), but its conformance guest has no side_effect arm #5243"
+        "wit:durable-defer-phase": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206"
       },
       "identities": {
         "wit:continue-as-new-versioned": {
@@ -174,8 +173,7 @@
           "status": "covered"
         },
         "wit:side-effect": {
-          "status": "listed",
-          "reason": "pending: C# binds the direct write publicly as HostCalls.SideEffect(string), but its conformance guest has no side_effect arm #5243"
+          "status": "covered"
         },
         "wit:side-effect-recorded": {
           "status": "covered"
@@ -434,9 +432,7 @@
         "retryable": "pending: crates/cleat-java CleatResult carries only the error message string, so a call failure has no retryable flag #5208"
       },
       "expected_unsupported": {
-        "core:cleat_defer_phase": "pending: Java binds it only as the static HostCalls.setDeferPhase, the SDK's own drain bracket, which Defer.runDeferred calls around each drain and a workflow does not call; the guest deliberately has no arm #5242",
-        "core:cleat_interrupt_requested": "pending: the Java SDK has no binding for cleat_interrupt_requested #5210",
-        "core:cleat_side_effect": "pending: Java's HostCalls.sideEffect(String) is the direct write, but its script guest has no side_effect arm yet #5243"
+        "core:cleat_interrupt_requested": "pending: the Java SDK has no binding for cleat_interrupt_requested #5210"
       },
       "identities": {
         "core:cleat_acquire_lock": {
@@ -495,8 +491,7 @@
           "status": "covered"
         },
         "core:cleat_defer_phase": {
-          "status": "listed",
-          "reason": "pending: Java binds it only as the static HostCalls.setDeferPhase, the SDK's own drain bracket, which Defer.runDeferred calls around each drain and a workflow does not call; the guest deliberately has no arm #5242"
+          "status": "covered"
         },
         "core:cleat_delete_cron": {
           "status": "covered"
@@ -584,8 +579,7 @@
           "status": "covered"
         },
         "core:cleat_side_effect": {
-          "status": "listed",
-          "reason": "pending: Java's HostCalls.sideEffect(String) is the direct write, but its script guest has no side_effect arm yet #5243"
+          "status": "covered"
         },
         "core:cleat_side_effect_recorded": {
           "status": "covered"
@@ -847,10 +841,7 @@
         "retryable",
         "text"
       ],
-      "expected_unsupported": {
-        "core:cleat_defer_phase": "pending: Rust binds it only as the module function set_defer_phase, the SDK's own drain bracket, which the defer drain calls around each drain and a workflow does not call; the guest deliberately has no arm #5242",
-        "core:cleat_side_effect": "pending: Rust's HostCalls::side_effect(&str) is the direct write, but its script guest has no side_effect arm yet #5243"
-      },
+      "expected_unsupported": {},
       "identities": {
         "core:cleat_acquire_lock": {
           "status": "covered"
@@ -905,8 +896,7 @@
           "status": "covered"
         },
         "core:cleat_defer_phase": {
-          "status": "listed",
-          "reason": "pending: Rust binds it only as the module function set_defer_phase, the SDK's own drain bracket, which the defer drain calls around each drain and a workflow does not call; the guest deliberately has no arm #5242"
+          "status": "covered"
         },
         "core:cleat_delete_cron": {
           "status": "covered"
@@ -992,8 +982,7 @@
           "status": "covered"
         },
         "core:cleat_side_effect": {
-          "status": "listed",
-          "reason": "pending: Rust's HostCalls::side_effect(&str) is the direct write, but its script guest has no side_effect arm yet #5243"
+          "status": "covered"
         },
         "core:cleat_side_effect_recorded": {
           "status": "covered"
@@ -1041,7 +1030,7 @@
       },
       "ambient": {
         "outside": {
-          "core:cleat_defer_phase": "the entry wrapper runs run_deferred() before it reports, and run_deferred tells the host the drain has begun and ended with cleat_defer_phase(1) then (0) (crates/cleat-sdk/src/defer.rs:170-174, host_calls.rs:581-584), after the script's return bracket and outside every step",
+          "core:cleat_defer_phase": "the entry wrapper runs run_deferred() before it reports, and run_deferred tells the host the drain has begun and ended with cleat_defer_phase(1) then (0) (crates/cleat-sdk/src/defer.rs:170-174, host_calls.rs:582-587), after the script's return bracket and outside every step",
           "core:cleat_json_stringify": "the #[cleat_entry] wrapper normalises the workflow's result through the host's json_stringify before it writes it (crates/cleat-macro/src/entry.rs:263), after the guest's return bracket and the defer drain, outside every step"
         },
         "in_step": {

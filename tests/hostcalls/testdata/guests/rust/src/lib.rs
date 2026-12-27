@@ -185,6 +185,20 @@ impl Args<'_> {
         })
     }
 
+    /// A boolean argument. A JSON non-bool is refused, the way `int` refuses a non-number, so a case cannot pass the wrong type unnoticed.
+    fn bool(&self, name: &str, default: bool) -> Result<bool, String> {
+        Ok(match self.get(name)? {
+            None => default,
+            Some(Value::Bool(b)) => b,
+            Some(other) => {
+                return Err(format!(
+                    "cleat-hostcalls: argument {} is not a boolean: {}",
+                    name, other
+                ))
+            }
+        })
+    }
+
     /// A numeric argument, so a case can state an interval or a policy field as a JSON number.
     fn int(&self, name: &str, default: i64) -> Result<i64, String> {
         Ok(match self.get(name)? {
@@ -377,6 +391,15 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
             // The host document {"status", "result"?, "error"?} is already the document the cases state.
             let raw = tuple(h.poll_child(&a.string("run_id", "")?))?;
             Ok(ok_document(raw))
+        }
+        "side_effect" => {
+            // The direct write: the value was computed before the host was asked, and the host answers the recorded one on replay (cleat#5243).
+            Ok(ok(Value::String(h.side_effect(&a.string("value", "v")?)?)))
+        }
+        "defer_phase" => {
+            // The public binding, which tells the host only (cleat#5242). The drain's own bracket lands after the return, outside every step.
+            h.defer_phase(a.bool("on", false)?);
+            Ok(bare())
         }
         "side_effect_recorded" => {
             // The op under test is the lookup `side_effect_with` makes first (cleat#4113); the closure's value is only what a fresh run records.

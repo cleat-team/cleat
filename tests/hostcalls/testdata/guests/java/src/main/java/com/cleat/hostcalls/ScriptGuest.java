@@ -34,10 +34,9 @@ import java.util.Map;
  *
  * <p>There is deliberately NO arm for {@code interrupt_requested}: the Java SDK has no binding for it, so an arm would be a
  * fabricated {@code ok} rather than a conformance result. The step reports {@code unsupported}, which the leg accepts only
- * for an identity the inventory declares in {@code expected_unsupported}. {@code defer_phase} is a required case whose op Java binds only as the static
- * {@code HostCalls.setDeferPhase}, the SDK's own drain bracket, so the guest has no arm for it (cleat#5242); {@code side_effect} is a
- * required case: {@code HostCalls.sideEffect(String)} is the direct write, but the guest has no arm for it yet (cleat#5243); both are
- * declared in {@code expected_unsupported} and in the runner's {@code NoArm["java"]}. {@code wait_for_event} and
+ * for an identity the inventory declares in {@code expected_unsupported}, and in the runner's {@code NoArm["java"]}. {@code defer_phase}
+ * calls the public {@code HostCalls.deferPhase}, never the static {@code HostCalls.setDeferPhase} that the SDK's own drain makes
+ * (cleat#5242), and {@code side_effect} calls the direct write {@code HostCalls.sideEffect(String)} (cleat#5243). {@code wait_for_event} and
  * {@code wait_for_event_resumable} have no arm because their call-table rows' cases are pending (cleat#5181, cleat#5183).
  *
  * <p>The guest matches error text in exactly one place: {@code poll_signal}. The binding reports "no such signal pending" as a
@@ -161,6 +160,18 @@ public final class ScriptGuest {
             return (String) raw;
         }
         return JsonHelper.stringify(raw);
+    }
+
+    /** A boolean argument. A JSON non-bool is refused, the way {@code num} refuses a non-number. A missing argument is {@code def}. */
+    private static boolean bool(State st, Map<String, Object> step, String name, boolean def) {
+        Object raw = arg(st, step, name);
+        if (raw == null) {
+            return def;
+        }
+        if (raw instanceof Boolean) {
+            return (Boolean) raw;
+        }
+        throw new IllegalArgumentException("cleat-hostcalls: argument " + name + " is not a boolean: " + JsonHelper.stringify(raw));
     }
 
     /** A numeric argument, so a case can state an interval or a policy field as a JSON number. */
@@ -336,6 +347,13 @@ public final class ScriptGuest {
             }
             case "poll_child":
                 return document(h.pollChild(str(st, step, "run_id", "")));
+            case "side_effect":
+                // The direct write: the value was computed before the host was asked, and the host answers the recorded one on replay (cleat#5243).
+                return text(h.sideEffect(str(st, step, "value", "v")));
+            case "defer_phase":
+                // The public binding, which tells the host only (cleat#5242). The drain's own bracket lands after the return, outside every step.
+                h.deferPhase(bool(st, step, "on", false));
+                return ok();
             case "side_effect_recorded": {
                 // The op under test is the lookup sideEffectOnce makes first (cleat#4113); the closure's value is only what a fresh run records.
                 String value = str(st, step, "value", "v");

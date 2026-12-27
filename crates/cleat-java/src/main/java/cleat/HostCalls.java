@@ -143,7 +143,8 @@ public class HostCalls {
      * classified failed rather than dead_lettered, and deleted by retention
      * instead of retained for an operator. cleat#1155.
      *
-     * Called by {@link Defer#runDeferred()}, not by workflow code.
+     * Called by {@link Defer#runDeferred()}, not by workflow code; workflow
+     * code calls {@link #deferPhase(boolean)}.
      */
     public static void setDeferPhase(boolean on) {
         try {
@@ -165,6 +166,45 @@ public class HostCalls {
             // Nothing here reads a return value; the local flag in Defer is
             // what the restrictions consult, and it is set independently.
         }
+    }
+
+    /**
+     * Tells the host that the code running next is, or is no longer, a defer drain.
+     *
+     * <p>This is the low-level bracket {@link Defer#runDeferred()} already makes
+     * around every deferred function, exposed so a program can make it itself.
+     * Workflow code should not need it, and calling it is the unusual case. It is
+     * a supported call, not a test hook, but a low-level one.
+     *
+     * <p>What it does, read from the engine and not from a run: it sets the
+     * host's per-session defer-phase flag and the host answers 0 whatever the
+     * value, so there is no result to return. It records no event and takes no
+     * step. Called outside a drain it has these consequences:
+     * <ul>
+     *   <li>Events the host records while the flag is on carry
+     *       {@code in_defer_phase}, which dead-letter classification reads and
+     *       which the stoppable-event scans skip.</li>
+     *   <li>After a suspension, calls made while a phase that began earlier is
+     *       still on are exempt from the cleat#4285 refusal. A guest that keeps
+     *       calling after a swallowed suspension can record calls that run again
+     *       on resume. Pair every {@code deferPhase(true)} with a
+     *       {@code deferPhase(false)} and call nothing that can suspend between
+     *       them.</li>
+     * </ul>
+     *
+     * <p>The SDK's own guard flag ({@link Defer#inDeferPhase()}, which makes
+     * {@code continueAsNew} and {@code deferFunc} refuse inside a drain) is not
+     * touched: this method only tells the host. On the JVM, with no WASM host,
+     * the call is swallowed the way {@link #setDeferPhase(boolean)} swallows it,
+     * which it delegates to. A guest whose worker does not export
+     * {@code cleat_defer_phase} takes that path too and carries on, which is the
+     * right direction here as it is for the drain: the host answers 0 and nothing
+     * reads a result.
+     *
+     * @param on {@code true} when a drain begins, {@code false} when it ends
+     */
+    public void deferPhase(boolean on) {
+        setDeferPhase(on);
     }
 
     @Import(module = "env", name = "cleat_poll_cancellation")
