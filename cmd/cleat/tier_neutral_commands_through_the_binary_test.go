@@ -46,7 +46,7 @@ func runCleatEnv(t *testing.T, dir string, extraEnv []string, args ...string) (s
 
 func TestVersionsAndScheduleOverAWorkerThroughTheBinary(t *testing.T) {
 	f := newFakeWorker(t, map[string]fakeReply{
-		"GET /api/versions/w":                 {200, `[{"version":1},{"version":2}]`},
+		"GET /api/versions/by-name/w":         {200, `[{"version":1},{"version":2}]`},
 		"GET /api/schedules":                  {200, `[]`},
 		"POST /api/schedules":                 {201, `{"status":"created"}`},
 		"POST /api/schedules/nightly/enable":  {200, `{}`},
@@ -183,7 +183,7 @@ func Parent(h cleat.HostCalls, input string) (string, error) {
 	}
 	// With only CLEAT_API set the build resolves the child over the worker, says so,
 	// and writes the version it was told.
-	f := newFakeWorker(t, map[string]fakeReply{"GET /api/workflows/pinned-child/tags": {200, `{"stable":4}`}})
+	f := newFakeWorker(t, map[string]fakeReply{"GET /api/versions/by-name/pinned-child/tags": {200, `{"stable":4}`}})
 	so, se, code = runCleatEnv(t, dir, []string{"CLEAT_API=" + f.URL, "CLEAT_API_KEY=k"}, "build", "-o", filepath.Join(dir, "out2"), ".")
 	if code != 0 || !strings.Contains(se, "from the worker at "+f.URL) || f.hits() != 1 {
 		t.Fatalf("exit %d hits %d\n%s%s", code, f.hits(), so, se)
@@ -216,7 +216,7 @@ func Parent(h cleat.HostCalls, input string) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f := newFakeWorker(t, map[string]fakeReply{"GET /api/workflows/pinned-child/tags": {200, `{"stable":4}`}})
+	f := newFakeWorker(t, map[string]fakeReply{"GET /api/versions/by-name/pinned-child/tags": {200, `{"stable":4}`}})
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cleatBinary, "run", ".")

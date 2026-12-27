@@ -1001,12 +1001,16 @@ func (s *apiServer) writeListWorkflowsError(w http.ResponseWriter, r *http.Reque
 // promises/{p} before promises/{p}/resolve|reject. An empty remainder delegates
 // to the list handler, the same delegation the mux makes for /api/workflows.
 func (s *apiServer) handleWorkflows(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, workflowsSubtreeRoute.pattern)
-	if path == "" || path == "/" {
+	parts, ok := routeSegments(r, workflowsSubtreeRoute.pattern)
+	if !ok {
+		s.writeError(w, 404, "not found")
+		return
+	}
+	if len(parts) == 0 {
 		s.handleWorkflowsList(w, r)
 		return
 	}
-	s.walkFamily(workflowsSubtreeRoute, w, r, path, nil)
+	s.walkFamily(workflowsSubtreeRoute, w, r, parts, nil)
 }
 
 func (s *apiServer) handleGetWorkflow(w http.ResponseWriter, r *http.Request, id string) {
@@ -3265,12 +3269,16 @@ func (s *apiServer) handleSchedules(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	path := strings.TrimPrefix(r.URL.Path, schedulesSubtreeRoute.pattern)
-	if path == "" || path == "/" {
+	parts, ok := routeSegments(r, schedulesSubtreeRoute.pattern)
+	if !ok {
+		s.writeError(w, 404, "not found")
+		return
+	}
+	if len(parts) == 0 {
 		s.handleSchedulesList(w, r)
 		return
 	}
-	s.walkFamily(schedulesSubtreeRoute, w, r, path, st)
+	s.walkFamily(schedulesSubtreeRoute, w, r, parts, st)
 }
 
 func (s *apiServer) handleEnableSchedule(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {

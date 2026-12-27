@@ -259,12 +259,16 @@ func (s *apiServer) handleDeadLettersList(w http.ResponseWriter, r *http.Request
 // handleDeadLetters routes /api/dead-letters/* requests. An empty remainder
 // delegates to the list handler, as it always has.
 func (s *apiServer) handleDeadLetters(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, deadLettersSubtreeRoute.pattern)
-	if path == "" || path == "/" {
+	parts, ok := routeSegments(r, deadLettersSubtreeRoute.pattern)
+	if !ok {
+		s.writeError(w, 404, "not found")
+		return
+	}
+	if len(parts) == 0 {
 		s.handleDeadLettersList(w, r)
 		return
 	}
-	s.walkFamily(deadLettersSubtreeRoute, w, r, path, nil)
+	s.walkFamily(deadLettersSubtreeRoute, w, r, parts, nil)
 }
 
 func (s *apiServer) handleDeadLetterReprocess(w http.ResponseWriter, r *http.Request, id string) {

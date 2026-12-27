@@ -694,11 +694,12 @@ func checkDispatcherBodies(t *testing.T) {
 
 // TestVersionOperationsMatchTheEngineDispatch is G3. It parses
 // engine/version_handler.go -- another package's dispatch source, the
-// cross-package textual idiom the repo already uses -- and requires the seven
-// external operations' (method, anchor) set to equal what that source derives.
+// cross-package textual idiom the repo already uses -- and requires the inventory's
+// external (method, anchor) set to equal what that source derives.
 //
 // The derivation: an anchor is "" (the /api/versions exact match), "stale", "gc",
-// "{name}" (len(parts)==1), or one of the switch action literals; each anchor's
+// "by-name/{name}" and "by-name/tags" (two and three segments), "{name}"
+// (len(parts)==1), or one of the switch action literals; each anchor's
 // handler is the h.<name>( it dispatches to, and the method is that handler's own
 // `r.Method != http.MethodX` check.
 //
@@ -742,6 +743,16 @@ func versionAnchor(template string) string {
 	if template == "/api/versions" {
 		return ""
 	}
+	// by-name/{name} and by-name/{name}/tags are told apart from the legacy
+	// {name} listing by their arity, which the anchor names (cleat#5031).
+	if rest, ok := strings.CutPrefix(template, "/api/versions/by-name/"); ok {
+		if rest == "{name}" {
+			return "by-name/{name}"
+		}
+		if rest == "{name}/tags" {
+			return "by-name/tags"
+		}
+	}
 	if i := strings.LastIndex(template, "/"); i >= 0 {
 		return template[i+1:]
 	}
@@ -755,9 +766,11 @@ var (
 		anchor string
 		re     *regexp.Regexp
 	}{
-		{"", regexp.MustCompile(`path == "" \{[\s\S]*?h\.([A-Za-z0-9_]+)\(`)},
-		{"stale", regexp.MustCompile(`path == "stale" \{[\s\S]*?h\.([A-Za-z0-9_]+)\(`)},
-		{"gc", regexp.MustCompile(`path == "gc"[\s\S]*?h\.([A-Za-z0-9_]+)\(`)},
+		{"", regexp.MustCompile(`len\(parts\) == 0 \|\| \(len\(parts\) == 1 && parts\[0\] == ""\) \{[\s\S]*?h\.([A-Za-z0-9_]+)\(`)},
+		{"stale", regexp.MustCompile(`parts\[0\] == "stale" \{[\s\S]*?h\.([A-Za-z0-9_]+)\(`)},
+		{"gc", regexp.MustCompile(`parts\[0\] == "gc"[\s\S]*?h\.([A-Za-z0-9_]+)\(`)},
+		{"by-name/{name}", regexp.MustCompile(`len\(parts\) == 2 && parts\[0\] == "by-name" \{[\s\S]*?h\.([A-Za-z0-9_]+)\(`)},
+		{"by-name/tags", regexp.MustCompile(`len\(parts\) == 3 && parts\[0\] == "by-name" && parts\[2\] == "tags" \{[\s\S]*?h\.([A-Za-z0-9_]+)\(`)},
 		{"{name}", regexp.MustCompile(`len\(parts\) == 1 \{[\s\S]*?h\.([A-Za-z0-9_]+)\(`)},
 	}
 	versionActionRe = regexp.MustCompile(`case "(deprecate|restore|purge)":[\s\S]*?h\.([A-Za-z0-9_]+)\(`)

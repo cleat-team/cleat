@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -197,7 +198,9 @@ func buildOpenAPIDocument(defs []engine.WorkflowDef) map[string]any {
 			inputSchema = map[string]any{"anyOf": inputs}
 		}
 
-		paths["/api/workflows/"+name+"/start"] = map[string]any{
+		// PathEscape: a name containing "/" is one segment, as routeSegments reads it
+		// (cleat#5032); identity for every other name.
+		paths["/api/workflows/"+url.PathEscape(name)+"/start"] = map[string]any{
 			"post": map[string]any{
 				"operationId": "start_" + stems[name],
 				"summary":     "Start a " + name + " run",

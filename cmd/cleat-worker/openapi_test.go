@@ -438,3 +438,30 @@ func TestANonGetIsRefused(t *testing.T) {
 		t.Errorf("POST /api/openapi.json = %d, want 405", resp.Code)
 	}
 }
+
+// W6 (cleat#5032): the typed start path of a definition whose name contains "/"
+// is published with the name escaped, as the one segment the router reads. Keyed
+// on the raw name it was published as /api/workflows/a/b/start, which 404s.
+func TestTheStartPathOfASlashNameIsEscaped(t *testing.T) {
+	doc := document(t, []engine.WorkflowDef{
+		typedDef("a/b", 1, map[string]engine.EntryPointSchema{"run": paramsOf(amountParamSchema)}),
+	})
+	paths, ok := doc["paths"].(map[string]any)
+	if !ok {
+		t.Fatalf("paths is %T, not an object", doc["paths"])
+	}
+	if _, present := paths["/api/workflows/a%2Fb/start"]; !present {
+		t.Errorf("the start path of a/b is not published escaped; paths: %v", pathKeys(paths))
+	}
+	if _, present := paths["/api/workflows/a/b/start"]; present {
+		t.Error("the start path of a/b is published unescaped, and addresses nothing")
+	}
+}
+
+func pathKeys(paths map[string]any) []string {
+	out := make([]string, 0, len(paths))
+	for k := range paths {
+		out = append(out, k)
+	}
+	return out
+}

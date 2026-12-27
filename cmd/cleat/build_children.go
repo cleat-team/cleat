@@ -97,7 +97,7 @@ func resolveBuildChildVersionsE(ctx context.Context, t cliTarget, children map[s
 			return nil, err
 		}
 		resolved = r
-		pinned, err = keepLockPins(t, cannot, channel, resolved, stderr)
+		pinned, err = keepLockPins(t, cannot, resolved, stderr)
 		if err != nil {
 			return nil, err
 		}
@@ -186,41 +186,30 @@ func writeMergedLock(resolved map[string]int, pinned []string, channel string, j
 	return resolved
 }
 
-// unresolvable is a child the worker cannot resolve BY NAME. Only two causes
-// qualify: the name is not addressable, or the tags route answered 404 while
-// /api/versions/{name} lists versions (an internal definition, cleat#1986).
-// Every other failure is an error.
+// unresolvable is a child the worker cannot resolve BY NAME: its name is not
+// addressable (workerAddressable). Every other failure is an error.
 type unresolvable struct {
 	Name, Reason string
-	Internal     bool // cured by --channel latest
 }
 
-func latestOverWorker(ctx context.Context, c *workerClient, name string) (int, error) {
-	best, _, err := latestAndInternalOverWorker(ctx, c, name)
-	return best, err
-}
-
-// latestAndInternalOverWorker also reports whether ANY listed version is
-// internal: the worker answers the name-scoped tags route 404 exactly then
-// (cmd/cleat-worker/server.go, the exposure check over every version).
-func latestAndInternalOverWorker(ctx context.Context, c *workerClient, name string) (best int, anyInternal bool, err error) {
+// latestOverWorker returns the newest non-deprecated version of name and how many
+// versions the worker listed for it, from GET /api/versions/by-name/{name}. That
+// route, unlike /api/versions/{name}, can name a workflow called "stale" and
+// ignores exposure (cleat#5031).
+func latestOverWorker(ctx context.Context, c *workerClient, name string) (best, listed int, err error) {
 	var vs []struct {
 		Version    int     `json:"version"`
 		DisabledAt *string `json:"disabled_at"`
-		Exposure   string  `json:"exposure"`
 	}
-	if err := c.do(ctx, "GET", []string{"api", "versions", name}, nil, &vs); err != nil {
-		return 0, false, err
+	if err := c.do(ctx, "GET", []string{"api", "versions", "by-name", name}, nil, &vs); err != nil {
+		return 0, 0, byNameSkew(err)
 	}
 	for _, v := range vs {
-		if v.Exposure == "internal" {
-			anyInternal = true
-		}
 		if v.DisabledAt == nil && v.Version > best {
 			best = v.Version
 		}
 	}
-	return best, anyInternal, nil
+	return best, len(vs), nil
 }
 
 func resolveChildVersionsOverWorker(ctx context.Context, c *workerClient, children map[string]bool, channel string) (map[string]int, []unresolvable, error) {
@@ -235,12 +224,12 @@ func resolveChildVersionsOverWorker(ctx context.Context, c *workerClient, childr
 		return fmt.Errorf("child workflow %q has no non-deprecated versions deployed", n)
 	}
 	for _, name := range names {
-		if why := workerAddressable(name, true); why != "" {
+		if why := workerAddressable(name); why != "" {
 			cannot = append(cannot, unresolvable{Name: name, Reason: why})
 			continue
 		}
 		if channel == "" || channel == "latest" {
-			v, err := latestOverWorker(ctx, c, name)
+			v, _, err := latestOverWorker(ctx, c, name)
 			if err != nil {
 				return nil, nil, fmt.Errorf("resolve child %q: %w", name, err)
 			}
@@ -250,8 +239,11 @@ func resolveChildVersionsOverWorker(ctx context.Context, c *workerClient, childr
 			resolved[name] = v
 			continue
 		}
+		// The tenant-scoped read, which answers for an internal definition too
+		// (cleat#5030); GET /api/workflows/{name}/tags is an ingress route and
+		// 404s for one.
 		var tags map[string]int
-		err := c.do(ctx, "GET", []string{"api", "workflows", name, "tags"}, nil, &tags)
+		err := c.do(ctx, "GET", []string{"api", "versions", "by-name", name, "tags"}, nil, &tags)
 		var he *workerHTTPError
 		switch {
 		case err == nil && tags == nil:
@@ -264,7 +256,7 @@ func resolveChildVersionsOverWorker(ctx context.Context, c *workerClient, childr
 				continue
 			}
 			// Confirmed absent: the latest rule, as the database path does.
-			v, err := latestOverWorker(ctx, c, name)
+			v, _, err := latestOverWorker(ctx, c, name)
 			if err != nil {
 				return nil, nil, fmt.Errorf("resolve child %q: %w", name, err)
 			}
@@ -273,23 +265,19 @@ func resolveChildVersionsOverWorker(ctx context.Context, c *workerClient, childr
 			}
 			resolved[name] = v
 		case errors.As(err, &he) && he.Status == 404:
-			v, internal, lerr := latestAndInternalOverWorker(ctx, c, name)
+			// The worker answers 404 only for a name with no versions, so a 404 is
+			// confirmed against the listing and never trusted on its own: a proxy
+			// can answer 404 for anything.
+			_, listed, lerr := latestOverWorker(ctx, c, name)
 			if lerr != nil {
 				return nil, nil, fmt.Errorf("resolve child %q: %w", name, lerr)
 			}
-			if v == 0 {
+			if listed == 0 {
 				return nil, nil, noVersions(name)
 			}
-			if !internal {
-				// A 404 with no internal version listed is not the worker's
-				// exposure refusal (a proxy, say): the lock's pin says nothing
-				// about this target's channel, so do not keep it.
-				return nil, nil, fmt.Errorf("resolve child %q: %w (no listed version is internal, so this is not the worker's exposure refusal and a committed pin is not kept)", name, err)
-			}
-			cannot = append(cannot, unresolvable{Name: name, Internal: true,
-				Reason: fmt.Sprintf("the worker does not serve its channel tags: a definition with an internal version is not readable by name (cleat#1986, #%d)", issueInternalChildTags)})
+			return nil, nil, fmt.Errorf("resolve child %q: %w (the worker lists %d version(s) of it, so this 404 is not its answer for a name with no versions)", name, byNameSkew(err), listed)
 		default:
-			return nil, nil, fmt.Errorf("resolve child %q: %w", name, err)
+			return nil, nil, fmt.Errorf("resolve child %q: %w", name, byNameSkew(err))
 		}
 	}
 	return resolved, cannot, nil
@@ -299,7 +287,7 @@ func resolveChildVersionsOverWorker(ctx context.Context, c *workerClient, childr
 // cannot resolve, with a note, and refuses for any with no pin. A 5xx, 401,
 // decode error or redirect never reaches here: those say nothing about whether
 // the worker's answer would differ from the lock's.
-func keepLockPins(t cliTarget, cannot []unresolvable, channel string, resolved map[string]int, stderr io.Writer) ([]string, error) {
+func keepLockPins(t cliTarget, cannot []unresolvable, resolved map[string]int, stderr io.Writer) ([]string, error) {
 	if len(cannot) == 0 {
 		return nil, nil
 	}
@@ -321,19 +309,12 @@ func keepLockPins(t cliTarget, cannot []unresolvable, channel string, resolved m
 	}
 	sort.Slice(missing, func(i, j int) bool { return missing[i].Name < missing[j].Name })
 	var parts []string
-	curable := true
 	for _, u := range missing {
 		parts = append(parts, fmt.Sprintf("%q (%s)", u.Name, u.Reason))
-		if !u.Internal {
-			curable = false
-		}
 	}
 	msg := fmt.Sprintf("child workflow(s) the worker cannot resolve and cleat.lock does not pin: %s.\n"+
 		"Add a pin for each to cleat.lock ({\"version\": 2, \"entries\": {%q: {\"version\": N}}}; an existing pin is used as is)",
 		strings.Join(parts, ", "), missing[0].Name)
-	if curable && channel != "latest" {
-		msg += ", build with --channel latest"
-	}
 	msg += ", or resolve through the database with --db."
 	if t.Source == "CLEAT_API" {
 		msg += " Or unset CLEAT_API to build from cleat.lock alone, as before."
