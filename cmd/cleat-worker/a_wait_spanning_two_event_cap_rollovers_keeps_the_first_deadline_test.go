@@ -23,7 +23,7 @@ func TestAWaitSpanningTwoEventCapRolloversKeepsTheFirstDeadline(t *testing.T) {
 	db := testutil.SuiteTestDB(t, "cleat_worker")
 	pg := engine.NewPostgresStore(db)
 
-	wasmBytes := buildDeferFixture(t)
+	wasmBytes := buildFixtureDir(t, "waitacrosscap")
 	meta, err := wasm.ReadMetadata(wasmBytes)
 	if err != nil {
 		t.Fatalf("ReadMetadata: %v", err)

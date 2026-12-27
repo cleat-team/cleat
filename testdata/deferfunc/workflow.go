@@ -556,17 +556,3 @@ func DeferSuspendsInDrain(h cleat.HostCalls, input string) (string, error) {
 	}
 	return `{"result":"done"}`, nil
 }
-
-// WaitAcrossTheEventCap records two side effects and then holds a WaitForEvent whose timeout is longer than a run can record under a small
-// --max-quota-events. The cap continues the run as new with the wait's ORIGINAL deadline; each successor replays the same path and reaches the same
-// wait, so a deadline that survives every rollover is what ends the chain.
-//
-// cleat#5066. Its observables are the run chain (workflow_leases.continued_from), each successor's seed row, and the terminal run's timeout.
-func WaitAcrossTheEventCap(h cleat.HostCalls, input string) (string, error) {
-	for i := 0; i < 2; i++ {
-		if _, err := h.SideEffect(func() (string, error) { return "1", nil }); err != nil {
-			return "", err
-		}
-	}
-	return h.WaitForEvent("webhook-ingest", "await_webhook", `{}`, []string{"__evt:payment"}, 3*time.Second)
-}
