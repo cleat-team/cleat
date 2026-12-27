@@ -692,7 +692,9 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   deletes the table through `mssqlWorkflowChildTables`). The trigger still writes because trigger and table share the owner
   `dbo`, so ownership chaining skips the permission check and the DENY with it (DERIVED; family 7 measures both halves).
   **Fallback if it measures wrong:** create the trigger `WITH EXECUTE AS OWNER`. A login outside `cleat_app_role` gets a
-  permission error on its first qualifying write (031's warning).
+  permission error on its first qualifying write (031's warning). **Corrected 2026-12-27 UTC (cleat#5087):** measured, it does not: a login outside
+  the role with DML on `workflow_instances` only wrote through both triggers, so 031's warning is wrong for this design and the `DENY` design is
+  valid; see `docs/operations/change-feed.md`.
 - **MySQL:** the migration chain carries no GRANT or REVOKE (`migrations/mysql/019_…:10`) and there is no per-tenant database
   principal, so the application user is the only writer. The trigger runs as its DEFINER (018's model). MySQL's write boundary
   is the application, not the database. Neither MySQL nor SQL Server has a marker, so neither has a seal guard to bypass.
