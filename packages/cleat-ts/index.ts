@@ -286,8 +286,10 @@ export interface Ctx extends UpdatesCtx, SignalsCtx, ChildrenCtx, DetachedCtx, L
    * AT THE END OF THE SEGMENT, but the call itself answers success (cleat#3916) — so code between this call and the end
    * of the segment runs without the key. Await it, and do not treat it as a lock acquisition.
    *
-   * A type or key the host refuses (empty, over its string limit, or with a character outside ASCII letters, digits, `.`, `_`
-   * and `-`, so a `:` too) rejects with a `CleatError`, and the previous scope still holds (cleat#5250).
+   * A type or key the host refuses (over its string limit, or with a character outside ASCII letters, digits, `.`, `_`
+   * and `-`, so a `:` too) rejects with a `CleatError`, and the previous scope still holds (cleat#5250). An empty name is
+   * NOT refused: only both empty clears the scope, and one empty beside a non-empty one is accepted as a scope of its own
+   * (`engine/wasmtime_memory.go`, `wasmtimeReadOptionalServiceName`).
    */
   setScope(objectType: string, instanceKey: string): Promise<PreviousScope>;
   /**

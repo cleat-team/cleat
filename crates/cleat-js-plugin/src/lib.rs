@@ -452,7 +452,7 @@ fn modify_runtime(runtime: Runtime) -> Runtime {
                     // NUL is a refusal, not a scope. The host validates the names before it records anything (cleat#5250), so the
                     // previous scope still holds. A `:` is one such name: the engine accepts only ASCII letters, digits, `.`, `_`, `-`.
                     prev if prev.starts_with('\0') => json!({ "err": format!(
-                        "cleat: the host refused setScope({}, {}) and took no scope: an object type and an instance key must be non-empty, at most the host's string limit, and contain only ASCII letters, digits, '.', '_' and '-'",
+                        "cleat: the host refused setScope({}, {}) and took no scope: an object type and an instance key must each be at most the host's string limit and contain only ASCII letters, digits, '.', '_' and '-'",
                         clip(&object_type),
                         clip(&instance_key)
                     ) }),
