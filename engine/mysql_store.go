@@ -309,18 +309,20 @@ func (s *MySQLStore) taskQueueClause() (string, []any) {
 
 // RequestCancellation sets the cancellation flag on a workflow.
 func (s *MySQLStore) RequestCancellation(ctx context.Context, workflowID, reason string) error {
-	return s.requestCancellationTo(ctx, workflowID, reason, nil)
+	return s.requestCancellationTo(ctx, workflowID, reason, nil, false)
 }
 
 // requestCancellationTo sets the flag on the END of workflowID's continue-as-new chain, under the lock that orders it against that run's continue (cleat#4340). A flag set on a run
 // that then continues is carried to its successor by ContinueAsNew.
-func (s *MySQLStore) requestCancellationTo(ctx context.Context, workflowID, reason string, settled *string) error {
+//
+// guarded adds the run-row predicate of `cancel-guarded` (cleat#3552 S5c-1), and only that: MySQL has no tenant row to lock. See preemptivelySettleTo.
+func (s *MySQLStore) requestCancellationTo(ctx context.Context, workflowID, reason string, settled *string, guarded bool) error {
 	return s.retryingLockConflict("request cancellation", func() error {
-		return s.requestCancellationOnceTo(ctx, workflowID, reason, settled)
+		return s.requestCancellationOnceTo(ctx, workflowID, reason, settled, guarded)
 	})
 }
 
-func (s *MySQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, reason string, settled *string) error {
+func (s *MySQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, reason string, settled *string, guarded bool) error {
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
 	if err != nil {
 		return fmt.Errorf("request cancellation: resolve the chain: %w", err)
@@ -350,6 +352,11 @@ func (s *MySQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, 
 		return fmt.Errorf("request cancellation: read the end's status: %w", err)
 	}
 	workflowID = end
+	if guarded {
+		if err := mysqlRefuseIfDeferPhase(ctx, tx, end, s.tenantID, "request cancellation"); err != nil {
+			return err
+		}
+	}
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE workflow_instances

@@ -1716,14 +1716,15 @@ func (s *MySQLStore) CancelWorkflow(ctx context.Context, workflowID, reason stri
 }
 
 func (s *MySQLStore) preemptivelySettle(ctx context.Context, workflowID, reason, finalStatus string) error {
-	return s.preemptivelySettleTo(ctx, workflowID, reason, finalStatus, nil)
+	return s.preemptivelySettleTo(ctx, workflowID, reason, finalStatus, nil, false)
 }
 
 // preemptivelySettleTo is preemptivelySettle that also says which run it acted on, through settled when it is not nil: a cancel or a terminate addressed to a run that has continued
-// as new acts on the END of its chain (cleat#4340). See PostgresStore.preemptivelySettleTo.
-func (s *MySQLStore) preemptivelySettleTo(ctx context.Context, workflowID, reason, finalStatus string, settled *string) error {
+// as new acts on the END of its chain (cleat#4340). See PostgresStore.preemptivelySettleTo. guarded adds the run-row predicate of `cancel-guarded` (cleat#3552 S5c-1) and nothing
+// else: MySQL is single-tenant and declares no suspension (NoTenantSuspensionMarker), so there is no tenant row to lock or read.
+func (s *MySQLStore) preemptivelySettleTo(ctx context.Context, workflowID, reason, finalStatus string, settled *string, guarded bool) error {
 	return s.retryingLockConflict(finalStatus+" workflow", func() error {
-		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, finalStatus, settled)
+		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, finalStatus, settled, guarded)
 	})
 }
 
@@ -1747,7 +1748,7 @@ func (s *MySQLStore) retryingLockConflict(what string, once func() error) error 
 	return fmt.Errorf("%s: %d attempts all lost a lock conflict: %w", what, maxAttempts, lastErr)
 }
 
-func (s *MySQLStore) preemptivelySettleOnceTo(ctx context.Context, workflowID, reason, finalStatus string, settled *string) error {
+func (s *MySQLStore) preemptivelySettleOnceTo(ctx context.Context, workflowID, reason, finalStatus string, settled *string, guarded bool) error {
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
 	if err != nil {
 		return fmt.Errorf("%s workflow: resolve the chain: %w", finalStatus, err)
@@ -1796,6 +1797,11 @@ func (s *MySQLStore) preemptivelySettleOnceTo(ctx context.Context, workflowID, r
 	// dead-letter exception.
 	if isSettledStatus(curStatus) && !(finalStatus == statusTerminated && curStatus == statusDeadLettered) {
 		return settledRefusal(addressed, workflowID, curStatus, finalStatus)
+	}
+	if guarded {
+		if err := mysqlRefuseIfDeferPhase(ctx, tx, workflowID, s.tenantID, finalStatus); err != nil {
+			return err
+		}
 	}
 
 	if deferPhaseOwed(curStatus, hasDefers, compacted) {
@@ -2285,21 +2291,54 @@ func (s *MySQLStore) lockChainEndTx(ctx context.Context, tx *sql.Tx, addressed, 
 		})
 }
 
+// mysqlRefuseIfDeferPhase is the guarded cancel's run-row predicate for MySQL (cleat#3552 S5c-1): ErrDeferPhaseInProgress when the run's pending_terminal_status is set. FOR UPDATE
+// makes it a current read, so it sees a writer that committed after this transaction's snapshot was taken (REPEATABLE READ), and the run's row is held by the caller anyway.
+// The error is not a deadlock or lock-wait class, so retryingLockConflict returns it on the first attempt.
+func mysqlRefuseIfDeferPhase(ctx context.Context, tx *sql.Tx, workflowID, tenantID, verb string) error {
+	var pending sql.NullString
+	switch err := tx.QueryRowContext(ctx, `SELECT pending_terminal_status FROM workflow_instances WHERE id = ? AND tenant_id = ? FOR UPDATE`, workflowID, tenantID).Scan(&pending); {
+	case err == nil:
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrWorkflowNotFound
+	default:
+		return fmt.Errorf("%s workflow: read the defer-phase marker: %w", verb, err)
+	}
+	if pending.Valid {
+		return ErrDeferPhaseInProgress
+	}
+	return nil
+}
+
 // CancelWorkflowReceipt, TerminateWorkflowReceipt and RequestCancellationReceipt implement SettleReceiptStore: the same verbs, saying which run they acted on (cleat#4340).
 func (s *MySQLStore) CancelWorkflowReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
-	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusCancelled, &acted)
+	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusCancelled, &acted, false)
+	return settleReceiptFor(workflowID, acted), err
+}
+
+// CancelWorkflowGuardedReceipt is CancelWorkflowReceipt under the run-row guard of `cancel-guarded` (cleat#3552 S5c-1): ErrDeferPhaseInProgress for a run whose
+// pending_terminal_status is set. There is no tenant lock or suspension read on MySQL (NoTenantSuspensionMarker).
+func (s *MySQLStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+	var acted string
+	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusCancelled, &acted, true)
 	return settleReceiptFor(workflowID, acted), err
 }
 
 func (s *MySQLStore) TerminateWorkflowReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
-	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusTerminated, &acted)
+	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusTerminated, &acted, false)
 	return settleReceiptFor(workflowID, acted), err
 }
 
 func (s *MySQLStore) RequestCancellationReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
-	err := s.requestCancellationTo(ctx, workflowID, reason, &acted)
+	err := s.requestCancellationTo(ctx, workflowID, reason, &acted, false)
+	return settleReceiptFor(workflowID, acted), err
+}
+
+// RequestCancellationGuardedReceipt is RequestCancellationReceipt under the run-row guard of `cancel-guarded` (cleat#3552 S5c-1).
+func (s *MySQLStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+	var acted string
+	err := s.requestCancellationTo(ctx, workflowID, reason, &acted, true)
 	return settleReceiptFor(workflowID, acted), err
 }

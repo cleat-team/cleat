@@ -176,6 +176,23 @@ type SettleReplyWire struct {
 	ForwardedFrom string `json:"forwarded_from,omitempty"`
 }
 
+// GuardedSettleReplyWire is the 200 body of POST /api/workflows/{id}/cancel-guarded: SettleReplyWire, plus `guarded`, which is always true. The field is how a caller tells a reply of
+// the guarded route from one of a worker that has no such route (cleat#3552 S5c-1); every reply the route writes carries it, errors included.
+type GuardedSettleReplyWire struct {
+	Status        string `json:"status"`
+	WorkflowID    string `json:"workflow_id,omitempty"`
+	ForwardedFrom string `json:"forwarded_from,omitempty"`
+	Guarded       bool   `json:"guarded"`
+}
+
+// GuardedErrorWire is the error body of POST /api/workflows/{id}/cancel-guarded: {"error"} as every error body, `detail` where the refusal has a machine-readable name
+// (`state_conflict`, `defer_phase_in_progress`, `tenant_suspended`), and `guarded`, which is always true. A 404 for a foreign run and one for an internal run are the same bytes.
+type GuardedErrorWire struct {
+	Error   string `json:"error"`
+	Detail  string `json:"detail,omitempty"`
+	Guarded bool   `json:"guarded"`
+}
+
 // RetryReplyWire is the 200 body of POST /api/workflows/{id}/retry.
 type RetryReplyWire struct {
 	ID     string `json:"id"`
@@ -359,6 +376,8 @@ func init() {
 	registerComponent("RoutingRuleWire", RoutingRuleWire{})
 	registerComponent("RoutingWriteReplyWire", RoutingWriteReplyWire{})
 	registerComponent("SettleReplyWire", SettleReplyWire{})
+	registerComponent("GuardedSettleReplyWire", GuardedSettleReplyWire{})
+	registerComponent("GuardedErrorWire", GuardedErrorWire{})
 	registerComponent("RetryReplyWire", RetryReplyWire{})
 	registerComponent("UpdateReplyWire", UpdateReplyWire{})
 	registerComponent("QueryStateKeyWire", QueryStateKeyWire{})

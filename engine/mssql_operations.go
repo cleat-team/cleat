@@ -514,12 +514,16 @@ func (s *MSSQLStore) CancelWorkflow(ctx context.Context, workflowID, reason stri
 }
 
 func (s *MSSQLStore) preemptivelySettleOnce(ctx context.Context, workflowID, reason, finalStatus string) error {
-	return s.preemptivelySettleOnceTo(ctx, workflowID, reason, finalStatus, nil)
+	return s.preemptivelySettleOnceTo(ctx, workflowID, reason, finalStatus, nil, false)
 }
 
 // preemptivelySettleOnceTo is preemptivelySettleOnce that also says which run it acted on, through settled when it is not nil: a cancel or a terminate addressed to a run that has
 // continued as new acts on the END of its chain (cleat#4340). It is the body the deadlock retry wraps, so the chain walk is retried with it. See PostgresStore.preemptivelySettleTo.
-func (s *MSSQLStore) preemptivelySettleOnceTo(ctx context.Context, workflowID, reason, finalStatus string, settled *string) error {
+//
+// guarded is the `cancel-guarded` form (cleat#3552 S5c-1): the tenant row is locked (UPDLOCK, ROWLOCK, as a drop locks it) and read before any run row, and a run whose
+// pending_terminal_status is set is refused. Neither refusal is a deadlock or snapshot error, so the retry that wraps this returns it on the first attempt; a retry re-takes the
+// tenant lock with the rest of the body.
+func (s *MSSQLStore) preemptivelySettleOnceTo(ctx context.Context, workflowID, reason, finalStatus string, settled *string, guarded bool) error {
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
 	if err != nil {
 		return fmt.Errorf("%s workflow: resolve the chain: %w", finalStatus, err)
@@ -529,6 +533,13 @@ func (s *MSSQLStore) preemptivelySettleOnceTo(ctx context.Context, workflowID, r
 		return fmt.Errorf("%s workflow: begin: %w", finalStatus, err)
 	}
 	defer tx.Rollback()
+	if guarded {
+		if suspended, err := mssqlLockTenantSuspended(ctx, tx, s.tenantID); err != nil {
+			return fmt.Errorf("%s workflow: %w", finalStatus, err)
+		} else if suspended {
+			return ErrTenantSuspended
+		}
+	}
 	addressed := workflowID
 	workflowID, err = s.lockChainEndTx(ctx, tx, addressed, hint)
 	if err != nil {
@@ -585,6 +596,11 @@ func (s *MSSQLStore) preemptivelySettleOnceTo(ctx context.Context, workflowID, r
 	// so withRollbackGuaranteedRetry returns it on the first attempt.
 	if isSettledStatus(curStatus) && !(finalStatus == statusTerminated && curStatus == statusDeadLettered) {
 		return settledRefusal(addressed, workflowID, curStatus, finalStatus)
+	}
+	if guarded {
+		if err := mssqlRefuseIfDeferPhase(ctx, tx, workflowID, s.tenantID, finalStatus); err != nil {
+			return err
+		}
 	}
 
 	if deferPhaseOwed(curStatus, hasDefers == 1, compacted == 1) {
@@ -650,6 +666,23 @@ func (s *MSSQLStore) preemptivelySettleOnceTo(ctx context.Context, workflowID, r
 	return nil
 }
 
+// mssqlRefuseIfDeferPhase is the guarded cancel's run-row predicate for SQL Server (cleat#3552 S5c-1): ErrDeferPhaseInProgress when the run's pending_terminal_status is set. The caller
+// holds the run's UPDLOCK in tx, so no writer can change the marker before this transaction ends. The error is returned plainly, so the deadlock retry does not retry it.
+func mssqlRefuseIfDeferPhase(ctx context.Context, tx *sql.Tx, workflowID, tenantID, verb string) error {
+	var pending sql.NullString
+	switch err := tx.QueryRowContext(ctx, `SELECT pending_terminal_status FROM workflow_instances WHERE id = @p1 AND tenant_id = @p2`, workflowID, tenantID).Scan(&pending); {
+	case err == nil:
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrWorkflowNotFound
+	default:
+		return fmt.Errorf("%s workflow: read the defer-phase marker: %w", verb, err)
+	}
+	if pending.Valid {
+		return ErrDeferPhaseInProgress
+	}
+	return nil
+}
+
 // lockChainEndTx locks the END of addressed's continue-as-new chain in tx and returns its id, walking from hint (cleat#4340). See PostgresStore.lockChainEndTx. A deadlock error is
 // returned with its type intact (wrapped, never flattened), so the retry that wraps every caller still recognises it.
 func (s *MSSQLStore) lockChainEndTx(ctx context.Context, tx *sql.Tx, addressed, hint string) (string, error) {
@@ -674,7 +707,16 @@ func (s *MSSQLStore) lockChainEndTx(ctx context.Context, tx *sql.Tx, addressed, 
 func (s *MSSQLStore) CancelWorkflowReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
 	err := withRollbackGuaranteedRetry(ctx, "cancel workflow", mssqlTxRetries, mssqlTxRetryDelay, func() error {
-		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, statusCancelled, &acted)
+		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, statusCancelled, &acted, false)
+	})
+	return settleReceiptFor(workflowID, acted), err
+}
+
+// CancelWorkflowGuardedReceipt is CancelWorkflowReceipt under the guard of `cancel-guarded` (cleat#3552 S5c-1), with the same deadlock retry. See PostgresStore.CancelWorkflowGuardedReceipt.
+func (s *MSSQLStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+	var acted string
+	err := withRollbackGuaranteedRetry(ctx, "cancel workflow", mssqlTxRetries, mssqlTxRetryDelay, func() error {
+		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, statusCancelled, &acted, true)
 	})
 	return settleReceiptFor(workflowID, acted), err
 }
@@ -682,7 +724,7 @@ func (s *MSSQLStore) CancelWorkflowReceipt(ctx context.Context, workflowID, reas
 func (s *MSSQLStore) TerminateWorkflowReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
 	err := withRollbackGuaranteedRetry(ctx, "terminate workflow", mssqlTxRetries, mssqlTxRetryDelay, func() error {
-		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, statusTerminated, &acted)
+		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, statusTerminated, &acted, false)
 	})
 	return settleReceiptFor(workflowID, acted), err
 }
@@ -690,7 +732,16 @@ func (s *MSSQLStore) TerminateWorkflowReceipt(ctx context.Context, workflowID, r
 func (s *MSSQLStore) RequestCancellationReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
 	err := withRollbackGuaranteedRetry(ctx, "request cancellation", mssqlTxRetries, mssqlTxRetryDelay, func() error {
-		return s.requestCancellationOnceTo(ctx, workflowID, reason, &acted)
+		return s.requestCancellationOnceTo(ctx, workflowID, reason, &acted, false)
+	})
+	return settleReceiptFor(workflowID, acted), err
+}
+
+// RequestCancellationGuardedReceipt is RequestCancellationReceipt under the guard of `cancel-guarded` (cleat#3552 S5c-1), with the same deadlock retry.
+func (s *MSSQLStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+	var acted string
+	err := withRollbackGuaranteedRetry(ctx, "request cancellation", mssqlTxRetries, mssqlTxRetryDelay, func() error {
+		return s.requestCancellationOnceTo(ctx, workflowID, reason, &acted, true)
 	})
 	return settleReceiptFor(workflowID, acted), err
 }
