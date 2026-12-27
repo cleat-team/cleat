@@ -238,20 +238,40 @@ func (r *Runtime) InstantiateModuleNamed(ctx context.Context, compiled wazero.Co
 	return r.wazeroRuntime.InstantiateModule(ctx, compiled, config)
 }
 
+// initStartGrace bounds how long InitModule waits for _start before it reports
+// the module ready. A Go wasip1 _start runs main(), which blocks to keep the
+// module alive, so in the normal case this is the wait that ends InitModule.
+const initStartGrace = 5 * time.Millisecond
+
 // InitModule starts the Go wasip1 runtime by calling _start in a background
 // goroutine. _start initializes WASI and calls main() which blocks to keep
-// the module alive. After yielding until the runtime is ready, the module
-// can accept export calls.
+// the module alive. After waiting for _start to finish, fail, or outlast a
+// short grace period, the module can accept export calls.
 //
-// Readiness detection uses exponential backoff after _start has been
-// dispatched. Most Go wasip1 binaries complete runtime initialization in
-// under 1ms (stack setup, GC init, scheduler start). Without a shared-memory
-// readiness flag (which would require SDK changes), we check that the module
-// is responsive by verifying its memory remains accessible — a live WASM
-// module with initialized memory is a reliable indicator that _start
-// succeeded.
+// Readiness is decided from the goroutine's own signals only: ctx, errCh
+// (a failed _start), done (a finished one) and initStartGrace. InitModule does
+// not touch the module's memory while _start can run.
+//
+// Until cleat#5288 it also polled mod.Memory().Size() from this goroutine,
+// as a liveness check, while _start ran guest code on the other one. wazero's
+// MemoryInstance.Grow writes the instance on _start's goroutine, so a guest
+// memory.grow raced the Size() read -- a data race under the Go memory model,
+// reported by the scheduled -race run, not an artefact of the test. The read
+// carried no information either: InstantiateModuleNamed instantiates memory
+// before _start runs, so Size() > 0 held on the first poll for any module with
+// at least one page, and the poll's only effect was a 100µs wait. It also
+// failed on the modules it did not suit. mod.Memory() returned a nil
+// *MemoryInstance inside a non-nil interface for a module with no memory, so
+// the `mem != nil` guard passed and Size() panicked on the nil pointer. A
+// zero-page memory never satisfied `Size() > 0`, and the loop never looked at
+// done, so it spun until ctx ended even after _start had succeeded.
 //
 // For non-Go modules (e.g., Rust, C) that don't have _start, this is a no-op.
+//
+// A grace exit returns while _start may still be running. Whatever touches the
+// module after that (an export call, mod.Close) is not ordered against _start
+// by this function; that is wazero's one-goroutine-per-module call model, and
+// it is not something a bounded wait can fix.
 func (r *Runtime) InitModule(ctx context.Context, mod api.Module) error {
 	start := mod.ExportedFunction("_start")
 	if start == nil {
@@ -295,73 +315,50 @@ func (r *Runtime) InitModule(ctx context.Context, mod api.Module) error {
 		}
 	}()
 
-	// Exponential backoff: check module liveness at increasing intervals.
-	// Most Go wasip1 modules allocate memory within the first 100µs.
-	// Heavy init() work may take longer; we back off to ~10ms total.
-	delay := 100 * time.Microsecond
-	const maxDelay = 10 * time.Millisecond
-	for {
+	// Wait for _start to fail, finish, or outlast the grace period. If _start
+	// blocks (e.g., on a host import in main()) the grace exit returns nil: the
+	// Go runtime's function table is populated early during _start, so the
+	// remaining init is non-critical. No branch reads the module's memory.
+	grace := time.NewTimer(initStartGrace)
+	defer grace.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-errCh:
+		return err
+	case <-done:
+		// _start finished -- which includes finishing by failing, so
+		// errCh must be drained before this is called success.
+		//
+		// Listing `<-done` and `<-errCh` as sibling cases is not enough.
+		// The goroutine sends on errCh (buffered, cap 1) and only then
+		// runs the deferred close(done), so on a trap BOTH cases are
+		// ready at once and Go picks uniformly at random: roughly half
+		// the time this returned nil for a guest whose _start had
+		// trapped, which is the exact bug the error plumbing was added
+		// to fix.
+		//
+		// It reproduced as a ~5% flake in
+		// TestInitModuleReportsATrappingStart -- 3 failures in 60 runs
+		// under `-cpu 1`, measured 2026-09-01, and once in CI on an
+		// unrelated docs PR. It did not reproduce at all with the
+		// default GOMAXPROCS on an idle machine, because the trap then
+		// reached errCh before the first 100µs backoff elapsed and the
+		// select that waited for it caught it. The window opened when
+		// the poller reached this point first.
+		//
+		// The send happens-before the close, so a non-blocking receive
+		// here sees any error that exists.
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
 		case err := <-errCh:
 			return err
-		case <-time.After(delay):
+		default:
+			return nil
 		}
-
-		if mem := mod.Memory(); mem != nil && mem.Size() > 0 {
-			// Memory is live. Wait for _start to complete so the runtime's
-			// function table is fully populated. _start runs main(), which
-			// for Go WASI modules calls proc_exit when done. Most modules
-			// complete quickly here (main() polls for work and returns
-			// immediately when none is queued). If _start blocks (e.g.,
-			// waiting on a blocking import), we fall back to a short grace
-			// period — the runtime has already allocated its function table
-			// by this point, and the remaining init is non-critical.
-			select {
-			case <-done:
-				// _start finished -- which includes finishing by failing, so
-				// errCh must be drained before this is called success.
-				//
-				// Listing `<-done` and `<-errCh` as sibling cases is not enough.
-				// The goroutine sends on errCh (buffered, cap 1) and only then
-				// runs the deferred close(done), so on a trap BOTH cases are
-				// ready at once and Go picks uniformly at random: roughly half
-				// the time this returned nil for a guest whose _start had
-				// trapped, which is the exact bug the error plumbing was added
-				// to fix.
-				//
-				// It reproduced as a ~5% flake in
-				// TestInitModuleReportsATrappingStart -- 3 failures in 60 runs
-				// under `-cpu 1`, measured 2026-09-01, and once in CI on an
-				// unrelated docs PR. It did not reproduce at all with the
-				// default GOMAXPROCS on an idle machine, because the trap then
-				// reaches errCh before the first 100µs backoff elapses and the
-				// select above catches it. The window only opens when the
-				// poller reaches this point first.
-				//
-				// The send happens-before the close, so a non-blocking receive
-				// here sees any error that exists.
-				select {
-				case err := <-errCh:
-					return err
-				default:
-					return nil
-				}
-			case err := <-errCh:
-				return err
-			case <-time.After(5 * time.Millisecond):
-				// _start is still running (likely blocked on a host import
-				// in main()). The Go runtime's function table is populated
-				// early during _start, so 5ms is sufficient for the rare
-				// case where init work overlaps with our memory check.
-				return nil
-			}
-		}
-		delay *= 2
-		if delay > maxDelay {
-			delay = maxDelay
-		}
+	case <-grace.C:
+		// _start is still running (likely blocked on a host import in
+		// main()).
+		return nil
 	}
 }
 
