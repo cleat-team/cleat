@@ -140,7 +140,7 @@ type DropResult struct {
 
 // dropStmts are one dialect's statements.
 type dropStmts struct {
-	lockTenant      string // name, org_id, created_by, suspended
+	lockTenant      string // name, org_id, created_by, suspended, incarnation, drain_fence
 	readTombstone   string
 	insertTombstone string
 	unsettled       string
@@ -150,19 +150,19 @@ func dropStatements(dialect string) (dropStmts, error) {
 	switch dialect {
 	case DialectPostgres:
 		return dropStmts{
-			lockTenant:    `SELECT name, org_id::text, COALESCE(created_by, ''), suspended, incarnation FROM admin.tenants WHERE tenant_id = $1 FOR UPDATE`,
+			lockTenant:    `SELECT name, org_id::text, COALESCE(created_by, ''), suspended, incarnation, drain_fence FROM admin.tenants WHERE tenant_id = $1 FOR UPDATE`,
 			readTombstone: `SELECT name, org_id::text, COALESCE(created_by, ''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation FROM admin.tenant_tombstones WHERE dropped_tenant_id = $1`,
-			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation)
-				VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9, $10) RETURNING dropped_at`,
+			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation, drain_fence)
+				VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9, $10, $11) RETURNING dropped_at`,
 			unsettled: tenantdrop.UnsettledPostgres,
 		}, nil
 	case DialectMSSQL:
 		return dropStmts{
-			lockTenant:    `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), suspended, incarnation FROM admin.tenants WITH (UPDLOCK, ROWLOCK) WHERE tenant_id = @p1`,
+			lockTenant:    `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), suspended, incarnation, drain_fence FROM admin.tenants WITH (UPDLOCK, ROWLOCK) WHERE tenant_id = @p1`,
 			readTombstone: `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation FROM admin.tenant_tombstones WHERE dropped_tenant_id = @p1`,
-			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation)
+			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation, drain_fence)
 				OUTPUT INSERTED.dropped_at
-				VALUES (@p1, @p2, @p3, NULLIF(@p4, N''), @p5, @p6, @p7, @p8, @p9, @p10)`,
+				VALUES (@p1, @p2, @p3, NULLIF(@p4, N''), @p5, @p6, @p7, @p8, @p9, @p10, @p11)`,
 			unsettled: tenantdrop.UnsettledMSSQL,
 		}, nil
 	default:
@@ -204,8 +204,8 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 	// 1. Lock the tenant.
 	var name, orgID, createdBy string
 	var suspended bool
-	var incarnation int64
-	switch err := tx.QueryRowContext(ctx, st.lockTenant, req.TenantID.String()).Scan(&name, &orgID, &createdBy, &suspended, &incarnation); {
+	var incarnation, drainFence int64
+	switch err := tx.QueryRowContext(ctx, st.lockTenant, req.TenantID.String()).Scan(&name, &orgID, &createdBy, &suspended, &incarnation, &drainFence); {
 	case errors.Is(err, sql.ErrNoRows):
 		// No tenant. If a tombstone says it was dropped, this is a repeat.
 		tomb, found, terr := readTombstone(ctx, tx, st, req.TenantID)
@@ -273,7 +273,7 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 	}
 	var droppedAt time.Time
 	if err := tx.QueryRowContext(ctx, st.insertTombstone,
-		req.TenantID.String(), name, oid.String(), createdBy, req.DroppedBy, tomb.AuditChainSeq, tomb.AuditChainHash, tomb.AuditDomainChainSeq, tomb.AuditDomainChainHash, incarnation).Scan(&droppedAt); err != nil {
+		req.TenantID.String(), name, oid.String(), createdBy, req.DroppedBy, tomb.AuditChainSeq, tomb.AuditChainHash, tomb.AuditDomainChainSeq, tomb.AuditDomainChainHash, incarnation, drainFence).Scan(&droppedAt); err != nil {
 		return DropResult{}, fmt.Errorf("auth: write the tombstone: %w", err)
 	}
 

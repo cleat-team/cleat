@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -189,6 +190,7 @@ func TestTheDropPlanSeesUnsettledRunsOnPostgres(t *testing.T) {
 
 	plan := func() tenantdrop.Plan {
 		t.Helper()
+		before := time.Now().UTC().Add(-time.Minute)
 		header, err := ts.DropPlanHeader(ctx, target)
 		if err != nil {
 			t.Fatalf("DropPlanHeader: %v", err)
@@ -206,6 +208,7 @@ func TestTheDropPlanSeesUnsettledRunsOnPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatalf("buildDropPlan: %v", err)
 		}
+		assertDropPlanFenceAndClock(t, p, header, before)
 		return p
 	}
 
@@ -379,6 +382,7 @@ func TestTheDropPlanSeesUnsettledRunsOnSQLServer(t *testing.T) {
 
 	plan := func() tenantdrop.Plan {
 		t.Helper()
+		before := time.Now().UTC().Add(-time.Minute)
 		header, err := ts.DropPlanHeader(ctx, target)
 		if err != nil {
 			t.Fatalf("DropPlanHeader: %v", err)
@@ -396,6 +400,7 @@ func TestTheDropPlanSeesUnsettledRunsOnSQLServer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("buildDropPlan: %v", err)
 		}
+		assertDropPlanFenceAndClock(t, p, header, before)
 		return p
 	}
 
@@ -428,5 +433,19 @@ func TestTheDropPlanSeesUnsettledRunsOnSQLServer(t *testing.T) {
 	p = plan()
 	if got := mustRows(t, p, "dbo.workflow_instances"); got != 2 {
 		t.Errorf("dbo.workflow_instances = %d after settling; want 2 (settling deletes nothing)", got)
+	}
+}
+
+// assertDropPlanFenceAndClock measures, on a real database, that the plan carries the header's drain fence
+// and database clock through buildDropPlan (S5d (e) and (l)). The database clock is compared against the
+// test host's with a minute either side, which is slack for a container's clock and says nothing about
+// ordering; the ordering against two database reads is auth's TestTenantDrainFenceRuntime.
+func assertDropPlanFenceAndClock(t *testing.T, p tenantdrop.Plan, header auth.DropPlanHeader, hostBefore time.Time) {
+	t.Helper()
+	if p.Fence <= 0 || p.Fence != header.DrainFence {
+		t.Errorf("plan fence = %d, header drain fence = %d; want equal and positive", p.Fence, header.DrainFence)
+	}
+	if p.Now.IsZero() || !p.Now.Equal(header.Now) || p.Now.Before(hostBefore) || p.Now.After(time.Now().Add(time.Minute)) {
+		t.Errorf("plan now = %s, header now = %s, host window starts %s; want the header's database clock, near the host's", p.Now, header.Now, hostBefore)
 	}
 }
