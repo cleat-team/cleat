@@ -166,8 +166,22 @@ func requestScheduleListing(handler http.Handler, tenant uuid.UUID, path string)
 
 func assertScheduleListingsNeverMark(t *testing.T, handler http.Handler, tenant uuid.UUID) {
 	t.Helper()
-	requireEmpty := func(t *testing.T, rec *httptest.ResponseRecorder) {
+	assertScheduleListingsNeverMarkWith(t, handler, tenant, "")
+}
+
+// assertScheduleListingsNeverMarkWith is assertScheduleListingsNeverMark for a worker whose plugin listing reads another
+// database: both are a complete 200 and unmarked, the core listing is `[]`, and the plugin listing carries pluginHas (an id),
+// or is `[]` when pluginHas is empty.
+func assertScheduleListingsNeverMarkWith(t *testing.T, handler http.Handler, tenant uuid.UUID, pluginHas string) {
+	t.Helper()
+	requireEmpty := func(t *testing.T, rec *httptest.ResponseRecorder, path string) {
 		t.Helper()
+		if path == "/schedules" && pluginHas != "" {
+			if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(pluginHas)) {
+				t.Fatalf("want 200 listing schedule %s, got %d %s", pluginHas, rec.Code, rec.Body)
+			}
+			return
+		}
 		if rec.Code != http.StatusOK || !bytes.Equal(bytes.TrimSpace(rec.Body.Bytes()), []byte("[]")) {
 			t.Fatalf("want 200 [], got %d %s", rec.Code, rec.Body)
 		}
@@ -183,14 +197,14 @@ func assertScheduleListingsNeverMark(t *testing.T, handler http.Handler, tenant 
 				handler.ServeHTTP(w, r)
 			})
 			positive := requestScheduleListing(control, tenant, route.path)
-			requireEmpty(t, positive)
+			requireEmpty(t, positive, route.path)
 			header := positive.Result().Header
 			if unmarked(header) || header.Get(schedulesGuardedHeader) != "true" {
 				t.Fatalf("known-positive header was not detected: %v", header)
 			}
 
 			rec := requestScheduleListing(handler, tenant, route.path)
-			requireEmpty(t, rec)
+			requireEmpty(t, rec, route.path)
 			if header := rec.Result().Header; !unmarked(header) {
 				t.Errorf("unexpected %s header: %q", schedulesGuardedHeader, header.Values(schedulesGuardedHeader))
 			}
@@ -227,7 +241,35 @@ func TestScheduleListingsNeverMarkOnPostgres(t *testing.T) {
 }
 
 func TestScheduleListingsNeverMarkWithSecondPostgresPluginDatabase(t *testing.T) {
-	testScheduleListingsBesidePeer(t, testutil.DialectPostgres)
+	// (a) the design's fixture: a co-located W1 with no gate beside a peer database holding an enabled schedule.
+	t.Run("beside-a-peer", func(t *testing.T) { testScheduleListingsBesidePeer(t, testutil.DialectPostgres) })
+	// (b) W1 with --plugin-db naming that second database: the plugin verdict is false and the gate is a WithheldGate
+	// (boot refuses an admission token with --plugin-db, docs/design/schedule-coverage-guard.md), so both listings are a
+	// complete 200 with no header, and the plugin listing is the second database's, which holds the schedule.
+	t.Run("plugin-db", func(t *testing.T) {
+		tenant, scheduleID := uuid.New(), uuid.New()
+		w1 := newScheduleListingFixture(t, testutil.DialectPostgres, tenant)
+		d2 := newScheduleListingFixture(t, testutil.DialectPostgres, tenant)
+		// Owner setup: the enabled plugin schedule exists only in the second database.
+		if _, err := d2.owner.Exec(`INSERT INTO schedules (tenant_id, id, name, cron, workflow_name, enabled)
+			VALUES ($1, $2, 'peer', '* * * * *', 'fixture', true)`, tenant, scheduleID); err != nil {
+			t.Fatal(err)
+		}
+		// The premise, read rather than assumed: the shipped verdict is false for this plugin pool.
+		store, lease, err := w1.factory.OpenStore(context.Background(), tenant.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, pluginVerdict := guardedLockVerdicts(context.Background(), guardedVerdictInputs{Driver: "postgres", Store: store, DB: w1.app,
+			PluginDB: d2.app, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		lease.Close()
+		t.Logf("plugin verdict with --plugin-db on a second database: %t", pluginVerdict)
+		if pluginVerdict {
+			t.Fatal("the plugin verdict is true for a plugin pool on another database")
+		}
+		withheld := w1.muxWith(t, sc.WithheldGate(coverageTopologyReason), muxOpts{pluginPool: d2.app})
+		assertScheduleListingsNeverMarkWith(t, withheld, tenant, scheduleID.String())
+	})
 }
 
 func TestScheduleListingsNeverMarkBesideUnverifiedSQLServerPeer(t *testing.T) {
