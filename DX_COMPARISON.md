@@ -325,7 +325,7 @@ assignment within workflow code.
 | Language | Testing | Status |
 |----------|---------|--------|
 | Go | `cleattest.TestEnv` — WASM-free, simulated clock, call assertions | Mature |
-| Python | `CleatTestHarness` — stub-based, call recording, state persistence | Functional |
+| Python | `CleatTestHarness` — stub-based, call recording, state persistence, replay divergence | Functional |
 | Rust | `test.rs` — WASM-free mock HostCalls with call assertions | Functional |
 | Java | `TestHostCalls` — mock HostCalls with call recording, simulated clock | Functional |
 

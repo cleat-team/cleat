@@ -13,7 +13,34 @@
 //
 // UNMEASURED is the third outcome and it is not a failure of the workflow: a missing binary or an unreadable module
 // throws an `Unmeasured` error so a broken harness cannot read as a passing test.
+//
+// REPLAY (cleat#5322). `new ReplayRecorder()` is the TypeScript form of Go's `EnableReplay` / `StartReplay` /
+// `AssertReplayDivergence` (cleat/cleattest/cleattest.go:837-870): `enableReplay()`, `run(...)` the workflow, `startReplay()`,
+// `run(...)` it again, `assertReplayDivergence(0)`. A run with a changed argument or an added call is a divergence. Claims
+// below are READ from cmd/cleat-ts-run/replay.go and pinned by testing.test.ts.
+//
+//   * WHAT IS RECORDED: the durable calls (`ctx.call` and the retry, heartbeat and intent forms) under Go's key
+//     `DurableCall|<service>|<operation>|<request>`, and the scripted fetch under `Fetch|<method>|<url>|<headersJSON>|<body>`
+//     (Go has no fetch family). `send` and `scheduleInvoke` reach the same seam from goroutines the engine does not join: they
+//     are recorded only if their goroutine got there before the run returned, and under `DurableCall|...`, where Go has
+//     separate `DurableSend|` and `ScheduleInvoke|` families. A workflow that uses them gets timing-dependent records, and a
+//     recorded send can answer a durable call with the same service, operation and request.
+//   * WHAT IS NOT: sleep, now, random, version, uuid, defer, continue-as-new and side effects (the engine answers them itself,
+//     with no runner object on the path); signals, children, promises and locks (they reach the runner as engine store methods,
+//     not one per host call); and a scripted plugin call (out of scope). A change in any of them is NOT a divergence here.
+//   * THE KEY IS THE RAW REQUEST TEXT, as the guest serialised it, not a canonical form: object keys keep their insertion
+//     order, `1.0` is written `1`, `undefined` is dropped. A re-run of the same workflow with the same input builds the same
+//     text. Fields are joined with an unescaped `|`, as in Go, so two different calls can share a key.
+//   * RULES, all Go's: a hit returns the recorded result or error WITHOUT consulting the script (a hit leaves no
+//     `extras.fetchRequests` row); a miss counts one divergence and runs live; a record is never consumed; order is not checked;
+//     for the same key the recorded result wins; an error is recorded too.
+//   * DIFFERENCES FROM GO (also in DIVERGENCES.md H3): the history is JSON that crosses a process boundary, so a recorded
+//     error replays as a plain error with the same TEXT, not the same type; `assertReplayDivergence` refuses before
+//     `startReplay()` (Go's passes a 0 there, which measured nothing); the divergence accumulates over the `run()`s since
+//     `startReplay()`; a recorded or replayed fetch NEEDS a `scripts.fetch` (without one the engine refuses the fetch before
+//     any Fetcher, so nothing could be recorded or checked, and the run is `Unmeasured` rather than a false 0).
 
+import { AssertionError } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -62,6 +89,24 @@ export interface WorkflowRun {
    * this interface (cleat#3827 F1).
    */
   extras?: Record<string, unknown>;
+  /**
+   * What a `record` run recorded, in order (cleat#5322). Present only on a recording run: `[]` is a workflow that made no
+   * recorded call, and absent is a run that was not recording. Use `ReplayRecorder` rather than reading this.
+   */
+  hostCalls?: HostCallRecord[];
+  /** What a `replay` run counted: the calls with no recorded counterpart. Present only on a replay run. */
+  replayDivergence?: number;
+}
+
+/**
+ * One recorded host call: Go's `cleattest.RecordedCall` with the error as text, because the history crosses a process
+ * boundary as JSON (cleat#5322). `key` is the whole matching key, `function` its family.
+ */
+export interface HostCallRecord {
+  function: string;
+  key: string;
+  response: string;
+  error?: string;
 }
 
 /** What a durable call returns, keyed by `"<service>/<operation>"`. A value is the JSON text the guest receives. */
@@ -131,6 +176,15 @@ export interface RunOptions {
    *   utilities  group J   scripted Fetcher. Fixture: { "METHOD url": { status | error, headers?, body? } }; `extras.fetchRequests` is what it was asked. WITHOUT a fetch script every fetch is refused
    */
   scripts?: Record<string, unknown>;
+
+  /**
+   * Record every durable call and scripted fetch of this run into the result's `hostCalls` (cleat#5322). Prefer
+   * `ReplayRecorder`, which carries the recording from one run to the next. Not with `replay`.
+   */
+  record?: boolean;
+
+  /** Replay against a recording (a `hostCalls` array); the result's `replayDivergence` counts the calls it lacks. */
+  replay?: HostCallRecord[];
 }
 
 /** A failure of the HARNESS, not of the workflow under test. Never assert on this as if it were a result. */
@@ -172,6 +226,15 @@ export function runWorkflow(modulePath: string, entry: string, input: unknown = 
     writeFileSync(file, JSON.stringify(value), "utf8");
     args.push(flag, file);
   };
+  if (options.record && options.replay) {
+    throw new Error("runWorkflow: `record` and `replay` are exclusive: one run is the recording or the replay");
+  }
+  if (options.record) {
+    args.push("-record");
+  }
+  if (options.replay) {
+    writeScript("replay", options.replay, "-replay");
+  }
   if (options.answers) {
     writeScript("answers", options.answers, "-answers");
   }
@@ -199,7 +262,13 @@ export function runWorkflow(modulePath: string, entry: string, input: unknown = 
   }
   let stdout: string;
   try {
-    stdout = execFileSync(runnerPath(), args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    stdout = execFileSync(runnerPath(), args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      // Node's default is 1 MiB, and a recording grows with the run: an overflow would surface as ENOBUFS and be reported as an
+      // Unmeasured run for a reason that has nothing to do with the workflow.
+      maxBuffer: 64 * 1024 * 1024,
+    });
   } catch (e) {
     const err = e as { status?: number; stdout?: string; stderr?: string; message?: string };
     if (err.status === 2) {
@@ -246,4 +315,91 @@ export function runWorkflowOrFail(modulePath: string, entry: string, input: unkn
   const run = runWorkflow(modulePath, entry, input, options);
   if (!run.ok) throw new Error(`the workflow failed: ${run.error ?? "(no error text)"}`);
   return run;
+}
+
+/**
+ * Record a run and replay it, counting what changed (cleat#5322): the TypeScript form of Go's `EnableReplay`,
+ * `StartReplay` and `AssertReplayDivergence`. See the header of this file for what is recorded, the key, and the rules.
+ *
+ *     const r = new ReplayRecorder();
+ *     r.enableReplay();
+ *     r.run(module, "checkout", input, { answers });          // recorded
+ *     r.startReplay();
+ *     r.run(module, "checkout", input, { answers });          // replayed
+ *     r.assertReplayDivergence(0);
+ *
+ * The history lives in this object; each `cleat-ts-run` process is stateless and is handed it as a file. `reset()` clears it.
+ */
+export class ReplayRecorder {
+  private history: HostCallRecord[] = [];
+  private enabled = false;
+  private recording = false;
+  private divergence = 0;
+
+  /** Start recording (Go: `EnableReplay`). Keeps any history already recorded. */
+  enableReplay(): void {
+    this.enabled = true;
+    this.recording = true;
+  }
+
+  /** Switch from recording to replay (Go: `StartReplay`): zero the divergence count, keep the history. */
+  startReplay(): void {
+    this.recording = false;
+    this.divergence = 0;
+  }
+
+  /** Clear the history and the phase (Go: `Reset`'s replay fields). */
+  reset(): void {
+    this.history = [];
+    this.enabled = false;
+    this.recording = false;
+    this.divergence = 0;
+  }
+
+  /**
+   * `runWorkflow`, recorded or replayed according to the phase. Before `enableReplay()` it is a plain `runWorkflow`.
+   * Throws `Unmeasured` when the runner did not return the field this phase needs, rather than treating it as nothing
+   * recorded or no divergence.
+   */
+  run(modulePath: string, entry: string, input: unknown = {}, options: RunOptions = {}): WorkflowRun {
+    if (options.record || options.replay) {
+      throw new Error("ReplayRecorder.run sets `record` and `replay` itself: do not pass them");
+    }
+    if (!this.enabled) return runWorkflow(modulePath, entry, input, options);
+    if (this.recording) {
+      const run = runWorkflow(modulePath, entry, input, { ...options, record: true });
+      if (!Array.isArray(run.hostCalls)) {
+        throw new Unmeasured("cleat-ts-run returned no `hostCalls` array for a -record run, so nothing was recorded");
+      }
+      this.history.push(...run.hostCalls);
+      return run;
+    }
+    const run = runWorkflow(modulePath, entry, input, { ...options, replay: this.history });
+    if (typeof run.replayDivergence !== "number") {
+      throw new Unmeasured("cleat-ts-run returned no `replayDivergence` for a -replay run, so nothing was checked");
+    }
+    this.divergence += run.replayDivergence;
+    return run;
+  }
+
+  /**
+   * Fail unless exactly `expected` calls had no recorded counterpart since `startReplay()` (Go:
+   * `AssertReplayDivergence`). Unlike Go it refuses outside the replay phase, because a 0 asserted there measures nothing.
+   */
+  assertReplayDivergence(expected: number): void {
+    if (!this.enabled) {
+      throw new AssertionError({ message: "ReplayRecorder: enableReplay() has not been called, so no call was recorded or checked" });
+    }
+    if (this.recording) {
+      throw new AssertionError({ message: "ReplayRecorder: startReplay() has not been called since enableReplay(), so no call was checked" });
+    }
+    if (this.divergence !== expected) {
+      throw new AssertionError({
+        message: `ReplayRecorder: expected replay divergence count ${expected}, got ${this.divergence}`,
+        actual: this.divergence,
+        expected,
+        operator: "===",
+      });
+    }
+  }
 }
