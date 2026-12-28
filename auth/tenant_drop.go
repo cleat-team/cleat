@@ -189,6 +189,12 @@ func dropStatements(dialect string) (dropStmts, error) {
 // Repeating a drop that succeeded answers AlreadyDropped with the tombstone and changes nothing, so a
 // caller whose response was lost can repeat the request. Who may see that is decided as for the tenant
 // itself: with OnlyCreator set, the tombstone's recorded creator must match, or it is ErrTenantNotFound.
+//
+// A DRAINED drop (req.NotAfter set; see tenant_drained.go) adds, under the lock and before the suspended
+// check, checkDrained's four guards in their fixed order, and answers a repeat only for the fence that made
+// the tombstone: no fence is ErrFenceRequired and any other is ErrFenceMoved, never AlreadyDropped. The
+// deadline is NOT consulted for a repeat, because a lost reply is repeated after the drop committed. Every
+// other request takes the path it always did.
 func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResult, error) {
 	st, err := dropStatements(s.dialect)
 	if err != nil {
