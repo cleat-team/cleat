@@ -17,6 +17,7 @@ import (
 	"strconv"
 
 	"github.com/cleat-team/cleat/auth"
+	"github.com/cleat-team/cleat/plugin"
 )
 
 var livezRoute = &apiRoute{
@@ -376,7 +377,11 @@ var schedulesListRoute = &apiRoute{
 				s.handleScheduleList(c.w, c.r, c.store)
 			},
 			responses: map[string]any{
-				"2XX": jsonBodyResponse("The tenant's schedules.", refArray("ScheduleWire"), nil),
+				"2XX": jsonBodyResponse("The tenant's schedules.", refArray("ScheduleWire"), map[string]any{
+					plugin.SchedulesGuardedHeader: headerObject("Present, as `true`, only on a complete 200, when this worker serves the guarded set-enabled-guarded route and the fleet-wide coverage gate admitted this read "+
+						"before it and still did after it. Absent otherwise, and absent means not established, never not covered. "+
+						"An observation at reply time, never proof of co-location for a deletion.", "string", false),
+				}),
 			},
 		},
 		{

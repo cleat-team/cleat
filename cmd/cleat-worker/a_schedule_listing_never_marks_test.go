@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,18 +16,23 @@ import (
 	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/engine/testutil"
+	sc "github.com/cleat-team/cleat/internal/schedulecoverage"
 	"github.com/cleat-team/cleat/plugin"
 	"github.com/cleat-team/cleat/plugins/scheduler"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
 
-const schedulesGuardedHeader = "X-Cleat-Schedules-Guarded"
+const schedulesGuardedHeader = plugin.SchedulesGuardedHeader
 
 type scheduleListingFixture struct {
 	owner   *sql.DB
 	factory engine.StoreFactory
-	mux     *http.ServeMux
+	// mux is the worker with NO gate, which is what a production worker with no coverage controller is: its two
+	// verdicts are the shipped ones (guardedLockVerdicts), so condition 3 is what keeps each never-marks leg
+	// unmarked, not a wiring verdict left at its zero value. muxWith builds the same worker with a gate.
+	mux    http.Handler
+	tenant uuid.UUID
 	// app is the runtime-role pool (cleat_app on PostgreSQL, a login only in cleat_app_role on
 	// SQL Server): the same pool the routes read through.
 	app     *sql.DB
@@ -98,14 +105,54 @@ func newScheduleListingFixture(t *testing.T, dialect testutil.Dialect, tenant uu
 		factory = f
 	}
 
-	mux := registerRoutes(http.NewServeMux(), &apiServer{factory: factory, db: app})
-	if err := p.Init(ctx, &plugin.Environment{Dialect: plugin.Dialect(dialect), DB: getPluginDB(app, nil, plugin.Dialect(dialect))}); err != nil {
+	f := scheduleListingFixture{owner: owner, factory: factory, app: app, dialect: dialect, tenant: tenant}
+	f.mux = f.muxWith(t, nil, muxOpts{})
+	return f
+}
+
+// muxOpts varies the worker muxWith builds.
+type muxOpts struct {
+	// pluginPool is the --plugin-db pool; nil is the default configuration (the plugin uses the engine pool).
+	pluginPool *sql.DB
+	// wrapFactory and wrapPluginDB wrap what the core route and the plugin route read through, so a test can run
+	// something in the middle of a listing's read (the interlock's seams).
+	wrapFactory  func(engine.StoreFactory) engine.StoreFactory
+	wrapPluginDB func(plugin.PluginDB) plugin.PluginDB
+}
+
+// muxWith is a worker over this fixture's database whose two verdicts come from the shipped guardedLockVerdicts and whose
+// two listings are wired to gate exactly as main.go wires it (scheduleCoverageAcquirer). A nil gate is a worker with no
+// coverage controller. It builds a fresh apiServer and a fresh scheduler on the same migrated database.
+func (f scheduleListingFixture) muxWith(t *testing.T, gate *sc.Gate, o muxOpts) http.Handler {
+	t.Helper()
+	ctx := context.Background()
+	store, lease, err := f.factory.OpenStore(ctx, f.tenant.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreVerdict, pluginVerdict := guardedLockVerdicts(ctx, guardedVerdictInputs{
+		Driver: driverFlag(f.dialect), Store: store, DB: f.app, PluginDB: o.pluginPool, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	lease.Close()
+	factory := f.factory
+	if o.wrapFactory != nil {
+		factory = o.wrapFactory(factory)
+	}
+	acquire := scheduleCoverageAcquirer(gate)
+	mux := registerRoutes(http.NewServeMux(), &apiServer{factory: factory, db: f.app,
+		guardedLockColocated: coreVerdict, acquireScheduleCoverage: acquire})
+	var pdb plugin.PluginDB = getPluginDB(f.app, o.pluginPool, plugin.Dialect(f.dialect))
+	if o.wrapPluginDB != nil {
+		pdb = o.wrapPluginDB(pdb)
+	}
+	p := scheduler.New().(*scheduler.Plugin)
+	if err := p.Init(ctx, &plugin.Environment{Dialect: plugin.Dialect(f.dialect), DB: pdb,
+		GuardedWriteLockColocated: pluginVerdict, AcquireScheduleCoverage: acquire}); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.RegisterRoutes(&pluginBodyLimitRouter{mux: mux, defaultLimit: *pluginMaxBodySize, currentPlugin: p.Info().Name}); err != nil {
 		t.Fatal(err)
 	}
-	return scheduleListingFixture{owner: owner, factory: factory, mux: mux, app: app, dialect: dialect}
+	return mux
 }
 
 func requestScheduleListing(handler http.Handler, tenant uuid.UUID, path string) *httptest.ResponseRecorder {
@@ -146,6 +193,28 @@ func assertScheduleListingsNeverMark(t *testing.T, handler http.Handler, tenant 
 			requireEmpty(t, rec)
 			if header := rec.Result().Header; !unmarked(header) {
 				t.Errorf("unexpected %s header: %q", schedulesGuardedHeader, header.Values(schedulesGuardedHeader))
+			}
+		})
+	}
+}
+
+// assertScheduleListingsMark is the positive: both listings answer a complete `200 []` carrying the header exactly "true".
+// unmarked is the same request through a worker with no gate, which must answer it without the header, so the assertion is
+// seen to read an absence as well as a presence.
+func assertScheduleListingsMark(t *testing.T, marked, unmarked http.Handler, tenant uuid.UUID) {
+	t.Helper()
+	for _, route := range []struct{ name, path string }{{"core", "/api/schedules"}, {"plugin", "/schedules"}} {
+		t.Run(route.name, func(t *testing.T) {
+			rec := requestScheduleListing(marked, tenant, route.path)
+			if rec.Code != http.StatusOK || !bytes.Equal(bytes.TrimSpace(rec.Body.Bytes()), []byte("[]")) {
+				t.Fatalf("want 200 [], got %d %s", rec.Code, rec.Body)
+			}
+			if got := rec.Result().Header.Values(schedulesGuardedHeader); len(got) != 1 || got[0] != "true" {
+				t.Fatalf("%s: want exactly one %s: true, got %q", route.path, schedulesGuardedHeader, got)
+			}
+			neg := requestScheduleListing(unmarked, tenant, route.path)
+			if _, present := neg.Result().Header[http.CanonicalHeaderKey(schedulesGuardedHeader)]; present || neg.Code != http.StatusOK {
+				t.Fatalf("%s: the no-gate worker answered %d with %q, want an unmarked 200", route.path, neg.Code, neg.Result().Header.Values(schedulesGuardedHeader))
 			}
 		})
 	}

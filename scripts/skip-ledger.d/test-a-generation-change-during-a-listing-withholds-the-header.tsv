@@ -1,0 +1,1 @@
+test-go/commands	1	^TestAGenerationChangeDuringAListingWithholdsTheHeader/sqlserver$	cleat#3552 S5e-4: SQL Server requires CLEAT_TEST_MSSQL, which is absent in this job; one skip expected.

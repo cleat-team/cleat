@@ -5,10 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,8 +18,10 @@ import (
 	"time"
 
 	"github.com/cleat-team/cleat/auth"
+	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/engine/testutil"
 	sc "github.com/cleat-team/cleat/internal/schedulecoverage"
+	"github.com/cleat-team/cleat/plugin"
 	"github.com/google/uuid"
 )
 
@@ -25,8 +29,9 @@ import (
 // the reference controller, on both dialects, through real restricted logins: the runtime
 // role reads (the same pool the listing routes read through), a real cleat_coverage_publisher
 // login publishes permits. The owner only arranges what a restore or a revoked grant would
-// leave behind. No listing handler is wired to the gate yet (S5e), so every listing here
-// stays a complete, unmarked 200.
+// leave behind. Both listings are wired to the gate (S5e-4, through muxWith, which wires them as
+// main.go does): a listing marks only under all three conditions, and every leg that withholds
+// reads a complete, unmarked 200 or the error it was.
 
 type okFencer struct{}
 
@@ -286,7 +291,7 @@ func forEachListingDialect(t *testing.T, fn func(t *testing.T, d testutil.Dialec
 	}
 }
 
-func TestCoLocatedCoveragePredicateHoldsWhileListingsStayUnmarked(t *testing.T) {
+func TestACoLocatedEligibleWorkerMarksBothListings(t *testing.T) {
 	forEachListingDialect(t, func(t *testing.T, d testutil.Dialect, tenant uuid.UUID) {
 		f := newScheduleListingFixture(t, d, tenant)
 		h := newCoverageAdmissionHarness(t, f, true)
@@ -296,16 +301,25 @@ func TestCoLocatedCoveragePredicateHoldsWhileListingsStayUnmarked(t *testing.T) 
 		if !ok || p.Lineage != h.lineage || p.Deployment != h.deployment {
 			t.Fatalf("the eligibility carries %+v (ok=%v), want lineage %s deployment %s", p, ok, h.lineage, h.deployment)
 		}
-		// The predicate is true and the admission is held, and the listings are still a
-		// complete 200 with no header: the header is S5e's, and a listing never consults the gate.
 		st, err := h.ctl.Status(h.lineage)
 		if err != nil || st.InFlight != 1 {
 			t.Fatalf("the admission is not held: %+v %v", st, err)
 		}
-		assertScheduleListingsNeverMark(t, f.mux, tenant)
+		// Release this test's own admission first, so the count below is the listings' alone.
 		e.Release(t.Context())
 		if st, _ := h.ctl.Status(h.lineage); st.InFlight != 0 {
 			t.Fatalf("Release left %d admissions", st.InFlight)
+		}
+
+		// A co-located worker (unsharded, no --plugin-db, the scheduler linked) whose gate admits: both listings are a
+		// complete 200 WITH the header, and each listing released the admission it took.
+		marked := f.muxWith(t, h.gate, muxOpts{})
+		assertScheduleListingsMark(t, marked, f.mux, tenant)
+		if st, _ := h.ctl.Status(h.lineage); st.InFlight != 0 {
+			t.Fatalf("a listing left %d admissions held", st.InFlight)
+		}
+		if h.rec.count200(t) < 6 { // the two listings each admit, redeem and release
+			t.Fatalf("the listings made %v admission calls", h.rec.requests())
 		}
 
 		// An always-failing read cannot report eligible, so the positive helper above can go red.
@@ -313,9 +327,92 @@ func TestCoLocatedCoveragePredicateHoldsWhileListingsStayUnmarked(t *testing.T) 
 		if failing.Acquire(t.Context()).Eligible() {
 			t.Fatal("an always-failing read produced an eligible request")
 		}
+		assertScheduleListingsNeverMark(t, f.muxWith(t, failing, muxOpts{}), tenant)
 		if st, _ := h.ctl.Status(h.lineage); st.InFlight != 0 {
 			t.Fatalf("the failed read left %d admissions in flight", st.InFlight)
 		}
+	})
+}
+
+// listingHook runs fn once, in the middle of the read of one listing, after the listing acquired and before it rechecks.
+type listingHook struct{ fn func() }
+
+func (k listingHook) factory(inner engine.StoreFactory) engine.StoreFactory {
+	return hookedFactory{StoreFactory: inner, fn: k.fn}
+}
+
+type hookedFactory struct {
+	engine.StoreFactory
+	fn func()
+}
+
+func (f hookedFactory) OpenStore(ctx context.Context, tenantID string, queues ...string) (engine.WorkflowStore, io.Closer, error) {
+	st, closer, err := f.StoreFactory.OpenStore(ctx, tenantID, queues...)
+	if err != nil {
+		return nil, nil, err
+	}
+	return hookedStore{WorkflowStore: st, fn: f.fn}, closer, nil
+}
+
+type hookedStore struct {
+	engine.WorkflowStore
+	fn func()
+}
+
+func (s hookedStore) ListSchedules(ctx context.Context) ([]engine.Schedule, error) {
+	s.fn()
+	return s.WorkflowStore.ListSchedules(ctx)
+}
+
+func (k listingHook) pluginDB(inner plugin.PluginDB) plugin.PluginDB {
+	return hookedPluginDB{PluginDB: inner, fn: k.fn}
+}
+
+type hookedPluginDB struct {
+	plugin.PluginDB
+	fn func()
+}
+
+func (d hookedPluginDB) Query(ctx context.Context, q string, args ...any) (plugin.Rows, error) {
+	d.fn()
+	return d.PluginDB.Query(ctx, q, args...)
+}
+
+// TestAGenerationChangeDuringAListingWithholdsTheHeader is the interlock: the listing acquires before it reads and
+// rechecks after, so a generation that changes while the read runs is withheld. The hook revokes the generation and
+// activates the next in the middle of the read. The listing's own admission is live during it, so the drain ABORTS that
+// admission at its deadline (lifecycle.go) rather than waiting for it, which is what `InFlight == 0` reads here, not
+// the deferred Release.
+func TestAGenerationChangeDuringAListingWithholdsTheHeader(t *testing.T) {
+	forEachListingDialect(t, func(t *testing.T, d testutil.Dialect, tenant uuid.UUID) {
+		f := newScheduleListingFixture(t, d, tenant)
+		h := newCoverageAdmissionHarness(t, f, true)
+		cycle := func() {
+			if err := h.ctl.BeginRevoke(h.ctx(), h.lineage); err != nil {
+				t.Error(err)
+				return
+			}
+			drain, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			if err := h.ctl.FinishRevoke(drain, h.ctx(), h.lineage); err != nil {
+				t.Error(err)
+				return
+			}
+			if _, err := h.ctl.Activate(h.ctx(), h.lineage); err != nil {
+				t.Error(err)
+			}
+		}
+		// Known-positive: a hook that changes nothing marks, so a withhold below is the generation's doing.
+		noop := listingHook{fn: func() {}}
+		assertScheduleListingsMark(t, f.muxWith(t, h.gate, muxOpts{wrapFactory: noop.factory, wrapPluginDB: noop.pluginDB}), f.mux, tenant)
+
+		hook := listingHook{fn: cycle}
+		assertScheduleListingsNeverMark(t, f.muxWith(t, h.gate, muxOpts{wrapFactory: hook.factory, wrapPluginDB: hook.pluginDB}), tenant)
+		if st, err := h.ctl.Status(h.lineage); err != nil || st.InFlight != 0 {
+			t.Fatalf("a withheld listing left its admission held: %+v %v", st, err)
+		}
+		// The lineage is live again under the new generation: the next listing marks.
+		assertScheduleListingsMark(t, f.muxWith(t, h.gate, muxOpts{}), f.mux, tenant)
 	})
 }
 
@@ -379,13 +476,18 @@ func TestEmptyCoverageRegistryDoesNotAdmitLegacyShard(t *testing.T) {
 				t.Fatalf("a legacy worker: eligible=%v %q", e.Eligible(), e.Reason())
 			}
 			// A registry-aware worker on A's database whose alias the controller does not
-			// hold is refused at the door.
-			requireWithheld(t, h.gateOn(h.token, "legacy-a", a.app), "an alias the registry does not hold")
+			// hold is refused at the door, and its listings stay unmarked.
+			aliasGate := h.gateOn(h.token, "legacy-a", a.app)
+			requireWithheld(t, aliasGate, "an alias the registry does not hold")
+			assertScheduleListingsNeverMark(t, a.muxWith(t, aliasGate, muxOpts{}), tenant)
 			// ... and so is one holding a credential the controller has never heard of.
-			requireWithheld(t, h.gateOn("unknown-"+uuid.NewString(), h.alias, a.app), "an unknown credential")
+			unknownGate := h.gateOn("unknown-"+uuid.NewString(), h.alias, a.app)
+			requireWithheld(t, unknownGate, "an unknown credential")
+			assertScheduleListingsNeverMark(t, a.muxWith(t, unknownGate, muxOpts{}), tenant)
 			if got := h.rec.count200(t); got != served {
 				t.Fatalf("an admission route answered 200 for the legacy shard (%d beyond the control)", got-served)
 			}
+			// The legacy worker itself has no gate at all.
 			assertScheduleListingsNeverMark(t, a.mux, tenant)
 			assertGuardedMutationsUnchanged(t, a.mux, tenant, h.rec)
 		})
@@ -402,12 +504,13 @@ func TestEmptyCoverageRegistryDoesNotAdmitLegacyShard(t *testing.T) {
 		if h.rec.count200(t) != 0 {
 			t.Fatal("an admission route answered 200 with no live generation")
 		}
-		assertScheduleListingsNeverMark(t, f.mux, tenant)
+		assertScheduleListingsNeverMark(t, f.muxWith(t, h.gate, muxOpts{}), tenant)
 		// The same harness admits once the generation is active: the refusal was the proof's.
 		if _, err := h.ctl.Activate(h.ctx(), h.lineage); err != nil {
 			t.Fatal(err)
 		}
 		requireEligible(t, h.gate, "after activation").Release(t.Context())
+		assertScheduleListingsMark(t, f.muxWith(t, h.gate, muxOpts{}), f.mux, tenant)
 	})
 }
 
@@ -440,17 +543,26 @@ func TestUnverifiedPeerCannotUseCoveredEndpoints(t *testing.T) {
 			"the operator token":      h.operatorToken,
 			"an unknown token":        "nope-" + uuid.NewString(),
 		} {
-			requireWithheld(t, h.gateOn(token, h.alias, w1.app), name)
+			peer := h.gateOn(token, h.alias, w1.app)
+			requireWithheld(t, peer, name)
+			assertScheduleListingsNeverMark(t, w1.muxWith(t, peer, muxOpts{}), tenant)
 		}
 		// A peer holding W1's alias and credential but reading D2's pool: the permit row is
 		// not in D2's database, so the predicate withholds.
-		requireWithheld(t, h.gateOn(h.token, h.alias, d2.app), "W1's lineage read through D2's pool")
+		wrongPool := h.gateOn(h.token, h.alias, d2.app)
+		requireWithheld(t, wrongPool, "W1's lineage read through D2's pool")
+		assertScheduleListingsNeverMark(t, w1.muxWith(t, wrongPool, muxOpts{}), tenant)
 		// A legacy process with a retained token has no gate at all.
 		var legacy *sc.Gate
 		requireWithheld(t, legacy, "a legacy worker")
+		assertScheduleListingsNeverMark(t, w1.muxWith(t, legacy, muxOpts{}), tenant)
+		// W1's own gate, under the live generation, marks: the withholds above are the peers' doing.
+		assertScheduleListingsMark(t, w1.muxWith(t, h.gate, muxOpts{}), w1.mux, tenant)
 
 		// A G1 handle retained across a revoke and a reactivation is refused: the lineage is
-		// active again, under G2, and the old request is not.
+		// active again, under G2, and the old request is not. (A retained handle cannot reach a
+		// listing, which acquires its own; TestAGenerationChangeDuringAListingWithholdsTheHeader
+		// is the listing-level leg.)
 		retained := requireEligible(t, h.gate, "a G1 request")
 		if err := h.ctl.BeginRevoke(h.ctx(), h.lineage); err != nil {
 			t.Fatal(err)
@@ -467,8 +579,7 @@ func TestUnverifiedPeerCannotUseCoveredEndpoints(t *testing.T) {
 			t.Fatal("a G1 handle retained across a revoke and a reactivation rechecked true under G2")
 		}
 		requireEligible(t, h.gate, "a fresh request under G2").Release(t.Context())
-
-		assertScheduleListingsNeverMark(t, w1.mux, tenant)
+		assertScheduleListingsMark(t, w1.muxWith(t, h.gate, muxOpts{}), w1.mux, tenant)
 	})
 }
 
@@ -479,16 +590,17 @@ func TestCoverageReadErrorWithholdsBothHeaders(t *testing.T) {
 		h := newCoverageAdmissionHarness(t, f, true)
 		requireEligible(t, h.gate, "before any fault").Release(t.Context())
 
-		// A fault is arranged by the owner, the gate is asked, both listings must stay a
-		// complete unmarked 200, and the repair makes the same role eligible again.
+		// A fault is arranged by the owner, the gate is asked, both listings (wired to the gate
+		// under test) must stay a complete unmarked 200, and the repair makes the same role
+		// eligible again, so its listings mark.
 		check := func(name string, arrange func(), repair func(), gate *sc.Gate) {
 			t.Helper()
 			arrange()
 			requireWithheld(t, gate, name)
-			assertScheduleListingsNeverMark(t, f.mux, tenant)
+			assertScheduleListingsNeverMark(t, f.muxWith(t, gate, muxOpts{}), tenant)
 			repair()
 			requireEligible(t, h.gate, "after the repair of "+name).Release(t.Context())
-			assertScheduleListingsNeverMark(t, f.mux, tenant)
+			assertScheduleListingsMark(t, f.muxWith(t, h.gate, muxOpts{}), f.mux, tenant)
 		}
 		deny := func(table string) (func(), func()) {
 			off, on := "REVOKE SELECT ON admin."+table+" FROM cleat_app", "GRANT SELECT ON admin."+table+" TO cleat_app"
@@ -523,7 +635,7 @@ func TestCoverageReadErrorWithholdsBothHeaders(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireWithheld(t, h.gate, "a revoked proof")
-		assertScheduleListingsNeverMark(t, f.mux, tenant)
+		assertScheduleListingsNeverMark(t, f.muxWith(t, h.gate, muxOpts{}), tenant)
 		g2, err := h.ctl.Activate(h.ctx(), h.lineage)
 		if err != nil {
 			t.Fatal(err)
@@ -540,14 +652,16 @@ func TestCoverageReadErrorWithholdsBothHeaders(t *testing.T) {
 		mustExec(t, f.owner, del, h.lineage.String())
 		mustExec(t, f.owner, ins, g1.Deployment.String(), g1.Lineage.String(), g1.Incarnation.String(), g1.Generation.String())
 		requireWithheld(t, h.gate, "a stale proof")
-		assertScheduleListingsNeverMark(t, f.mux, tenant)
+		assertScheduleListingsNeverMark(t, f.muxWith(t, h.gate, muxOpts{}), tenant)
 		mustExec(t, f.owner, del, h.lineage.String())
 		mustExec(t, f.owner, ins, g2.Deployment.String(), g2.Lineage.String(), g2.Incarnation.String(), g2.Generation.String())
 		e := requireEligible(t, h.gate, "after the stale proof is repaired")
-		// Eligible, and the listing is still unmarked: the header is S5e's. "The same role marks
-		// on a valid generation" is read as ELIGIBLE here, because nothing writes the header yet.
-		assertScheduleListingsNeverMark(t, f.mux, tenant)
+		// Eligible, and the same role marks on a valid generation.
 		e.Release(t.Context())
+		assertScheduleListingsMark(t, f.muxWith(t, h.gate, muxOpts{}), f.mux, tenant)
+		if st, err := h.ctl.Status(h.lineage); err != nil || st.InFlight != 0 {
+			t.Fatalf("a listing left its admission held: %+v %v", st, err)
+		}
 	})
 }
 
@@ -565,7 +679,9 @@ func TestIncompleteOrUnwiredListingCannotMark(t *testing.T) {
 		e := requireEligible(t, h.gate, "a request under a live generation")
 		defer e.Release(t.Context())
 
-		// The routes are not wired to the gate: an eligible request carries no marker.
+		// Wired to the gate, an eligible request marks; unwired (a worker with no gate), the same request does not.
+		wired := f.muxWith(t, h.gate, muxOpts{})
+		assertScheduleListingsMark(t, wired, f.mux, tenant)
 		assertScheduleListingsNeverMark(t, f.mux, tenant)
 
 		// An incomplete enumeration is still an error, and still unmarked: the runtime role
@@ -584,7 +700,7 @@ func TestIncompleteOrUnwiredListingCannotMark(t *testing.T) {
 			path string
 			want int
 		}{{"/api/schedules", http.StatusInternalServerError}, {"/schedules", http.StatusInternalServerError}} {
-			rec := requestScheduleListing(f.mux, tenant, route.path)
+			rec := requestScheduleListing(wired, tenant, route.path)
 			if rec.Code != route.want {
 				t.Errorf("%s with the schedule tables denied: %d %s, want today's %d", route.path, rec.Code, rec.Body, route.want)
 			}
@@ -592,7 +708,7 @@ func TestIncompleteOrUnwiredListingCannotMark(t *testing.T) {
 				t.Errorf("%s: the failed enumeration carries the guarded header", route.path)
 			}
 		}
-		// The gate is independent of the enumeration: it is still eligible, and still not a listing.
+		// The gate is independent of the enumeration: it is still eligible, and the failed listings released their own.
 		if !e.Recheck(t.Context()) {
 			t.Fatalf("the gate lost eligibility because a listing failed: %s", e.Reason())
 		}
@@ -661,10 +777,10 @@ func TestTheCoverageReadoutNeverBlocksStartup(t *testing.T) {
 
 // TestACoLocatedWorkerLogsItsCoverageReadoutAndStartsNormally boots the real worker (PostgreSQL
 // only: shards and --plugin-db are, and a boot needs this binary's own database) as a
-// co-located registry-aware worker. The readout is the gate's only production caller until S5e,
-// so this is what shows main wires it: the alias and credential are accepted, nothing is
-// enrolled, the worker starts and listens, the readout names the generation, and the
-// credential never reaches the log.
+// co-located registry-aware worker. The readout was the gate's only production caller until S5e-4; the two listings
+// are callers now, and the end of this test is the leg that shows main hands them the gate. The first half shows main
+// wires the readout: the alias and credential are accepted, nothing is enrolled, the worker starts and listens, the
+// readout names the generation, and the credential never reaches the log.
 func TestACoLocatedWorkerLogsItsCoverageReadoutAndStartsNormally(t *testing.T) {
 	requireCoverageDB(t)
 	engine := newCoverageBootDB(t, "cleat_5142_c_", true)
@@ -735,18 +851,58 @@ func TestACoLocatedWorkerLogsItsCoverageReadoutAndStartsNormally(t *testing.T) {
 		t.Fatalf("the engine database has %d marks, want none", n)
 	}
 	// The readout released its admission: nothing is held on the controller.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		st, err := ctl.Status(lineage)
-		if err == nil && st.InFlight == 0 {
-			break
+	waitNoneHeld := func(what string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			st, err := ctl.Status(lineage)
+			if err == nil && st.InFlight == 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s left its admission held: %+v %v", what, st, err)
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the readout left its admission held: %+v %v", st, err)
-		}
-		time.Sleep(50 * time.Millisecond)
 	}
+	waitNoneHeld("the readout")
 	if rec.count200(t) < 3 { // admit, redeem, release
 		t.Fatalf("the readout made %v admission calls, want admit, redeem and release", rec.requests())
 	}
+
+	// main.go wires BOTH listings to the gate (cleat#3552 S5e-4): the real worker, as the runtime role, with the default
+	// configuration (no --plugin-db, the scheduler linked, no controller-less topology) marks both. This is the only leg
+	// that shows main hands the gate to the apiServer and to pluginEnv; a worker whose gate was dropped from either lists
+	// unmarked.
+	addr := regexp.MustCompile(`"msg":"HTTP API listening"[^\n]*"addr":"([^"]+)"`).FindStringSubmatch(out)
+	if addr == nil {
+		t.Fatalf("the worker did not log its API address:\n%s", tailLines(out, 12))
+	}
+	// Owner setup: a key for the default tenant, minted by the worker's own --generate-api-key as the database owner. The
+	// key is never printed.
+	code, keyOut := runBootSubprocess(t, []string{"--generate-api-key", uuid.Nil.String(), "--db=" + engine.ownerDSN}, "")
+	keyMatch := regexp.MustCompile(`Key:\s+(\S+)`).FindStringSubmatch(keyOut)
+	if code != 0 || keyMatch == nil {
+		t.Fatalf("could not mint a key for the default tenant (exit %d)", code)
+	}
+	for _, path := range []string{"/api/schedules", "/schedules"} {
+		req, err := http.NewRequest(http.MethodGet, "http://"+addr[1]+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+keyMatch[1])
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s answered %d %s", path, resp.StatusCode, body)
+		}
+		if got := resp.Header.Values(schedulesGuardedHeader); len(got) != 1 || got[0] != "true" {
+			t.Errorf("GET %s: want %s: true from a co-located worker whose gate admits, got %q", path, schedulesGuardedHeader, got)
+		}
+	}
+	waitNoneHeld("the two listings")
 }

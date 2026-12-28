@@ -7,6 +7,7 @@ import (
 
 	"github.com/cleat-team/cleat/engine"
 	sc "github.com/cleat-team/cleat/internal/schedulecoverage"
+	"github.com/cleat-team/cleat/plugin"
 )
 
 // coverageTopologyReason is why a registry-aware sharded or split worker is never eligible:
@@ -35,8 +36,20 @@ func newScheduleCoverageGate(controllerURL, token, alias string, db *sql.DB, dia
 	return sc.NewGate(client, alias, read), nil
 }
 
-// logScheduleCoverageEligibility is the boot readout and the only production caller of the
-// gate until S5e: acquire, recheck, log, release. It changes nothing: no header, no
+// scheduleCoverageAcquirer binds the gate to the one function both schedule listings call before they read
+// (cleat#3552 S5e-4). A nil gate gives a NIL func, not a func over a nil gate: the listing then makes no call, holds
+// nothing and never marks, with no per-request allocation on a worker that has no controller. A WithheldGate (sharded
+// or split) still gets a func, whose Acquire is ineligible with no network call. *sc.Eligibility satisfies
+// plugin.ScheduleCoverage as it is.
+func scheduleCoverageAcquirer(g *sc.Gate) func(context.Context) plugin.ScheduleCoverage {
+	if g == nil {
+		return nil
+	}
+	return func(ctx context.Context) plugin.ScheduleCoverage { return g.Acquire(ctx) }
+}
+
+// logScheduleCoverageEligibility is the boot readout. It was the gate's only production caller until S5e-4
+// (2026-12-28); the two schedule listings are callers now, and this readout still changes nothing: no header, no
 // admission of any guarded mutation, no effect on startup. Nothing it logs is a credential.
 func logScheduleCoverageEligibility(ctx context.Context, g *sc.Gate, info func(msg string, args ...any)) {
 	if info == nil || g == nil {

@@ -318,6 +318,45 @@ never by comparing connection handles and never by finding the function:
 **Not done in this change:** the routes are served on the co-location verdict alone. Admitting a guarded write
 through the schedule-coverage gate's generation (`docs/design/schedule-coverage-guard.md`) is a later change.
 
+### The schedule listings' `X-Cleat-Schedules-Guarded` header
+
+`GET /api/schedules` (core) and `GET /schedules` (the scheduler plugin) carry `X-Cleat-Schedules-Guarded: true` when,
+for **that reply**, all three of these hold. The header is the whole claim: no other input (not the dialect, a flag,
+or the repository's history) decides it.
+
+1. **The route is served.** The worker serves that backend's `set-enabled-guarded` route (the co-location verdict
+   above). It is never set on MySQL, on a sharded worker, or for the plugin listing under `--plugin-db` on another
+   database.
+2. **The enumeration is complete.** The reply is a `200` for the whole listing. A scan error or an error from the row
+   iterator is the `500` it always was (`{"error": "failed to list schedules"}`), and an error reply never carries the
+   header.
+3. **Coverage is established.** The fleet-wide admission gate (`docs/design/schedule-coverage-guard.md`, `--coverage-controller-url`,
+   `--coverage-engine-alias` and `CLEAT_COVERAGE_ADMISSION_TOKEN`) admitted the request **before the read** and
+   confirmed it **after the read completes and before the status is written**. A generation that changes while the
+   read runs is therefore withheld.
+
+**Absent means "not established", never "not covered".** A worker with no coverage controller, a sharded or
+`--plugin-db` worker (whose gate never admits), a controller that is unreachable, busy or refusing, an engine database that does not
+hold the generation's permit, and a reply that is not a complete `200` all send no header, and a caller reads the
+absence as "do not rely on this listing for a guard". A `200` with no header is still a correct listing.
+
+**What it does not promise.** It is an observation at reply time that this listing was read while the gate admitted it.
+It is **not** proof that the caller's schedules are co-located with the tenant row for a deletion (D-H in the
+design), it says nothing about the next reply, and a reply can reach the caller after the generation it observed has
+ended. A caller that drains a tenant still takes the guarded routes' own lock and compares incarnations; it does not
+substitute this header for them. Admitting a guarded *write* through the gate's generation is not part of this
+change.
+
+**What it costs.** A marked-capable listing (a worker with a gate, on a served route) makes up to three controller
+calls (admit, redeem, release) and two serializable reads of the engine database's coverage state per request. Each
+controller call is bounded at 3 s and each read at 2 s, so a hung controller costs at most 13 s and the listing still
+answers `200`, unmarked. A lineage holds at most 1024 admissions at once; past that the controller answers `503 busy`
+and the listing is unmarked, never an error. While a listing is in flight it holds its admission, so it can lengthen a
+generation revoke's drain by at most that one request's duration. A worker that cannot mark makes no controller call.
+The per-request cost is **UNMEASURED**.
+
+The core listing declares the header in the OpenAPI document (`GET /api/schedules`, an optional string on the 2xx response). The plugin's route is not in that document and is described here.
+
 ## A tenant's own audit read-logging and retention policy (`/api/tenant/policy`)
 
 **READ** (`cmd/cleat-worker/app.go`, `api_tenant_policy.go`, `auth/operator_middleware.go`):

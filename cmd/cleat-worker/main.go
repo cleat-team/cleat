@@ -2279,6 +2279,7 @@ func main() {
 	// Init (which starts the scheduler) and every listener below, so a worker that is not
 	// admitted has registered nothing and serves nothing. It exits; it never logs and
 	// continues.
+	var coverageGate *schedulecoverage.Gate
 	if *coverageControllerURL != "" {
 		in := coverageStartupInput{
 			DB: db, Dialect: coverageDialect(*driver, len(shardMigrationTargets) > 0),
@@ -2309,11 +2310,10 @@ func main() {
 			logger.ErrorContext(ctx, "refusing to start (schedule coverage): "+err.Error(), "worker_id", workerID)
 			os.Exit(1)
 		}
-		// The runtime coverage predicate and admission gate (cleat#5142 D-I task 5). Nothing
-		// serves covered access through it yet: S5e wires the routes. Until then this is a
-		// boot readout, run beside startup and bounded, so a slow controller never delays
-		// the worker and the gate's only production caller is real.
-		var coverageGate *schedulecoverage.Gate
+		// The runtime coverage predicate and admission gate (cleat#5142 D-I task 5). Until S5e-4 (2026-12-28) nothing
+		// served covered access through it and its only caller was the boot readout below. Both schedule listings
+		// call it now, through scheduleCoverageAcquirer, to decide X-Cleat-Schedules-Guarded; the readout still runs
+		// beside startup, bounded, so a slow controller never delays the worker.
 		switch {
 		case len(in.Shards) > 0 || in.Split:
 			coverageGate = schedulecoverage.WithheldGate(coverageTopologyReason)
@@ -2490,6 +2490,10 @@ func main() {
 			}
 		}
 	}
+
+	// The schedule listings' coverage observation (cleat#3552 S5e-4). It is set here, after the gate is built and before
+	// the loop below copies pluginEnv. Nil, with no controller, never marks.
+	pluginEnv.AcquireScheduleCoverage = scheduleCoverageAcquirer(coverageGate)
 
 	// Initialize plugins with per-plugin DB access control.
 	// Each plugin receives a copy of the environment with its DB handle
@@ -3139,28 +3143,29 @@ func main() {
 		subjectVerifier := subjectTokenVerifierFrom(plugList)
 		slog.Info("subject-token verifier", "available", subjectVerifier != nil)
 		api := &apiServer{
-			store:                  store,
-			guardedNoTenantTable:   *driver == "mysql",
-			guardedLockColocated:   guardedCoreColocated,
-			worker:                 w,
-			maxBodySize:            *maxBodySize,
-			maxDefinitionBodySize:  *maxDefinitionBodySize,
-			maxPriorityMagnitude:   *maxPriorityMagnitude,
-			queryStateSearchWindow: *queryStateSearchWindow,
-			db:                     db,
-			factory:                factory,
-			taskQueues:             taskQueues,
-			requireAuth:            *requireAuth,
-			streamHub:              streamHub,
-			tenantIsolation:        tenantMode,
-			provisioner:            provisioner,
-			adminQuota:             adminQuota,
-			roleCreate:             roleCreate,
-			tenantCreationGuard:    creationGuard,
-			schema:                 *schemaName,
-			readChangeFeedSwitch:   changeFeedSwitchReader(db, *schemaName),
-			keys:                   authResolver,
-			subjectVerifier:        subjectVerifier,
+			store:                   store,
+			guardedNoTenantTable:    *driver == "mysql",
+			guardedLockColocated:    guardedCoreColocated,
+			acquireScheduleCoverage: scheduleCoverageAcquirer(coverageGate),
+			worker:                  w,
+			maxBodySize:             *maxBodySize,
+			maxDefinitionBodySize:   *maxDefinitionBodySize,
+			maxPriorityMagnitude:    *maxPriorityMagnitude,
+			queryStateSearchWindow:  *queryStateSearchWindow,
+			db:                      db,
+			factory:                 factory,
+			taskQueues:              taskQueues,
+			requireAuth:             *requireAuth,
+			streamHub:               streamHub,
+			tenantIsolation:         tenantMode,
+			provisioner:             provisioner,
+			adminQuota:              adminQuota,
+			roleCreate:              roleCreate,
+			tenantCreationGuard:     creationGuard,
+			schema:                  *schemaName,
+			readChangeFeedSwitch:    changeFeedSwitchReader(db, *schemaName),
+			keys:                    authResolver,
+			subjectVerifier:         subjectVerifier,
 
 			maxStreamPollReaders: *maxStreamPollReadersFlag,
 			streamPollInterval:   *streamPollIntervalFlag,
