@@ -297,8 +297,8 @@ need_py() { # call before a Python row
 }
 
 db_up() { # start one scratch PostgreSQL container; sets DB_REASON when it cannot
-  [ -n "$CONTAINER" ] && return 0
   [ -n "$DB_REASON" ] && return 1
+  [ -n "$CONTAINER" ] && return 0
   local sentinel=${REFUSALS_DISK_LOW:-} name tries=0 avail
   if [ -n "$sentinel" ] && [ -e "$sentinel" ]; then
     DB_REASON="the disk-low sentinel $sentinel exists, so no scratch database was started"
@@ -321,11 +321,15 @@ db_up() { # start one scratch PostgreSQL container; sets DB_REASON when it canno
   printf 'POSTGRES_PASSWORD=%s\n' "$PW" >"$WORK/pg.env"
   chmod 600 "$WORK/pg.env"
   name="refusals-pg-${CLEW_SESSION:-x}-$$"
+  # Record the name BEFORE docker run: it creates the container and then starts
+  # it, so a failure at start (port allocation, disk, runtime) leaves a Created
+  # container behind. With CONTAINER set, cleanup removes it on every exit path.
+  CONTAINER=$name
   if ! docker run -d --pull=never --name "$name" --env-file "$WORK/pg.env" -p 127.0.0.1::5432 "$PG_IMAGE" >/dev/null 2>"$WORK/docker.err"; then
     DB_REASON="docker run failed: $(head -n 1 "$WORK/docker.err")"
+    docker rm -f -v "$name" >/dev/null 2>&1
     return 1
   fi
-  CONTAINER=$name
   DB_PORT=$(docker port "$CONTAINER" 5432/tcp | head -n 1 | sed 's/.*://')
   echo "database: scratch container $CONTAINER ($PG_IMAGE) on 127.0.0.1:$DB_PORT; waiting for postgres (up to 60s)"
   while [ "$tries" -lt 60 ]; do
