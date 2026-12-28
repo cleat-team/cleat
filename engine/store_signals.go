@@ -13,29 +13,30 @@ import (
 )
 
 func (s *PostgresStore) RequestCancellation(ctx context.Context, workflowID, reason string) error {
-	return s.requestCancellationTo(ctx, workflowID, reason, nil, false)
+	return s.requestCancellationTo(ctx, workflowID, reason, nil, false, 0)
 }
 
 // RequestCancellationReceipt implements SettleReceiptStore (cleat#4340).
 func (s *PostgresStore) RequestCancellationReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
-	err := s.requestCancellationTo(ctx, workflowID, reason, &acted, false)
+	err := s.requestCancellationTo(ctx, workflowID, reason, &acted, false, 0)
 	return settleReceiptFor(workflowID, acted), err
 }
 
-// RequestCancellationGuardedReceipt is RequestCancellationReceipt under the guard of `cancel-guarded` (cleat#3552 S5c-1): ErrTenantSuspended for a suspended tenant,
-// ErrDeferPhaseInProgress for an end whose pending_terminal_status is set, otherwise exactly the unguarded request.
-func (s *PostgresStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+// RequestCancellationGuardedReceipt is RequestCancellationReceipt under the guard of `cancel-guarded` (cleat#3552 S5c-1): ErrIncarnationMoved when the tenant row is not the one
+// `incarnation` names (S5e-3), ErrTenantSuspended for a suspended tenant, ErrDeferPhaseInProgress for an end whose pending_terminal_status is set, otherwise exactly the unguarded request.
+func (s *PostgresStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error) {
 	var acted string
-	err := s.requestCancellationTo(ctx, workflowID, reason, &acted, true)
+	err := s.requestCancellationTo(ctx, workflowID, reason, &acted, true, incarnation)
 	return settleReceiptFor(workflowID, acted), err
 }
 
 // requestCancellationTo sets the cancellation flag on the END of workflowID's continue-as-new chain, under the lease lock that orders it against that run's continue (cleat#4340).
 // A flag set on a run that then continues is carried to its successor by ContinueAsNew, so it is not lost to a guest that never looked at it.
 //
-// guarded is the `cancel-guarded` form (cleat#3552 S5c-1): the tenant row is locked and read first, and an end whose pending_terminal_status is set is refused. See preemptivelySettleTo.
-func (s *PostgresStore) requestCancellationTo(ctx context.Context, workflowID, reason string, settled *string, guarded bool) error {
+// guarded is the `cancel-guarded` form (cleat#3552 S5c-1, S5e-3): the tenant row is locked by admin.lock_tenant_incarnation() first and compared with `incarnation`, then read, and an
+// end whose pending_terminal_status is set is refused. See preemptivelySettleTo.
+func (s *PostgresStore) requestCancellationTo(ctx context.Context, workflowID, reason string, settled *string, guarded bool, incarnation int64) error {
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
 	if err != nil {
 		return fmt.Errorf("request cancellation: resolve the chain: %w", err)
@@ -46,10 +47,8 @@ func (s *PostgresStore) requestCancellationTo(ctx context.Context, workflowID, r
 	}
 	defer tx.Rollback()
 	if guarded {
-		if suspended, err := pgLockTenantSuspended(ctx, tx, s.tenantID); err != nil {
+		if err := pgGuardTenant(ctx, tx, s.tenantID, incarnation); err != nil {
 			return fmt.Errorf("request cancellation: %w", err)
-		} else if suspended {
-			return ErrTenantSuspended
 		}
 	}
 	end, err := s.lockChainEndTx(ctx, tx, workflowID, hint)

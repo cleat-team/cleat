@@ -163,6 +163,16 @@ func (f *guardedFixture) storeOn(db *sql.DB, tenant string) guardedStore {
 	}
 }
 
+// guardIncarnation is the incarnation a guarded cancel on this fixture names: the one the tenant row holds, read as the owner. MySQL has no tenant row and its guarded cancel
+// refuses whatever it is given (ErrAdminOpNotImplemented, cleat#3552 S5e-3), so it names 1.
+func (f *guardedFixture) guardIncarnation() int64 {
+	f.t.Helper()
+	if f.dialect == testutil.DialectMySQL {
+		return 1
+	}
+	return f.tenantIncarnation(f.tenant)
+}
+
 // ownerStore seeds. runtimeStore is what the guarded cancel runs as.
 func (f *guardedFixture) ownerStore(tenant string) guardedStore { return f.storeOn(f.owner, tenant) }
 func (f *guardedFixture) runtimeStore(tenant string) guardedStore {

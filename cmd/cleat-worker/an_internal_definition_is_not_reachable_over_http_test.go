@@ -74,12 +74,14 @@ type externalRoute struct {
 // driven here with an accidental empty body, and an entry here cannot outlive
 // the operation it describes.
 var externalRouteFixture = map[string]struct{ name, body string }{
-	"GET /api/workflows/changes":                             {"read the change feed", ""},
-	"GET /api/workflows/{id}":                                {"get a run", ""},
-	"POST /api/workflows/{name}/start":                       {"start a definition", ""},
-	"POST /api/workflows/{id}/signal":                        {"signal a run", `{"signal_name":"s"}`},
-	"POST /api/workflows/{id}/cancel":                        {"cancel a run", ""},
-	"POST /api/workflows/{id}/cancel-guarded":                {"cancel a run, guarded", ""},
+	"GET /api/workflows/changes":       {"read the change feed", ""},
+	"GET /api/workflows/{id}":          {"get a run", ""},
+	"POST /api/workflows/{name}/start": {"start a definition", ""},
+	"POST /api/workflows/{id}/signal":  {"signal a run", `{"signal_name":"s"}`},
+	"POST /api/workflows/{id}/cancel":  {"cancel a run", ""},
+	// The body names an incarnation, because the route REQUIRES one (cleat#3552 S5e-3) and this fixture's own rule is "a request the route accepts"; serve and drive put the same one on the
+	// context as the key's own.
+	"POST /api/workflows/{id}/cancel-guarded":                {"cancel a run, guarded", `{"incarnation":1}`},
 	"POST /api/workflows/{id}/retry":                         {"retry a run", ""},
 	"GET /api/workflows/{id}/terminal":                       {"terminal run", ""},
 	"GET /api/workflows/{id}/history":                        {"run history", ""},
@@ -181,6 +183,9 @@ var routesWithoutANotFound = map[string]string{}
 // the guard. The stubbed run is owned by this tenant for the same reason.
 var exposureTestTenant = uuid.MustParse("00000000-0000-0000-0000-0000000000aa")
 
+// exposureTestIncarnation is the incarnation the route-wide harnesses' keys authenticate as, which a guarded route's body must name (cleat#3552 S5e-3).
+const exposureTestIncarnation int64 = 1
+
 // excluded reports whether name is in the exclusion set -- the store-side half
 // of the listing contract, modelled here so the fixture cannot pass by ignoring
 // the filter.
@@ -279,7 +284,7 @@ func serve(t *testing.T, entry apiEntry, api *apiServer, method, path, body stri
 		body = `{}`
 	}
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req = req.WithContext(auth.WithTenantID(req.Context(), exposureTestTenant))
+	req = req.WithContext(auth.WithTenantIncarnation(auth.WithTenantID(req.Context(), exposureTestTenant), exposureTestIncarnation))
 	rec := httptest.NewRecorder()
 	entry(api, rec, req)
 	return rec.Code, rec.Body.String()

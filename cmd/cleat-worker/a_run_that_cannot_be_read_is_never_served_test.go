@@ -77,6 +77,21 @@ func TestARunThatCannotBeReadIsNeverServed(t *testing.T) {
 					ms.getWorkflowByIDFn = func(context.Context, string) (*engine.WorkflowInstance, error) { return nil, fail }
 					ms.getTerminalRunFn = func(context.Context, string) (*engine.WorkflowInstance, error) { return nil, fail }
 					var rec *httptest.ResponseRecorder
+					reads := 0
+					if !withTenant && r.handler == "handleCancelGuarded" {
+						// A worker without --require-auth has no key, so no incarnation, and a guarded route refuses before it reads anything (cleat#3552 S5e-3): 403, guarded, and the
+						// run NEVER read. That is stronger than the 503 every other route answers here, and it is not a skip: the failing read below is counted, and must be zero.
+						ms.getWorkflowByIDFn = func(context.Context, string) (*engine.WorkflowInstance, error) { reads++; return nil, fail }
+						rec = driveWithoutATenant(t, entry, newTestAPIServer(ms), r)
+						driven++
+						if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"detail":"incarnation_unauthenticated"`) || !strings.Contains(rec.Body.String(), `"guarded":true`) {
+							t.Errorf("%s with no authenticated incarnation answered %d %s, want 403 incarnation_unauthenticated with guarded", r.handler, rec.Code, strings.TrimSpace(rec.Body.String()))
+						}
+						if reads != 0 {
+							t.Errorf("%s read the run %d time(s) before refusing a request with no authenticated incarnation", r.handler, reads)
+						}
+						return
+					}
 					if withTenant {
 						rec = drive(t, entry, newTestAPIServer(ms), r)
 					} else {

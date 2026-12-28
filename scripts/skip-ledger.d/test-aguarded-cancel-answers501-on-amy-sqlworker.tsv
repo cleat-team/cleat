@@ -1,0 +1,1 @@
+test-go/commands	1	^TestAGuardedCancelAnswers501OnAMySQLWorker$	cleat#3552 S5e-3: cmd/cleat-worker/a_guarded_cancel_refuses_before_asking_test.go's MySQL leg skips as a whole without CLEAT_TEST_MYSQL, which this job (CLEAT_TEST_DB only) does not set. Measured by name 2026-12-28 with only CLEAT_TEST_POSTGRES set: 1 skip.

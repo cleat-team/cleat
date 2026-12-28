@@ -514,16 +514,17 @@ func (s *MSSQLStore) CancelWorkflow(ctx context.Context, workflowID, reason stri
 }
 
 func (s *MSSQLStore) preemptivelySettleOnce(ctx context.Context, workflowID, reason, finalStatus string) error {
-	return s.preemptivelySettleOnceTo(ctx, workflowID, reason, finalStatus, nil, false)
+	return s.preemptivelySettleOnceTo(ctx, workflowID, reason, finalStatus, nil, false, 0)
 }
 
 // preemptivelySettleOnceTo is preemptivelySettleOnce that also says which run it acted on, through settled when it is not nil: a cancel or a terminate addressed to a run that has
 // continued as new acts on the END of its chain (cleat#4340). It is the body the deadlock retry wraps, so the chain walk is retried with it. See PostgresStore.preemptivelySettleTo.
 //
-// guarded is the `cancel-guarded` form (cleat#3552 S5c-1): the tenant row is locked (UPDLOCK, ROWLOCK, as a drop locks it) and read before any run row, and a run whose
-// pending_terminal_status is set is refused. Neither refusal is a deadlock or snapshot error, so the retry that wraps this returns it on the first attempt; a retry re-takes the
-// tenant lock with the rest of the body.
-func (s *MSSQLStore) preemptivelySettleOnceTo(ctx context.Context, workflowID, reason, finalStatus string, settled *string, guarded bool) error {
+// guarded is the `cancel-guarded` form (cleat#3552 S5c-1, S5e-3): admin.lock_tenant_incarnation() takes the tenant row's lock (UPDLOCK, ROWLOCK, as a drop locks it) and names its
+// incarnation before any run row is touched, and a row that is missing or is not `incarnation` is ErrIncarnationMoved. The tenant is then read under that lock, and a run whose
+// pending_terminal_status is set is refused. None of the refusals is a deadlock or snapshot error, so the retry that wraps this returns it on the first attempt; a retry re-takes the
+// tenant lock, and compares it with the same incarnation, along with the rest of the body.
+func (s *MSSQLStore) preemptivelySettleOnceTo(ctx context.Context, workflowID, reason, finalStatus string, settled *string, guarded bool, incarnation int64) error {
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
 	if err != nil {
 		return fmt.Errorf("%s workflow: resolve the chain: %w", finalStatus, err)
@@ -534,10 +535,8 @@ func (s *MSSQLStore) preemptivelySettleOnceTo(ctx context.Context, workflowID, r
 	}
 	defer tx.Rollback()
 	if guarded {
-		if suspended, err := mssqlLockTenantSuspended(ctx, tx, s.tenantID); err != nil {
+		if err := mssqlGuardTenant(ctx, tx, s.tenantID, incarnation); err != nil {
 			return fmt.Errorf("%s workflow: %w", finalStatus, err)
-		} else if suspended {
-			return ErrTenantSuspended
 		}
 	}
 	addressed := workflowID
@@ -707,16 +706,16 @@ func (s *MSSQLStore) lockChainEndTx(ctx context.Context, tx *sql.Tx, addressed, 
 func (s *MSSQLStore) CancelWorkflowReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
 	err := withRollbackGuaranteedRetry(ctx, "cancel workflow", mssqlTxRetries, mssqlTxRetryDelay, func() error {
-		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, statusCancelled, &acted, false)
+		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, statusCancelled, &acted, false, 0)
 	})
 	return settleReceiptFor(workflowID, acted), err
 }
 
 // CancelWorkflowGuardedReceipt is CancelWorkflowReceipt under the guard of `cancel-guarded` (cleat#3552 S5c-1), with the same deadlock retry. See PostgresStore.CancelWorkflowGuardedReceipt.
-func (s *MSSQLStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+func (s *MSSQLStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error) {
 	var acted string
 	err := withRollbackGuaranteedRetry(ctx, "cancel workflow", mssqlTxRetries, mssqlTxRetryDelay, func() error {
-		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, statusCancelled, &acted, true)
+		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, statusCancelled, &acted, true, incarnation)
 	})
 	return settleReceiptFor(workflowID, acted), err
 }
@@ -724,7 +723,7 @@ func (s *MSSQLStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowI
 func (s *MSSQLStore) TerminateWorkflowReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
 	err := withRollbackGuaranteedRetry(ctx, "terminate workflow", mssqlTxRetries, mssqlTxRetryDelay, func() error {
-		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, statusTerminated, &acted, false)
+		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, statusTerminated, &acted, false, 0)
 	})
 	return settleReceiptFor(workflowID, acted), err
 }
@@ -732,16 +731,16 @@ func (s *MSSQLStore) TerminateWorkflowReceipt(ctx context.Context, workflowID, r
 func (s *MSSQLStore) RequestCancellationReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
 	err := withRollbackGuaranteedRetry(ctx, "request cancellation", mssqlTxRetries, mssqlTxRetryDelay, func() error {
-		return s.requestCancellationOnceTo(ctx, workflowID, reason, &acted, false)
+		return s.requestCancellationOnceTo(ctx, workflowID, reason, &acted, false, 0)
 	})
 	return settleReceiptFor(workflowID, acted), err
 }
 
 // RequestCancellationGuardedReceipt is RequestCancellationReceipt under the guard of `cancel-guarded` (cleat#3552 S5c-1), with the same deadlock retry.
-func (s *MSSQLStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+func (s *MSSQLStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error) {
 	var acted string
 	err := withRollbackGuaranteedRetry(ctx, "request cancellation", mssqlTxRetries, mssqlTxRetryDelay, func() error {
-		return s.requestCancellationOnceTo(ctx, workflowID, reason, &acted, true)
+		return s.requestCancellationOnceTo(ctx, workflowID, reason, &acted, true, incarnation)
 	})
 	return settleReceiptFor(workflowID, acted), err
 }

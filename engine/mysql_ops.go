@@ -1721,7 +1721,8 @@ func (s *MySQLStore) preemptivelySettle(ctx context.Context, workflowID, reason,
 
 // preemptivelySettleTo is preemptivelySettle that also says which run it acted on, through settled when it is not nil: a cancel or a terminate addressed to a run that has continued
 // as new acts on the END of its chain (cleat#4340). See PostgresStore.preemptivelySettleTo. guarded adds the run-row predicate of `cancel-guarded` (cleat#3552 S5c-1) and nothing
-// else: MySQL is single-tenant and declares no suspension (NoTenantSuspensionMarker), so there is no tenant row to lock or read.
+// else: MySQL is single-tenant and declares no suspension (NoTenantSuspensionMarker), so there is no tenant row to lock or read. Since cleat#3552 S5e-3 NOTHING PASSES guarded=true:
+// the two guarded receipt methods refuse before reaching here. The branch is kept, unreachable, because removing it touches mysql_store.go (requestCancellationTo), which that slice does not.
 func (s *MySQLStore) preemptivelySettleTo(ctx context.Context, workflowID, reason, finalStatus string, settled *string, guarded bool) error {
 	return s.retryingLockConflict(finalStatus+" workflow", func() error {
 		return s.preemptivelySettleOnceTo(ctx, workflowID, reason, finalStatus, settled, guarded)
@@ -2291,7 +2292,8 @@ func (s *MySQLStore) lockChainEndTx(ctx context.Context, tx *sql.Tx, addressed, 
 		})
 }
 
-// mysqlRefuseIfDeferPhase is the guarded cancel's run-row predicate for MySQL (cleat#3552 S5c-1): ErrDeferPhaseInProgress when the run's pending_terminal_status is set. FOR UPDATE
+// mysqlRefuseIfDeferPhase is the guarded cancel's run-row predicate for MySQL (cleat#3552 S5c-1): ErrDeferPhaseInProgress when the run's pending_terminal_status is set. UNREACHABLE since
+// S5e-3: its only callers are the guarded=true branches, which nothing passes (see MySQLStore.preemptivelySettleTo). FOR UPDATE
 // makes it a current read, so it sees a writer that committed after this transaction's snapshot was taken (REPEATABLE READ), and the run's row is held by the caller anyway.
 // The error is not a deadlock or lock-wait class, so retryingLockConflict returns it on the first attempt.
 func mysqlRefuseIfDeferPhase(ctx context.Context, tx *sql.Tx, workflowID, tenantID, verb string) error {
@@ -2316,12 +2318,11 @@ func (s *MySQLStore) CancelWorkflowReceipt(ctx context.Context, workflowID, reas
 	return settleReceiptFor(workflowID, acted), err
 }
 
-// CancelWorkflowGuardedReceipt is CancelWorkflowReceipt under the run-row guard of `cancel-guarded` (cleat#3552 S5c-1): ErrDeferPhaseInProgress for a run whose
-// pending_terminal_status is set. There is no tenant lock or suspension read on MySQL (NoTenantSuspensionMarker).
-func (s *MySQLStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
-	var acted string
-	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusCancelled, &acted, true)
-	return settleReceiptFor(workflowID, acted), err
+// CancelWorkflowGuardedReceipt and RequestCancellationGuardedReceipt refuse with ErrAdminOpNotImplemented and write nothing (cleat#3552 S5e-3). They were the run-row guard of
+// `cancel-guarded` (S5c-1) until the guard became a comparison with the tenant's incarnation, which MySQL has no row to hold: accepting `incarnation` and ignoring it would guard
+// nothing. The route answers 501 for a MySQL worker before it asks the store, so this is only what a direct caller of the engine API is told.
+func (s *MySQLStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error) {
+	return SettleReceipt{}, adminErrorf(ErrAdminOpNotImplemented, "a guarded cancel names a tenant incarnation, and MySQL has no tenant row to lock (cleat#3552 S5e-3)")
 }
 
 func (s *MySQLStore) TerminateWorkflowReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
@@ -2336,9 +2337,7 @@ func (s *MySQLStore) RequestCancellationReceipt(ctx context.Context, workflowID,
 	return settleReceiptFor(workflowID, acted), err
 }
 
-// RequestCancellationGuardedReceipt is RequestCancellationReceipt under the run-row guard of `cancel-guarded` (cleat#3552 S5c-1).
-func (s *MySQLStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
-	var acted string
-	err := s.requestCancellationTo(ctx, workflowID, reason, &acted, true)
-	return settleReceiptFor(workflowID, acted), err
+// RequestCancellationGuardedReceipt refuses exactly as CancelWorkflowGuardedReceipt does, for the same reason (cleat#3552 S5e-3).
+func (s *MySQLStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error) {
+	return SettleReceipt{}, adminErrorf(ErrAdminOpNotImplemented, "a guarded cancel names a tenant incarnation, and MySQL has no tenant row to lock (cleat#3552 S5e-3)")
 }

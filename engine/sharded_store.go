@@ -2181,7 +2181,10 @@ func (s *ShardedStore) refuseIfSuspendedElsewhere(ctx context.Context, holder *S
 // CancelWorkflowGuardedReceipt and RequestCancellationGuardedReceipt implement GuardedSettleStore by routing exactly as the unguarded receipts do, to the shard that holds the run
 // (cleat#3552 S5c-1). The shard's own store applies the guard in its own database, so the tenant row it locks and reads is that shard's copy; the OTHER shards' copies are read first by
 // refuseIfSuspendedElsewhere, so a tenant suspended on any shard is refused. A shard whose store cannot guard fails closed (errShardCannotGuard) rather than doing the unguarded verb.
-func (s *ShardedStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+//
+// `incarnation` is forwarded to the holder shard's store as it is. The worker's cancel-guarded route does not reach this store (S5e-3): a sharded worker answers 501
+// incarnation_lock_unavailable before it, because the holder shard's admin.tenants is not provably the row a tenant drop locks. Only a caller of the engine API gets here.
+func (s *ShardedStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error) {
 	var r SettleReceipt
 	err := s.onHolder(ctx, "cancel_workflow", workflowID, func(shard *Shard) error {
 		gs, ok := shard.Store.(GuardedSettleStore)
@@ -2192,13 +2195,13 @@ func (s *ShardedStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflo
 			return err
 		}
 		var err error
-		r, err = gs.CancelWorkflowGuardedReceipt(ctx, workflowID, reason)
+		r, err = gs.CancelWorkflowGuardedReceipt(ctx, workflowID, reason, incarnation)
 		return err
 	})
 	return r, err
 }
 
-func (s *ShardedStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+func (s *ShardedStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error) {
 	shard, err := s.shardHoldingRun(ctx, "request_cancellation", workflowID)
 	if err != nil {
 		return SettleReceipt{}, err
@@ -2210,7 +2213,7 @@ func (s *ShardedStore) RequestCancellationGuardedReceipt(ctx context.Context, wo
 	if err := s.refuseIfSuspendedElsewhere(ctx, shard); err != nil {
 		return SettleReceipt{}, err
 	}
-	return gs.RequestCancellationGuardedReceipt(ctx, workflowID, reason)
+	return gs.RequestCancellationGuardedReceipt(ctx, workflowID, reason, incarnation)
 }
 
 // LoadEventHistoryBatch returns event histories for multiple workflow IDs

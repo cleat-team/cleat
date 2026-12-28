@@ -1015,17 +1015,20 @@ var (
 // GuardedSettleStore is implemented by a store that can run a cancel under the guard of `POST /api/workflows/{id}/cancel-guarded` (cleat#3552 S5c-1). It is optional and separate from
 // SettleReceiptStore so the unguarded verbs, their receipts and every double of them stay as they were.
 //
-// A guarded cancel is the ordinary one with two refusals added, both decided inside the transaction that does the write:
+// A guarded cancel is the ordinary one with three refusals added, all decided inside the transaction that does the write:
 //
-//   - the caller's tenant is read under its admin.tenants row lock (the lock a tenant drop takes) and a suspended or dropped one gets ErrTenantSuspended, before any run row is
-//     touched; a store with no notion of suspension (MySQL) skips this step. A ShardedStore adds an unlocked read of every OTHER shard's copy (refuseIfSuspendedElsewhere): suspended on any shard is refused;
+//   - FIRST, the tenant's admin.tenants row is locked by admin.lock_tenant_incarnation() (the lock a tenant drop takes) and compared with `incarnation`, the incarnation the request
+//     authenticated as: no row, or another incarnation, gets ErrIncarnationMoved, before any run row is touched. This was a locking read of the caller's own tenant id (S5c-1) until
+//     S5e-3, which could not tell a tenant from the tenant that later held the same id; the explicit parameter, never a context value, is what lets it;
+//   - the tenant is then read under that lock and a suspended or dropped one gets ErrTenantSuspended; a store with no notion of suspension (MySQL) has no tenant row, so it refuses
+//     the whole call with ErrAdminOpNotImplemented. A ShardedStore adds an unlocked read of every OTHER shard's copy (refuseIfSuspendedElsewhere): suspended on any shard is refused;
 //   - a run whose pending_terminal_status is set, read under the run row lock, gets ErrDeferPhaseInProgress.
 //
-// Lock order is the tenant row, then run rows. A caller that holds a store which does not implement this must refuse the request rather than fall back to the unguarded verb: the
-// guard is the whole point of the route.
+// ErrIncarnationLockUnavailable is what a store returns when the lock function is not in its database. Lock order is the tenant row, then run rows. A caller that holds a store which
+// does not implement this must refuse the request rather than fall back to the unguarded verb: the guard is the whole point of the route.
 type GuardedSettleStore interface {
-	CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error)
-	RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error)
+	CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error)
+	RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error)
 }
 
 var (

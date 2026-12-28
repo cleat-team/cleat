@@ -186,7 +186,7 @@ type GuardedSettleReplyWire struct {
 }
 
 // GuardedErrorWire is the error body of POST /api/workflows/{id}/cancel-guarded: {"error"} as every error body, `detail` where the refusal has a machine-readable name
-// (`state_conflict`, `defer_phase_in_progress`, `tenant_suspended`), and `guarded`, which is always true. A 404 for a foreign run and one for an internal run are the same bytes.
+// (`state_conflict`, `defer_phase_in_progress`, `tenant_suspended`, `incarnation_moved`, `incarnation_unauthenticated`, `incarnation_lock_unavailable`), and `guarded`, which is always true. A 404 for a foreign run and one for an internal run are the same bytes.
 type GuardedErrorWire struct {
 	Error   string `json:"error"`
 	Detail  string `json:"detail,omitempty"`
@@ -271,6 +271,15 @@ type SignalRequest struct {
 type CancelRequest struct {
 	Reason     string `json:"reason"`
 	Preemptive bool   `json:"preemptive"`
+}
+
+// CancelGuardedRequest is the body of POST /api/workflows/{id}/cancel-guarded (cleat#3552 S5e-3): CancelRequest's two optional fields and the incarnation the caller believes the run's
+// tenant has, which is REQUIRED. A value field, so the published schema says `integer` and not a nullable one; ABSENT, `null` and a value below 1 are each a 400, detected by key
+// presence in decodeCancelGuarded. Unknown fields are a 400 as well, which /cancel's body does not enforce.
+type CancelGuardedRequest struct {
+	Reason      string `json:"reason"`
+	Preemptive  bool   `json:"preemptive"`
+	Incarnation int64  `json:"incarnation" cleat:"required"`
 }
 
 // PromiseResolveRequest is the body of POST
@@ -398,6 +407,7 @@ func init() {
 	// omitempty, which is exactly the wrong answer for every one of these.
 	registerRequest("SignalRequest", SignalRequest{})
 	registerRequest("CancelRequest", CancelRequest{})
+	registerRequest("CancelGuardedRequest", CancelGuardedRequest{})
 	registerRequest("PromiseResolveRequest", PromiseResolveRequest{})
 	registerRequest("PromiseRejectRequest", PromiseRejectRequest{})
 	registerRequest("RoutingRuleRequest", RoutingRuleRequest{})

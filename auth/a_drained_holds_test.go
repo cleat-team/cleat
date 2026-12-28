@@ -149,7 +149,7 @@ func TestDrainedHolds(t *testing.T) {
 				run := f.seedRun(t, id)
 				cancel := make(chan error, 1)
 				go func() {
-					_, err := f.engineStore(id).RequestCancellationGuardedReceipt(ctx, run, "i2")
+					_, err := f.engineStore(id).RequestCancellationGuardedReceipt(ctx, run, "i2", h.Incarnation)
 					cancel <- err
 				}()
 				f.waitBlocked(t, "the guarded cancel of the new run")

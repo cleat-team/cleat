@@ -34,25 +34,31 @@ type guardedDouble struct {
 	calls    []string
 	reasons  []string
 	addressd []string
+	// incarnations is the value each call was handed (cleat#3552 S5e-3): the incarnation the key authenticated as.
+	incarnations []int64
 }
 
-func (g *guardedDouble) record(verb, id, reason string) {
+func (g *guardedDouble) record(verb, id, reason string, incarnation int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.calls = append(g.calls, verb)
 	g.addressd = append(g.addressd, id)
 	g.reasons = append(g.reasons, reason)
+	g.incarnations = append(g.incarnations, incarnation)
 }
 
-func (g *guardedDouble) CancelWorkflowGuardedReceipt(_ context.Context, id, reason string) (engine.SettleReceipt, error) {
-	g.record("cancel", id, reason)
+func (g *guardedDouble) CancelWorkflowGuardedReceipt(_ context.Context, id, reason string, incarnation int64) (engine.SettleReceipt, error) {
+	g.record("cancel", id, reason, incarnation)
 	return g.receipt, g.err
 }
 
-func (g *guardedDouble) RequestCancellationGuardedReceipt(_ context.Context, id, reason string) (engine.SettleReceipt, error) {
-	g.record("request", id, reason)
+func (g *guardedDouble) RequestCancellationGuardedReceipt(_ context.Context, id, reason string, incarnation int64) (engine.SettleReceipt, error) {
+	g.record("request", id, reason, incarnation)
 	return g.receipt, g.err
 }
+
+// guardedTestIncarnation is the incarnation these tests' keys authenticate as and their bodies name. It is not 1, so a handler that handed the store a constant, or a default, is seen.
+const guardedTestIncarnation int64 = 7
 
 func (g *guardedDouble) callCount() int {
 	g.mu.Lock()
@@ -62,7 +68,8 @@ func (g *guardedDouble) callCount() int {
 
 // serveGuarded posts to the real route table through registerRoutes, so the family walk, the route
 // entry and the handler are all the ones a worker runs. A tenant is put in the context only when
-// tenant is not the zero UUID, because callerOwnsTarget compares a run's tenant with it.
+// tenant is not the zero UUID, because callerOwnsTarget compares a run's tenant with it, and so is the incarnation the key authenticated as (guardedTestIncarnation), which is what the
+// auth middleware does for a tenant key (cleat#3552 S5e-3).
 func serveGuarded(t *testing.T, st engine.WorkflowStore, ms *mockStore, tenant uuid.UUID, body string) (int, string, http.Header) {
 	t.Helper()
 	api := newTestAPIServer(ms)
@@ -73,7 +80,7 @@ func serveGuarded(t *testing.T, st engine.WorkflowStore, ms *mockStore, tenant u
 	req := httptest.NewRequest(http.MethodPost, "/api/workflows/RUN/cancel-guarded", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if tenant != uuid.Nil {
-		req = req.WithContext(auth.WithTenantID(req.Context(), tenant))
+		req = req.WithContext(auth.WithTenantIncarnation(auth.WithTenantID(req.Context(), tenant), guardedTestIncarnation))
 	}
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -96,14 +103,14 @@ func TestACancelGuardedReplyNamesTheOutcomeAndSaysItWasGuarded(t *testing.T) {
 		receipt              engine.SettleReceipt
 		want                 map[string]any
 	}{
-		{"pre-emptive", `{"reason":"r","preemptive":true}`, "cancel", engine.SettleReceipt{SettledRun: "RUN"},
+		{"pre-emptive", `{"reason":"r","preemptive":true,"incarnation":7}`, "cancel", engine.SettleReceipt{SettledRun: "RUN"},
 			map[string]any{"status": "cancelled", "guarded": true}},
-		{"cooperative", `{"reason":"r"}`, "request", engine.SettleReceipt{SettledRun: "RUN"},
+		{"cooperative", `{"reason":"r","incarnation":7}`, "request", engine.SettleReceipt{SettledRun: "RUN"},
 			map[string]any{"status": "cancellation_requested", "guarded": true}},
-		{"pre-emptive, forwarded to the end of a continued run", `{"reason":"r","preemptive":true}`, "cancel",
+		{"pre-emptive, forwarded to the end of a continued run", `{"reason":"r","preemptive":true,"incarnation":7}`, "cancel",
 			engine.SettleReceipt{SettledRun: "END", Forwarded: true},
 			map[string]any{"status": "cancelled", "workflow_id": "END", "forwarded_from": "RUN", "guarded": true}},
-		{"cooperative, forwarded", `{"reason":"r"}`, "request", engine.SettleReceipt{SettledRun: "END", Forwarded: true},
+		{"cooperative, forwarded", `{"reason":"r","incarnation":7}`, "request", engine.SettleReceipt{SettledRun: "END", Forwarded: true},
 			map[string]any{"status": "cancellation_requested", "workflow_id": "END", "forwarded_from": "RUN", "guarded": true}},
 	}
 	for _, tc := range cases {
@@ -120,6 +127,12 @@ func TestACancelGuardedReplyNamesTheOutcomeAndSaysItWasGuarded(t *testing.T) {
 			}
 			if ct := hdr.Get("Content-Type"); ct != "application/json" {
 				t.Errorf("Content-Type %q, want application/json", ct)
+			}
+			if hdr.Get(tenantIncarnationHeader) != "7" {
+				t.Errorf("%s = %q, want the incarnation the key authenticated as, 7", tenantIncarnationHeader, hdr.Get(tenantIncarnationHeader))
+			}
+			if len(g.incarnations) != 1 || g.incarnations[0] != guardedTestIncarnation {
+				t.Errorf("the store was handed incarnations %v, want [%d], the one the key authenticated as", g.incarnations, guardedTestIncarnation)
 			}
 			if len(g.calls) != 1 || g.calls[0] != tc.wantCall || g.addressd[0] != "RUN" || g.reasons[0] != "r" {
 				t.Errorf("the guarded store was asked %v for %v with %v, want one %s of RUN with reason r", g.calls, g.addressd, g.reasons, tc.wantCall)
@@ -147,7 +160,7 @@ func TestACancelGuardedRefusalsAreTold409sApartAndSayGuarded(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/preemptive=%t", tc.name, preemptive), func(t *testing.T) {
 				ms := storeServing(engine.ExposureAuth, true)
 				g := &guardedDouble{mockStore: ms, err: tc.err}
-				code, body, _ := serveGuarded(t, g, ms, exposureTestTenant, fmt.Sprintf(`{"reason":"r","preemptive":%t}`, preemptive))
+				code, body, _ := serveGuarded(t, g, ms, exposureTestTenant, fmt.Sprintf(`{"reason":"r","preemptive":%t,"incarnation":7}`, preemptive))
 				if code != http.StatusConflict {
 					t.Fatalf("status %d, want 409: %s", code, body)
 				}
@@ -195,7 +208,7 @@ func TestACancelGuardedMapsOtherStoreErrorsAsCancelDoesAndSaysGuarded(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			ms := storeServing(engine.ExposureAuth, true)
 			g := &guardedDouble{mockStore: ms, err: tc.err}
-			code, body, _ := serveGuarded(t, g, ms, exposureTestTenant, `{"preemptive":true}`)
+			code, body, _ := serveGuarded(t, g, ms, exposureTestTenant, `{"preemptive":true,"incarnation":7}`)
 			if code != tc.want {
 				t.Fatalf("status %d, want %d: %s", code, tc.want, body)
 			}
@@ -220,20 +233,20 @@ func TestACancelGuardedAnswersAForeignAndAnInternalRunWithTheSame404(t *testing.
 
 	ownedMS := storeServing(engine.ExposureAuth, true)
 	owned := &guardedDouble{mockStore: ownedMS}
-	if code, body, _ := serveGuarded(t, owned, ownedMS, exposureTestTenant, `{"preemptive":true}`); code != http.StatusOK || owned.callCount() != 1 {
+	if code, body, _ := serveGuarded(t, owned, ownedMS, exposureTestTenant, `{"preemptive":true,"incarnation":7}`); code != http.StatusOK || owned.callCount() != 1 {
 		t.Fatalf("CONTROL: an owned, public run answered %d %s with %d store calls, so the two refusals below prove nothing", code, body, owned.callCount())
 	}
 
 	internalMS := storeServing(engine.ExposureInternal, true)
 	internal := &guardedDouble{mockStore: internalMS}
-	icode, ibody, _ := serveGuarded(t, internal, internalMS, exposureTestTenant, `{"preemptive":true}`)
+	icode, ibody, _ := serveGuarded(t, internal, internalMS, exposureTestTenant, `{"preemptive":true,"incarnation":7}`)
 
 	foreignMS := storeServing(engine.ExposureAuth, true)
 	foreignMS.getWorkflowByIDFn = func(_ context.Context, id string) (*engine.WorkflowInstance, error) {
 		return &engine.WorkflowInstance{ID: id, DefName: "wfd", DefVersion: 1, Status: "running", TenantID: uuid.NewString()}, nil
 	}
 	foreign := &guardedDouble{mockStore: foreignMS}
-	fcode, fbody, _ := serveGuarded(t, foreign, foreignMS, exposureTestTenant, `{"preemptive":true}`)
+	fcode, fbody, _ := serveGuarded(t, foreign, foreignMS, exposureTestTenant, `{"preemptive":true,"incarnation":7}`)
 
 	for name, got := range map[string]struct {
 		code  int
@@ -255,7 +268,7 @@ func TestACancelGuardedAnswersAForeignAndAnInternalRunWithTheSame404(t *testing.
 // W6: a store with no guarded form is refused (501, guarded), and the unguarded verbs are not the
 // fallback: neither is called.
 func TestACancelGuardedNeverFallsBackToTheUnguardedVerb(t *testing.T) {
-	for _, body := range []string{`{"preemptive":true}`, `{}`} {
+	for _, body := range []string{`{"preemptive":true,"incarnation":7}`, `{"incarnation":7}`} {
 		ms := storeServing(engine.ExposureAuth, true)
 		var mu sync.Mutex
 		var called []string
@@ -328,7 +341,7 @@ func serveWithoutGuardedRoute(t *testing.T, st engine.WorkflowStore, ms *mockSto
 	api := newTestAPIServer(ms)
 	api.store = st
 	api.factory = &fakeStoreFactory{fallback: st}
-	req := httptest.NewRequest(http.MethodPost, "/api/workflows/RUN/cancel-guarded", strings.NewReader(`{"preemptive":true}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/workflows/RUN/cancel-guarded", strings.NewReader(`{"preemptive":true,"incarnation":7}`))
 	req = req.WithContext(auth.WithTenantID(req.Context(), exposureTestTenant))
 	rec := httptest.NewRecorder()
 	parts, ok := routeSegments(req, workflowsSubtreeRoute.pattern)
@@ -356,7 +369,7 @@ func TestAnOlderWorkerAnswersCancelGuardedWithAPlainNotFoundAndTouchesNothing(t 
 	g := &guardedDouble{mockStore: ms}
 
 	// CONTROL: the real table reaches the store.
-	if code, body, _ := serveGuarded(t, g, ms, exposureTestTenant, `{"preemptive":true}`); code != http.StatusOK || g.callCount() != 1 {
+	if code, body, _ := serveGuarded(t, g, ms, exposureTestTenant, `{"preemptive":true,"incarnation":7}`); code != http.StatusOK || g.callCount() != 1 {
 		t.Fatalf("CONTROL: the real route answered %d %s with %d store calls", code, body, g.callCount())
 	}
 
