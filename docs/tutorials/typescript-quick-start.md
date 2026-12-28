@@ -62,6 +62,18 @@ export const greet = workflow(async (ctx, input: { name: string }) => {
 Everything durable goes through `ctx`: `ctx.call`, `ctx.sleep`, `ctx.waitForSignal`, `ctx.child`, `ctx.now()`, `ctx.random()`.
 The engine records each one, so a replay returns the recorded answer instead of repeating the effect.
 
+**The input type is checked when a run starts.** `cleat build --target ts` also writes `out/<name>.wasm.schema.json` beside the
+module, a JSON Schema for each entry point's `input` read from its TypeScript type (`packages/cleat-ts/schema-emitter.mjs`, which
+uses the `typescript` compiler's type checker). The deploy stores it, and the worker answers a start whose input does not match it
+with a 400 naming the field and rule, before any run is created. In `greet` above, `{"input":{}}` is refused for the missing
+`name`. Note that an omitted input reaches the workflow as `{}`, so an input type with required properties refuses it too.
+
+It reads strings, numbers, booleans, string- and number-literal unions, `T | null`, optional properties, arrays, `Record<string, T>`
+and nested objects (an `interface` or `type`, declared in the file or imported from a local file). A type it cannot read exactly
+(a `Date`, a tuple, an intersection, a `bigint`, an enum, a recursive type, an unresolved import, `any` or `unknown`) leaves that
+entry point untyped, as if there were no schema, and the build says which entry and why on stderr (`schema: <entry>: <reason>`).
+To switch the check off for one deployed version, deploy it with `cleatctl deploy workflow --no-validate-input`.
+
 **Signal and update payloads arrive parsed.** `ctx.waitForSignal` gives `payload` as `JSON.parse` of the delivered text, or the text
 itself when it does not parse, and `payloadText`, the delivered text itself; `ctx.pollSignal` returns that value directly, and `undefined` when nothing is queued. An update
 handler's payload is parsed the same way, before `validate` runs (`packages/cleat-ts/index.ts` `waitForSignal` and `parseJSON`;

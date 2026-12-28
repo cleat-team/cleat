@@ -312,7 +312,7 @@ module, run with `go run` from the same tree). It does **not** reach Python: `st
 found by `locatePythonBuildScript` (`wasm/build.go:755`) in a checkout's `python-sdk/` or in the **installed `cleat-sdk`
 package**, so a CLI and a script from different releases are an ordinary case, not a corner (READ). TypeScript has a milder form of the same
 skew: `cleat build` runs `packages/cleat-ts/build.sh` from a toolchain directory it finds (`cmd/cleat/build_ts.go:164`), and that
-script runs `go run ./cmd/cleat-ts-meta` from the checkout holding it (`packages/cleat-ts/build.sh:184`, `ROOT` at `:29`), so a catalog compiled
+script runs `go run ./cmd/cleat-ts-meta` from the checkout holding it (`packages/cleat-ts/build.sh:187`, `ROOT` at `:29`), so a catalog compiled
 into `cleat-ts-meta` comes from that checkout's release, which can differ from the CLI's (READ; whether it does in practice is UNMEASURED). With a JSON copy of the catalog
 read by the script, the Python check needs no new metadata field (the script prints its own warning); with the pairs carried
 back to `cmd/cleat`, the stamp or a side file gains them.

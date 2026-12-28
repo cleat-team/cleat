@@ -24,6 +24,7 @@ func fakeTSToolchain(t *testing.T, bootstrapped bool) (dir, log string) {
 		"; do echo \"$v=${!v-<unset>}\"; done; } > \"$FAKE_LOG\"\n" +
 		"[ -z \"${FAKE_BUILD_KILL:-}\" ] || kill -KILL $$\n" +
 		"mkdir -p \"$OUT_DIR\" && : > \"$OUT_DIR/$(basename \"$1\" .ts).wasm\"\n" +
+		"[ -z \"${FAKE_SCHEMA:-}\" ] || echo '{}' > \"$OUT_DIR/$(basename \"$1\" .ts).wasm.schema.json\"\n" +
 		"exit \"${FAKE_BUILD_EXIT:-0}\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "build.sh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -258,13 +259,43 @@ func TestTSBuildRefusesAnUnbootstrappedToolchainAsUNMEASURED(t *testing.T) {
 		t.Fatalf("an unbootstrapped toolchain: exit = %d, want 2 (UNMEASURED)\n%s", got, stderr.String())
 	}
 	msg := stderr.String()
-	for _, want := range []string{"UNMEASURED", tsToolchainFiles[0], tsToolchainFiles[1], filepath.Join(dir, "bootstrap.sh"), "not a finding about a.ts"} {
+	for _, want := range []string{"UNMEASURED", tsToolchainFiles[0], tsToolchainFiles[1], tsToolchainFiles[2], filepath.Join(dir, "bootstrap.sh"), "not a finding about a.ts"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("the refusal does not say %q:\n%s", want, msg)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(work, "out2")); err == nil {
 		t.Errorf("an UNMEASURED build still created its output directory")
+	}
+}
+
+// TestTSBuildReportsTheSchemaSidecarOnlyWhenTheScriptWroteOne pins the one line cleat#5320 adds to the build's report: the schema sidecar
+// build.sh writes beside the module is announced, and its absence is not papered over with a line that claims it. The build
+// without a sidecar is the control, so a tsBuild that always printed the line (or never did) is red on one of the two.
+func TestTSBuildReportsTheSchemaSidecarOnlyWhenTheScriptWroteOne(t *testing.T) {
+	fakeTSToolchain(t, true)
+	work := t.TempDir()
+	t.Chdir(work)
+	writeSource(t, work, "orders.ts")
+	for _, c := range []struct {
+		name, fake string
+		want       bool
+	}{{"the script wrote a sidecar", "1", true}, {"the script wrote none", "", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("FAKE_SCHEMA", c.fake)
+			out := filepath.Join(t.TempDir(), "out")
+			var stderr bytes.Buffer
+			if got := tsBuild("orders.ts:place_order", out, "latest", 1, &stderr); got != 0 {
+				t.Fatalf("tsBuild = %d, want 0\n%s", got, stderr.String())
+			}
+			line := "Wrote " + filepath.Join(out, "orders.wasm.schema.json")
+			if got := strings.Contains(stderr.String(), line); got != c.want {
+				t.Errorf("output mentions %q: %v, want %v\n%s", line, got, c.want, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "Wrote "+filepath.Join(out, "orders.wasm")+"\n") {
+				t.Errorf("the module line is missing:\n%s", stderr.String())
+			}
+		})
 	}
 }
 

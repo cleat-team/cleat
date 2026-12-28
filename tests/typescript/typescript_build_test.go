@@ -60,7 +60,7 @@ func needToolchain(t *testing.T) (root string) {
 		}
 		t.Skip(why + " (run packages/cleat-ts/bootstrap.sh; only the TypeScript jobs provision this: the Tier 1 Gate's --typescript jobs and typescript-tier2.yml)")
 	}
-	for _, rel := range []string{".tools/javy", "node_modules/.bin/esbuild"} {
+	for _, rel := range []string{".tools/javy", "node_modules/.bin/esbuild", "node_modules/typescript/package.json"} {
 		if _, err := os.Stat(filepath.Join(root, "packages", "cleat-ts", rel)); err != nil {
 			missing("packages/cleat-ts/" + rel + " is missing")
 		}
