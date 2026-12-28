@@ -373,9 +373,10 @@ func TestTheRequestBodyRequirednessIsWhatTheEndpointEnforces(t *testing.T) {
 		}
 	}
 
-	// The arithmetic, stated once: fifteen required and two tolerated.
-	if bodyOps != 17 {
-		t.Errorf("the operation table has %d body-taking operations, want 17", bodyOps)
+	// The arithmetic, stated once: eighteen required (fifteen, and the
+	// suspend-drained, drop-drained and resume-drained routes) and two tolerated.
+	if bodyOps != 20 {
+		t.Errorf("the operation table has %d body-taking operations, want 20", bodyOps)
 	}
 }
 
