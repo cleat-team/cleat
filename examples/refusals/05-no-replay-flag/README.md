@@ -15,7 +15,7 @@ decision to delete an `isReplaying()` (#448), so the pattern can match.
 
 ## What it shows
 
-`testdata/go/is_replaying` calls `h.IsReplaying()` to skip a side effect on replay. `cleat.HostCalls` has no such
+`testdata/go/is_replaying` calls `IsReplaying()` on its `HostCalls` value to skip a side effect on replay. `cleat.HostCalls` has no such
 method, so the package does not type-check.
 
 ## The command
@@ -35,7 +35,8 @@ Error loading package: package load errors: [github.com/cleat-team/cleat/example
 exit=1
 ```
 
-`go build` on the same directory prints the compiler's own line, `h.IsReplaying undefined (type cleat.HostCalls has no
+`go build` on the same directory prints the compiler's own line, quoted here without the receiver name it begins
+with: `IsReplaying undefined (type cleat.HostCalls has no
 field or method IsReplaying)`, and exits 1 (MEASURED by hand, not a runner row).
 
 ## Notes
