@@ -327,8 +327,15 @@ replay the matching create request to get a fresh provisional key.
 | `409 tenant_has_live_keys` with `live_keys` | the tenant can still act for itself. Nothing is minted. This includes a recovery key minted a moment ago that has not lapsed, so **at most one is outstanding** |
 | `409 tenant_suspended` | an operator suspended the tenant: resume it first |
 | `404` | no such tenant, a dropped tenant (its row went with it) |
-| `400` | the id is not a UUID or is the default tenant; `X-Confirm` is not the same id, typed back; the body is not exactly `{"reason": …}`; or the reason is unacceptable (below). A body over 4 KiB is `413` |
+| `409 incarnation_moved` | the body carried an `incarnation` and the tenant that holds this id now is another incarnation of it (it was dropped and recreated). Nothing is minted, and the refusal is logged and **not** written to the tenant's audit chain: that tenant is not the one the operator meant |
+| `400` | the id is not a UUID or is the default tenant; `X-Confirm` is not the same id, typed back; the body is not exactly `{"reason": …}` with, optionally, a positive `incarnation`; or the reason is unacceptable (below). A body over 4 KiB is `413` |
 | `403` | not an admin-scoped operator key |
+
+**`incarnation` is optional and binds the mint to one incarnation of the tenant.** It is compared with the tenant's
+row under the same lock as the "no live key" guard, so a drop and recreate cannot slip in between the compare and the
+insert: a key minted for the old incarnation goes with its drop. Absent, the mint is bound by the id alone, as before.
+A worker that predates the field refuses the body (`400`, nothing minted), so a caller that sends it is never silently
+unbound.
 
 **The guard is one fact, decided in the transaction that mints, under the tenant's row lock:** the tenant has no
 live key. It is the same lock `POST /api/keys` takes, so a tenant minting or revoking at the same moment and this
@@ -468,8 +475,9 @@ service that provisioned the tenant. It answers `200` with counts only, never a 
 - `now` is the database's clock at the moment the plan's header was read (`clock_timestamp()` on PostgreSQL,
   `SYSUTCDATETIME()` on SQL Server), in UTC. Compare a deadline against it, never against the caller's own clock.
 - `fence` is the tenant's drain fence: a value of one global sequence that every resume moves, to the next value of the
-  sequence, and no suspend moves. A resume of a tenant that was never suspended moves it too. In this release no
-  route compares it; it is reported so a later step can detect that a resume happened between two reads.
+  sequence, and no suspend moves. A resume of a tenant that was never suspended moves it too. The plain routes do not
+  compare it; the [drained routes](#guarded-suspend-drop-and-resume-the-drained-routes) do, so that a caller can detect
+  that a resume happened between its read and its write.
 - `unsettled_runs` is the number of the tenant's runs that have not reached a terminal status (not `done`, `failed`,
   `dead_lettered`, `terminated` or `cancelled`). A drop will require it to be `0` and `suspended` to be `true`. Note that
   suspending a tenant does not make runs that were already started finish; it stops new ones.
@@ -650,6 +658,77 @@ and not built.)
 A repeat is **`404`**, not `200`: deleting a tombstone is a one-off operator act and not a step a saga repeats, and once
 the id has been reused it may belong to a live tenant. An id that was never dropped is the same `404`. PostgreSQL and SQL
 Server only, and not on a sharded worker.
+
+## Guarded suspend, drop and resume: the drained routes
+
+`suspend-drained`, `drop-drained` and `resume-drained` are the guarded forms of suspend, the drop and resume
+(cleat#3552, S5c-2b). A plain suspend or drop acts on whatever the tenant is when the request arrives. These act on **one
+incarnation of the tenant as the caller read it**, and refuse with a `409` if the tenant is no longer that: the caller's
+deadline has passed, the tenant was resumed since its fence was read, or the id now names another tenant. All three are
+PostgreSQL and SQL Server only, and answer `501` on MySQL and on a sharded worker.
+
+    POST /api/admin/tenants/{tenant}/suspend-drained     {"not_after": "2026-12-27T12:00:00Z", "fence": 41, "incarnation": 7}
+    POST /api/admin/tenants/{tenant}/drop-drained        {"not_after": "2026-12-27T12:00:00Z", "fence": 41, "incarnation": 7}
+    POST /api/admin/tenants/{tenant}/resume-drained      {"incarnation": 7}
+
+`fence` and `incarnation` are the values `GET …/drop-plan` reports. The bodies are strict: an unknown field, a second
+JSON value, a `not_after` that is not RFC 3339, or an absent or non-positive `incarnation` is a `400` and nothing is
+written. A `fence` or `not_after` field on `resume-drained`, which takes neither, is a `400`. The
+plain `/resume` takes **no body** and is unchanged.
+
+**The checks, in this order, after the tenant row's lock is held** (for a tenant that exists; the order is the contract: a request that is wrong
+in two ways answers the first):
+
+| # | Check | Refusal |
+|---|---|---|
+| 3 | `not_after` against the **database's** clock, read after the lock, so time spent waiting for the lock counts. At or past it | `409 request_expired` |
+| 4 | the request carries a `fence` (suspend-drained and drop-drained) | `409 fence_required` |
+| 5 | the `fence` is the tenant's current one | `409 fence_moved` |
+| 6 | the `incarnation` is the tenant's | `409 incarnation_moved` |
+| 7 | the write; for a drop, then `not_suspended`, `unsettled_runs` and the audit comparison, as the checked drop | the write, or `409` with that `detail` |
+
+That is the order for a tenant that exists. `suspend-drained` has no `not_suspended` step (it suspends, and a tenant that
+is already suspended is not refused for it) and its step 7 is `unsettled_runs` and then the write; `resume-drained` has
+only the incarnation compare. **A `drop-drained` of a tenant that is already gone has its own, shorter order**, because
+there is no live row to compare and the tombstone answers instead: the tombstone's `incarnation` first
+(`409 incarnation_moved`), then the fence (`409 fence_required`, then `409 fence_moved`, against the fence that made the
+tombstone), and no deadline check at all. A repeat that is wrong in two ways therefore answers `incarnation_moved` where
+the live-row order would have answered `fence_moved`. A tenant that is gone and has no tombstone, or one the caller may not
+see, is `404`.
+
+`resume-drained` takes no deadline and no fence: it is a back-out, and a back-out that expires is not one. It compares
+the incarnation on the locked row, resumes, and moves the fence like every resume.
+
+**Every reply of the three carries `"guarded": true`**, the `4xx` and `5xx` ones as much as the `200`. A reply without it
+came from a worker that does not have the route: the tenant tail answers an unknown tail `404 {"error":"not found"}`,
+and a provision-scoped key is refused by the scope gate with a `403`, both written before any handler. **Treat a reply
+without `guarded` as "nothing was attempted", never as a refusal of the guarded act.** The `409` body is
+`{"error", "detail", "guarded"}`, plus `"unsettled": N` for `unsettled_runs`.
+
+| Caller | `suspend-drained` | `drop-drained` | `resume-drained` |
+|---|---|---|---|
+| admin operator key | any tenant | any tenant | any tenant |
+| provision operator key | only a tenant its principal created; any other, and one that does not exist, `404` | the same | `403` at the gate: **never** |
+| tenant key | `403` | `403` | `403` |
+
+`suspend-drained` suspends only if the tenant has **no unsettled run**, counted under the same row lock the guarded cancel
+(`POST /api/workflows/{id}/cancel-guarded`) and the drop take, in the transaction that sets the flag. A cancel that races
+the count waits for the lock and then finds the tenant suspended (`409 tenant_suspended`). A tenant that is already
+suspended and drained succeeds; it is counted all the same. The `200` is
+`{"tenant_id", "suspended", "fence", "incarnation", "guarded"}`: the `fence` and `incarnation` to carry into the next guarded request.
+
+`drop-drained` is the checked drop with its binding in the body. It needs `X-Confirm` (the tenant id, typed back) and
+exactly one audit disposition, `X-Audit-Expect` or `X-Audit-Loss: accepted`, as the checked drop; it refuses
+`X-Tenant-Incarnation` (`400`), because the incarnation is in the body. A repeat of a drop that committed answers
+`200 already_dropped` with the first reply's tombstone, **even past `not_after`**, and only to the principal that may
+see the tombstone and only for **the fence that made it**: another fence, or a tombstone written with none, is `409
+fence_moved`; no fence is `409 fence_required`; another incarnation is `409 incarnation_moved`, never `already_dropped`.
+The tenant's drain fence at the drop is recorded on the tombstone.
+
+**What the table cannot tell you.** `request_expired` is judged by the database's clock and not the caller's, so a
+caller whose own clock runs ahead cannot make the worker accept a request past `not_after`; it can make it refuse one
+early. And none of the three stops a run that is already executing: `suspend-drained` refuses while one is unsettled,
+and the caller settles or cancels first.
 
 ## Acting on another tenant
 

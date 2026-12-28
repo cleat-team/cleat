@@ -34,13 +34,14 @@ type recoveryProvisioner struct {
 	calls     int
 	gotTenant uuid.UUID
 	gotDesc   string
+	gotInc    *int64
 	key       auth.RecoveryKey
 	err       error
 }
 
-func (p *recoveryProvisioner) MintRecoveryKey(_ context.Context, tid uuid.UUID, desc string) (auth.RecoveryKey, error) {
+func (p *recoveryProvisioner) MintRecoveryKey(_ context.Context, tid uuid.UUID, desc string, incarnation *int64) (auth.RecoveryKey, error) {
 	p.calls++
-	p.gotTenant, p.gotDesc = tid, desc
+	p.gotTenant, p.gotDesc, p.gotInc = tid, desc, incarnation
 	return p.key, p.err
 }
 

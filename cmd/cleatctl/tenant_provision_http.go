@@ -82,6 +82,7 @@ func (c *tenantProvisionClient) post(ctx context.Context, route string, payload 
 		return 0, nil, errors.New("could not encode the worker request")
 	}
 	endpoint := c.base.Scheme + "://" + c.base.Host + strings.TrimRight(c.base.EscapedPath(), "/") + route
+	//nolint:gosec // G704: the endpoint is the worker URL the operator named (--worker-url or CLEAT_URL), validated in newTenantProvisionClient to an absolute http(s) URL with a host, no userinfo, query or fragment; posting to it is the verb's purpose.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
 		return 0, nil, errors.New("could not construct the worker request")
@@ -90,6 +91,7 @@ func (c *tenantProvisionClient) post(ctx context.Context, route string, payload 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	plugin.SetTraceparentFromContext(ctx, req)
+	//nolint:gosec // G704: the same operator-named worker URL as the request built above; redirects are refused by the client.
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return 0, nil, errors.New("worker request failed")

@@ -33,6 +33,7 @@ import (
 var unrestrictedSubcommands = map[string]string{
 	"provision-tenant": "issues no SQL and needs no DSN: dispatched before the connection is opened, an HTTP client of the worker",
 	"confirm-tenant":   "issues no SQL and needs no DSN: dispatched before the connection is opened, an HTTP client of the worker",
+	"resume-drained":   "issues no SQL and needs no DSN: dispatched before the connection is opened, an HTTP client of the worker",
 	// Issues no SQL at all: runCost receives neither a store nor a *sql.DB.
 	// It models cost from flags and prints.
 	"cost": "issues no SQL: runCost takes neither a store nor a db",

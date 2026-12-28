@@ -82,7 +82,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 		t.Run("a tenant with no key gets a provisional key that authenticates and lapses", func(t *testing.T) {
 			tenant := f.tenant()
 			before := f.rows(tenant)
-			k, err := f.ts.MintRecoveryKey(ctx, tenant, "operator recovery")
+			k, err := f.ts.MintRecoveryKey(ctx, tenant, "operator recovery", nil)
 			if err != nil {
 				t.Fatalf("a keyless tenant was refused: %v", err)
 			}
@@ -114,13 +114,13 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 
 		t.Run("a second call while the recovery key is outstanding is refused, and writes nothing", func(t *testing.T) {
 			tenant := f.tenant()
-			first, err := f.ts.MintRecoveryKey(ctx, tenant, "first")
+			first, err := f.ts.MintRecoveryKey(ctx, tenant, "first", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			f.minted = append(f.minted, first.KeyID)
 			before := f.rows(tenant)
-			_, err = f.ts.MintRecoveryKey(ctx, tenant, "second")
+			_, err = f.ts.MintRecoveryKey(ctx, tenant, "second", nil)
 			if !refusedWith(err, RecoveryRefusedLiveKeys) {
 				t.Fatalf("a second recovery mint inside the TTL = %v, want %s", err, RecoveryRefusedLiveKeys)
 			}
@@ -129,7 +129,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 			}
 			// After it lapses unseen, the tenant is keyless again and a retry works: the reason it is provisional.
 			f.lapse(first.KeyID)
-			second, err := f.ts.MintRecoveryKey(ctx, tenant, "retry after the first lapsed")
+			second, err := f.ts.MintRecoveryKey(ctx, tenant, "retry after the first lapsed", nil)
 			if err != nil {
 				t.Fatalf("a retry after the first key lapsed: %v", err)
 			}
@@ -144,7 +144,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 			}
 			f.minted = append(f.minted, own.KeyID)
 			before := f.rows(tenant)
-			_, err = f.ts.MintRecoveryKey(ctx, tenant, "should be refused")
+			_, err = f.ts.MintRecoveryKey(ctx, tenant, "should be refused", nil)
 			var r *RecoveryRefusedError
 			if !errors.As(err, &r) || r.Reason != RecoveryRefusedLiveKeys || r.LiveKeys != 1 {
 				t.Fatalf("a tenant with a live key = %v, want %s naming 1 live key", err, RecoveryRefusedLiveKeys)
@@ -174,7 +174,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 			if f.live(tenant) != 0 {
 				t.Fatalf("UNMEASURED: the tenant still has %d live key(s), so this is not the locked-out case", f.live(tenant))
 			}
-			k, err := f.ts.MintRecoveryKey(ctx, tenant, "recover")
+			k, err := f.ts.MintRecoveryKey(ctx, tenant, "recover", nil)
 			if err != nil {
 				t.Fatalf("a tenant with only revoked and expired keys was refused: %v", err)
 			}
@@ -191,7 +191,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := f.rows(tenant)
-			if _, err := f.ts.MintRecoveryKey(ctx, tenant, "while suspended"); !refusedWith(err, RecoveryRefusedSuspended) {
+			if _, err := f.ts.MintRecoveryKey(ctx, tenant, "while suspended", nil); !refusedWith(err, RecoveryRefusedSuspended) {
 				t.Fatalf("a suspended tenant = %v, want %s", err, RecoveryRefusedSuspended)
 			}
 			if f.rows(tenant) != before {
@@ -200,7 +200,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 			if err := f.ts.SetTenantSuspended(ctx, tenant, false); err != nil {
 				t.Fatal(err)
 			}
-			k, err := f.ts.MintRecoveryKey(ctx, tenant, "after resume")
+			k, err := f.ts.MintRecoveryKey(ctx, tenant, "after resume", nil)
 			if err != nil {
 				t.Fatalf("after the resume: %v", err)
 			}
@@ -208,10 +208,10 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 		})
 
 		t.Run("an unknown, the default and a dropped tenant are all 'not found'", func(t *testing.T) {
-			if _, err := f.ts.MintRecoveryKey(ctx, uuid.New(), "x"); !errors.Is(err, ErrTenantNotFound) {
+			if _, err := f.ts.MintRecoveryKey(ctx, uuid.New(), "x", nil); !errors.Is(err, ErrTenantNotFound) {
 				t.Errorf("an unknown tenant = %v, want ErrTenantNotFound", err)
 			}
-			if _, err := f.ts.MintRecoveryKey(ctx, uuid.Nil, "x"); !errors.Is(err, ErrTenantNotFound) {
+			if _, err := f.ts.MintRecoveryKey(ctx, uuid.Nil, "x", nil); !errors.Is(err, ErrTenantNotFound) {
 				t.Errorf("the default tenant = %v, want ErrTenantNotFound", err)
 			}
 			gone := f.tenant()
@@ -224,7 +224,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 			t.Cleanup(func() {
 				_, _ = f.db.Exec(`DELETE FROM admin.tenant_tombstones WHERE dropped_tenant_id = `+f.ph(1), gone.String())
 			})
-			if _, err := f.ts.MintRecoveryKey(ctx, gone, "x"); !errors.Is(err, ErrTenantNotFound) {
+			if _, err := f.ts.MintRecoveryKey(ctx, gone, "x", nil); !errors.Is(err, ErrTenantNotFound) {
 				t.Errorf("a dropped tenant = %v, want ErrTenantNotFound", err)
 			}
 		})
@@ -237,7 +237,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 			}
 			f.minted = append(f.minted, ownB.KeyID)
 			bBefore := f.rows(b)
-			k, err := f.ts.MintRecoveryKey(ctx, a, "for a only")
+			k, err := f.ts.MintRecoveryKey(ctx, a, "for a only", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -276,7 +276,7 @@ func TestARecoveryMintRacesAreDecidedUnderTheTenantsRowLock(t *testing.T) {
 						defer done.Done()
 						ready.Done()
 						start.Wait()
-						k, err := f.ts.MintRecoveryKey(ctx, tenant, "race")
+						k, err := f.ts.MintRecoveryKey(ctx, tenant, "race", nil)
 						switch {
 						case err == nil:
 							wins.Add(1)
@@ -318,7 +318,7 @@ func TestARecoveryMintRacesAreDecidedUnderTheTenantsRowLock(t *testing.T) {
 					defer done.Done()
 					ready.Done()
 					start.Wait()
-					_, recoveryErr = f.ts.MintRecoveryKey(ctx, tenant, "race")
+					_, recoveryErr = f.ts.MintRecoveryKey(ctx, tenant, "race", nil)
 				}()
 				go func() {
 					defer done.Done()
@@ -360,7 +360,7 @@ func TestARecoveryMintRacesAreDecidedUnderTheTenantsRowLock(t *testing.T) {
 					defer done.Done()
 					ready.Done()
 					start.Wait()
-					rk, recoveryErr = f.ts.MintRecoveryKey(ctx, tenant, "race")
+					rk, recoveryErr = f.ts.MintRecoveryKey(ctx, tenant, "race", nil)
 				}()
 				go func() {
 					defer done.Done()

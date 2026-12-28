@@ -53,7 +53,9 @@ rewritten name (`a/b` as `a_b`) would start a different workflow.
   described by the security schemes.
 - Static responses use the `2XX` range and the shared `default` error. The
   infrastructure probes also declare a `503` response. The checked tenant drop
-  declares its `404` and `409` responses. Literal start operations
+  declares its `404` and `409` responses, the three drained tenant routes
+  declare `400`, `404` and `409`, and `recovery-key` declares its `409`; the
+  drained routes name what they refuse in the `409` body's `detail`. Literal start operations
   declare `201` and `400`. Other concrete status codes and refusal reasons may
   appear in descriptions or handler documentation. A `requestBody` appears
   only when the operation supplies a schema.

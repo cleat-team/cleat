@@ -714,6 +714,32 @@ to the same empty file. On a save failure it may also clear its own partial file
 If cleanup cannot safely remove a path, stderr names the retained path and the
 command keeps its original exit code.
 
+## cleatctl resume-drained
+
+Back out a drained suspend over the worker HTTP API (cleat#3552, S5c-2b). It resumes the tenant only if the tenant
+is still the incarnation the suspend was made against.
+
+    cleatctl resume-drained <tenant-id> --incarnation <n> [--worker-url <url>]
+
+It needs an **admin** operator credential in `CLEAT_API_KEY` or `CLEAT_API_KEY_FILE` (a provision-scoped key is refused by
+the worker), issues no SQL and needs no DSN. `--worker-url` defaults to `CLEAT_URL`, and `--incarnation` is the positive
+number `GET /api/admin/tenants/{tenant}/drop-plan` reported. The route is described under
+[Guarded suspend, drop and resume](../operations/admin-api.md#guarded-suspend-drop-and-resume-the-drained-routes).
+
+It prints one JSON object, always with the same five keys, `null` for a key the reply did not carry:
+
+    {"status":200,"detail":null,"guarded":true,"fence":41,"incarnation":7}
+
+| Exit | Case |
+|---|---|
+| 0 | the worker answered `200` and the reply says `"guarded": true`, with a `fence` and an `incarnation` |
+| 1 | any other reply, a refusal included (`409` with `"detail":"incarnation_moved"` prints that name), or no reply |
+| 2 | invalid arguments, URL or credential; nothing was sent |
+
+**A reply without `guarded` prints `"guarded": false` and exits 1, whatever its status.** A worker that does not have the
+route answers `404 {"error":"not found"}` with no `guarded` field and has resumed nothing; an unguarded `200` is not this
+route's. `detail` is echoed only when it is a lower-case machine name, never worker text.
+
 ## cleatctl audit expect
 
 Build an `X-Audit-Expect` header value offline from kept, verified full audit

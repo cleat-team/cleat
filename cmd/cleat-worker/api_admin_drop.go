@@ -146,6 +146,12 @@ func (s *apiServer) handleDropTenant(w http.ResponseWriter, r *http.Request, ten
 	}
 	slog.Warn("admin: dropped tenant", "tenant_id", tid, "name", t.Name, "dropped_by", t.DroppedBy,
 		"already_dropped", res.AlreadyDropped, "incarnation", incarnation, "audit_expectation", res.AuditExpectation, "admin", op.IsAdmin(), "operator", operatorFromContext(r))
+	s.writeJSON(w, http.StatusOK, dropReplyBody(res, tid))
+}
+
+// dropReplyBody is the 200 body of a drop: the plain drop, drop-checked and drop-drained all answer it.
+func dropReplyBody(res auth.DropResult, tid uuid.UUID) DropTenantReplyWire {
+	t := res.Tombstone
 	body := DropTenantReplyWire{
 		TenantID:           tid.String(),
 		Dropped:            true,
@@ -169,13 +175,12 @@ func (s *apiServer) handleDropTenant(w http.ResponseWriter, r *http.Request, ten
 			body.AuditChains = append(body.AuditChains, DropAuditChainWire{Schema: schema.Schema, Stream: stream.Stream, Seq: stream.Seq, Hash: stream.Hash, Events: stream.Events})
 		}
 	}
-	s.writeJSON(w, http.StatusOK, body)
+	return body
 }
 
 func (s *apiServer) readDropHeaders(w http.ResponseWriter, r *http.Request, checked bool, req *auth.DropRequest) bool {
 	incarnation := r.Header.Values("X-Tenant-Incarnation")
 	expect := r.Header.Values("X-Audit-Expect")
-	loss := r.Header.Values("X-Audit-Loss")
 	if checked {
 		if len(incarnation) == 0 {
 			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "X-Tenant-Incarnation is required", "reason": "incarnation_required"})
@@ -195,6 +200,14 @@ func (s *apiServer) readDropHeaders(w http.ResponseWriter, r *http.Request, chec
 		s.writeError(w, http.StatusBadRequest, "X-Tenant-Incarnation and X-Audit-Expect require drop-checked")
 		return false
 	}
+	return s.readAuditDisposition(w, r, req)
+}
+
+// readAuditDisposition reads the one audit disposition a drop must carry: X-Audit-Expect, or X-Audit-Loss:
+// accepted. Exactly one, or a 400.
+func (s *apiServer) readAuditDisposition(w http.ResponseWriter, r *http.Request, req *auth.DropRequest) bool {
+	expect := r.Header.Values("X-Audit-Expect")
+	loss := r.Header.Values("X-Audit-Loss")
 	if len(expect) > 1 || len(loss) > 1 || len(expect) != 0 && len(loss) != 0 {
 		s.writeError(w, http.StatusBadRequest, "send exactly one audit disposition header")
 		return false
@@ -216,6 +229,11 @@ func (s *apiServer) readDropHeaders(w http.ResponseWriter, r *http.Request, chec
 }
 
 func (s *apiServer) writeAuditMoved(w http.ResponseWriter, auditMoved *tenantdrop.ErrAuditMoved) {
+	s.writeJSON(w, http.StatusConflict, auditMovedBody(auditMoved))
+}
+
+// auditMovedBody is the 409 body of an audit relation that moved, shared by drop-checked and drop-drained.
+func auditMovedBody(auditMoved *tenantdrop.ErrAuditMoved) map[string]any {
 	body := map[string]any{"error": "the audit relations moved", "reason": "audit_moved", "phase": auditMoved.Phase}
 	if auditMoved.Expected.ID != 0 {
 		body["expected"] = auditMoved.Expected
@@ -239,5 +257,103 @@ func (s *apiServer) writeAuditMoved(w http.ResponseWriter, auditMoved *tenantdro
 	if len(auditMoved.Missing) > 0 {
 		body["missing"] = auditMoved.Missing
 	}
-	s.writeJSON(w, http.StatusConflict, body)
+	return body
+}
+
+// handleDropDrained serves POST /api/admin/tenants/{tenant}/drop-drained (cleat#3552 S5c-2b, with S5d): the
+// drop-checked of a tenant that was drained, bound to the moment the caller read it. The body is
+// {"not_after", "fence", "incarnation"}; the store checks them in checkDrained's order, under the tenant
+// row's lock, before it checks the tenant is suspended and settled.
+//
+// What it asks beyond the other drops, in the order it is checked here: X-Confirm typed back, as the drop; an
+// audit disposition (X-Audit-Expect, or X-Audit-Loss: accepted) because the drop deletes the tenant's audit
+// chains and the choice is not the caller's to omit; and no X-Tenant-Incarnation header, because the
+// incarnation is in the body and two places for one value is a way to send two. A repeat of a drop that
+// committed answers 200 already_dropped only to its creator and only for the tombstone's own fence.
+//
+// Every reply carries "guarded": true. Like the drop it does not call NoteAuditTarget.
+func (s *apiServer) handleDropDrained(w http.ResponseWriter, r *http.Request, tenant string) {
+	gw := &guardedReplyWriter{writeJSON: s.writeJSON, w: w}
+	defer gw.finish()
+	w = gw
+
+	if r.Method != http.MethodPost {
+		s.writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	actor, ok := s.provisionActor(w, r)
+	if !ok {
+		return
+	}
+	if _, ok := s.provisioner.(drainedTenantStore); !ok {
+		s.writeError(w, http.StatusNotImplemented, "guarded tenant routes are not available on this worker")
+		return
+	}
+	tid, err := uuid.Parse(tenant)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, "tenant must be a UUID")
+		return
+	}
+	if tid == uuid.Nil {
+		s.writeError(w, http.StatusBadRequest, "the default tenant cannot be dropped")
+		return
+	}
+	if confirm := r.Header.Values("X-Confirm"); len(confirm) != 1 || confirm[0] != tid.String() {
+		s.writeError(w, http.StatusBadRequest, "X-Confirm header must be the id of the tenant being dropped")
+		return
+	}
+	if len(r.Header.Values("X-Tenant-Incarnation")) != 0 {
+		s.writeError(w, http.StatusBadRequest, "X-Tenant-Incarnation is not accepted here: send the incarnation in the body")
+		return
+	}
+	req := auth.DropRequest{TenantID: tid, DroppedBy: actor, Schema: s.schema}
+	if !s.readAuditDisposition(w, r, &req) {
+		return
+	}
+	notAfter, fence, incarnation, ok := s.parseDrainedBody(w, r)
+	if !ok {
+		return
+	}
+	req.NotAfter, req.Fence, req.Incarnation = &notAfter, fence, &incarnation
+	op, _ := auth.OperatorFromContext(r.Context())
+	if !op.IsAdmin() {
+		req.OnlyCreator = actor
+	}
+
+	res, err := s.provisioner.DropTenant(r.Context(), req)
+	var coverageMoved *auth.DropAuditCoverageError
+	var unchained *auth.DropUnchainedError
+	var auditMoved *tenantdrop.ErrAuditMoved
+	switch {
+	case errors.Is(err, auth.ErrTenantNotFound):
+		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found", "reason": "tenant_not_found"})
+		return
+	case s.writeDrainedRefusal(w, err):
+		return
+	case errors.As(err, &coverageMoved):
+		s.writeJSON(w, http.StatusConflict, map[string]any{"error": coverageMoved.Error(), "reason": "audit_moved", "detail": "audit_moved", "observed": coverageMoved.Observed})
+		return
+	case errors.As(err, &unchained):
+		s.writeJSON(w, http.StatusConflict, map[string]any{"error": unchained.Error(), "reason": "audit_unchained", "detail": "audit_unchained", "unchained": unchained.Counts})
+		return
+	case errors.As(err, &auditMoved):
+		body := auditMovedBody(auditMoved)
+		body["detail"] = "audit_moved"
+		s.writeJSON(w, http.StatusConflict, body)
+		return
+	case err != nil:
+		// The detail goes to the log: a database error can name a table, a constraint or a value.
+		slog.Error("admin: drop-drained failed", "tenant_id", tid, "error", err)
+		s.writeError(w, http.StatusInternalServerError, "dropping the tenant failed")
+		return
+	}
+	if !res.AlreadyDropped && res.AuditExpectation == "none" {
+		slog.Warn("admin: dropped tenant with audit loss accepted", "tenant_id", tid, "caller", actor, "operator", operatorFromContext(r))
+	}
+	if !res.AlreadyDropped && res.AuditUnchainedLoss > 0 {
+		slog.Warn("admin: dropped tenant with unchained audit rows' loss accepted", "tenant_id", tid, "caller", actor, "operator", operatorFromContext(r), "count", res.AuditUnchainedLoss)
+	}
+	slog.Warn("admin: dropped tenant (drained)", "tenant_id", tid, "name", res.Tombstone.Name, "dropped_by", res.Tombstone.DroppedBy,
+		"already_dropped", res.AlreadyDropped, "incarnation", incarnation, "audit_expectation", res.AuditExpectation, "admin", op.IsAdmin(), "operator", operatorFromContext(r))
+	s.writeJSON(w, http.StatusOK, GuardedDropTenantReplyWire{DropTenantReplyWire: dropReplyBody(res, tid), Guarded: true})
 }

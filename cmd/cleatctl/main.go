@@ -24,6 +24,7 @@
 //	deploy plugin <name> <wasm>      — deploy a plugin WASM binary
 //	provision-tenant [flags]        — provision a tenant and save its provisional key over HTTP
 //	confirm-tenant [flags]          — confirm a saved provisional key over HTTP
+//	resume-drained <tenant-id> --incarnation <n> — back out a drained suspend over HTTP (cleat#3552)
 //	drop-tenant <tenant-id>          — permanently delete a tenant and all its data
 //	suspend-tenant <tenant-id>       — stop new work for a tenant, reversibly
 //	resume-tenant <tenant-id>        — undo suspend-tenant
@@ -90,6 +91,11 @@ func main() {
 			return
 		case "confirm-tenant":
 			if code := runConfirmTenant(plugin.WithNewTrace(context.Background()), args[1:], os.Stdout, os.Stderr); code != 0 {
+				osExit(code)
+			}
+			return
+		case "resume-drained":
+			if code := runResumeDrained(plugin.WithNewTrace(context.Background()), args[1:], os.Stdout, os.Stderr); code != 0 {
 				osExit(code)
 			}
 			return
@@ -269,6 +275,7 @@ Commands:
   deploy workflow <name> <wasm>   deploy a new workflow WASM binary
   provision-tenant [flags]      provision a tenant and save its provisional key over HTTP
   confirm-tenant [flags]        confirm a saved provisional key over HTTP
+  resume-drained <tenant-id> --incarnation <n>  back out a drained suspend over HTTP
   library publish <library> <bundle-version> <member.wasm>...  publish a workflow library bundle (cleat#3597)
   library list [<library>]        list published library bundles
   deploy plugin <name> <wasm>     deploy a plugin WASM binary

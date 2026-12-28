@@ -61,7 +61,7 @@ const (
 // interface, so a worker whose provisioner cannot do this answers 501 rather than every fake of the
 // interface having to grow a method.
 type recoveryKeyMinter interface {
-	MintRecoveryKey(ctx context.Context, tenantID uuid.UUID, description string) (auth.RecoveryKey, error)
+	MintRecoveryKey(ctx context.Context, tenantID uuid.UUID, description string, incarnation *int64) (auth.RecoveryKey, error)
 }
 
 // bareHex64 matches 64 hex digits that are not part of a longer hex run: the shape of an OAuth session token
@@ -73,6 +73,12 @@ var bareHex64 = regexp.MustCompile(`(?i)(?:^|[^0-9a-f])[0-9a-f]{64}(?:$|[^0-9a-f
 
 type recoveryKeyRequest struct {
 	Reason string `json:"reason" cleat:"required"`
+	// Incarnation, when present, binds the mint to one incarnation of the tenant (cleat#3552 S5c-2b): a
+	// tenant that was dropped and recreated under the same id is another incarnation, and the mint is refused
+	// (409 incarnation_moved) rather than handing its credential to the caller that meant the old one. Absent
+	// is the behaviour from before the field existed. A worker that does not know it refuses the body (400),
+	// so a caller that sends it is never silently unbound.
+	Incarnation *int64 `json:"incarnation,omitempty"`
 }
 
 // validateRecoveryReason returns the trimmed reason, or the sentence that says what is wrong with it. The
@@ -142,7 +148,7 @@ func (s *apiServer) handleRecoveryKey(w http.ResponseWriter, r *http.Request, te
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
-		s.writeError(w, http.StatusBadRequest, "invalid request body: expected {\"reason\": \"...\"}")
+		s.writeError(w, http.StatusBadRequest, "invalid request body: expected {\"reason\": \"...\"} and optionally an incarnation")
 		return
 	}
 	if dec.More() {
@@ -155,9 +161,22 @@ func (s *apiServer) handleRecoveryKey(w http.ResponseWriter, r *http.Request, te
 		return
 	}
 
-	key, err := minter.MintRecoveryKey(r.Context(), tid, "recovery key minted by an operator")
+	if body.Incarnation != nil && *body.Incarnation <= 0 {
+		s.writeError(w, http.StatusBadRequest, "incarnation must be a positive integer")
+		return
+	}
+
+	key, err := minter.MintRecoveryKey(r.Context(), tid, "recovery key minted by an operator", body.Incarnation)
 	var refused *auth.RecoveryRefusedError
+	var moved *auth.IncarnationMovedError
 	switch {
+	case errors.As(err, &moved):
+		// Logged and NOT written to the tenant's audit chain: the tenant that holds this id now is not the
+		// one the operator meant, and its chain is no place to record an operator's attempt on another.
+		slog.Warn("admin: recovery key refused, the tenant's incarnation moved", "tenant_id", tid, "requested_incarnation", moved.Requested,
+			"operator", operatorFromContext(r))
+		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "the tenant is not the incarnation the request names", "detail": "incarnation_moved"})
+		return
 	case errors.Is(err, auth.ErrTenantNotFound):
 		s.writeError(w, http.StatusNotFound, "not found")
 		return
