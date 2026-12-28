@@ -2337,6 +2337,7 @@ func (s *MySQLStore) RequestCancellationReceipt(ctx context.Context, workflowID,
 	return settleReceiptFor(workflowID, acted), err
 }
 
+// RequestCancellationGuardedReceipt refuses exactly as CancelWorkflowGuardedReceipt does, for the same reason (cleat#3552 S5e-3).
 func (s *MySQLStore) RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error) {
 	return SettleReceipt{}, adminErrorf(ErrAdminOpNotImplemented, "a guarded cancel names a tenant incarnation, and MySQL has no tenant row to lock (cleat#3552 S5e-3)")
 }
