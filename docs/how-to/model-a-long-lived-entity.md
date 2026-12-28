@@ -343,8 +343,8 @@ audit log.
 - **The receiver must reconcile and dedupe.** A call the engine re-executes after a crash, at
   the same step of the same run, returns the same delivery and writes no second row: the
   delivery id is derived from the tenant, workflow, run and step
-  (`plugins/notifications/host_functions.go`). The receiver still dedupes, because HTTP delivery
-  is retried until the receiver answers 2xx, so a lost response sends the same delivery again
+  (`plugins/notifications/host_functions.go`); a replay of a row a worker wrote before cleat#5300 still writes a second one. The receiver still dedupes, because HTTP delivery
+  is retried on a non-2xx (up to a ceiling, after which it ends `failed`), so a lost response sends the same delivery again
   (it carries one `X-Webhook-Delivery` id throughout). Dedupe on `order_id` plus the event type. The
   exit block notifies and audits before it publishes, so a failure there leaves a *failed* run
   with the last good state and not a decision nobody heard of.

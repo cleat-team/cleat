@@ -85,7 +85,10 @@ bounded in both size and rate.
 `notifications.send_webhook` is registered **`Idempotent: false`**. That makes
 the durability property observable rather than merely asserted: if the engine
 did not record the call, a worker that died after making it would make it again
-on resume, and the customer's CRM would receive the same event twice.
+on resume. Before cleat#5300 that meant a second delivery and the customer's CRM
+receiving the same event twice; since then a re-executed call finds its step's
+row and writes nothing, so the assertion below is on the log line as well as the
+count.
 
 So the scenario **kills the worker mid-run and asserts the count afterwards**:
 
@@ -258,7 +261,9 @@ watch a run move through `waiting_for_event` → `dispatching` → `dispatched` 
 > sync, deliver the inbound event, and watch one row appear. That row is the
 > connector's record of the dispatch; the crash-resume assertion in
 > `scripts/run-integration-hub-scenario.sh` is the same count, taken across a
-> real `SIGKILL`. A resumed run that re-executed the call would leave **two**.
+> real `SIGKILL`, plus the absence of the plugin's `delivery already created` log
+line. Before cleat#5300 a resumed run that re-executed the call left **two**
+rows; now it leaves one and logs that line.
 
 **A delivery's states are `pending`, `retrying`, `delivered`, `failed` and
 `cancelled` — there is no `dead_lettered`, and the page offers exactly those

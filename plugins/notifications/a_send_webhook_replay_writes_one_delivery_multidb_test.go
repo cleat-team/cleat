@@ -275,7 +275,10 @@ func TestSendWebhookReplayMultiDB(t *testing.T) {
 
 			t.Run("different_workflow_is_two_rows", func(t *testing.T) {
 				wh := seedWebhook(t, tenantA)
-				a, b := fresh(), fresh()
+				// Only the workflow id differs: run, tenant and step are shared.
+				a := fresh()
+				b := a
+				b.WorkflowID = "wf-5300-" + uuid.NewString()
 				ia, ib := mustSend(t, a, wh), mustSend(t, b, wh)
 				if ia == ib || countFor(t, wh) != 2 {
 					t.Fatalf("two workflows: ids %s/%s, %d rows; want two ids, 2 rows", ia, ib, countFor(t, wh))

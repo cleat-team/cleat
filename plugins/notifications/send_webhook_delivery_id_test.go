@@ -134,14 +134,27 @@ func TestSendWebhookDeliveryID(t *testing.T) {
 	})
 
 	// The scenario script's negative assertion is only meaningful if it greps
-	// the string the code logs. See replayLogMessage.
+	// the string the code logs. See replayLogMessage. The literal also appears
+	// in the script's comments, so a Contains over the whole file would stay
+	// green after the grep itself was reworded: only a non-comment line that
+	// runs grep over the literal counts.
 	t.Run("scenario_greps_the_replay_log_literal", func(t *testing.T) {
 		b, err := os.ReadFile("../../scripts/run-integration-hub-scenario.sh")
 		if err != nil {
 			t.Fatalf("read the scenario script: %v", err)
 		}
-		if !strings.Contains(string(b), replayLogMessage) {
-			t.Fatalf("scripts/run-integration-hub-scenario.sh does not contain %q", replayLogMessage)
+		found := false
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			if strings.Contains(line, "grep -c '"+replayLogMessage+"'") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("scripts/run-integration-hub-scenario.sh has no non-comment line running grep -c '%s'", replayLogMessage)
 		}
 	})
 }
