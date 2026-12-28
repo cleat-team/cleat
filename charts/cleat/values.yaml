@@ -124,10 +124,10 @@ api:
 # Every /api/admin/* route (drain, retention sweep, force-complete, force-fail, re-replay, step resolve)
 # answers 404 unless the worker runs with --enable-admin-api, which is what enabled: true passes.
 #
-# WHILE IT IS ON, ANY AUTHENTICATED API KEY OF ANY TENANT CAN DRAIN A WORKER AND TRIGGER A RETENTION
-# SWEEP over every tenant's data, because cleat has no operator credential yet (cleat#2169). Turn it on
-# only where every key you have issued is trusted to that degree. docs/operations/admin-api.md has the
-# list of which routes are worker-level and which are tenant-scoped.
+# WHILE IT IS ON, AN OPERATOR CREDENTIAL CAN DRAIN A WORKER AND TRIGGER A RETENTION SWEEP; a tenant key is
+# refused with 403 (cleat#5297, decided 2026-12-27). Turn it on only where your operator keys are trusted to
+# that degree. docs/operations/admin-api.md has the list of which routes are worker-level and which are
+# tenant-scoped.
 #
 # What the preStop hook does depends on it:
 #   enabled: true (and auth.adminApiKey or auth.existingSecret set)
@@ -152,10 +152,11 @@ adminApi:
 # block pod termination), and pods terminate without ever draining in-flight
 # work.
 #
-# Generate a key against your database once, out of band -- there is no way
-# for the chart to provision one for you, since cleat-worker only mints a
-# specific key value when told to write it to a real tenant_api_keys row:
-#   cleat-worker --db "$DATABASE_URL" --generate-api-key "00000000-0000-0000-0000-000000000000"
+# The hook's key must be an ADMIN-SCOPED OPERATOR key, not a tenant key: the drain route refuses a tenant key
+# with 403 (cleat#5297), and the hook's `|| true` swallows that, so the pod would terminate without draining.
+# The chart cannot tell which kind of key it was given. Mint one against your database out of band
+# (there is no way for the chart to provision one for you):
+#   cleatctl operator-key create --scope admin
 # Then either paste the result into adminApiKey below (the chart creates a
 # Secret for it) or store it in your own Secret and set existingSecret +
 # existingSecretKey instead.

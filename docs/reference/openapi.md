@@ -55,14 +55,19 @@ rewritten name (`a/b` as `a_b`) would start a different workflow.
   infrastructure probes also declare a `503` response. The checked tenant drop
   declares its `404` and `409` responses, the three drained tenant routes
   declare `400`, `404` and `409`, and `recovery-key` declares its `409`; the
-  drained routes name what they refuse in the `409` body's `detail`. Literal start operations
+  drained routes name what they refuse in the `409` body's `detail`. The three
+  operator-only worker operations, `POST /api/admin/drain`, `POST
+  /api/admin/retention/sweep` and `GET /api/admin/capabilities`, declare their
+  `403`, and `GET /api/admin/health` declares its tenant-key body as the second
+  alternative of its `2XX` (cleat#5297). Literal start operations
   declare `201` and `400`. Other concrete status codes and refusal reasons may
   appear in descriptions or handler documentation. A `requestBody` appears
   only when the operation supplies a schema.
 - The security requirements list credential schemes. Admin operations
   advertise operator bearer, tenant bearer, and tenant API-key header as
   alternatives. Individual handlers can restrict callers further. For example,
-  provisioning refuses tenant keys with 403.
+  provisioning, drain, the retention sweep and capabilities refuse tenant keys
+  with 403.
 - The run, history and version schemas include storage and topology fields for
   compatibility. The doc comments on the declared response types identify the
   fields a second implementation may omit. See cleat#4935.

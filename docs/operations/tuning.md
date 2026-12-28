@@ -380,7 +380,7 @@ especially one with an `older_than` override, which can scope far wider than the
 configured window — ask what it would remove:
 
 ```
-POST /api/admin/retention/sweep
+POST /api/admin/retention/sweep        (needs --enable-admin-api and an admin-scoped operator key)
 {"older_than": "720h", "dry_run": true}
 ```
 

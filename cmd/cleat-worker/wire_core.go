@@ -262,7 +262,7 @@ type HealthWire struct {
 	Reasons  []string `json:"reasons,omitempty"`
 }
 
-// AdminHealthWire is GET /api/admin/health: the facts the public bodies leave out.
+// AdminHealthWire is GET /api/admin/health for an operator credential: the facts the public bodies leave out.
 type AdminHealthWire struct {
 	Live                   bool                    `json:"live"`
 	Ready                  bool                    `json:"ready"`
@@ -275,6 +275,17 @@ type AdminHealthWire struct {
 	Draining               bool                    `json:"draining"`
 	Database               AdminHealthDatabaseWire `json:"database"`
 	Schema                 AdminHealthSchemaWire   `json:"schema"`
+}
+
+// AdminHealthTenantWire is GET /api/admin/health for a caller that is not an operator (cleat#5297): the facts
+// /livez and /readyz already publish, and none of AdminHealthWire's detail. It is a separate type rather than
+// AdminHealthWire with fields zeroed, because a zero database.reachable of false would be a lie.
+type AdminHealthTenantWire struct {
+	Live     bool     `json:"live"`
+	Ready    bool     `json:"ready"`
+	NotReady []string `json:"not_ready"`
+	Degraded []string `json:"degraded"`
+	Draining bool     `json:"draining"`
 }
 
 // AdminHealthDatabaseWire is the database arm of AdminHealthWire.
@@ -609,6 +620,7 @@ func init() {
 	// Extracted handler replies and hand-declared components.
 	registerComponent("HealthWire", HealthWire{})
 	registerComponent("AdminHealthWire", AdminHealthWire{})
+	registerComponent("AdminHealthTenantWire", AdminHealthTenantWire{})
 	registerComponent("AdminHealthDatabaseWire", AdminHealthDatabaseWire{})
 	registerComponent("AdminHealthSchemaWire", AdminHealthSchemaWire{})
 	registerComponent("KeyListWire", KeyListWire{})

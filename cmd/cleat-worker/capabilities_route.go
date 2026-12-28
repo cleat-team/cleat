@@ -23,10 +23,19 @@ import (
 // rebuilt per request because the change feed's availability is a database setting an
 // administrator may flip without a restart (design E25), so it is never cached at
 // startup.
+//
+// It requires an operator credential (cleat#5297). Every field of the advertisement is a statement about the
+// worker (deployment tier, served and disabled ids with the flags and database settings that decide them,
+// process limits) and none belongs to a tenant, so a tenant key has no detail of its own to be given and is
+// refused with 403 rather than handed a reduced body that would parse as a false report.
 func (s *apiServer) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		s.writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	// Before processShape, so a refused caller triggers no change-feed switch read (cleat#5297).
+	if !s.requireWorkerOperator(w, r) {
 		return
 	}
 	if s.worker == nil {

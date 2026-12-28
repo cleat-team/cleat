@@ -509,7 +509,7 @@ ORDER BY n_dead_tup DESC;
 ### Emergency retention cleanup
 
 If retention cleanup falls behind, use
-[`POST /api/admin/retention/sweep`](admin-api.md) to trigger the worker's retention
+[`POST /api/admin/retention/sweep`](admin-api.md) (an admin-scoped operator key) to trigger the worker's retention
 sweep with its configured cutoff and tenant scope. The historical example below
 bypassed the sweep's cutoff accounting.
 

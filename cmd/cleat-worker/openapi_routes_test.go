@@ -394,6 +394,41 @@ func TestTheDocumentIsDeterministic(t *testing.T) {
 	}
 }
 
+// TestTheOperatorOnlyAdminOperationsDeclareA403 carries cleat#5297's auth change in the document. The
+// security requirement cannot: securityFor renders every admin operation with the same three alternatives,
+// because the tenant arms are still how a key reaches the handler. What tells a client an operation refuses
+// a tenant key is the declared 403. GET health and GET drain still serve a tenant key and declare none.
+func TestTheOperatorOnlyAdminOperationsDeclareA403(t *testing.T) {
+	doc := fixtureDocument(t)
+	for _, tc := range []struct {
+		path, method string
+		refuses      bool
+	}{
+		{"/api/admin/drain", "post", true},
+		{"/api/admin/retention/sweep", "post", true},
+		{"/api/admin/capabilities", "get", true},
+		{"/api/admin/health", "get", false},
+		{"/api/admin/drain", "get", false},
+	} {
+		responses, ok := dig(t, doc, "paths", tc.path, tc.method, "responses").(map[string]any)
+		if !ok {
+			t.Fatalf("%s %s responses is not an object", tc.method, tc.path)
+		}
+		resp, has := responses["403"]
+		if has != tc.refuses {
+			t.Errorf("%s %s declares a 403 = %v, want %v", tc.method, tc.path, has, tc.refuses)
+			continue
+		}
+		if !has {
+			continue
+		}
+		schema := dig(t, resp, "content", "application/json", "schema", "$ref")
+		if schema != "#/components/schemas/Error" {
+			t.Errorf("%s %s 403 schema is %v, want the shared Error component", tc.method, tc.path, schema)
+		}
+	}
+}
+
 // TestTheDocumentCarriesThePinnedDetails pins the shapes this child fixes so
 // that the implementer of a later child cannot silently re-decide them: the
 // security shape (alternatives, not a conjunction), the admin marking, the

@@ -35,8 +35,9 @@ Flags must come before the workflow path. Exactly one of --deployment-tier and
 
   --deployment-tier <file>        judge against a tier advertisement file
   --worker-url <base-url>         judge against a running worker's served form;
-                                  the credential comes from CLEAT_API_KEY_FILE
-                                  or CLEAT_API_KEY, never from the URL
+                                  the credential, an admin-scoped operator key,
+                                  comes from CLEAT_API_KEY_FILE or CLEAT_API_KEY,
+                                  never from the URL
   --registry <file>               override the embedded capability registry (tests)
   --known-deployment-tiers <dir>  override the embedded known-tier set (tests)
   --json                          print the declared JSON report instead of text

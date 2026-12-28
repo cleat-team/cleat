@@ -102,7 +102,8 @@ var adminHealthRoute = &apiRoute{
 		examplePath: "/api/admin/health", auth: authOperator, admin: true,
 		tags: []string{"admin"}, summary: "Health detail this worker does not publish publicly",
 		responses: map[string]any{
-			"2XX": jsonBodyResponse("This worker's health detail.", refSchema("AdminHealthWire"), nil),
+			"2XX": anyOfBody("This worker's health detail: the full body for an operator credential, only the five public facts for any other key.",
+				"AdminHealthWire", "AdminHealthTenantWire"),
 		},
 	}},
 }
@@ -121,6 +122,7 @@ var adminCapabilitiesRoute = &apiRoute{
 		responses: map[string]any{
 			"2XX": jsonBodyResponse("The operator-contract view of what this process serves.",
 				refSchema("ServedAdvertisement"), nil),
+			"403": jsonBodyResponse("The caller holds no operator credential. Nothing was changed.", refSchema("Error"), nil),
 		},
 	}},
 }
@@ -148,6 +150,7 @@ var drainRoute = &apiRoute{
 			responses: map[string]any{
 				"2XX": jsonBodyResponse("The drain was started: 202. complete is never set by this operation.",
 					refSchema("DrainStatusWire"), nil),
+				"403": jsonBodyResponse("The caller holds no operator credential. Nothing was changed.", refSchema("Error"), nil),
 			},
 		},
 	},
@@ -190,6 +193,7 @@ var adminRetentionSweepRoute = &apiRoute{
 		responses: map[string]any{
 			"2XX": jsonBodyResponse("What the sweep did or would do, per arm: 200, or 207 when one arm failed and the others ran.",
 				refSchema("RetentionSweepResult"), nil),
+			"403": jsonBodyResponse("The caller holds no operator credential. Nothing was changed.", refSchema("Error"), nil),
 		},
 	}},
 }
