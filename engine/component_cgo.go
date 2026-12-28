@@ -2001,10 +2001,11 @@ func (b *wasmtimeBackend) ExecuteComponentCGo(
 	// is RESTARTED and not merely re-armed, because their guests use almost no guest time before the hold. The row that tells them apart is
 	// a_held_component_restarts_the_fence_on_real_wasmtime_timing_test.go (a guest that computes before and after the hold, sized to the machine; nightly, behind the timing
 	// tag, PYTHON ONLY); it goes red when restartFence is neutered and when Execute's registration is removed.
-	wasiConfig := wasmtime.NewWasiConfig()
-	wasiConfig.InheritStderr()
-	wasiConfig.SetEnv([]string{"PYTHONHOME", "PYTHONPATH"}, []string{"/", "/"})
-	store.SetWasi(wasiConfig)
+	// The one place a component's WASI is configured. Its stderr is bounded (cleat#5301); the environment is the two fixed variables the
+	// wasi:cli/environment row of wasi_policy.go pins.
+	if err := b.installGuestWasi(store, []string{"PYTHONHOME", "PYTHONPATH"}, []string{"/", "/"}); err != nil {
+		return nil, err
+	}
 
 	// THE DEFAULT-FATAL HALF OF THE WASI PREVIEW 2 POLICY (wasi_policy.go, cleat#1381): refuse before anything is linked, so an interface the table
 	// does not list never reaches wasmtime's own link error.

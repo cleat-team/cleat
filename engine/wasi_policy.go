@@ -99,7 +99,10 @@ var wasiPreview1Policy = map[string]wasiPolicyEntry{
 			"fragility as environ_* -- this describes cleat's configuration, not WASI."},
 	"fd_write": {wasiDeterministic,
 		"THE WEAKEST ENTRY IN THIS TABLE, and deliberately allowed anyway. It writes to " +
-			"the host's stderr under InheritStderr: not state, but an unrecorded side effect " +
+			"the host's stderr, capped at DefaultWasmtimeGuestStderrBytes per execution attempt " +
+			"and then one host marker line with the rest dropped (cleat#5301); a suspended core " +
+			"module resumes in a new store with a fresh budget, so the bound is per attempt and " +
+			"not per run id. Not state, but an unrecorded side effect " +
 			"that repeats on every replay, so it is not deterministic in the sense the other " +
 			"rows are. cleat's replayable path is DurableLog. It is allowed because refusing " +
 			"it removes a guest's panic output, which is the one thing you need when a guest " +
@@ -293,13 +296,13 @@ var wasiPreview2Policy = map[string]wasiP2Entry{
 	// REVERTED (see its entry above): the Go runtime parks a goroutine through it on paths that have nothing to do with a guest sleep, and refusing it
 	// made an OOM-killed workflow report success. The p2 reason is the same shape and it is a wait, not a read: what it waits ON is the clock.
 	"wasi:io/poll":             {wasiP2Deterministic, "the p2 poll_oneoff: blocking waits (stream reads, monotonic-clock subscriptions) go through it, so refusing it refuses all of stdio. Not replayable when the pollable is a real timer; that belongs to the clock (cleat#4396), not to this list. p1's poll_oneoff was reverted from fatal for the same reason."},
-	"wasi:io/streams":          {wasiP2Deterministic, "reads and writes on handles cleat hands out: stdin is closed, stdout is not inherited, stderr is the host's. See cli/stdin, cli/stdout, cli/stderr."},
+	"wasi:io/streams":          {wasiP2Deterministic, "reads and writes on handles cleat hands out: stdin is closed, stdout is not inherited, stderr is the host's and capped per execution (cleat#5301). See cli/stdin, cli/stdout, cli/stderr."},
 	"wasi:io/error":            {wasiP2Deterministic, "an error value; no state."},
 	"wasi:cli/environment":     {wasiP2Deterministic, wasiP2ConfigOnly + "The environment is two fixed variables (PYTHONHOME, PYTHONPATH), the arguments are empty and there is no initial cwd; it stops being true when anything is added to the WasiConfig."},
 	"wasi:cli/exit":            {wasiP2Deterministic, "already how a guest terminates (proc_exit's p2 form)."},
 	"wasi:cli/stdin":           {wasiP2Deterministic, wasiP2ConfigOnly + "No stdin is configured, so a read is EOF. As p1's fd_read, deterministic by accident."},
 	"wasi:cli/stdout":          {wasiP2Deterministic, wasiP2ConfigOnly + "Not inherited, so writes are discarded."},
-	"wasi:cli/stderr":          {wasiP2Deterministic, "THE WEAKEST ENTRY HERE, as p1's fd_write: InheritStderr writes to the host's stderr, an unrecorded side effect that repeats on every replay. Allowed because refusing it removes a guest's panic output, the one thing needed when it fails."},
+	"wasi:cli/stderr":          {wasiP2Deterministic, "THE WEAKEST ENTRY HERE, as p1's fd_write: a guest's stderr is written to the host's stderr, capped at DefaultWasmtimeGuestStderrBytes per execution (one host marker line, then the rest dropped; a component held through a wait keeps its budget, a retry or replay gets a new one), but it is still an unrecorded side effect that repeats on every replay. Allowed because refusing it removes a guest's panic output, the one thing needed when it fails."},
 	"wasi:cli/terminal-input":  {wasiP2Deterministic, "a resource type; the only way to get one is terminal-stdin, which reports none."},
 	"wasi:cli/terminal-output": {wasiP2Deterministic, "as terminal-input."},
 	"wasi:cli/terminal-stdin":  {wasiP2Deterministic, wasiP2ConfigOnly + "Reports no terminal because stdin is not one."},

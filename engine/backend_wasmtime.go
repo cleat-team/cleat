@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -63,6 +64,15 @@ type wasmMeta struct {
 type wasmtimeBackend struct {
 	engine  *wasmtime.Engine
 	handler HostHandler // current execution session
+
+	// guestStderrSink and guestStderrBudget are where a guest's stderr goes and how much of it is kept (cleat#5301). nil and 0 mean os.Stderr and
+	// DefaultWasmtimeGuestStderrBytes; nothing in production sets either, they are the seam the tests use to read what a guest wrote. Copied by
+	// PerExecution, which is the one that runs.
+	guestStderrSink   io.Writer
+	guestStderrBudget int
+	// guestStderrs are the writers THIS execution installed: one per store, which is what makes "per execution attempt" the unit of the budget.
+	// Execute resets it. Per-execution, like budget.
+	guestStderrs []*guestStderr
 
 	// wasiMonotonicNs backs CLOCK_MONOTONIC handed to WASI, and
 	// wasiMonotonicStart is the instant it counts from. Per-execution, same as
@@ -368,6 +378,9 @@ func (b *wasmtimeBackend) PerExecutionWithMemoryLimit(tenantInstanceTimeout time
 		// workflows to slog.Default(), which is the bug this field exists to
 		// fix -- and it would do so while the root backend looked correct.
 		logger: b.logger,
+		// Copied like the logger: a copy that dropped them would send a test's guest stderr to the real one while the root looked right.
+		guestStderrSink:   b.guestStderrSink,
+		guestStderrBudget: b.guestStderrBudget,
 	}
 }
 
@@ -857,6 +870,7 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 	b.interruptRequested = false
 	b.interruptArm = 0
 	b.interruptUnwindGranted = false
+	b.guestStderrs = nil
 	defer func() { b.store = nil }()
 	execTimeout, err := b.configureStore(ctx, store)
 	if err != nil {
@@ -913,11 +927,6 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 	b.envNeeded = meta.envNeeded
 	b.multiMemory = meta.multiMemory
 	needsWasi := meta.hasWasi
-	if needsWasi {
-		wasiConfig := wasmtime.NewWasiConfig()
-		wasiConfig.InheritStderr()
-		store.SetWasi(wasiConfig)
-	}
 
 	// Wrap context so host functions can find the session.
 	ctx = withHandler(ctx, session)
@@ -960,6 +969,16 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 		// callers actually saw, and it described decomposition's problems with
 		// the module rather than the real cause.
 		return b.ExecuteComponentCGo(ctx, wasmBytes, entryPoint, []byte(input), OutBufSize)
+	}
+
+	// A core module's stderr is bounded here (cleat#5301). This is AFTER the component dispatch on purpose: wasm.HasWasiImports is a substring test, and
+	// a componentized guest contains the bytes of wasi_snapshot_preview1 (the real Python component, 25 times), so needsWasi is true for it too, and
+	// installing here first would give a component's store two writers when only ExecuteComponentCGo's is ever used. Nothing between the old position
+	// and this one depends on WASI.
+	if needsWasi {
+		if err := b.installGuestWasi(store, nil, nil); err != nil {
+			return nil, err
+		}
 	}
 
 	// Compile the WASM module (cached by xxhash key, computed above).
