@@ -150,11 +150,66 @@ func TestTheReplayCallerKeyIsGosDurableCallKey(t *testing.T) {
 	}
 }
 
+// The fetch key is a format recorded into replay files, so it is pinned by a literal here, not by calling fetchKey on
+// both sides (which would agree with itself whatever it produced). Go's harness has no fetch family to mirror, so the
+// format is this harness's own contract (replay.go).
+func TestTheFetchKeyFormatIsPinned(t *testing.T) {
+	if got, want := fetchKey("POST", "https://a.test/x", `{"h":"1"}`, `{"b":2}`), `Fetch|POST|https://a.test/x|{"h":"1"}|{"b":2}`; got != want {
+		t.Fatalf("fetchKey = %q, want %q", got, want)
+	}
+	// Each component takes part: changing any one yields a different key.
+	base := fetchKey("GET", "https://a.test/", "{}", "")
+	for name, other := range map[string]string{
+		"method":  fetchKey("POST", "https://a.test/", "{}", ""),
+		"url":     fetchKey("GET", "https://b.test/", "{}", ""),
+		"headers": fetchKey("GET", "https://a.test/", `{"x":"1"}`, ""),
+		"body":    fetchKey("GET", "https://a.test/", "{}", "payload"),
+	} {
+		if other == base {
+			t.Errorf("changing the %s left the key unchanged", name)
+		}
+	}
+}
+
+// A recorded fetch is a hit only when headers and body match as well as method and URL; otherwise it is a divergence
+// served live.
+func TestAFetchWithOtherHeadersOrBodyIsAMiss(t *testing.T) {
+	recorded := hostCallRecord{
+		Function: "Fetch", Key: `Fetch|GET|https://a.test/|{"x":"1"}|payload`, Response: `{"status":200,"headers":{},"body":"A"}`,
+	}
+	cases := map[string][2]string{
+		"same":    {`{"x":"1"}`, "payload"},
+		"headers": {`{"x":"2"}`, "payload"},
+		"body":    {`{"x":"1"}`, "other"},
+	}
+	for name, c := range cases {
+		f := &scriptedFetcher{script: map[string]fetchScript{"GET https://a.test/": {Status: 200, Body: "LIVE"}}}
+		activeTape = newReplayTape([]hostCallRecord{recorded})
+		got, err := f.Fetch(context.Background(), "GET", "https://a.test/", c[0], c[1])
+		_, n := activeTape.freeze()
+		activeTape = nil
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		wantHit := name == "same"
+		if hit := strings.Contains(got, `"body":"A"`); hit != wantHit {
+			t.Errorf("%s: hit=%v, want %v (got %q)", name, hit, wantHit, got)
+		}
+		wantDiv := 1
+		if wantHit {
+			wantDiv = 0
+		}
+		if n != wantDiv {
+			t.Errorf("%s: divergence = %d, want %d", name, n, wantDiv)
+		}
+	}
+}
+
 // G8
 func TestAFetchHitLeavesNoRequestRow(t *testing.T) {
 	f := &scriptedFetcher{script: map[string]fetchScript{"GET https://b.test/": {Status: 200, Body: "B"}}}
 	activeTape = newReplayTape([]hostCallRecord{{
-		Function: "Fetch", Key: fetchKey("GET", "https://a.test/", "{}", ""), Response: `{"status":200,"headers":{},"body":"A"}`,
+		Function: "Fetch", Key: `Fetch|GET|https://a.test/|{}|`, Response: `{"status":200,"headers":{},"body":"A"}`,
 	}})
 	t.Cleanup(func() { activeTape = nil })
 
