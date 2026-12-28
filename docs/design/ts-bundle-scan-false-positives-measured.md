@@ -31,13 +31,16 @@ outside the workflow's own source, and would a correct workflow be refused?
   suppressed that code for the whole file, bundled dependency included.
 - **Only 4 of the 17 names had a reference outside the workflow's own source in any real cell:** `setTimeout` and
   `clearTimeout` (lodash-es `debounce`, true positives, READ `packages/cleat-ts/DIVERGENCES.md:20`), `crypto` (uuid, false positive) and
-  `Intl` (date-fns's `intlFormat`, only through a barrel import). The other 13 had **0** references in all 63 bundles;
-  one of them, `process`, still drew the `zod` finding above because arm A reads a method definition as a reference.
-- **The esbuild preamble and the SDK held no refused reference at all.** 0 of 374 hits were in the preamble. The SDK
-  region held one object key, `fetch` at `packages/cleat-ts/groups/utilities.ts:69`, which no rule counts.
-- **No narrower rule fixes everything.** "Direct call sites only" removes the `uuid` findings and the `zod` method, and
-  does so by no longer seeing `performance.now()`, `crypto.randomUUID()`, `Atomics.load()` or `Intl.X()`: it kept 4 of 10
-  planted known positives (section 5.3). "Outside the preamble" and "outside the SDK" change no number.
+  `Intl` (date-fns's `intlFormat`, only through a barrel import). The other 13 had **0** references in the 59
+  non-control bundles (the four controls of section 2.4 plant references on purpose); one of them, `process`, still drew
+  the `zod` finding above because arm A reads a method definition as a reference.
+- **The esbuild preamble and the SDK held no refused reference at all in a real bundle.** 0 of 374 hits (controls
+  included) were in the preamble. The SDK region held one object key, `fetch` at `packages/cleat-ts/groups/utilities.ts:69`,
+  which no rule counts; the only SDK reference is the `clearInterval(0)` planted in the `kp` control's scratch copy.
+- **No narrower rule fixes everything.** A "direct call sites only" rule removes the `uuid` findings, and it removes the
+  `zod` method only if a parser, not the tokenizer, decides what is a call (a text rule on `name(` keeps it, section
+  5.3). It does so by no longer seeing `performance.now()`, `crypto.randomUUID()`, `Atomics.load()` or `Intl.X()`: it
+  kept 4 of 10 planted known positives (section 5.3). "Outside the preamble" and "outside the SDK" change no number.
 
 ## 2. Method
 
@@ -59,7 +62,8 @@ outside the workflow's own source, and would a correct workflow be refused?
   (`packages/cleat-ts/build.sh:150-152`). Both heredocs were extracted from `build.sh` by `awk` and run verbatim (appendix B). `SRC_ROOT`
   was the workflow's directory, except for the sweep workflows, where it was `tests/typescript/testdata` so that `lib.ts`
   keeps the label `conformance/sweep/lib.ts`.
-- **63 bundles, each in both forms.** The four workflows with no third-party import (`examples/ts-workflow/workflow.ts`,
+- **63 bundles, each in both forms.** (60 distinct workflow sources: `hello`, `journey` and `plugins` are built once in
+  the core set and again among O1's 45.) The four workflows with no third-party import (`examples/ts-workflow/workflow.ts`,
   `hello`, `journey`, `plugins` under `tests/typescript/testdata/workflows/`); the four sweep workflows
   (`tests/typescript/testdata/sweep_npm/{zod,lodash_es,date_fns,uuid}.ts`, each `sweepNpm`, entry `m.sweepNpm()`);
   three constructed workflows: `deb` (lodash-es `debounce` and `throttle`, both called), `uuid_v5` (`v5` only),
@@ -156,13 +160,16 @@ site in the file for `mk`, section 4).
 
 ### 3.2 Per name, outside `workflow-own`
 
-Counts are **bundle-sites over the nine non-control bundles above** (a site that lands in three bundles counts three
-times). `key` is `{ name: v }` or a class or object key; `member-property` is `x.name`. Neither is a reference, and
+Counts are **bundle-sites over the nine core non-control bundles of 3.1**: the four with no third-party import
+(`ts-workflow`, `hello`, `journey`, `plugins`), the four sweep bundles and `deb`. A site that lands in three bundles counts three
+times. **Not in this table**: `uuid_v5` (0), `uuid_v4r` (the same 3 `crypto` sites as sweep `uuid`, so `crypto` is 3 bundle-sites
+here and 6 across 3.1), O1 (44 `fetch` keys in `sdk`, section 3.3) and the three O2 barrels, which add `setTimeout` +1
+(`lodash-es/_baseDelay.js:18`) and `Intl` 2 (`date-fns`); the `Where` column says where. `key` is `{ name: v }` or a class or object key; `member-property` is `x.name`. Neither is a reference, and
 neither arm of today's rule counts them.
 
 | Name | Rule | call | ref | typeof | `globalThis.x` | `shadowed-local` | key | member-property | Where (region) |
 |---|---|---|---|---|---|---|---|---|---|
-| `setTimeout` | TS001 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | dep:lodash-es 4 |
+| `setTimeout` | TS001 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | dep:lodash-es 4 (O2 barrel: +1) |
 | `setInterval` | TS001 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
 | `setImmediate` | TS001 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
 | `clearTimeout` | TS001 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | dep:lodash-es 2 |
@@ -170,7 +177,7 @@ neither arm of today's rule counts them.
 | `WeakRef` | TS002 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
 | `FinalizationRegistry` | TS002 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
 | `performance` | TS003 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
-| `crypto` | TS003 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | dep:uuid 3 |
+| `crypto` | TS003 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | dep:uuid 3 (`uuid_v4r`: the same 3) |
 | `SharedArrayBuffer` | TS004 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
 | `Atomics` | TS004 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
 | `fetch` | TS005 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | sdk (key) 3 |
@@ -178,14 +185,16 @@ neither arm of today's rule counts them.
 | `WebSocket` | TS005 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
 | `process` | TS005 | 0 | 0 | 0 | 0 | 0 | 2 | 1 | dep:zod (key) 2; dep:lodash-es (member) 1 |
 | `require` | TS005 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | dep:lodash-es (member) 2 |
-| `Intl` | TS006 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
+| `Intl` | TS006 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - here; 2 refs in the O2 date-fns barrel (3.3) |
 
 The three `fetch` keys are one source site, `packages/cleat-ts/groups/utilities.ts:69` (`fetch: (url, opts) => {`),
 traced through the map in `ts-workflow`, `journey` and `plugins`. The `process` key at `zod/v4/core/index.js:1` is an
 export alias (`process: () => processSchema`); the other, `json-schema-generator.js:73`, is a class method. The lodash-es
 `process` and `require` member properties are `freeGlobal.process` and `freeModule.require("util")` in `_nodeUtil.js:13,19`.
 
-**Sites of every reference outside `workflow-own`** (arm B, traced to the dependency's own source file and line):
+**Sites of every reference outside `workflow-own`** (arm B, traced to the dependency's own source file and line). A path
+such as `uuid/dist/rng.js:3` is relative to `node_modules/` and exists only after `npm ci --ignore-scripts` in
+`tests/typescript/testdata/sweep_npm`, at the versions in 2.1; it is not a path in the repository:
 
 | name | class | site |
 |---|---|---|
@@ -210,7 +219,7 @@ None of these 12 sits behind a `typeof` test. The `v4.js:4` test reads `crypto.r
 | O2: lodash barrel (`import * as`) | 1 | 2 (`unterminated string starting at 2163:39`) | n/a (UNMEASURED) | 7: dep:lodash-es `setTimeout` call 5; dep:lodash-es `clearTimeout` call 2 | 0 keys, 3 member-properties |
 | O2: zod barrel (`import * as`) | 1 | 2 (`unterminated string starting at 2672:36`) | n/a (UNMEASURED) | 0: 0 | 2 keys, 0 member-properties |
 
-O1 (every SDK-only workflow in `tests/typescript/testdata/workflows/`): **0 refused references outside the workflow's
+O1 (every workflow in `tests/typescript/testdata/workflows/`): **0 refused references outside the workflow's
 own source in 45 of 45**, arm A exit 0 on all, and the one `fetch` key in 44 of them (the 45th, `hello`, does not import the SDK).
 O2 added what the pinned named imports did not reach: **`setTimeout` in `lodash-es/_baseDelay.js:18`** (`delay` and
 `defer`) and **two `Intl` references in `date-fns/intlFormat.js:111` and `intlFormatDistance.js:198`**. The date-fns
@@ -292,7 +301,7 @@ scans the source (`packages/cleat-ts/build.sh:44-45`).
 
 | name(s) | outside `workflow-own` | verdict |
 |---|---|---|
-| `crypto` | 3, all in `uuid` | **false positive** for a workflow that passes `random`; absent from a `v5`-only bundle |
+| `crypto` | 3 per bundle, all in `uuid` (sweep `uuid` and `uuid_v4r`) | **false positive** for a workflow that passes `random`; absent from a `v5`-only bundle |
 | `process` (zod) | 0 references, 1 method definition | **false positive** in arm A only, once it can finish; 0 in arm B |
 | `setTimeout`, `clearTimeout` | 4 and 2 in lodash-es `debounce`; 1 more in `_baseDelay.js`, which `delay` and `defer` use | **true positives**: the function fails at run time if called (READ, `packages/cleat-ts/DIVERGENCES.md:20`). Importing `debounce` and never calling it is refused all the same |
 | `Intl` | 2, date-fns `intlFormat*`, only through `import *` | not reached by any pinned workflow; whether it would fail in the guest is UNMEASURED |
@@ -306,12 +315,17 @@ scans the source (`packages/cleat-ts/build.sh:44-45`).
 | rule | `uuid` (3) | lodash timers (6) | `zod` `process` | date-fns barrel `Intl` (2) | planted kept | what it costs |
 |---|---|---|---|---|---|---|
 | today's rules on the bundle | 3 | 6 | 1 (if it finished) | 2 | 10 of 10 | exit 2 on 3 of 4 deps |
-| **direct call sites only** (callee of `name(`/`new name(`) | **0** | 6 | **0** | **0** | **4 of 10** | misses `process.env`, `performance.now()`, `Atomics.load()`, `Intl.X()`, `typeof x`, `globalThis.x` |
-| exempt `typeof`-guarded | 3 | 6 | 1 | 2 | 8 of 10 | removes nothing real: 0 of the real sites is `typeof`-guarded |
+| **direct call sites, as text** (a token `name` followed by `(`) | **0** | 6 | **1** | **0** | **4 of 10** | a tokenizer can do it, but the `zod` method definition `process(schema, ...) {` is textually `name(` and stays; misses `process.env`, `performance.now()`, `Atomics.load()`, `Intl.X()`, `typeof x`, `globalThis.x` |
+| **direct call sites, as callee** (callee of a call or `new`, so a method definition is not one) | **0** | 6 | **0** | **0** | **4 of 10** | needs a parser, or a context rule on the previous token, to tell a definition from a call; the same misses |
+| exempt `typeof x` operands | 3 | 6 | 1 | 2 | 8 of 10 | removes nothing real: 0 of the real sites is a `typeof` operand |
+| exempt references inside a `typeof` guard (`typeof x === ... ? x...`) | 3 | 6 | 1 | 2 | 6 of 10 | also drops `process.env` and `new WeakRef` in `kp`'s `run()` (appendix C); removes nothing real: 0 of the real sites is guarded |
 | scope-resolved globals only (arm B) | 3 | 6 | **0** | 2 | 10 of 10 | needs a parser, not a tokenizer; `shadowed-local` hits in real bundles: 0 |
 | outside the esbuild preamble | 3 | 6 | 1 | 2 | 10 of 10 | no-op: 0 of 374 hits are in the preamble |
 | outside the SDK region | 3 | 6 | 1 | 2 | 9 of 10 | no-op on real bundles: 0 refused references in `sdk` |
 | `workflow-own` only (today's build) | 0 | 0 | 0 | 0 | 1 of 10 | no dependency coverage; it is the status quo |
+
+The two call-site rows differ in one cell, `zod`, and only because of what decides a callee: both are DERIVED (the arm A
+`zod` finding is the text `process(schema,`, section 3.5; arm B's classes give the callee reading).
 
 So: **a call-site rule is the only listed one that clears `uuid`, and it clears it by blinding the scan to the
 namespace-style use (`crypto.getRandomValues`, `performance.now`, `Atomics.*`, `Intl.*`) that most of TS003, TS004 and TS006 is about.**
@@ -401,10 +415,15 @@ func main() {
 		out.Exit = 1
 	}
 	if r.unmeasured == "" {
-		raw, _ := os.ReadFile(path)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			panic(err) // a failed read would otherwise report 0 suppressed sites
+		}
 		neu := strings.ReplaceAll(string(raw), "cleat-ts:", "xxxxxxxxx")
 		tmp := os.TempDir() + fmt.Sprintf("/scana-%d.ts", os.Getpid())
-		os.WriteFile(tmp, []byte(neu), 0o600)
+		if err := os.WriteFile(tmp, []byte(neu), 0o600); err != nil {
+			panic(err)
+		}
 		r2 := checkFile(tmp)
 		os.Remove(tmp)
 		have := map[string]bool{}
@@ -421,6 +440,10 @@ func main() {
 	fmt.Println(string(b))
 }
 ```
+
+The run behind this document used a version of this driver that ignored the `os.ReadFile` and `os.WriteFile` errors;
+the checks above were added afterwards and change no measured number. Had the write failed, the run would have reported
+0 suppressed sites; the controls `mk`, `mk!` and `kp` report non-zero ones, so it did not.
 
 Both arms, both region derivations, and the controls' counts come from this one script
 (`node analyze.mjs <bundle dir> <i|ii|n>`; `n` is the blanked copy). It reads `meta.json` (`cwd`, `srcroot`, `wf`, `mapdir`)
