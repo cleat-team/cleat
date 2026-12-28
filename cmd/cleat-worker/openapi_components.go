@@ -359,24 +359,32 @@ var operationDescriptions = map[[2]string]string{
 	{"DELETE", "/api/admin/tenants/{tenant}"}: adminRouteDescription +
 		" Send X-Confirm with the canonical tenant ID and X-Audit-Loss: accepted. Use drop-checked for X-Tenant-Incarnation or X-Audit-Expect.",
 	{"POST", "/api/admin/tenants/{tenant}/suspend-drained"}: adminRouteDescription + drainedRouteDescription +
-		" Suspends only if the tenant has no unsettled run, counted under its row's lock; an already suspended tenant that is drained succeeds. " +
+		" 409 `detail` is one of " + drainedGuardOrder + ", then unsettled_runs. " +
+		"Suspends only if the tenant has no unsettled run, counted under its row's lock; an already suspended tenant that is drained succeeds. " +
 		"A provision-scoped key reaches it for a tenant its principal created.",
 	{"POST", "/api/admin/tenants/{tenant}/drop-drained"}: adminRouteDescription + drainedRouteDescription +
-		" Send X-Confirm with the canonical tenant ID and exactly one of X-Audit-Expect or X-Audit-Loss: accepted; the incarnation is in the body, " +
+		" 409 `detail` is one of " + drainedGuardOrder + ", then not_suspended, unsettled_runs and the audit refusals (audit_moved, audit_unchained), in that order. " +
+		"A repeat for a tenant that is already gone checks incarnation_moved first, then fence_required and fence_moved, and takes no deadline. " +
+		"Send X-Confirm with the canonical tenant ID and exactly one of X-Audit-Expect or X-Audit-Loss: accepted; the incarnation is in the body, " +
 		"and X-Tenant-Incarnation is refused. A repeat of a drop that committed answers 200 already_dropped only for the fence that made the tombstone. " +
 		"A provision-scoped key reaches it for a tenant its principal created.",
 	{"POST", "/api/admin/tenants/{tenant}/resume-drained"}: adminRouteDescription + drainedRouteDescription +
-		" Admin scope only. Resumes only the incarnation the body names, compared on the locked row, and moves the tenant's fence.",
+		" The only 409 `detail` is incarnation_moved: there is no deadline and no fence to check. " +
+		"Admin scope only. Resumes only the incarnation the body names, compared on the locked row, and moves the tenant's fence.",
 }
 
-// drainedRouteDescription is what the three drained tenant routes (cleat#3552 S5c-2b) have in common. The
-// checks run in this order, after the tenant row's lock is held: not_after against the DATABASE clock
-// (request_expired), the fence's presence (fence_required) and value (fence_moved), then the incarnation
-// (incarnation_moved); resume-drained takes no deadline and no fence. Every reply carries "guarded": true,
-// and a reply without it came from a worker that has no such route. On MySQL the routes answer 501.
+// drainedRouteDescription is what the three drained tenant routes (cleat#3552 S5c-2b) have in common. Every
+// reply carries "guarded": true, and a reply without it came from a worker that has no such route. On MySQL
+// the routes answer 501. The 409 `detail` values differ by route, and each route's entry names its own, in
+// the order its store checks them: they are not one list, because resume-drained takes no deadline and no
+// fence, suspend-drained has no suspended precondition, and a drop-drained repeat of a tenant that is gone
+// checks the incarnation before the fence.
 const drainedRouteDescription = " A guarded write: every reply, errors included, carries \"guarded\": true, and a reply without it came from a worker that " +
-	"does not have the route. 409 `detail` is one of request_expired, fence_required, fence_moved, incarnation_moved, unsettled_runs and not_suspended, " +
-	"checked in that order after the tenant row's lock is taken. 501 on MySQL and on a sharded worker."
+	"does not have the route. 501 on MySQL and on a sharded worker."
+
+// drainedGuardOrder is the order checkDrained (auth/tenant_drained.go) refuses in, after the tenant row's lock is
+// taken: not_after against the DATABASE clock, the fence's presence and value, then the incarnation.
+const drainedGuardOrder = "request_expired, fence_required, fence_moved and incarnation_moved, checked in that order after the tenant row's lock is taken"
 
 // adminRouteDescription is emitted on every admin operation, because the
 // surprising part of /api/admin/* is not what it does but when it exists.

@@ -676,7 +676,7 @@ JSON value, a `not_after` that is not RFC 3339, or an absent or non-positive `in
 written. A `fence` or `not_after` field on `resume-drained`, which takes neither, is a `400`. The
 plain `/resume` takes **no body** and is unchanged.
 
-**The checks, in this order, after the tenant row's lock is held** (the order is the contract: a request that is wrong
+**The checks, in this order, after the tenant row's lock is held** (for a tenant that exists; the order is the contract: a request that is wrong
 in two ways answers the first):
 
 | # | Check | Refusal |
@@ -684,8 +684,17 @@ in two ways answers the first):
 | 3 | `not_after` against the **database's** clock, read after the lock, so time spent waiting for the lock counts. At or past it | `409 request_expired` |
 | 4 | the request carries a `fence` (suspend-drained and drop-drained) | `409 fence_required` |
 | 5 | the `fence` is the tenant's current one | `409 fence_moved` |
-| 6 | the `incarnation` is the tenant's (for a drop-drained of a tenant that is already gone, the tombstone's) | `409 incarnation_moved` |
+| 6 | the `incarnation` is the tenant's | `409 incarnation_moved` |
 | 7 | the write; for a drop, then `not_suspended`, `unsettled_runs` and the audit comparison, as the checked drop | the write, or `409` with that `detail` |
+
+That is the order for a tenant that exists. `suspend-drained` has no `not_suspended` step (it suspends, and a tenant that
+is already suspended is not refused for it) and its step 7 is `unsettled_runs` and then the write; `resume-drained` has
+only the incarnation compare. **A `drop-drained` of a tenant that is already gone has its own, shorter order**, because
+there is no live row to compare and the tombstone answers instead: the tombstone's `incarnation` first
+(`409 incarnation_moved`), then the fence (`409 fence_required`, then `409 fence_moved`, against the fence that made the
+tombstone), and no deadline check at all. A repeat that is wrong in two ways therefore answers `incarnation_moved` where
+the live-row order would have answered `fence_moved`. A tenant that is gone and has no tombstone, or one the caller may not
+see, is `404`.
 
 `resume-drained` takes no deadline and no fence: it is a back-out, and a back-out that expires is not one. It compares
 the incarnation on the locked row, resumes, and moves the fence like every resume.
