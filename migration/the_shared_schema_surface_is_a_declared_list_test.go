@@ -143,6 +143,12 @@ var (
 		// could pin the three below and 023 could not pin the function this
 		// one replaced.
 		"admin.in_flight_workflow_ids",
+		// Migration 036, cleat#3552 S5e. Locks the row of the tenant the session's context names and returns its
+		// incarnation. Shared because the row it locks is admin.tenants', which is shared by construction. It is a
+		// SECURITY DEFINER routine whose EXECUTE is revoked from PUBLIC, it is pinned SET search_path = pg_catalog,
+		// admin, and it qualifies every name it uses (admin.tenants, cleat.assert_tenant_set), so a later --schema
+		// migration cannot rebind it. It takes no argument, so it acts on no tenant but the session's own.
+		"admin.lock_tenant_incarnation",
 		"admin.record_schedule_coverage_mark",
 		"admin.revoke_plugin_from_tenant",
 		// Migration 091, cleat#1898. A trigger function on the shared

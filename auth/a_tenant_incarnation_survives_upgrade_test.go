@@ -31,6 +31,12 @@ func TestTenantIncarnationUpgrade(t *testing.T) {
 					if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") || strings.HasSuffix(e.Name(), "_a_tenant_has_an_incarnation.sql") {
 						continue
 					}
+					// The lock function reads the incarnation column. SQL Server binds a procedure's columns when
+					// it is created, so the old set, which has no such column, cannot create it. The second Run,
+					// which applies the whole set, does.
+					if strings.HasSuffix(e.Name(), "_a_lock_tenant_incarnation.sql") {
+						continue
+					}
 					body, err := os.ReadFile(dir + "/" + e.Name())
 					if err != nil {
 						t.Fatal(err)

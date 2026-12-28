@@ -429,8 +429,12 @@ var tenantPredicateAllowlist = map[string]stmtExemption{
 	// engine store's function is now ResolveAPIKey: ResolveTenantFromAPIKey answers through it.
 	// Moved again when cleat#4514 added the four act_on_behalf grant columns to the projection; same statement,
 	// same reason, text only. The function is now ResolveAPIKeyGrant, which ResolveAPIKey answers through.
-	"tenant_store.go:resolveAPIKeyStmt#e197638c4742": {
-		SQL:    "select lower(convert(nvarchar(36), tenant_id)), lower(convert(nvarchar(36), ke",
+	// Moved again when cleat#3552 S5e joined admin.tenants for the tenant row's incarnation. Same statement,
+	// same reason (the tenant is still the unknown being resolved, and the new ON compares two columns, not a
+	// column to a parameter), text only. This entry and the engine store's below no longer share a digest: the
+	// engine store's statement does not join, and stays legacy by design.
+	"tenant_store.go:resolveAPIKeyStmt#b192c325383d": {
+		SQL:    "select lower(convert(nvarchar(36), k.tenant_id)), lower(convert(nvarchar(36), ",
 		Reason: mustNotScope,
 	},
 	"mssql_deployment.go:ResolveAPIKeyGrant#e197638c4742": {

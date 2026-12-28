@@ -213,7 +213,11 @@ var keysRoute = &apiRoute{
 					"Other values or an omitted parameter select the newest 200 keys, including revoked and expired keys. "+
 					"The database clock selects live keys and the worker clock computes status, so a near-expiry key may have an expired status in a live listing. "+
 					"The listing omits secrets.",
-					refSchema("KeyListWire"), noStoreHeader()),
+					refSchema("KeyListWire"), map[string]any{
+						"Cache-Control": noStoreHeader()["Cache-Control"],
+						tenantIncarnationHeader: headerObject("The incarnation of the tenant the authenticating key resolved to, read in the key's own resolution statement and never from a later read of the tenant row. "+
+							"Absent on MySQL, on a worker that predates it, and when the key's resolver reports none.", "integer", false),
+					}),
 			},
 		},
 		{

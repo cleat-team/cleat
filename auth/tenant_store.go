@@ -291,40 +291,71 @@ func (s *TenantStore) ResolveAPIKey(ctx context.Context, keyHash []byte) (tenant
 
 // ResolveAPIKeyGrant is ResolveAPIKey plus the key's act_on_behalf grant (cleat#4514 S3), read in the same
 // statement. It satisfies GrantResolver. actOnBehalf is false for a key with no grant, whatever the other
-// three values hold (a NULL column scans as its zero value).
+// three values hold (a NULL column scans as its zero value). It answers through ResolveAPIKeyIncarnation, the
+// one scan of the one statement, and drops the incarnation.
 func (s *TenantStore) ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, actOnBehalf bool, issuer, audience string, maxAgeSeconds int64, err error) {
+	rk, err := s.ResolveAPIKeyIncarnation(ctx, keyHash)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, false, "", "", 0, err
+	}
+	return rk.TenantID, rk.KeyID, rk.ActOnBehalf, rk.Issuer, rk.Audience, rk.MaxAgeSeconds, nil
+}
+
+// TenantStore is the only IncarnationResolver. Asserted in production code so it is always compiled: an
+// optional interface that its one implementer quietly stops satisfying is a mechanism wired to nothing
+// (cleat#3552 S5e).
+var _ IncarnationResolver = (*TenantStore)(nil)
+
+// ResolveAPIKeyIncarnation is ResolveAPIKeyGrant as a struct, plus the incarnation of the key's tenant row
+// (cleat#3552 S5e). It is the only scan of resolveAPIKeyStmt, so the tenant, the key, the grant and the
+// incarnation come from one statement and cannot disagree. On MySQL it reports HasIncarnation=false (D41):
+// MySQL has no admin.tenants to join, and the guarded routes answer 501 there.
+func (s *TenantStore) ResolveAPIKeyIncarnation(ctx context.Context, keyHash []byte) (ResolvedKey, error) {
 	var (
 		flag    sql.NullBool
 		gIssuer sql.NullString
 		gAud    sql.NullString
 		gMaxAge sql.NullInt64
+		inc     sql.NullInt64
 	)
-	// SQL Server returns UNIQUEIDENTIFIER in a byte order the uuid package does
-	// not scan directly, so BOTH columns are converted in the projection and parsed
-	// here -- the same shape as MSSQLStore.ResolveAPIKey (engine/mssql_deployment.go).
-	// engine's TestMSSQLUUIDColumnsAreConvertedInProjections enforces this across
-	// the tree and caught the first version of this function, which selected the
-	// raw column.
-	if s.dialect == DialectMSSQL {
+	rk := ResolvedKey{}
+	switch s.dialect {
+	case DialectMSSQL:
+		// SQL Server returns UNIQUEIDENTIFIER in a byte order the uuid package does
+		// not scan directly, so BOTH columns are converted in the projection and parsed
+		// here -- the same shape as MSSQLStore.ResolveAPIKey (engine/mssql_deployment.go).
+		// engine's TestMSSQLUUIDColumnsAreConvertedInProjections enforces this across
+		// the tree and caught the first version of this function, which selected the
+		// raw column.
 		var rawTenant, rawKey string
-		if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&rawTenant, &rawKey, &flag, &gIssuer, &gAud, &gMaxAge); err != nil {
-			return uuid.Nil, uuid.Nil, false, "", "", 0, err
+		if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&rawTenant, &rawKey, &flag, &gIssuer, &gAud, &gMaxAge, &inc); err != nil {
+			return ResolvedKey{}, err
 		}
 		tenantID, err := uuid.Parse(rawTenant)
 		if err != nil {
-			return uuid.Nil, uuid.Nil, false, "", "", 0, fmt.Errorf("resolve tenant from api key: parse tenant uuid: %w", err)
+			return ResolvedKey{}, fmt.Errorf("resolve tenant from api key: parse tenant uuid: %w", err)
 		}
 		keyID, err := uuid.Parse(rawKey)
 		if err != nil {
-			return uuid.Nil, uuid.Nil, false, "", "", 0, fmt.Errorf("resolve tenant from api key: parse key uuid: %w", err)
+			return ResolvedKey{}, fmt.Errorf("resolve tenant from api key: parse key uuid: %w", err)
 		}
-		return tenantID, keyID, flag.Valid && flag.Bool, gIssuer.String, gAud.String, gMaxAge.Int64, nil
+		rk.TenantID, rk.KeyID = tenantID, keyID
+	case DialectMySQL:
+		// The MySQL statement selects no incarnation column and stays byte-identical to what shipped.
+		if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&rk.TenantID, &rk.KeyID, &flag, &gIssuer, &gAud, &gMaxAge); err != nil {
+			return ResolvedKey{}, err
+		}
+	default:
+		if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&rk.TenantID, &rk.KeyID, &flag, &gIssuer, &gAud, &gMaxAge, &inc); err != nil {
+			return ResolvedKey{}, err
+		}
 	}
-
-	if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&tenantID, &keyID, &flag, &gIssuer, &gAud, &gMaxAge); err != nil {
-		return uuid.Nil, uuid.Nil, false, "", "", 0, err
-	}
-	return tenantID, keyID, flag.Valid && flag.Bool, gIssuer.String, gAud.String, gMaxAge.Int64, nil
+	rk.ActOnBehalf = flag.Valid && flag.Bool
+	rk.Issuer, rk.Audience, rk.MaxAgeSeconds = gIssuer.String, gAud.String, gMaxAge.Int64
+	// A NULL incarnation (the LEFT JOIN found no tenant row, or the column is NULL) is "no incarnation",
+	// never zero.
+	rk.Incarnation, rk.HasIncarnation = inc.Int64, inc.Valid
+	return rk, nil
 }
 
 // resolveAPIKeyStmt mirrors createAPIKeyStmt: same table per dialect, same
@@ -336,6 +367,14 @@ func (s *TenantStore) ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (t
 // default for every key created before migration 105/104/105 landed, and for
 // any manually-provisioned service key since), so that half of the OR is what
 // keeps every existing key authenticating exactly as before this change.
+//
+// cleat#3552 S5e: the PostgreSQL and SQL Server statements also return the tenant row's incarnation, so the
+// key names the incarnation it authenticated as in the SAME statement. The join is a LEFT JOIN on purpose:
+// it exists for one more column, and no key may change whether it authenticates (the WHERE is untouched, and
+// is deliberately left unqualified: of the names it uses, only tenant_id exists on both tables and the
+// projection and the ON qualify that one). A missing tenant row reads as a NULL incarnation, which is "no
+// incarnation". On SQL Server the table hint holds the key row's shared lock to the end of the statement, so
+// a concurrent UPDATE of that key row waits for it; the statement's cost is UNMEASURED.
 func resolveAPIKeyStmt(dialect string) string {
 	switch dialect {
 	case DialectMySQL:
@@ -343,9 +382,9 @@ func resolveAPIKeyStmt(dialect string) string {
 		// the keys live in the base database the DSN names.
 		return `SELECT tenant_id, key_id, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM tenant_api_keys WHERE key_hash = ? AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > NOW(6))`
 	case DialectMSSQL:
-		return `SELECT LOWER(CONVERT(NVARCHAR(36), tenant_id)), LOWER(CONVERT(NVARCHAR(36), key_id)), act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE key_hash = @p1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`
+		return `SELECT LOWER(CONVERT(NVARCHAR(36), k.tenant_id)), LOWER(CONVERT(NVARCHAR(36), key_id)), act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds, t.incarnation FROM admin.tenant_api_keys k WITH (REPEATABLEREAD) LEFT JOIN admin.tenants t ON t.tenant_id = k.tenant_id WHERE key_hash = @p1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`
 	default:
-		return `SELECT tenant_id, key_id, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE key_hash = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`
+		return `SELECT k.tenant_id, key_id, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds, t.incarnation FROM admin.tenant_api_keys k LEFT JOIN admin.tenants t ON t.tenant_id = k.tenant_id WHERE key_hash = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`
 	}
 }
 
