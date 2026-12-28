@@ -4306,7 +4306,9 @@ func (w *Worker) dispatchLoop() {
 			if byPass && w.tenantRotation.passIncomplete() {
 				// The pass over the tenant list is not finished: the next chunk now, idleTicks unchanged
 				// (cleat#3552). --idle-pass-chunk-gap, when set, is the least wait first (cleat#4712); a
-				// wake cuts it short and resets the ladder, so the gap never delays NOTIFY, a timer or a reclaim.
+				// wake cuts that one gap short and resets the ladder. It names no tenant, so the pass carries on
+				// from the rotation cursor and takes its remaining gaps: a run in a later tenant is still up to
+				// (chunks - 1) x gap late.
 				if w.idlePassChunkGap > 0 {
 					stop, woke := w.idleWait(w.idlePassChunkGap)
 					if stop {
