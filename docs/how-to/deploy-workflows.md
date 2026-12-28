@@ -402,8 +402,9 @@ serves what the workflow calls has started once**, or the deploy must say it is 
 
     POST /api/definitions   {..., "allow_missing_capabilities": true}
 
-The field name must be spelled exactly: unknown JSON fields are ignored, so a misspelt name silently means
-`false`. An override changes **only the deploy that carries it**, is logged at `WARN`, and is **recorded, not
+The field name must be spelled exactly. Before cleat#5318 unknown JSON fields were ignored, so a misspelt name silently meant
+`false`; an unknown field on `POST /api/definitions`, or data after the JSON object, is now a `400` that names the field, and
+nothing is written. An override changes **only the deploy that carries it**, is logged at `WARN`, and is **recorded, not
 just logged**: before the definition is written, one append-only row goes into
 `admin.capability_admission_overrides` (the tenant, the definition and version, who asked, and each missing id
 with its code and detail). If that row cannot be written the deploy is **refused** with `501` and nothing else

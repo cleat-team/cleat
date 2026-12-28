@@ -73,7 +73,7 @@ All READ at `b19cc225`.
 11. The definition write is one transaction per store (PG `engine/store_deployment.go` near `:309-320`; MySQL
     `engine/mysql_ops.go` near `:1028`, READ COMMITTED `:1006-1013`; SQL Server `engine/mssql_deployment.go:430`, `:497`).
     cleat#4878 S1 (`765d8227`) is the precedent for a new `workflow_defs` column. The sharded pre-pass runs under
-    `lockDefFanOut` (`engine/sharded_store_defs.go:210-250`). The deploy body ignores unknown fields (`server.go:81`). A
+    `lockDefFanOut` (`engine/sharded_store_defs.go:210-250`). Until cleat#5318 the deploy body ignored unknown fields (`server.go:81`); it now refuses one with a 400 naming it. A
     worker refuses a schema that is behind and tolerates one that is ahead (`cmd/cleat-worker/schema_verify.go:20-44`).
 12. Writers of `workflow_defs` (`git grep -nE 'INSERT INTO workflow_defs|MERGE.*workflow_defs' -- '*.go' ':!*_test.go'`): HTTP
     `handleCreateDefinition`; `cleatctl deploy workflow` (`cmd/cleatctl/deploy.go:356`, unchanged-binary skip `:262-282`);

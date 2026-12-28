@@ -112,8 +112,10 @@ type createDefRequest struct {
 	// (cleat#4946, design tier-capabilities.md §9.9): without it a definition whose module
 	// requires a call.* id no worker in the pool has ever served is refused with 422. With it
 	// the deploy proceeds, the missing ids are logged at WARN, and one append-only row is
-	// written to admin.capability_admission_overrides. The docs spell this name exactly:
-	// decodeBody does not reject unknown fields, so a misspelt name silently means false.
+	// written to admin.capability_admission_overrides. The docs spell this name exactly.
+	// Until cleat#5318 the deploy body was decoded with decodeJSONBody, which does not
+	// reject unknown fields, so a misspelt name silently meant false; it is now decoded
+	// with decodeStrictJSONBody, so a misspelt name is a 400 that names it.
 	AllowMissingCapabilities bool `json:"allow_missing_capabilities,omitempty"`
 }
 
@@ -623,7 +625,7 @@ func terminateBodyLimit() bodyLimit {
 // the same omission. TestEveryBoundedBodyGoesThroughTheHelper fails if a
 // MaxBytesReader call appears outside this function.
 func (s *apiServer) decodeJSONBody(w http.ResponseWriter, r *http.Request, lim bodyLimit, dst any) bool {
-	return s.decodeBody(w, r, lim, dst, false)
+	return s.decodeBody(w, r, lim, dst, bodyDecodeOpts{})
 }
 
 // decodeOptionalJSONBody is decodeJSONBody where an EMPTY body is a supported
@@ -636,7 +638,33 @@ func (s *apiServer) decodeJSONBody(w http.ResponseWriter, r *http.Request, lim b
 // errors.Is(err, io.EOF) does not match -- cleat#1337 turns on those two being
 // distinguishable, so the carve-out is for io.EOF only and stays that way.
 func (s *apiServer) decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, lim bodyLimit, dst any) bool {
-	return s.decodeBody(w, r, lim, dst, true)
+	return s.decodeBody(w, r, lim, dst, bodyDecodeOpts{allowEmpty: true})
+}
+
+// decodeStrictJSONBody is decodeJSONBody that also refuses an unknown field and
+// anything after the JSON object.
+//
+// Only the deploy route (handleCreateDefinition) uses it, and it must stay that
+// way until another route's clients have been audited: cleat#5318. A deploy body
+// carries two safety overrides (allow_missing_plugins, allow_missing_capabilities)
+// that default to false, so a misspelt override name decoded cleanly as false and
+// the caller saw a refusal that contradicted their request. Here it is a 400 that
+// names the field, and nothing has been stored.
+//
+// It is a mode of decodeBody rather than a second function because the body bound
+// and its 413 translation live in decodeBody alone
+// (TestEveryBoundedBodyGoesThroughTheHelper).
+func (s *apiServer) decodeStrictJSONBody(w http.ResponseWriter, r *http.Request, lim bodyLimit, dst any) bool {
+	return s.decodeBody(w, r, lim, dst, bodyDecodeOpts{strict: true})
+}
+
+// bodyDecodeOpts selects what decodeBody accepts beyond the default. Two bools
+// would be indistinguishable at a call site.
+type bodyDecodeOpts struct {
+	// allowEmpty makes an empty body (io.EOF) a success.
+	allowEmpty bool
+	// strict refuses an unknown field and any data after the first JSON value.
+	strict bool
 }
 
 // readBody bounds the request body and returns it unparsed, writing the
@@ -664,16 +692,32 @@ func (s *apiServer) readBody(w http.ResponseWriter, r *http.Request, lim bodyLim
 	return body, true
 }
 
-func (s *apiServer) decodeBody(w http.ResponseWriter, r *http.Request, lim bodyLimit, dst any, allowEmpty bool) bool {
+func (s *apiServer) decodeBody(w http.ResponseWriter, r *http.Request, lim bodyLimit, dst any, opts bodyDecodeOpts) bool {
 	if r.Body == nil {
 		return true
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, lim.max)
-	err := json.NewDecoder(r.Body).Decode(dst)
+	dec := json.NewDecoder(r.Body)
+	if opts.strict {
+		dec.DisallowUnknownFields()
+	}
+	err := dec.Decode(dst)
+	if err == nil && opts.strict {
+		// The same check the drained routes make (decodeCancelGuarded): a second
+		// value after the object is not part of the request. Token skips trailing
+		// whitespace and answers io.EOF for it. A limit reached inside that
+		// whitespace surfaces here, as *http.MaxBytesError, and takes the 413 arm.
+		if _, terr := dec.Token(); !errors.Is(terr, io.EOF) {
+			err = terr
+			if terr == nil || !errors.As(terr, new(*http.MaxBytesError)) {
+				err = errors.New("unexpected data after the request object")
+			}
+		}
+	}
 	switch {
 	case err == nil:
 		return true
-	case allowEmpty && errors.Is(err, io.EOF):
+	case opts.allowEmpty && errors.Is(err, io.EOF):
 		return true
 	}
 	var maxErr *http.MaxBytesError
@@ -3922,8 +3966,11 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 	// This one said "body too large" under a 400 -- the message and the status
 	// contradicting each other in a single response, on the WASM upload, which
 	// is the most legitimate 413 in the API. cleat#1338.
+	//
+	// The decode is strict (cleat#5318): an unknown field or data after the object is
+	// a 400 and nothing is stored, so a misspelt override name cannot read as false.
 	var req createDefRequest
-	if !s.decodeJSONBody(w, r, s.definitionBodyLimit(), &req) {
+	if !s.decodeStrictJSONBody(w, r, s.definitionBodyLimit(), &req) {
 		return
 	}
 
