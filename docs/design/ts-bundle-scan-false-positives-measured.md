@@ -38,8 +38,8 @@ outside the workflow's own source, and would a correct workflow be refused?
   included) were in the preamble. The SDK region held one object key, `fetch` at `packages/cleat-ts/groups/utilities.ts:69`,
   which no rule counts; the only SDK reference is the `clearInterval(0)` planted in the `kp` control's scratch copy.
 - **No narrower rule fixes everything.** A "direct call sites only" rule removes the `uuid` findings, and it removes the
-  `zod` method only if a parser, not the tokenizer, decides what is a call (a text rule on `name(` keeps it, section
-  5.3). It does so by no longer seeing `performance.now()`, `crypto.randomUUID()`, `Atomics.load()` or `Intl.X()`: it
+  `zod` method only if something decides what is a call beyond the text `name(`: a parser, or a rule on the token after
+  the closing `)` (`{` means a definition; DERIVED, UNMEASURED), where a text rule on `name(` keeps it (section 5.3). It does so by no longer seeing `performance.now()`, `crypto.randomUUID()`, `Atomics.load()` or `Intl.X()`: it
   kept 4 of 10 planted known positives (section 5.3). "Outside the preamble" and "outside the SDK" change no number.
 
 ## 2. Method
@@ -316,7 +316,7 @@ scans the source (`packages/cleat-ts/build.sh:44-45`).
 |---|---|---|---|---|---|---|
 | today's rules on the bundle | 3 | 6 | 1 (if it finished) | 2 | 10 of 10 | exit 2 on 3 of 4 deps |
 | **direct call sites, as text** (a token `name` followed by `(`) | **0** | 6 | **1** | **0** | **4 of 10** | a tokenizer can do it, but the `zod` method definition `process(schema, ...) {` is textually `name(` and stays; misses `process.env`, `performance.now()`, `Atomics.load()`, `Intl.X()`, `typeof x`, `globalThis.x` |
-| **direct call sites, as callee** (callee of a call or `new`, so a method definition is not one) | **0** | 6 | **0** | **0** | **4 of 10** | needs a parser, or a context rule on the previous token, to tell a definition from a call; the same misses |
+| **direct call sites, as callee** (callee of a call or `new`, so a method definition is not one) | **0** | 6 | **0** | **0** | **4 of 10** | telling a definition from a call needs a parser, or a rule on the token after the matching `)`: `{` there means a definition, since esbuild ends a call statement with `;` (the previous token cannot decide it: a method `process(s) {` and a call `process(s);` both follow `{` or `}`). The `)` rule is DERIVED, **UNMEASURED**: it was not run on the `zod` bundle (the section 3.5 probe, with the match extended to the closing `)`, would settle it), and a tokenizer narrowed this way still exits 2 on 3 of the 4 dependencies; the same misses |
 | exempt `typeof x` operands | 3 | 6 | 1 | 2 | 8 of 10 | removes nothing real: 0 of the real sites is a `typeof` operand |
 | exempt references inside a `typeof` guard (`typeof x === ... ? x...`) | 3 | 6 | 1 | 2 | 6 of 10 | also drops `process.env` and `new WeakRef` in `kp`'s `run()` (appendix C); removes nothing real: 0 of the real sites is guarded |
 | scope-resolved globals only (arm B) | 3 | 6 | **0** | 2 | 10 of 10 | needs a parser, not a tokenizer; `shadowed-local` hits in real bundles: 0 |
