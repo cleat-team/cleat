@@ -1,0 +1,13 @@
+cleat#5301 (review E5): cap guest stderr per run on both module paths, truncating with one marker line
+
+Read cleat#5301, review-2026-12-27/02-findings-cleat.md E5, engine/backend_wasmtime.go:886 (`wasiConfig.InheritStderr()` for core modules), engine/component_cgo.go:2005 (the same for components), engine/wasmtime_wasi.go (registerWasiStubs; DefineWasi), engine/wasi_policy.go:296-307 (the wasi:cli/stderr / wasi:io/streams policy rows and the test that pins the table), the wasmtime-go v51 WasiConfig API in the module cache (what bounded sink it offers: SetStderrFile, InheritStderr, pipes), and how the engine already caps a guest-to-host byte stream (limitedBuffer, engine/component_precompile_cgo.go:278-280). One PR.
+
+**1. A per-run byte budget for guest stderr on BOTH paths** — core-module WASI preview1 (fd 2 via fd_write) and component `wasi:cli/stderr`. Pick a default (a named constant, in the same spirit as the engine's other caps) and state whether "per run" means per execution attempt or per run id and why. Bytes beyond the budget are dropped, and ONE marker line is emitted saying output was truncated after N bytes — never the guest's bytes, and the marker itself counts against nothing (it is the host's). No guest byte reaches the unbounded host stderr once the budget is spent.
+
+**2. Docs.** Update the `wasi:cli/stderr` row in engine/wasi_policy.go (and the `wasi:io/streams` stdout/ stderr wording if it changes) so the table still tells the truth, plus any doc that describes InheritStderr for guests. Changelog.
+
+**3. Tests.** Budget respected on each path (a guest/probe writing over budget yields at most budget bytes plus one marker); output under budget is unchanged; the marker appears once; mutants (budget ignored → red; marker per write → red). If wasmtime-go's API cannot give a bounded writer for one path, say in the PR what you read and choose the smallest bounded mechanism that works (e.g. a pipe drained into a capped writer, or SetStderrFile to a file truncated with the marker); do not leave a path uncapped silently.
+
+Verify: `go test ./engine/... -count=1`, `gofmt -l`, `go vet ./...`, `go build ./...`, the repo's tree-scanning guards; the wasi policy table test. Not in scope: stdout (it is not inherited); log volume elsewhere.
+
+PR: READY; `Closes #5301` on its own line; body Summary, Verification (each command with its result line), Deviations (or none), Not done, every `file:line` cite true at the pushed head; branch `feature/cleat-5301-guest-stderr-budget`; merge by the agent; never merge on red.
