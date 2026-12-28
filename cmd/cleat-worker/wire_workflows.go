@@ -193,6 +193,13 @@ type GuardedErrorWire struct {
 	Guarded bool   `json:"guarded"`
 }
 
+// GuardedScheduleReplyWire is the 200 body of POST /api/schedules/{name}/set-enabled-guarded: `status` is `enabled` or `disabled`, and `guarded` is always true, as on every reply of the route
+// (cleat#3552 S5e).
+type GuardedScheduleReplyWire struct {
+	Status  string `json:"status"`
+	Guarded bool   `json:"guarded"`
+}
+
 // RetryReplyWire is the 200 body of POST /api/workflows/{id}/retry.
 type RetryReplyWire struct {
 	ID     string `json:"id"`
@@ -378,6 +385,7 @@ func init() {
 	registerComponent("SettleReplyWire", SettleReplyWire{})
 	registerComponent("GuardedSettleReplyWire", GuardedSettleReplyWire{})
 	registerComponent("GuardedErrorWire", GuardedErrorWire{})
+	registerComponent("GuardedScheduleReplyWire", GuardedScheduleReplyWire{})
 	registerComponent("RetryReplyWire", RetryReplyWire{})
 	registerComponent("UpdateReplyWire", UpdateReplyWire{})
 	registerComponent("QueryStateKeyWire", QueryStateKeyWire{})

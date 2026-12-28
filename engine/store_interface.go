@@ -1034,3 +1034,21 @@ var (
 	_ GuardedSettleStore = (*MySQLStore)(nil)
 	_ GuardedSettleStore = (*ShardedStore)(nil)
 )
+
+// GuardedScheduleStore is implemented by a store that can run `POST /api/schedules/{name}/set-enabled-guarded` (cleat#3552 S5e). It is optional and separate from the
+// Store, so the unguarded SetScheduleEnabled and every double of it stay as they were.
+//
+// ONE transaction, in this order: take the tenant's admin.tenants row lock (admin.lock_tenant_incarnation, the lock a tenant drop takes); no row, or a row whose incarnation is not
+// `incarnation`, is ErrIncarnationMoved and nothing is written; then SetScheduleEnabled's own existence read (ErrScheduleNotFound) and UPDATE. `incarnation` is the one the REQUEST
+// AUTHENTICATED as (the key's), not the body's: the caller has already refused a body that disagrees with it.
+//
+// The function missing from the database the store writes to is ErrIncarnationLockUnavailable, and a caller must refuse the request on it rather than fall back to the unguarded
+// verb. Only PostgresStore and MSSQLStore implement it: MySQL has no tenant row to lock, and a ShardedStore's tenant row lives on one shard while a schedule lives on another.
+type GuardedScheduleStore interface {
+	SetScheduleEnabledGuarded(ctx context.Context, name string, enabled bool, incarnation int64) error
+}
+
+var (
+	_ GuardedScheduleStore = (*PostgresStore)(nil)
+	_ GuardedScheduleStore = (*MSSQLStore)(nil)
+)

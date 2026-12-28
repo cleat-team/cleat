@@ -344,6 +344,22 @@ type Environment struct {
 	HostResolver     DomainResolver
 	RequireHostMatch bool
 
+	// GuardedWriteLockColocated says whether the database this plugin's DB reaches is the database that holds
+	// admin.tenants and admin.lock_tenant_incarnation(), so a guarded write can take the tenant's row lock in the
+	// same transaction as its own write (cleat#3552 S5e). The scheduler's `POST /schedules/{id}/set-enabled-guarded`
+	// is the one reader today.
+	//
+	// THE ZERO VALUE IS FALSE, AND FALSE MEANS "ANSWER 501 incarnation_lock_unavailable". A host that does not set
+	// it (an embedding, cleattest, a plugin's own unit test) therefore serves no guarded write, which is the safe
+	// direction: a guarded write on a database that cannot take the lock would be an unguarded one with a
+	// guarantee's name on it.
+	//
+	// SET IT ONLY AFTER PROVING CO-LOCATION BY DATABASE IDENTITY (cluster plus database), never by comparing
+	// connection handles and never by finding the function in the plugin database: a --plugin-db pool can hold a
+	// copy of the function and a matching tenant row and still be a different database from the one the tenant
+	// drop locks.
+	GuardedWriteLockColocated bool
+
 	// MintOAuthAPIKey records an API key that a plugin minted on an OAuth
 	// login, bound to the identity that logged in and to an expiry, and
 	// returns the plaintext for the plugin to hand back to the client.

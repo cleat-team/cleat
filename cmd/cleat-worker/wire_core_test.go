@@ -96,6 +96,7 @@ func coreOperations() []coreOpRow {
 		},
 		{method: http.MethodPost, template: "/api/schedules/{name}/enable", schema: status()},
 		{method: http.MethodPost, template: "/api/schedules/{name}/disable", schema: status()},
+		{method: http.MethodPost, template: "/api/schedules/{name}/set-enabled-guarded", schema: ref("GuardedScheduleReplyWire"), request: "SetScheduleEnabledGuardedRequest", requestRequired: true},
 		{method: http.MethodDelete, template: "/api/schedules/{name}", schema: status()},
 		{method: http.MethodGet, template: "/api/definitions", schema: arr("WorkflowDefSummaryWire")},
 		{
@@ -308,6 +309,9 @@ func TestTheCoreRequestMirrorsRequireExactlyWhatTheEndpointEnforces(t *testing.T
 		// incarnation; `fence` is optional because ABSENT is the 409 fence_required, not a 400.
 		"DrainedRequest":       {"incarnation", "not_after"},
 		"ResumeDrainedRequest": {"incarnation"},
+		// server.go's decodeSetEnabledGuarded 400s an absent or null enabled and incarnation (a zero value would be a
+		// different request: a disable, or an incarnation no tenant has).
+		"SetScheduleEnabledGuardedRequest": {"enabled", "incarnation"},
 		// engine.ValidateLibraryRef refuses an absent bundle_version.
 		"LibraryInstallRequest": {"bundle_version"},
 		// The tolerated bodies and the generation-only ones enforce nothing at
@@ -373,10 +377,10 @@ func TestTheRequestBodyRequirednessIsWhatTheEndpointEnforces(t *testing.T) {
 		}
 	}
 
-	// The arithmetic, stated once: eighteen required (fifteen, and the
-	// suspend-drained, drop-drained and resume-drained routes) and two tolerated.
-	if bodyOps != 20 {
-		t.Errorf("the operation table has %d body-taking operations, want 20", bodyOps)
+	// The arithmetic, stated once: nineteen required (fifteen, the
+	// suspend-drained, drop-drained and resume-drained routes, and set-enabled-guarded) and two tolerated.
+	if bodyOps != 21 {
+		t.Errorf("the operation table has %d body-taking operations, want 21", bodyOps)
 	}
 }
 
@@ -439,32 +443,34 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		// registering the WRONG type under the name would publish a plausible
 		// schema with nothing else redding, so their property names are pinned
 		// too. Requiredness is not listed: it follows the served type.
-		"ServedAdvertisement":   {"capabilities", "deployment_tier", "disabled", "implementation", "limits", "registry_version", "schema_version", "unavailable"},
-		"DropPlan":              {"fence", "incarnation", "name", "now", "plugin_tables", "retained", "skipped_plugin_tables", "suspended", "tables", "tenant_id", "total_rows", "uncounted_plugin_tables", "unsettled_internal_runs", "unsettled_runs"},
-		"DropPlanRowCount":      {"rows", "table"},
-		"DropPlanRetainedTable": {"reason", "table"},
-		"RetentionSweepResult":  {"compaction_state_cleared", "completed_workflows_deleted", "dead_lettered_workflows_deleted", "dry_run", "errors", "events_deleted", "skipped", "windows"},
-		"ProvisionTenantReply":  {"key", "outcome", "tenant"},
+		"ServedAdvertisement":      {"capabilities", "deployment_tier", "disabled", "implementation", "limits", "registry_version", "schema_version", "unavailable"},
+		"DropPlan":                 {"fence", "incarnation", "name", "now", "plugin_tables", "retained", "skipped_plugin_tables", "suspended", "tables", "tenant_id", "total_rows", "uncounted_plugin_tables", "unsettled_internal_runs", "unsettled_runs"},
+		"DropPlanRowCount":         {"rows", "table"},
+		"DropPlanRetainedTable":    {"reason", "table"},
+		"RetentionSweepResult":     {"compaction_state_cleared", "completed_workflows_deleted", "dead_lettered_workflows_deleted", "dry_run", "errors", "events_deleted", "skipped", "windows"},
+		"ProvisionTenantReply":     {"key", "outcome", "tenant"},
+		"GuardedScheduleReplyWire": {"guarded", "status"},
 
 		// The request mirrors' property names, so a tag rename on an OPTIONAL
 		// field -- which the required-list table cannot see -- reds here. The
 		// concrete handler test that pins each one's meaning is named in the PR
 		// body's per-extraction table.
-		"CreateDefRequest":         {"allow_missing_capabilities", "allow_missing_plugins", "entry_point_schemas", "entry_points", "max_history_length", "max_memory_mb", "name", "plugin_deps", "sortable_state_keys", "task_queue", "version", "wasm_bytes_base64"},
-		"ScheduleCreateRequest":    {"catch_up_limit", "cron", "def_name", "entry_point", "input", "misfire_policy", "name", "overlap_policy", "timezone"},
-		"RetentionSweepRequest":    {"dry_run", "older_than"},
-		"ConfirmTenantRequest":     {"key_id"},
-		"TenantPolicyWriteRequest": {"audit_read_logging", "retention_completed_days", "retention_completed_forever", "retention_dead_letter_days", "retention_dead_letter_forever", "retention_events_days", "retention_events_forever", "revision"},
-		"RecoveryKeyRequest":       {"incarnation", "reason"},
-		"DrainedRequest":           {"fence", "incarnation", "not_after"},
-		"ResumeDrainedRequest":     {"incarnation"},
-		"LibraryInstallRequest":    {"bundle_version"},
-		"MintKeyRequest":           {"act_on_behalf", "description", "expires_at"},
-		"ProvisionTenantRequest":   {"display_name", "key", "name", "org_id", "org_name", "tenant_id"},
-		"ForceCompleteRequest":     {"generation", "result"},
-		"ForceFailRequest":         {"error_code", "error_message", "generation"},
-		"ReReplayRequest":          {"generation"},
-		"ResolveStepRequest":       {"response"},
+		"CreateDefRequest":                 {"allow_missing_capabilities", "allow_missing_plugins", "entry_point_schemas", "entry_points", "max_history_length", "max_memory_mb", "name", "plugin_deps", "sortable_state_keys", "task_queue", "version", "wasm_bytes_base64"},
+		"ScheduleCreateRequest":            {"catch_up_limit", "cron", "def_name", "entry_point", "input", "misfire_policy", "name", "overlap_policy", "timezone"},
+		"RetentionSweepRequest":            {"dry_run", "older_than"},
+		"ConfirmTenantRequest":             {"key_id"},
+		"TenantPolicyWriteRequest":         {"audit_read_logging", "retention_completed_days", "retention_completed_forever", "retention_dead_letter_days", "retention_dead_letter_forever", "retention_events_days", "retention_events_forever", "revision"},
+		"RecoveryKeyRequest":               {"incarnation", "reason"},
+		"DrainedRequest":                   {"fence", "incarnation", "not_after"},
+		"ResumeDrainedRequest":             {"incarnation"},
+		"SetScheduleEnabledGuardedRequest": {"enabled", "incarnation"},
+		"LibraryInstallRequest":            {"bundle_version"},
+		"MintKeyRequest":                   {"act_on_behalf", "description", "expires_at"},
+		"ProvisionTenantRequest":           {"display_name", "key", "name", "org_id", "org_name", "tenant_id"},
+		"ForceCompleteRequest":             {"generation", "result"},
+		"ForceFailRequest":                 {"error_code", "error_message", "generation"},
+		"ReReplayRequest":                  {"generation"},
+		"ResolveStepRequest":               {"response"},
 	}
 	required := map[string][]string{
 		"DropPlan":                {"fence", "name", "now", "retained", "suspended", "tables", "tenant_id", "total_rows", "unsettled_runs"},

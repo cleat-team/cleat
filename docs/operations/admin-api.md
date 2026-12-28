@@ -254,9 +254,69 @@ Server a call outside a transaction is refused.
 | Runs as | `SECURITY DEFINER`, `search_path = pg_catalog, admin` | the caller, under ownership chaining |
 | `EXECUTE` | revoked from `PUBLIC`, granted to `cleat_app` | revoked from `PUBLIC`, granted to `cleat_app_role` |
 
-With `--plugin-db` the plugin pool's role is **not** granted it, so the guarded plugin route answers `501` there
-rather than locking a row in a database it cannot reach. That rule and the route itself arrive with the guarded
-schedule routes.
+With `--plugin-db` the plugin pool's role was not granted it, so the guarded plugin route answers `501` there
+rather than locking a row in a database it cannot reach: the next section says how a worker decides that.
+
+## Guarded schedule writes (`set-enabled-guarded`)
+
+Two routes enable or disable a schedule **only if the tenant that holds the id is still the one the request's key
+authenticated as**. A tenant that is dropped and recreated under the same id is a different tenant with the same
+name, and `/enable` and `/disable` write to whichever holds the id when they run.
+
+| | Method and path | Table |
+|---|---|---|
+| core | `POST /api/schedules/{name}/set-enabled-guarded` | `workflow_schedules` |
+| plugin (`scheduler`) | `POST /schedules/{id}/set-enabled-guarded` | the plugin's `schedules` |
+
+Both take a tenant key and a strict body, `{"enabled": <bool>, "incarnation": <integer>}`. `incarnation` is the
+value `X-Cleat-Tenant-Incarnation` carried on the caller's last `GET /api/keys` (or on any earlier guarded reply).
+Both fields are required: a missing or `null` field, an unknown field, data after the object, or an `incarnation`
+below 1 is a `400` and nothing is written.
+
+**Every reply the routes write carries `"guarded": true`**, the errors as much as the `200`, and
+`X-Cleat-Tenant-Incarnation` when the key resolved to an incarnation. A reply with no `guarded` came from a worker
+or a proxy that does not have the route, or was written before the route was matched: the authentication
+middleware's `401`, and the core family's failure to open the tenant's store (`401`, `500`, `503`). Those carry no
+`guarded` and no `detail`, and a caller reads them as "nothing was attempted".
+
+| Status | `detail` | When |
+|---|---|---|
+| `200` | | written; `{"status": "enabled"}` or `{"status": "disabled"}` |
+| `400` | | the body does not decode as above, a plugin id that is not a UUID, or enabling a plugin schedule whose cron has no future match |
+| `401` | | plugin route only: no tenant on the request (`{"error": "tenant required"}`) |
+| `403` | `incarnation_unauthenticated` | the key's resolution reported no incarnation (an operator credential, an engine store as the key resolver, an older resolver). Nothing was read or written |
+| `404` | `schedule_not_found` (core) | no such schedule for this tenant |
+| `409` | `incarnation_moved` | the key and the body name different incarnations (refused before any transaction), or the locked tenant row is not the key's incarnation, or there is no tenant row |
+| `413` | | the body is over the route's bound (core: 4 KiB, fixed; plugin: `--plugin-max-body-size`) |
+| `500` | | anything else; the text carries no driver error |
+| `501` | none | MySQL: there is no tenant row to lock |
+| `501` | `incarnation_lock_unavailable` | this worker cannot take the tenant lock where the schedules are written, or the function is not in that database (`42883`, `42P01`, SQL Server `2812`, `208`) |
+| `404`, no `guarded` | | an **older worker**, which has neither route; nothing was written |
+
+The order is fixed, and a refusal stops it: MySQL `501`, then the co-location verdict (`501`), then the tenant, the
+id and the body (`401`, `400`, `413`), then the key's incarnation (`403`, or `409` when it differs from the body's),
+then **one transaction** that takes `admin.lock_tenant_incarnation()`, compares the locked row's incarnation with
+the **key's** (the body's value is compared only in the step before), reads the schedule (`404`) and writes. It never
+falls back to `/enable` or `/disable`.
+
+**Where each route is served** is decided once at startup, per route, by database **identity** (the cluster and the
+database, `pg_control_system()` and the database OID on PostgreSQL; the server name and `DB_ID()` on SQL Server),
+never by comparing connection handles and never by finding the function:
+
+- **core**: served unless the worker is sharded (`--shards-file`: a tenant's row is on one shard and its schedules on
+  another), is MySQL, or runs a store that cannot guard. Otherwise `501 incarnation_lock_unavailable`, before the
+  body is read.
+- **plugin**: served when the plugin runtime pool is the engine database. With no `--plugin-db` the plugin pool is a
+  separate pool on the same database, and the route is served. With `--plugin-db` on another database it answers
+  `501 incarnation_lock_unavailable` even where that database holds the function and a matching tenant row. A
+  sharded worker with no `--plugin-db` keeps its plugin pool on shard 0, so the plugin route is served there while
+  the core route is not. A host that embeds the plugin and does not set `Environment.GuardedWriteLockColocated`
+  gets `501`.
+- A probe that fails (a role that may not call `pg_control_system()`, a connection error) is `false`, logged at
+  WARN with the error code only, and the route answers `501` until the worker restarts and probes again.
+
+**Not done in this change:** the routes are served on the co-location verdict alone. Admitting a guarded write
+through the schedule-coverage gate's generation (`docs/design/schedule-coverage-guard.md`) is a later change.
 
 ## A tenant's own audit read-logging and retention policy (`/api/tenant/policy`)
 

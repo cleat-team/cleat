@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **Two guarded routes enable or disable a schedule only if the tenant that holds the id is still the one the key authenticated as (cleat#3552, cleat#5143).** `POST /api/schedules/{name}/set-enabled-guarded` and the scheduler plugin's `POST /schedules/{id}/set-enabled-guarded` take `{"enabled", "incarnation"}`, lock the tenant's row in the transaction that writes, and answer `409 incarnation_moved` for a tenant dropped and recreated under the same id, where `/enable` and `/disable` write to whichever tenant holds it. Every reply carries `"guarded": true`. A worker answers `501 incarnation_lock_unavailable` where it cannot take that lock (a sharded worker's core route, or a plugin pool on another database, decided by database identity at startup) and `501` with no detail on MySQL; an older worker answers an unguarded `404`. `plugin.Environment` gains `GuardedWriteLockColocated`, whose zero value refuses.

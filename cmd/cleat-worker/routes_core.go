@@ -318,6 +318,36 @@ var schedulesSubtreeRoute = &apiRoute{
 			},
 		},
 		{
+			// cleat#3552 S5e. Always guarded; /enable and /disable above are untouched. The path is a literal
+			// second segment, so a worker whose table lacks this entry leaves it unmatched (the family's own
+			// 404 with no `guarded`), which is how a caller tells an older worker from a refusal.
+			method: http.MethodPost, template: "/api/schedules/{name}/set-enabled-guarded", handlerName: "handleSetScheduleEnabledGuarded",
+			examplePath: "/api/schedules/s-1/set-enabled-guarded", auth: authTenant, tags: []string{"schedules"},
+			summary:     "Enable or disable a schedule, refused unless the tenant is still the incarnation the key authenticated as",
+			match:       matchRoute(http.MethodPost, "", "set-enabled-guarded"),
+			requestBody: jsonRequestBody("SetScheduleEnabledGuardedRequest", true),
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The schedule is enabled or disabled, under the tenant's incarnation lock. `status` names which; `guarded` is always true.",
+					refSchema("GuardedScheduleReplyWire"), guardedIncarnationHeaders()),
+				"400": jsonBodyResponse("An unknown, missing or null field, an incarnation below 1, or data after the object. Nothing was written. `guarded` is always true.",
+					refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"403": jsonBodyResponse("`detail` is `incarnation_unauthenticated`: the key's resolution reported no incarnation, so the write cannot be guarded. Nothing was written. `guarded` is always true.",
+					refSchema("GuardedErrorWire"), nil),
+				"404": jsonBodyResponse("No such schedule for this tenant (`detail` is `schedule_not_found`). Nothing was written. `guarded` is always true.",
+					refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"409": jsonBodyResponse("`detail` is `incarnation_moved`: the key and the body name different incarnations (refused before any transaction), or the tenant row, read under its lock, is not "+
+					"the incarnation the key authenticated as or is gone. Nothing was written. `guarded` is always true.",
+					refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"413": jsonBodyResponse("The body is over the route's fixed bound. `guarded` is always true.", refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"501": jsonBodyResponse("Nothing was written. On MySQL there is no `detail`; otherwise `detail` is `incarnation_lock_unavailable`: this worker cannot take the tenant lock where "+
+					"the schedules are written (a sharded worker, or the function absent from that database). `guarded` is always true.",
+					refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+			},
+			serve: func(s *apiServer, c *routeCall) {
+				s.handleSetScheduleEnabledGuarded(c.w, c.r, c.args[0], c.store)
+			},
+		},
+		{
 			method: http.MethodDelete, template: "/api/schedules/{name}", handlerName: "handleDeleteSchedule",
 			examplePath: "/api/schedules/s-1", auth: authTenant, tags: []string{"schedules"},
 			summary: "Delete a schedule",
@@ -776,4 +806,12 @@ var spaRoute = &apiRoute{
 		apiAware404(s.spa).ServeHTTP(w, r)
 	},
 	why: "the single-page-app catch-all, registered only when the binary embeds a UI; it serves no API operation",
+}
+
+// guardedIncarnationHeaders is the one response header every guarded route reply carries when the key resolved to an incarnation: the key's own, never a later read of the tenant row.
+func guardedIncarnationHeaders() map[string]any {
+	return map[string]any{
+		tenantIncarnationHeader: headerObject("The incarnation of the tenant the authenticating key resolved to, read in the key's own resolution statement and never from a later read of the tenant row. "+
+			"Absent on MySQL, on a worker that predates it, and when the key's resolver reports none.", "integer", false),
+	}
 }

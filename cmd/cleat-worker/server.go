@@ -134,6 +134,15 @@ type apiServer struct {
 	maxDefinitionBodySize int64
 	db                    *sql.DB
 
+	// guardedNoTenantTable is true on a MySQL worker: there is no admin.tenants row to lock, so the guarded routes answer 501 with no `detail` (D41). The zero value is false, so a
+	// test server that does not set it takes the next refusal rather than skipping this one. It is the dialect test, not engine.NoTenantSuspensionMarker, which a counting decorator hides.
+	//
+	// guardedLockColocated is the core verdict of guardedLockVerdicts: this worker can take a tenant's admin.tenants row lock in the transaction that writes its schedules (not sharded,
+	// not MySQL, and a store that implements engine.GuardedScheduleStore). Its zero value is false, which is a 501 `incarnation_lock_unavailable`, so a server that was never told
+	// serves no guarded write. cancel-guarded and the schedule listing header read it too (cleat#3552 S5e-3, S5e-4).
+	guardedNoTenantTable bool
+	guardedLockColocated bool
+
 	// subjectVerifier verifies X-Cleat-Subject-Token (cleat#4514 S3). nil when the oauth-provider plugin is
 	// not loaded and healthy, which the handlers answer 501.
 	subjectVerifier subjectTokenVerifier
@@ -3367,7 +3376,7 @@ func (s *apiServer) handleScheduleList(w http.ResponseWriter, r *http.Request, s
 // handleSchedules routes /api/schedules/* requests.
 //
 // The store is resolved before the path is matched (as before), and the
-// operations are the three mutation arms of schedulesSubtreeRoute. A path or
+// operations are the four mutation arms of schedulesSubtreeRoute. A path or
 // method no operation takes is the 404 the switch's default arm wrote -- never a
 // dispatcher-level 405, which is why the family's matchers carry the method.
 func (s *apiServer) handleSchedules(w http.ResponseWriter, r *http.Request) {
@@ -3401,6 +3410,104 @@ func (s *apiServer) handleDisableSchedule(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.writeJSON(w, 200, map[string]string{"status": "disabled"})
+}
+
+// guardedScheduleBodyLimit bounds the body of the guarded schedule routes. The largest legal one is two short scalars.
+const guardedScheduleBodyLimit = 4 << 10
+
+// setEnabledGuardedRequest is the body of POST /api/schedules/{name}/set-enabled-guarded: both fields required, the incarnation the caller believes it is writing to (cleat#3552 S5e).
+// Value fields, so the published schema says `boolean` and `integer` and not a nullable pair; ABSENT is a 400 here, detected by key presence in decodeSetEnabledGuarded.
+type setEnabledGuardedRequest struct {
+	Enabled     bool  `json:"enabled" cleat:"required"`
+	Incarnation int64 `json:"incarnation" cleat:"required"`
+}
+
+// decodeSetEnabledGuarded reads the body of a guarded schedule write. A missing key, or one whose value is `null`, is an error (a zero value would be a different request: disable,
+// or an incarnation no tenant has), then an unknown field, anything after the one object, and an incarnation below 1 (the sequence starts at 1: migrations/postgres/032) are.
+// The error text is the 400's message and carries no input.
+func decodeSetEnabledGuarded(raw []byte) (setEnabledGuardedRequest, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil || keys == nil {
+		return setEnabledGuardedRequest{}, errors.New("invalid request body: one JSON object expected")
+	}
+	for _, k := range []string{"enabled", "incarnation"} {
+		if v, ok := keys[k]; !ok || string(bytes.TrimSpace(v)) == "null" {
+			return setEnabledGuardedRequest{}, fmt.Errorf("%s is required", k)
+		}
+	}
+	var req setEnabledGuardedRequest
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return setEnabledGuardedRequest{}, errors.New("invalid request body: expected {\"enabled\": <bool>, \"incarnation\": <integer>}")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return setEnabledGuardedRequest{}, errors.New("invalid request body: one JSON object expected")
+	}
+	if req.Incarnation <= 0 {
+		return setEnabledGuardedRequest{}, errors.New("incarnation is required and must be a positive integer")
+	}
+	return req, nil
+}
+
+// handleSetScheduleEnabledGuarded handles POST /api/schedules/{name}/set-enabled-guarded (cleat#3552 S5e): /enable and /disable in one route, refused unless the tenant the request
+// authenticated as still holds its id, decided under the tenant's admin.tenants row lock in the transaction that writes.
+//
+// EVERY REPLY CARRIES `"guarded": true`, the 400, 403, 404, 409, 413, 500 and 501 as much as the 200, and `X-Cleat-Tenant-Incarnation` when the key resolved to one. A reply without
+// `guarded` came from a worker that has no such route. Order, and nothing past a refusal has run:
+//
+//  1. a worker with no tenant table (MySQL): 501, no `detail`;
+//  2. a worker that cannot take the lock where the schedules are (sharded, or a store without GuardedScheduleStore): 501 `incarnation_lock_unavailable`, before the body is read;
+//  3. the body: 400, or 413 past guardedScheduleBodyLimit;
+//  4. guardIncarnation: 403 `incarnation_unauthenticated`, or an early 409 `incarnation_moved` when the key and the body name different incarnations (no transaction opened);
+//  5. ONE transaction in the store: the lock, the locked compare of Ia with the row (409 `incarnation_moved`), the existence read (404) and the write.
+//
+// IT NEVER FALLS BACK TO THE UNGUARDED WRITE. The store is handed Ia, the incarnation the key authenticated as, not the body's: the body is compared only in step 4.
+func (s *apiServer) handleSetScheduleEnabledGuarded(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {
+	gw := &guardedReplyWriter{writeJSON: s.writeJSON, w: w}
+	defer gw.finish()
+	w = gw
+	setTenantIncarnationHeader(w, r)
+
+	if s.guardedNoTenantTable {
+		s.writeError(w, http.StatusNotImplemented, "this dialect has no tenant row to lock, so a guarded write is not available")
+		return
+	}
+	gs, ok := st.(engine.GuardedScheduleStore)
+	if !s.guardedLockColocated || !ok {
+		s.writeJSON(w, http.StatusNotImplemented, GuardedErrorWire{Error: "this worker cannot take the tenant lock where the schedules are written", Detail: "incarnation_lock_unavailable", Guarded: true})
+		return
+	}
+	raw, ok := s.readBody(w, r, bodyLimit{guardedScheduleBodyLimit, "fixed for the guarded schedule endpoints and not moved by --max-body-size"})
+	if !ok {
+		return
+	}
+	req, err := decodeSetEnabledGuarded(raw)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ia, ok := s.guardIncarnation(w, r, req.Incarnation)
+	if !ok {
+		return
+	}
+
+	switch err := gs.SetScheduleEnabledGuarded(r.Context(), name, req.Enabled, ia); {
+	case err == nil:
+		status := "disabled"
+		if req.Enabled {
+			status = "enabled"
+		}
+		s.writeJSON(w, http.StatusOK, GuardedScheduleReplyWire{Status: status, Guarded: true})
+	case errors.Is(err, engine.ErrIncarnationMoved):
+		s.writeJSON(w, http.StatusConflict, GuardedErrorWire{Error: "the tenant no longer has the incarnation this request authenticated as", Detail: "incarnation_moved", Guarded: true})
+	case errors.Is(err, engine.ErrIncarnationLockUnavailable):
+		s.writeJSON(w, http.StatusNotImplemented, GuardedErrorWire{Error: "this worker cannot take the tenant lock where the schedules are written", Detail: "incarnation_lock_unavailable", Guarded: true})
+	case errors.Is(err, engine.ErrScheduleNotFound):
+		s.writeJSON(w, http.StatusNotFound, GuardedErrorWire{Error: fmt.Sprintf("no schedule named %q", name), Detail: "schedule_not_found", Guarded: true})
+	default:
+		s.writeStoreError(w, r, err)
+	}
 }
 
 func (s *apiServer) handleDeleteSchedule(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {
