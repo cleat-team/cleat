@@ -109,8 +109,9 @@ func TestSyncCustomer_DispatchesToTheConnector(t *testing.T) {
 	//
 	// The scenario's crash-resume assertion counts delivery ROWS, and this is
 	// the value a resumed run must still be holding: if the engine did not
-	// record the call, the resumed run would dispatch again and the connector
-	// would receive the customer's event twice.
+	// record the call, the resumed run would dispatch again. Before cleat#5300
+	// that was a second row the connector delivered; now the plugin finds the
+	// first one, but the resumed run must still hold this id.
 	if result.DeliveryID != "11111111-1111-1111-1111-111111111111" {
 		t.Errorf("delivery_id = %q, want the id the plugin returned", result.DeliveryID)
 	}

@@ -68,9 +68,10 @@
     <h2>Delivery log</h2>
     <p class="hint">
       The connector's own record &mdash; one row per dispatch. A resumed run that
-      re-executed the call would appear here as a <strong>second row</strong>,
-      which is what the crash-resume assertion in
-      <code>scripts/run-integration-hub-scenario.sh</code> counts.
+      re-executes the call finds its step's row and writes no second one, so
+      the crash-resume assertion in
+      <code>scripts/run-integration-hub-scenario.sh</code> counts the rows here
+      and also reads the worker log for the line a re-execution writes.
     </p>
     <form id="delivery-filter" class="inline">
       <label>Tenant

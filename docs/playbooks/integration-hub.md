@@ -87,9 +87,12 @@ asserted.
 
 **What it asserts is a property rather than a completion.** The worker is `SIGKILL`ed mid-run and
 the run is allowed to resume, and what is checked afterwards is the connector's own delivery log:
-**one row, not two**. `notifications.send_webhook` is registered `Idempotent: false`, so a resumed
-run that re-executed the call would deliver the customer's event a second time; one row is the
-evidence that the call was recorded and replayed instead. A green run that never crashes does not
+**one row, not two**, and no `notifications: delivery already created` line in the worker log
+after the restart. `notifications.send_webhook` is registered `Idempotent: false`; since
+cleat#5300 a re-executed call finds its step's delivery and writes no second row, so one row
+alone no longer says whether the call was recorded or re-run. The log line does: it is written
+only when a call was re-executed, and its absence is the evidence that the call was recorded and
+replayed instead. A green run that never crashes does not
 test that, which is why the crash is in the scenario rather than in its documentation.
 
 The rope half is the connector's far end. The scenario registers a local HTTP sink as the connector

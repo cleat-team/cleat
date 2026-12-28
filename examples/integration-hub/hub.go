@@ -22,9 +22,12 @@
 //   - **A host call is recorded in event history and replayed deterministically.**
 //     `notifications.send_webhook` is registered `Idempotent: false`, so if the
 //     call were NOT recorded, a worker that died after making it would make it
-//     again on resume and the customer's CRM would receive the same event twice.
-//     The scenario asserts that it does not, by killing the worker mid-run and
-//     counting deliveries — see run-integration-hub-scenario.sh.
+//     again on resume. Before cleat#5300 that meant a second delivery row and
+//     the customer's CRM receiving the same event twice; since then a
+//     re-executed call finds its step's row and writes nothing. The scenario
+//     kills the worker mid-run and asserts the call was recorded rather than
+//     re-run: the worker log holds no "delivery already created" line after
+//     the restart — see run-integration-hub-scenario.sh.
 //
 // The four hitch points (docs/playbooks/integration-hub.md, "The assembly"):
 //
@@ -199,12 +202,14 @@ func SyncCustomer(h cleat.HostCalls, input string) (string, error) {
 	// `Idempotent: false` (plugins/notifications/host_functions.go), so its
 	// result is only safe to skip on replay if the engine recorded it. The
 	// scenario kills the worker after this returns and asserts, on resume, that
-	// exactly ONE delivery row exists.
+	// exactly ONE delivery row exists and that the call was not re-run.
 	//
 	// It returns a delivery id rather than delivering: the plugin writes a
-	// 'pending' row and its own background loop performs the HTTP call. That is
-	// what makes the assertion countable — a re-executed call would be a second
-	// row, and the row is visible through GET /webhooks/{id}/deliveries.
+	// 'pending' row and its own background loop performs the HTTP call. The row
+	// is visible through GET /webhooks/{id}/deliveries. Before cleat#5300 a
+	// re-executed call would have been a second row; now it finds the first
+	// one, so the count alone no longer shows a re-execution and the scenario
+	// also reads the worker log for the plugin's replay line.
 	deliveryID, err := dispatchToConnector(in.WebhookID, in.EventType, payload)
 	if err != nil {
 		h.SetQueryState("status", "failed")

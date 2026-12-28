@@ -818,8 +818,15 @@ resp, err := h.PluginCall("notifications", "send_webhook", `{
 `webhook_id` and `event_type` are required and `payload` defaults to `{}`. A refusal comes back as
 the `plugin_call` error, not as HTTP: `notifications: webhook_id is required`,
 `notifications: event_type is required`, `notifications: webhook not found: <id>`, and
-`notifications: webhook disabled: <id>` (a disabled webhook takes no new deliveries). The call
-returns once the delivery is queued; a background sweep sends it.
+`notifications: webhook disabled: <id>` (a disabled webhook takes no new deliveries), and
+`notifications: delivery id already recorded for a different webhook or event` (see below). The
+call returns once the delivery is queued; a background sweep sends it.
+
+The delivery id is derived from the tenant, workflow, run and step, so the engine re-executing a
+call after a crash returns the same `delivery_id` and queues nothing twice. If the re-executed call
+names a different `webhook_id` or `event_type` than the delivery already recorded for that step,
+it is refused with the conflict error above rather than answered with the other delivery's id; the
+payload is not compared.
 
 **Reaching a private receiver.** A receiver on a loopback or private address is refused unless the
 worker runs with `--plugin-egress-allow-private <host>[,<host>]`. Matching is on the host as written
