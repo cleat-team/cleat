@@ -119,6 +119,13 @@ type envelope struct {
 	// Extras is the generic place a REGISTERED store reports what it saw, keyed by the store. It exists so a
 	// new store needs no change to this struct: stores_<group>.go names its own key (cleat#3827 F1).
 	Extras map[string]any `json:"extras,omitempty"`
+	// HostCalls is what a -record run recorded (cleat#5322): the calls this process saw, in order, each under Go's replay
+	// key. A POINTER, so a recording that saw no call is `[]` and a run with no -record flag has no field at all: the
+	// two must not look alike, because the recorder reads an absent field as "nothing was recorded".
+	HostCalls *[]hostCallRecord `json:"hostCalls,omitempty"`
+	// ReplayDivergence is what a -replay run counted: the calls with no recorded counterpart. A pointer, so 0 is
+	// present and "no -replay flag" is absent.
+	ReplayDivergence *int `json:"replayDivergence,omitempty"`
 }
 
 func unmeasured(format string, args ...any) {
@@ -183,12 +190,18 @@ func main() {
 	// an init() in stores_<group>.go, so a new store adds a file and does not touch this one (cleat#3827 F1).
 	var scripts scriptFlag
 	flag.Var(&scripts, "script", "repeatable <name>=<file>: configure a registered store from a fixture")
+	// Replay (cleat#5322). Exclusive: one run is the recording or the replay.
+	record := flag.Bool("record", false, "record every durable call and scripted fetch under Go's replay key; the envelope's hostCalls is the recording")
+	replayPath := flag.String("replay", "", "optional JSON file: a recording (hostCalls of a -record run); a call with no record counts in the envelope's replayDivergence")
 	flag.Parse()
 
 	if *module == "" || *entry == "" {
 		unmeasured("usage: cleat-ts-run -module <file.wasm> -entry <name> [-input <json>] [-workflow-id <id>] " +
 			"[-answers <file.json>] [-promises <file.json>] [-promise-rejects <file.json>] [-signals <file.json>] " +
-			"[-children <file.json>]")
+			"[-children <file.json>] [-script <name>=<file.json>]... [-record | -replay <recording.json>]")
+	}
+	if err := checkReplayFlags(*record, *replayPath); err != nil {
+		unmeasured("%v", err)
 	}
 	if !json.Valid([]byte(*input)) {
 		unmeasured("-input is not valid JSON: %s", *input)
@@ -218,6 +231,25 @@ func main() {
 	} else {
 		caller = stubbedCaller{}
 	}
+	// The tape is set up BEFORE the engine is built and before the scripts are resolved: the fetch store reads
+	// activeTape when it answers, and the caller is wrapped here. A run with neither flag has a nil tape, and a nil
+	// tape's do just calls live.
+	var tape *replayTape
+	haveFetchScript := hasScript(scripts.pairs, "fetch")
+	switch {
+	case *record:
+		tape = newRecordingTape()
+	case *replayPath != "":
+		history, err := loadReplay(*replayPath)
+		if err != nil {
+			unmeasured("%v", err)
+		}
+		tape = newReplayTape(history)
+	}
+	activeTape = tape
+	if tape != nil {
+		caller = replayCaller{inner: caller, tape: tape}
+	}
 	promises, signals, children, err := buildStores(*promisesPath, *promiseRejectsPath, *signalsPath, *childrenPath)
 	if err != nil {
 		unmeasured("%v", err)
@@ -242,6 +274,14 @@ func main() {
 	e := engine.NewEngine(rt, caller, append(baseOpts, scriptOpts...)...)
 
 	result, history, susp, _, queryState, err := e.Execute(ctx, wasm, *entry, json.RawMessage(*input))
+	// FROZEN right after Execute: send and schedule_invoke run in goroutines the engine does not join, so one may still
+	// be in flight, and it must not change the snapshot after it is taken.
+	hostCalls, divergence := tape.freeze()
+	if tape != nil {
+		if err := checkFetchAttempted(history, haveFetchScript); err != nil {
+			unmeasured("%v", err)
+		}
+	}
 	out := envelope{
 		Entry: *entry, QueryState: queryState, Events: make([]eventOut, 0, len(history)),
 		StubbedCalls: *answersPath == "",
@@ -251,6 +291,12 @@ func main() {
 		// AFTER Execute, deliberately: a store's Extra reads its own state, and before the run that state is
 		// the empty one it was loaded with. See extrasFrom.
 		Extras: signals.reportInto(extrasFrom(scriptSpecs)),
+	}
+	if *record {
+		out.HostCalls = &hostCalls
+	}
+	if *replayPath != "" {
+		out.ReplayDivergence = &divergence
 	}
 	for _, ev := range history {
 		out.Events = append(out.Events, eventOut{

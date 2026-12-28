@@ -23,14 +23,39 @@ Usage::
         assert h.call_count("greeter", "Greet") == 1
         assert result == '{"greeting": "Hello, World"}'
 
+Replay regression (cleat#5322)
+------------------------------
+
+``enable_replay()`` records every host call the workflow makes -- its identity,
+its arguments and its result; ``start_replay()`` switches to replay; and
+``assert_replay_divergence(n)`` fails unless exactly ``n`` calls had no recorded
+counterpart. Run the workflow, ``start_replay()``, run it again, and
+``assert_replay_divergence(0)`` says the second run made the same calls as the
+first. A change that adds or alters a call (a different argument, a new
+operation) is a divergence::
+
+    h = CleatTestHarness()
+    h.stub_call("payments", "charge", '{"ok": true}')
+    h.enable_replay()
+    my_workflow(h, order)              # recorded
+    h.start_replay()
+    my_workflow(h, order)              # replayed
+    h.assert_replay_divergence(0)
+
+This mirrors ``cleat/cleattest/cleattest.go`` (``EnableReplay``,
+``StartReplay``, ``AssertReplayDivergence``) and follows its rules. The full
+statement is on :class:`CleatTestHarness`.
+
 Port of the Go pattern from ``durable/durabletest/durabletest.go``.
 """
 
 from __future__ import annotations
 
+import copy
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 from .host_calls import (
     INFINITE_TIMEOUT_MS,
@@ -71,6 +96,37 @@ class CallRecord:
     request: str
     response: str = ""
     error: str | None = None
+
+
+@dataclass
+class RecordedCall:
+    """One host call captured by :meth:`CleatTestHarness.enable_replay`.
+
+    The name and fields are Go's ``cleattest.RecordedCall``.
+
+    Attributes
+    ----------
+    function:
+        The host-call family (``"DurableCall"``, ``"DurableSleep"``, ...).
+    args:
+        The matching key: ``function`` plus the call's arguments, joined with
+        ``|`` (see :class:`CleatTestHarness`, "Replay").
+    response:
+        The value the call returned, by reference as a Python object. Go holds
+        text here; Python keeps the typed value so that a replayed ``poll_signal``
+        still returns a tuple and a replayed ``await_signals_ms`` a
+        :class:`SignalResult`.
+    error:
+        The exception the call raised, or ``None``.
+    """
+
+    function: str
+    args: str
+    response: Any = None
+    error: Exception | None = None
+
+
+_R = TypeVar("_R")
 
 
 # ---------------------------------------------------------------------------
@@ -134,6 +190,79 @@ class CleatTestHarness(HostCalls):
         Current simulated time in milliseconds since epoch.
     call_history:
         List of all durable calls made (for test assertions).
+
+    Replay
+    ------
+    ``enable_replay()`` -> run -> ``start_replay()`` -> run ->
+    ``assert_replay_divergence(n)`` is the Python form of Go's
+    ``EnableReplay`` / ``StartReplay`` / ``AssertReplayDivergence``
+    (``cleat/cleattest/cleattest.go``). Claims below are READ from that file and
+    from this one, and pinned by ``tests/test_replay_harness.py``.
+
+    *Recording.* After ``enable_replay()`` every recorded host call appends a
+    :class:`RecordedCall` (function, key, result or exception). Errors are
+    recorded too, so a call that raised during recording raises the same
+    exception during replay.
+
+    *Replay.* After ``start_replay()`` a call whose key was recorded returns the
+    recorded result (or raises the recorded exception) WITHOUT running the
+    harness body: no stub is consumed, no ``call_history`` row is added, and
+    ``sleep_ms`` does not advance ``now_ms``. A call whose key was not recorded
+    increments the divergence count and then runs exactly as it does outside
+    replay (it consumes its stub, appends its row, raises if no stub exists).
+
+    *The key* is Go's, built from the RAW argument text, **not canonicalised**:
+    ``DurableCall|<service>|<operation>|<request>`` where ``<request>`` is what
+    ``HostCalls._marshal`` makes of the argument -- a ``str`` unchanged, anything
+    else ``json.dumps(value)`` with no ``sort_keys``. So these are different
+    keys, and a divergence: dict key order (``{"a": 1, "b": 2}`` vs
+    ``{"b": 2, "a": 1}``); ``1`` vs ``1.0``; the string ``'{"a":1}'`` vs the dict
+    ``{"a": 1}`` (``{"a": 1}`` has a space); and ``None`` is ``null``. Raw text
+    is chosen on purpose: canonicalising would turn a change that is red under
+    Go's harness green here. A re-run with the same input builds its dicts in
+    the same order, so an unchanged workflow is unaffected. Fields are joined
+    with an unescaped ``|`` as in Go, so two different calls can share a key
+    (``("a|b", "c")`` and ``("a", "b|c")``).
+
+    *Rules* (all Go's): a record is never consumed, so a call made twice during
+    replay hits the one record twice; call order is not checked; when the same
+    key is called again with a different stub, the recorded result wins; the
+    constant keys (``Now``, ``Random``, ``Version``, ``MinVersion``) replay
+    their FIRST record for every later call; a retried call (``call_with_retry``)
+    is one key, so every attempt hits the first record.
+
+    *Recorded families (16)*, each under Go's key: ``call`` (``DurableCall``),
+    ``plugin_call`` (``PluginCall|<bare plugin name>|<function>|<input>``, Go's
+    form, not this harness's ``plugin:<name>`` service), ``sleep_ms``
+    (``DurableSleep``), ``await_signals_ms`` (``DurableAwaitSignals``),
+    ``poll_signal``, ``poll_cancellation``, ``child_workflow``, ``await_child``,
+    ``now``, ``random``, ``version``, ``min_version``, ``defer``
+    (``DurableDefer``), ``continue_as_new``, ``send`` (``DurableSend``) and
+    ``schedule_invoke`` (``ScheduleInvoke``). Methods that delegate to these are
+    recorded through them: ``call_with_retry``, ``call_with_heartbeat``,
+    ``fetch`` (as ``DurableCall|http|fetch|...``), ``call_typed``,
+    ``fetch_json``, ``fetch_get``, ``fetch_get_json``, ``sleep`` (-> ``sleep_ms``)
+    and ``await_all_children`` (-> ``await_child``).
+
+    *Not recorded (5 of Go's 21 families)*: ``continue_as_new_versioned``,
+    ``signal_workflow``, ``acquire_lock``, ``release_lock`` and ``side_effect``.
+    This harness does not implement them -- the inherited method raises
+    ``NotImplementedError`` before any harness state is touched -- so there is
+    no result to record. They do not diverge; they raise, as they do without
+    replay.
+
+    *Differences from Go.* (1) ``assert_replay_divergence`` refuses outside the
+    replay phase (before ``enable_replay()`` and ``start_replay()``): Go's
+    assert passes a 0 there, a count that measured nothing. (2) A recorded
+    result is kept as a Python object, copied on record and on replay, rather
+    than as text. (3) Python's recording is of the harness methods, so the
+    ``plugin_call`` and ``fetch`` paths are recorded without any engine.
+
+    ``reset()`` clears the recording, the mode and the divergence count with
+    everything else. A child run id embeds ``len(call_history)``
+    (``test-child-<name>-<n>``), so a child miss that follows a hit gets a
+    different id than the recorded one and a following ``await_child`` is a
+    second miss.
     """
 
     def __init__(self) -> None:
@@ -165,6 +294,13 @@ class CleatTestHarness(HostCalls):
         self._scope_object_type: str = ""
         self._scope_instance_key: str = ""
         self._scope_prefix: str = ""
+
+        # Replay state (cleat#5322). Mirrors Go's replayMode / replayRecording /
+        # replayHistory / replayDivergence.
+        self._replay_mode: bool = False
+        self._replay_recording: bool = False
+        self._replay_history: list[RecordedCall] = []
+        self._replay_divergence: int = 0
 
     # ------------------------------------------------------------------
     # Stub configuration
@@ -322,6 +458,90 @@ class CleatTestHarness(HostCalls):
         self._scope_object_type = ""
         self._scope_instance_key = ""
         self._scope_prefix = ""
+        self._replay_mode = False
+        self._replay_recording = False
+        self._replay_history.clear()
+        self._replay_divergence = 0
+
+    # ------------------------------------------------------------------
+    # Replay (cleat#5322; see the class docstring)
+    # ------------------------------------------------------------------
+
+    def enable_replay(self) -> None:
+        """Start recording every host call (Go: ``EnableReplay``).
+
+        Keeps any history already recorded, as Go does.
+        """
+        self._replay_mode = True
+        self._replay_recording = True
+
+    def start_replay(self) -> None:
+        """Switch from recording to replay (Go: ``StartReplay``).
+
+        Zeroes the divergence count and keeps the recorded history. Calls made
+        from now on return their recorded result; a call with no record counts
+        as a divergence.
+        """
+        self._replay_recording = False
+        self._replay_divergence = 0
+
+    def assert_replay_divergence(self, expected: int) -> None:
+        """Fail unless exactly *expected* calls had no recorded counterpart.
+
+        Go: ``AssertReplayDivergence``. Unlike Go it refuses outside the replay
+        phase, because a 0 asserted there measures nothing.
+
+        Raises
+        ------
+        AssertionError
+            ``CleatTestHarness: expected replay divergence count N, got M`` on a
+            mismatch; or a message naming the missing ``enable_replay()`` /
+            ``start_replay()`` when no replay has been started.
+        """
+        if not self._replay_mode:
+            raise AssertionError(
+                "CleatTestHarness: enable_replay() has not been called, "
+                "so no call was recorded or checked"
+            )
+        if self._replay_recording:
+            raise AssertionError(
+                "CleatTestHarness: start_replay() has not been called since "
+                "enable_replay(), so no call was checked"
+            )
+        if self._replay_divergence != expected:
+            raise AssertionError(
+                f"CleatTestHarness: expected replay divergence count {expected}, "
+                f"got {self._replay_divergence}"
+            )
+
+    def _replayed(self, function: str, key: str, live: Callable[[], _R]) -> _R:
+        """Replay or record one host call; run *live* when it is neither a hit
+        nor in a replay.
+
+        ``key`` is the full matching key (``function|args``). During replay a
+        record with the same function and key answers instead of *live*; none
+        counts a divergence and falls through to *live*. During recording the
+        outcome of *live* is appended, an ``Exception`` included (a
+        ``SuspendSentinel`` is one). A
+        ``BaseException`` such as ``KeyboardInterrupt`` propagates unrecorded.
+        """
+        if self._replay_mode and not self._replay_recording:
+            for rec in self._replay_history:
+                if rec.function == function and rec.args == key:
+                    if rec.error is not None:
+                        raise rec.error
+                    return copy.copy(rec.response)
+            self._replay_divergence += 1
+            return live()
+        if not (self._replay_mode and self._replay_recording):
+            return live()
+        try:
+            result = live()
+        except Exception as exc:
+            self._replay_history.append(RecordedCall(function, key, None, exc))
+            raise
+        self._replay_history.append(RecordedCall(function, key, copy.copy(result), None))
+        return result
 
     # ------------------------------------------------------------------
     # Test assertions
@@ -463,17 +683,17 @@ class CleatTestHarness(HostCalls):
     # ------------------------------------------------------------------
 
     def now(self) -> int:
-        return self.now_ms
+        return self._replayed("Now", "Now", lambda: self.now_ms)
 
     def random(self) -> int:
         # Deterministic: always return 42 for test predictability
-        return 42
+        return self._replayed("Random", "Random", lambda: 42)
 
     def version(self) -> int:
-        return self._version_val
+        return self._replayed("Version", "Version", lambda: self._version_val)
 
     def min_version(self) -> int:
-        return self._min_version_val
+        return self._replayed("MinVersion", "MinVersion", lambda: self._min_version_val)
 
     def current_workflow_id(self) -> str:
         return self._workflow_id
@@ -510,7 +730,13 @@ class CleatTestHarness(HostCalls):
         # no latency for a deadline to cut, and a stub that should fail with a timeout
         # is expressed as a stubbed error.
         req_str = self._marshal(request)
+        return self._replayed(
+            "DurableCall",
+            f"DurableCall|{service}|{operation}|{req_str}",
+            lambda: self._call_live(service, operation, req_str),
+        )
 
+    def _call_live(self, service: str, operation: str, req_str: str) -> str:
         # Find first matching stub
         for i, stub in enumerate(self._call_stubs):
             if stub.service == service and stub.operation == operation:
@@ -584,24 +810,39 @@ class CleatTestHarness(HostCalls):
     # tests/test_harness_units_match_hostcalls.py pins the correspondence.
 
     def sleep_ms(self, timeout_ms: int) -> bool:
-        # In the test harness, sleep advances the clock immediately
-        self.now_ms += timeout_ms
-        return False
+        def live() -> bool:
+            # In the test harness, sleep advances the clock immediately
+            self.now_ms += timeout_ms
+            return False
+
+        return self._replayed("DurableSleep", f"DurableSleep|{timeout_ms}", live)
 
     # ------------------------------------------------------------------
     # Signals
     # ------------------------------------------------------------------
 
     def poll_signal(self, name: str) -> tuple:
-        for i, sig in enumerate(self._pending_signals):
-            if sig.name == name and sig.deliver_at_ms <= self.now_ms:
-                self._pending_signals.pop(i)
-                return (sig.payload, True)
-        return ("", False)
+        def live() -> tuple:
+            for i, sig in enumerate(self._pending_signals):
+                if sig.name == name and sig.deliver_at_ms <= self.now_ms:
+                    self._pending_signals.pop(i)
+                    return (sig.payload, True)
+            return ("", False)
+
+        return self._replayed("PollSignal", f"PollSignal|{name}", live)
 
     def await_signals_ms(self, signal_names: list[str], timeout_ms: int | None) -> SignalResult:
         if timeout_ms is None:
             timeout_ms = INFINITE_TIMEOUT_MS
+        # Go keys on %v of the names slice: "[a b]".
+        key = f"DurableAwaitSignals|[{' '.join(signal_names)}]|{timeout_ms}"
+        return self._replayed(
+            "DurableAwaitSignals",
+            key,
+            lambda: self._await_signals_live(signal_names, timeout_ms),
+        )
+
+    def _await_signals_live(self, signal_names: list[str], timeout_ms: int) -> SignalResult:
         # Check for any immediately available signal
         for i, sig in enumerate(self._pending_signals):
             if sig.name in signal_names and sig.deliver_at_ms <= self.now_ms:
@@ -628,7 +869,7 @@ class CleatTestHarness(HostCalls):
         return SignalResult(name="", payload="", timed_out=True)
 
     def poll_cancellation(self) -> tuple:
-        return (False, "")
+        return self._replayed("PollCancellation", "PollCancellation", lambda: (False, ""))
 
     # ------------------------------------------------------------------
     # Child workflows
@@ -636,6 +877,13 @@ class CleatTestHarness(HostCalls):
 
     def child_workflow(self, name: str, input: Any) -> str:
         input_str = self._marshal(input)
+        return self._replayed(
+            "ChildWorkflow",
+            f"ChildWorkflow|{name}|{input_str}",
+            lambda: self._child_workflow_live(name, input_str),
+        )
+
+    def _child_workflow_live(self, name: str, input_str: str) -> str:
         stub = self._child_stubs.get(name)
         run_id = f"test-child-{name}-{len(self.call_history)}"
 
@@ -655,6 +903,11 @@ class CleatTestHarness(HostCalls):
         return run_id
 
     def await_child(self, run_id: str) -> str:
+        return self._replayed(
+            "AwaitChild", f"AwaitChild|{run_id}", lambda: self._await_child_live(run_id)
+        )
+
+    def _await_child_live(self, run_id: str) -> str:
         # Resolve by finding the matching stub
         for child_name, stub in self._child_stubs.items():
             if run_id.startswith(f"test-child-{child_name}"):
@@ -723,10 +976,14 @@ class CleatTestHarness(HostCalls):
     # ------------------------------------------------------------------
 
     def defer(self, description: str) -> str:
-        return f"test-defer-{len(self.call_history)}"
+        return self._replayed(
+            "DurableDefer",
+            f"DurableDefer|{description}",
+            lambda: f"test-defer-{len(self.call_history)}",
+        )
 
     def continue_as_new(self, input: Any) -> None:
-        pass
+        self._replayed("ContinueAsNew", f"ContinueAsNew|{self._marshal(input)}", lambda: None)
 
     def extend_timeout(self, additional_ms: int) -> None:
         """Extend the workflow's execution timeout (no-op in test harness)."""
@@ -771,16 +1028,30 @@ class CleatTestHarness(HostCalls):
 
     def send(self, service: str, operation: str, request: Any) -> None:
         req_str = self._marshal(request)
-        self.call_history.append(CallRecord(service=service, operation=operation, request=req_str))
+
+        def live() -> None:
+            self.call_history.append(
+                CallRecord(service=service, operation=operation, request=req_str)
+            )
+
+        self._replayed("DurableSend", f"DurableSend|{service}|{operation}|{req_str}", live)
 
     def schedule_invoke(self, service: str, operation: str, request: Any, delay_ms: int) -> None:
         req_str = self._marshal(request)
-        self.call_history.append(
-            CallRecord(
-                service=service,
-                operation=operation,
-                request=json.dumps({"body": req_str, "delay_ms": delay_ms}),
+
+        def live() -> None:
+            self.call_history.append(
+                CallRecord(
+                    service=service,
+                    operation=operation,
+                    request=json.dumps({"body": req_str, "delay_ms": delay_ms}),
+                )
             )
+
+        self._replayed(
+            "ScheduleInvoke",
+            f"ScheduleInvoke|{service}|{operation}|{req_str}|{delay_ms}",
+            live,
         )
 
     def plugin_call(self, plugin_name: str, function_name: str, input: Any) -> str:
@@ -790,8 +1061,17 @@ class CleatTestHarness(HostCalls):
         # the name a stub is registered under via `stub_call`.  Recording
         # the bare plugin name here would make `call_history` disagree
         # with both.  See cleat#2547.
-        service = f"plugin:{plugin_name}"
         req_str = self._marshal(input)
+        # The replay key is Go's: the BARE plugin name (cleattest.go:1862), not
+        # the "plugin:<name>" service the stub and call_history use.
+        return self._replayed(
+            "PluginCall",
+            f"PluginCall|{plugin_name}|{function_name}|{req_str}",
+            lambda: self._plugin_call_live(plugin_name, function_name, req_str),
+        )
+
+    def _plugin_call_live(self, plugin_name: str, function_name: str, req_str: str) -> str:
+        service = f"plugin:{plugin_name}"
 
         # Check for stubs — try matching registered stubs
         for i, stub in enumerate(self._call_stubs):

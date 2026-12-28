@@ -158,6 +158,8 @@ failing or quietly getting `{}`. Signals are delivered **before** the run starts
 
 **Updates, locks, fetch.** Updates are scripted with `scripts: { updates: [{ name, payload? }] }` and are all pending before the run starts, so a test covers a handler's answer, not an update arriving while the workflow is parked. A lock call without a `locks` script answers `false` (there is no store at all), and a `fetch` without a `fetch` script is **refused**, which is also a worker's default: configure the script you mean to test. A plugin call is answered from a scripted registry (`scripts: { plugins: { "plugin/function": { result | error | chunks } } }`), and `extras.pluginCalls` says what reached it. See the table in `packages/cleat-ts/testing.ts` for each store's fixture and what it reports.
 
+**Replay.** `new ReplayRecorder()` (from `packages/cleat-ts/testing.ts`) is the TypeScript form of Go's `EnableReplay` / `StartReplay` / `AssertReplayDivergence`: `enableReplay()`, `run(module, entry, input, options)` the workflow, `startReplay()`, `run(...)` it again, then `assertReplayDivergence(0)`. It records the durable calls and the scripted fetch of the first run, and counts, in the second, the calls with no recorded counterpart. A changed argument or an added call is a divergence; a changed call order is not; a recorded answer wins over a new one. The assert throws until `startReplay()` has been called, and a fetch needs a `scripts.fetch` (otherwise the run is `Unmeasured`). What it does not record, and the other differences from Go, are `DIVERGENCES.md` H3.
+
 ## 5. Known limits
 
 Each is recorded, with the test that holds it, in [`packages/cleat-ts/DIVERGENCES.md`](../../packages/cleat-ts/DIVERGENCES.md).

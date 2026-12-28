@@ -996,7 +996,7 @@ External REST client for a Cleat worker, over the standard library. `api_key` (o
 
 ### `CleatTestHarness()`
 
-A `HostCalls` subclass for unit-testing a workflow without WASM, a worker or a database. It records every call, answers from stubs you register first, and keeps a simulated clock. It is not the worker: it does not replay, so it checks what a workflow does with the answers it is given, not durability.
+A `HostCalls` subclass for unit-testing a workflow without WASM, a worker or a database. It records every call, answers from stubs you register first, and keeps a simulated clock. It is not the worker: it does not replay a worker's history, so it checks what a workflow does with the answers it is given, not durability. What it does check is **call-for-call determinism**: record a run, replay it, and count the calls the second run made that the first did not (see `enable_replay()` below).
 
 A function decorated with `@cleat_entry` is the WASM export wrapper, which takes the raw input JSON, not `(h, ...)`. The function you wrote is `.__wrapped__`: call that with the harness.
 
@@ -1017,6 +1017,18 @@ def test_greet_workflow():
     assert result == '{"result": "Hello Alice"}'
     assert harness.call_count("greeter", "Greet") == 1
     assert harness.assert_called("greeter", "Greet")
+
+def test_greet_workflow_replays_unchanged():
+    harness = CleatTestHarness()
+    harness.stub_call("greeter", "Greet", '{"result": "Hello Alice"}')
+    harness.enable_replay()
+    first = GreetWorkflow.__wrapped__(harness, "Alice")      # recorded
+
+    harness.start_replay()
+    second = GreetWorkflow.__wrapped__(harness, "Alice")     # replayed: no stub is needed
+
+    assert second == first
+    harness.assert_replay_divergence(0)    # a changed argument or a new call would make this 1
 ```
 
 Key members:
@@ -1026,7 +1038,8 @@ Key members:
 - `stub_child_workflow(name, result, error=None)` and `register_child_stub(name, response)` -- stub a child workflow
 - `advance_time(ms)`, `set_time(epoch_ms)` and `now_ms` -- the simulated clock, in **milliseconds**; `sleep` and `await_signals` take seconds, like `HostCalls`, and advance it. `await_signals(names, 0)` with no signal queued raises `SuspendSentinel`, as a wait with no deadline suspends on a worker
 - `call_count(service, operation) -> int`, `assert_called(service, operation) -> bool` and `assert_not_called(...) -> bool` -- these **return** a bool, so write `assert harness.assert_called(...)`; `last_call(service, operation)` returns the last `CallRecord` or `None`; `call_history` lists them all
-- `reset()` -- clear stubs, history, clock and promises
+- `enable_replay()`, `start_replay()` and `assert_replay_divergence(expected)` -- Go's `EnableReplay`, `StartReplay` and `AssertReplayDivergence`. After `enable_replay()` every host call is recorded under Go's key (`DurableCall|service|operation|request`, `DurableSleep|ms`, ...); after `start_replay()` a call with a record returns the recorded result without running the harness, and one without increments the divergence count and runs as usual. The key is the **raw argument text**, so a different dict order or `1` against `1.0` is a divergence, and order between calls is not checked. The assert refuses until `start_replay()` has been called (Go's passes a 0 there)
+- `reset()` -- clear stubs, history, clock, promises and any replay recording
 
 ### `Plugins(host)`
 
