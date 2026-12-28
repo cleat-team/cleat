@@ -842,6 +842,53 @@ caller whose own clock runs ahead cannot make the worker accept a request past `
 early. And none of the three stops a run that is already executing: `suspend-drained` refuses while one is unsettled,
 and the caller settles or cancels first.
 
+## Guarded cancel (`cancel-guarded`)
+
+`POST /api/workflows/{id}/cancel-guarded` is `/cancel` with the refusals a caller that is about to drop a tenant needs, and
+**only if the tenant that holds the run's id is still the one the request's key authenticated as**. A tenant that is dropped
+and recreated under the same id is a different tenant with the same name, and `/cancel` cancels whichever holds the id when it
+runs. `/cancel` is unchanged.
+
+The body is strict: `{"reason": <string>, "preemptive": <bool>, "incarnation": <integer>}`. `reason` and `preemptive` are
+optional, as on `/cancel`. **`incarnation` is required** and is the value `X-Cleat-Tenant-Incarnation` carried on the caller's
+last `GET /api/keys` (or on any earlier guarded reply). A missing or `null` `incarnation`, an unknown field, data after the
+object, or an `incarnation` below 1 is a `400` and nothing was read or written. A body that named no `incarnation` was served
+by the previous version of this route; it is a `400` now.
+
+**Every reply the route writes carries `"guarded": true`**, the errors as much as the `200`, and `X-Cleat-Tenant-Incarnation`
+when the key resolved to an incarnation. A reply with no `guarded` came from a worker or a proxy that does not have the route,
+or was written before the route was matched (the authentication middleware's `401`, the family's failure to open the tenant's
+store); a caller reads it as "nothing was attempted".
+
+| Status | `detail` | When |
+|---|---|---|
+| `200` | | cancelled or requested, exactly as `/cancel` does it: `{"status": "cancelled"}` or `{"status": "cancellation_requested"}`, with `workflow_id` and `forwarded_from` when the verb went to the end of a continued run |
+| `400` | | the body does not decode as above |
+| `403` | `incarnation_unauthenticated` | the key's resolution reported no incarnation: an operator credential, an engine store as the key resolver, an older resolver, **and a worker started without `--require-auth`, which has no key**. Nothing was read or written |
+| `404` | | no such run, a run of another tenant's, or an internal run: one body for all three |
+| `409` | `incarnation_moved` | the key and the body name different incarnations (refused before any run is read), or the locked tenant row is not the key's incarnation, or there is no tenant row |
+| `409` | `tenant_suspended` | the tenant is suspended or dropped, read under the tenant row's lock |
+| `409` | `defer_phase_in_progress` | the run is `terminating`, or a claimed defer segment is running |
+| `409` | `state_conflict` | the run is already settled |
+| `413` | | the body is over the signal bound (not moved by `--max-body-size`) |
+| `500` | | anything else; the text carries no driver error |
+| `501` | none | MySQL: there is no tenant row to lock |
+| `501` | `incarnation_lock_unavailable` | this worker cannot take the tenant lock where the run is (a **sharded** worker), or the function is not in that database (`42883`, `42P01`, SQL Server `2812`, `208`) |
+| `404`, no `guarded` | | an **older worker**, which has no such route; nothing was written |
+
+The order is fixed, and a refusal stops it: MySQL `501`, then the co-location verdict (`501`), then the body (`400`, `413`),
+then the key's incarnation (`403`, or `409` when it differs from the body's), then `/cancel`'s own prelude (the `404` of a
+foreign, an internal and an absent run), then **one transaction** whose first statement is `admin.lock_tenant_incarnation()`:
+it compares the locked row's incarnation with the **key's** (the body's value is compared only in the step before), refuses a
+suspended or dropped tenant, and then locks the run and cancels. Every step before the prelude reads only configuration, the
+body and the request's context, so a request refused there is refused alike for a run the tenant owns, a foreign one, an
+internal one and one that does not exist, and resolves no store. The lock order is the tenant row, then the run rows, which is
+a drop's order.
+
+**A sharded worker now answers `501 incarnation_lock_unavailable`**, where the previous version served it: the shard that holds a
+run can hold its own `admin.tenants`, and that row is not provably the one a tenant drop locks. A worker started without
+`--require-auth` now answers `403 incarnation_unauthenticated`, where the previous version served it.
+
 ## Acting on another tenant
 
 `/api/admin/tenants/{tenant}/instances/{id}/…` is the same four operations addressed at an explicit tenant.

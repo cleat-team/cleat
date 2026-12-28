@@ -2151,30 +2151,88 @@ func (s *apiServer) handleCancel(w http.ResponseWriter, r *http.Request, id stri
 	s.writeJSON(w, 200, settleReply("cancellation_requested", id, rec))
 }
 
-// handleCancelGuarded handles POST /api/workflows/{id}/cancel-guarded (cleat#3552 S5c-1).
+// cancelGuardedBodyMessage is the 400 text for a body that is not {"reason"?: string, "preemptive"?: bool, "incarnation": integer}. It names the shape and echoes no input.
+const cancelGuardedBodyMessage = "invalid request body: expected {\"reason\": <string>, \"preemptive\": <bool>, \"incarnation\": <integer>}"
+
+// decodeCancelGuarded reads the body of cancel-guarded (cleat#3552 S5e-3), as decodeSetEnabledGuarded reads its own: a missing or `null` incarnation is an error (a zero value would
+// be an incarnation no tenant has), then an unknown field, anything after the one object, and an incarnation below 1 (the sequence starts at 1: migrations/postgres/032) are.
+// `reason` and `preemptive` stay optional, as on /cancel. The error text is the 400's message and carries no input.
+func decodeCancelGuarded(raw []byte) (CancelGuardedRequest, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil || keys == nil {
+		return CancelGuardedRequest{}, errors.New("invalid request body: one JSON object expected")
+	}
+	if v, ok := keys["incarnation"]; !ok || string(bytes.TrimSpace(v)) == "null" {
+		return CancelGuardedRequest{}, errors.New("incarnation is required")
+	}
+	var req CancelGuardedRequest
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return CancelGuardedRequest{}, errors.New(cancelGuardedBodyMessage)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return CancelGuardedRequest{}, errors.New("invalid request body: one JSON object expected")
+	}
+	if req.Incarnation <= 0 {
+		return CancelGuardedRequest{}, errors.New("incarnation is required and must be a positive integer")
+	}
+	return req, nil
+}
+
+// handleCancelGuarded handles POST /api/workflows/{id}/cancel-guarded (cleat#3552 S5c-1, S5e-3).
 //
-// It is /cancel with two refusals the store decides inside the transaction that does the write -- a suspended tenant (409 `tenant_suspended`, read under the tenant row's lock) and a run
-// whose pending_terminal_status is set, which is a `terminating` run or a claimed defer segment (409 `defer_phase_in_progress`) -- and with `"guarded": true` on EVERY reply it writes.
-// A reply without the field came from a worker that has no such route.
+// It is /cancel with refusals the store decides inside the transaction that does the write -- a tenant that is not the incarnation the request authenticated as (409
+// `incarnation_moved`, compared with the row read under admin.lock_tenant_incarnation()), a suspended tenant (409 `tenant_suspended`, read under that same lock) and a run whose
+// pending_terminal_status is set, which is a `terminating` run or a claimed defer segment (409 `defer_phase_in_progress`) -- and with `"guarded": true` on EVERY reply it writes, and
+// `X-Cleat-Tenant-Incarnation` when the key resolved to one. A reply without the field came from a worker that has no such route.
 //
-// The prelude is /cancel's, in the same order, so a foreign run and an internal run still answer the same 404 before the store is reached. Those two 404s are written by helpers /cancel
-// and other routes share, so the field is added by guardedReplyWriter rather than by editing them.
+// Order, and nothing past a refusal has run:
+//
+//  1. a worker with no tenant table (MySQL): 501, no `detail`;
+//  2. a worker that cannot take the lock where the run is (sharded, or never told it can): 501 `incarnation_lock_unavailable`;
+//  3. the body: 400, or 413 past the signal bound;
+//  4. guardIncarnation: 403 `incarnation_unauthenticated`, or an early 409 `incarnation_moved` when the key and the body name different incarnations;
+//  5. the prelude of /cancel, callerOwnsTarget then refuseIfInternalRun: a foreign run and an internal run still answer the same 404 before the store is reached;
+//  6. ONE transaction in the store: the lock function, the locked compare of Ia with the row, the suspension read, then the cancel.
+//
+// STEPS 1 TO 4 READ ONLY CONFIGURATION, THE BODY AND THE CONTEXT. They answer alike for an absent, a foreign, an internal and an owned run, so a request refused there is refused
+// without a store being resolved, and the 404 of step 5 stays indistinguishable. The store is handed Ia, the incarnation the key authenticated as, not the body's.
 //
 // A store that cannot guard is refused (501), never given the unguarded verb: the guard is the reason the caller chose this route.
 func (s *apiServer) handleCancelGuarded(w http.ResponseWriter, r *http.Request, id string) {
 	gw := &guardedReplyWriter{writeJSON: s.writeJSON, w: w}
 	defer gw.finish()
 	w = gw
+	setTenantIncarnationHeader(w, r)
+
+	if s.guardedNoTenantTable {
+		s.writeError(w, http.StatusNotImplemented, "this dialect has no tenant row to lock, so a guarded write is not available")
+		return
+	}
+	if !s.guardedLockColocated {
+		s.writeJSON(w, http.StatusNotImplemented, GuardedErrorWire{Error: "this worker cannot take the tenant lock where the run is", Detail: "incarnation_lock_unavailable", Guarded: true})
+		return
+	}
+	raw, ok := s.readBody(w, r, signalBodyLimit())
+	if !ok {
+		return
+	}
+	req, err := decodeCancelGuarded(raw)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ia, ok := s.guardIncarnation(w, r, req.Incarnation)
+	if !ok {
+		return
+	}
 
 	st, ok := s.callerOwnsTarget(w, r, id)
 	if !ok {
 		return
 	}
 	if s.refuseIfInternalRun(w, r, st, id, "not found") {
-		return
-	}
-	var req CancelRequest
-	if !s.decodeJSONBody(w, r, signalBodyLimit(), &req) {
 		return
 	}
 	gs, ok := st.(engine.GuardedSettleStore)
@@ -2184,18 +2242,21 @@ func (s *apiServer) handleCancelGuarded(w http.ResponseWriter, r *http.Request, 
 	}
 
 	var rec engine.SettleReceipt
-	var err error
 	status := "cancellation_requested"
 	if req.Preemptive {
 		status = "cancelled"
-		rec, err = gs.CancelWorkflowGuardedReceipt(r.Context(), id, req.Reason)
+		rec, err = gs.CancelWorkflowGuardedReceipt(r.Context(), id, req.Reason, ia)
 	} else {
-		rec, err = gs.RequestCancellationGuardedReceipt(r.Context(), id, req.Reason)
+		rec, err = gs.RequestCancellationGuardedReceipt(r.Context(), id, req.Reason, ia)
 	}
 	switch {
 	case err == nil:
 		reply := settleReply(status, id, rec)
 		s.writeJSON(w, 200, GuardedSettleReplyWire{Status: reply.Status, WorkflowID: reply.WorkflowID, ForwardedFrom: reply.ForwardedFrom, Guarded: true})
+	case errors.Is(err, engine.ErrIncarnationMoved):
+		s.writeJSON(w, http.StatusConflict, GuardedErrorWire{Error: "the tenant no longer has the incarnation this request authenticated as", Detail: "incarnation_moved", Guarded: true})
+	case errors.Is(err, engine.ErrIncarnationLockUnavailable):
+		s.writeJSON(w, http.StatusNotImplemented, GuardedErrorWire{Error: "this worker cannot take the tenant lock where the run is", Detail: "incarnation_lock_unavailable", Guarded: true})
 	case errors.Is(err, engine.ErrTenantSuspended):
 		s.writeJSON(w, 409, GuardedErrorWire{Error: "tenant is suspended", Detail: "tenant_suspended", Guarded: true})
 	case errors.Is(err, engine.ErrDeferPhaseInProgress):

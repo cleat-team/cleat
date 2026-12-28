@@ -2204,16 +2204,17 @@ func pgRefuseIfDeferPhase(ctx context.Context, tx *sql.Tx, workflowID, verb stri
 // validating it against any list, on all three dialects. That is why adding an
 // outcome here needs no change there.
 func (s *PostgresStore) preemptivelySettle(ctx context.Context, workflowID, reason, finalStatus string) error {
-	return s.preemptivelySettleTo(ctx, workflowID, reason, finalStatus, nil, false)
+	return s.preemptivelySettleTo(ctx, workflowID, reason, finalStatus, nil, false, 0)
 }
 
 // preemptivelySettleTo is preemptivelySettle that also says which run it acted on, through settled when it is not nil. A cancel or a terminate addressed to a run that has
 // continued as new acts on the END of its chain (cleat#4340): the chain is walked under the lease lock the verb needs anyway, see lockChainEnd.
 //
-// guarded adds the two refusals of `cancel-guarded` (cleat#3552 S5c-1), and only then: the tenant row is locked and read FIRST, so a suspended tenant gets ErrTenantSuspended before any
-// run row is touched, and a run whose pending_terminal_status is set gets ErrDeferPhaseInProgress once its row is locked. Lock order is the tenant row, then run rows. Every unguarded
-// caller passes false, and its statements are exactly what they were.
-func (s *PostgresStore) preemptivelySettleTo(ctx context.Context, workflowID, reason, finalStatus string, settled *string, guarded bool) error {
+// guarded adds the refusals of `cancel-guarded` (cleat#3552 S5c-1, S5e-3), and only then. The FIRST statement is admin.lock_tenant_incarnation(), which takes the tenant row's lock and
+// names its incarnation: no row, or an incarnation other than `incarnation` (the one the request authenticated as), is ErrIncarnationMoved before any run row is touched. The tenant
+// is then read under that lock, so a suspended or dropped tenant gets ErrTenantSuspended, and a run whose pending_terminal_status is set gets ErrDeferPhaseInProgress once its row
+// is locked. Lock order is the tenant row, then run rows. Every unguarded caller passes false and 0, and its statements are exactly what they were.
+func (s *PostgresStore) preemptivelySettleTo(ctx context.Context, workflowID, reason, finalStatus string, settled *string, guarded bool, incarnation int64) error {
 	// The end of the chain as an UNLOCKED read finds it, taken before the transaction so the second connection it needs is not held while this call holds one. It is only where
 	// the locked walk starts: every run on it is checked again under its lock.
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
@@ -2227,10 +2228,8 @@ func (s *PostgresStore) preemptivelySettleTo(ctx context.Context, workflowID, re
 	defer tx.Rollback()
 
 	if guarded {
-		if suspended, err := pgLockTenantSuspended(ctx, tx, s.tenantID); err != nil {
+		if err := pgGuardTenant(ctx, tx, s.tenantID, incarnation); err != nil {
 			return fmt.Errorf("%s workflow: %w", finalStatus, err)
-		} else if suspended {
-			return ErrTenantSuspended
 		}
 	}
 
@@ -2918,20 +2917,20 @@ func (s *PostgresStore) lockChainEndTx(ctx context.Context, tx *sql.Tx, addresse
 // CancelWorkflowReceipt, TerminateWorkflowReceipt and RequestCancellationReceipt implement SettleReceiptStore: the same verbs, saying which run they acted on (cleat#4340).
 func (s *PostgresStore) CancelWorkflowReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
-	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusCancelled, &acted, false)
+	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusCancelled, &acted, false, 0)
 	return settleReceiptFor(workflowID, acted), err
 }
 
 func (s *PostgresStore) TerminateWorkflowReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
 	var acted string
-	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusTerminated, &acted, false)
+	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusTerminated, &acted, false, 0)
 	return settleReceiptFor(workflowID, acted), err
 }
 
-// CancelWorkflowGuardedReceipt is CancelWorkflowReceipt under the guard of `cancel-guarded`: ErrTenantSuspended for a suspended tenant, ErrDeferPhaseInProgress for a run whose
-// pending_terminal_status is set, otherwise exactly the unguarded cancel (cleat#3552 S5c-1).
-func (s *PostgresStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
+// CancelWorkflowGuardedReceipt is CancelWorkflowReceipt under the guard of `cancel-guarded`: ErrIncarnationMoved when the tenant row is not the one `incarnation` names (S5e-3),
+// ErrTenantSuspended for a suspended tenant, ErrDeferPhaseInProgress for a run whose pending_terminal_status is set, otherwise exactly the unguarded cancel (cleat#3552 S5c-1).
+func (s *PostgresStore) CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error) {
 	var acted string
-	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusCancelled, &acted, true)
+	err := s.preemptivelySettleTo(ctx, workflowID, reason, statusCancelled, &acted, true, incarnation)
 	return settleReceiptFor(workflowID, acted), err
 }

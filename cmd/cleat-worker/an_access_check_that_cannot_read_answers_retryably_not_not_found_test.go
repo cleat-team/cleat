@@ -42,7 +42,7 @@ func drive(t *testing.T, entry apiEntry, api *apiServer, r externalRoute) *httpt
 	// A deadline, because the stream route serves a readable definition and then does not return until its
 	// client goes away, which a test recorder never does. Without it the control below hangs on that one row
 	// until the package timeout kills the whole run -- and with it every test after it, silently.
-	ctx, cancel := context.WithTimeout(auth.WithTenantID(context.Background(), exposureTestTenant), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(auth.WithTenantIncarnation(auth.WithTenantID(context.Background(), exposureTestTenant), exposureTestIncarnation), 300*time.Millisecond)
 	defer cancel()
 	req := httptest.NewRequest(r.method, r.path, strings.NewReader(body)).WithContext(ctx)
 	rec := httptest.NewRecorder()

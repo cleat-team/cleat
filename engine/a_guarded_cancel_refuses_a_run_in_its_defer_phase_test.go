@@ -19,7 +19,8 @@ import (
 
 type guardedForm struct {
 	name string
-	do   func(ctx context.Context, s guardedStore, id string) (engine.SettleReceipt, error)
+	// do is the guarded form, naming the incarnation the tenant row holds (guardedFixture.guardIncarnation).
+	do func(ctx context.Context, s guardedStore, id string, incarnation int64) (engine.SettleReceipt, error)
 	// plain is the unguarded receipt form of the same verb.
 	plain func(ctx context.Context, s guardedStore, id string) (engine.SettleReceipt, error)
 }
@@ -27,8 +28,8 @@ type guardedForm struct {
 var guardedForms = []guardedForm{
 	{
 		name: "pre-emptive",
-		do: func(ctx context.Context, s guardedStore, id string) (engine.SettleReceipt, error) {
-			return s.CancelWorkflowGuardedReceipt(ctx, id, "guarded test")
+		do: func(ctx context.Context, s guardedStore, id string, incarnation int64) (engine.SettleReceipt, error) {
+			return s.CancelWorkflowGuardedReceipt(ctx, id, "guarded test", incarnation)
 		},
 		plain: func(ctx context.Context, s guardedStore, id string) (engine.SettleReceipt, error) {
 			return s.CancelWorkflowReceipt(ctx, id, "guarded test")
@@ -36,13 +37,38 @@ var guardedForms = []guardedForm{
 	},
 	{
 		name: "cooperative",
-		do: func(ctx context.Context, s guardedStore, id string) (engine.SettleReceipt, error) {
-			return s.RequestCancellationGuardedReceipt(ctx, id, "guarded test")
+		do: func(ctx context.Context, s guardedStore, id string, incarnation int64) (engine.SettleReceipt, error) {
+			return s.RequestCancellationGuardedReceipt(ctx, id, "guarded test", incarnation)
 		},
 		plain: func(ctx context.Context, s guardedStore, id string) (engine.SettleReceipt, error) {
 			return s.RequestCancellationReceipt(ctx, id, "guarded test")
 		},
 	},
+}
+
+// mysqlRefusesAGuardedCancel is the MySQL arm of every test below (cleat#3552 S5e-3), and reports whether it ran. A guarded cancel names a tenant incarnation and MySQL has no tenant row
+// to hold one, so both forms refuse with ErrAdminOpNotImplemented and write nothing, on every kind of run the dialect's S5c-1 subtests used to cover. The subtests named `mysql` in those
+// tests therefore describe a mechanism they no longer exercise (the run-row guard, which is unreachable on MySQL now); what they assert is that the refusal comes before ANY of it.
+func mysqlRefusesAGuardedCancel(t *testing.T, f *guardedFixture) bool {
+	t.Helper()
+	if f.dialect != testutil.DialectMySQL {
+		return false
+	}
+	ctx := context.Background()
+	store := f.runtimeStore(f.tenant)
+	for _, kind := range []runKind{runningOwingDefers, terminatingRun, claimedDeferSegment, settledDone} {
+		id := f.seed(f.tenant, kind)
+		before, _ := f.read(f.tenant, id)
+		for _, form := range guardedForms {
+			if _, err := form.do(ctx, store, id, f.guardIncarnation()); !errors.Is(err, engine.ErrAdminOpNotImplemented) {
+				t.Errorf("the MySQL guarded %s cancel of a %s run = %v, want ErrAdminOpNotImplemented", form.name, kind.name, err)
+			}
+			if after, _ := f.read(f.tenant, id); after != before {
+				t.Errorf("the %s run changed on a refused guarded %s cancel:\n before: %s\n after:  %s", kind.name, form.name, before, after)
+			}
+		}
+	}
+	return true
 }
 
 var allGuardedDialects = []guardedDialect{guardedPostgres, guardedSQLServer, guardedMySQL}
@@ -59,6 +85,9 @@ func TestAGuardedCancelRefusesARunInItsDeferPhaseAndWritesNothing(t *testing.T) 
 		t.Run(d.name, func(t *testing.T) {
 			requireGuardedDialect(t, d)
 			f := newGuardedFixture(t, d)
+			if mysqlRefusesAGuardedCancel(t, f) {
+				return
+			}
 			ctx := context.Background()
 			store := f.runtimeStore(f.tenant)
 
@@ -67,7 +96,7 @@ func TestAGuardedCancelRefusesARunInItsDeferPhaseAndWritesNothing(t *testing.T) 
 				t.Run(form.name, func(t *testing.T) {
 					control := f.seed(f.tenant, runningOwingDefers)
 					before, _ := f.read(f.tenant, control)
-					if _, err := form.do(ctx, store, control); err != nil {
+					if _, err := form.do(ctx, store, control, f.guardIncarnation()); err != nil {
 						t.Fatalf("CONTROL: the guarded %s cancel of a running run with nothing pending = %v", form.name, err)
 					}
 					if after, _ := f.read(f.tenant, control); after == before {
@@ -79,7 +108,7 @@ func TestAGuardedCancelRefusesARunInItsDeferPhaseAndWritesNothing(t *testing.T) 
 						t.Run(kind.name, func(t *testing.T) {
 							id := f.seed(f.tenant, kind)
 							before, _ := f.read(f.tenant, id)
-							rec, err := form.do(ctx, store, id)
+							rec, err := form.do(ctx, store, id, f.guardIncarnation())
 							if !errors.Is(err, engine.ErrDeferPhaseInProgress) {
 								t.Fatalf("guarded %s cancel of a %s run = (%+v, %v), want ErrDeferPhaseInProgress", form.name, kind.name, rec, err)
 							}
@@ -107,6 +136,9 @@ func TestAGuardedCancelOfARunWithNothingPendingDoesWhatCancelDoes(t *testing.T) 
 		t.Run(d.name, func(t *testing.T) {
 			requireGuardedDialect(t, d)
 			f := newGuardedFixture(t, d)
+			if mysqlRefusesAGuardedCancel(t, f) {
+				return
+			}
 			ctx := context.Background()
 			store := f.runtimeStore(f.tenant)
 
@@ -119,7 +151,7 @@ func TestAGuardedCancelOfARunWithNothingPendingDoesWhatCancelDoes(t *testing.T) 
 						gBefore, _ := f.read(f.tenant, guarded)
 						tBefore, _ := f.read(f.tenant, twin)
 
-						grec, gerr := form.do(ctx, store, guarded)
+						grec, gerr := form.do(ctx, store, guarded, f.guardIncarnation())
 						trec, terr := form.plain(ctx, store, twin)
 						if gerr != nil || terr != nil {
 							t.Fatalf("guarded = %v, unguarded twin = %v, want both to succeed", gerr, terr)
@@ -163,6 +195,9 @@ func TestAGuardedCancelOfASettledRunIsAStateConflictAndWritesNothing(t *testing.
 		t.Run(d.name, func(t *testing.T) {
 			requireGuardedDialect(t, d)
 			f := newGuardedFixture(t, d)
+			if mysqlRefusesAGuardedCancel(t, f) {
+				return
+			}
 			ctx := context.Background()
 			store := f.runtimeStore(f.tenant)
 			for _, form := range guardedForms {
@@ -170,7 +205,7 @@ func TestAGuardedCancelOfASettledRunIsAStateConflictAndWritesNothing(t *testing.
 				t.Run(form.name, func(t *testing.T) {
 					id := f.seed(f.tenant, settledDone)
 					before, _ := f.read(f.tenant, id)
-					_, err := form.do(ctx, store, id)
+					_, err := form.do(ctx, store, id, f.guardIncarnation())
 					if !errors.Is(err, engine.ErrAdminStateConflict) {
 						t.Fatalf("guarded %s cancel of a settled run = %v, want ErrAdminStateConflict", form.name, err)
 					}
@@ -199,6 +234,9 @@ func TestAGuardedCancelOfAForeignOrUnknownRunIsNotFoundAndWritesNothing(t *testi
 		t.Run(d.name, func(t *testing.T) {
 			requireGuardedDialect(t, d)
 			f := newGuardedFixture(t, d)
+			if mysqlRefusesAGuardedCancel(t, f) {
+				return
+			}
 			ctx := context.Background()
 			store := f.runtimeStore(f.tenant)
 
@@ -219,7 +257,7 @@ func TestAGuardedCancelOfAForeignOrUnknownRunIsNotFoundAndWritesNothing(t *testi
 						if tg.name == "foreign" && !existed {
 							t.Fatalf("UNMEASURED: the foreign run does not read back under its own tenant")
 						}
-						if _, err := form.do(ctx, store, tg.id); !errors.Is(err, engine.ErrWorkflowNotFound) {
+						if _, err := form.do(ctx, store, tg.id, f.guardIncarnation()); !errors.Is(err, engine.ErrWorkflowNotFound) {
 							t.Fatalf("guarded %s cancel of a %s run = %v, want ErrWorkflowNotFound", form.name, tg.name, err)
 						}
 						if after, _ := f.read(tg.tenant, tg.id); after != before {

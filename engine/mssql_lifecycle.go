@@ -1556,14 +1556,14 @@ func (s *MSSQLStore) RequestCancellation(ctx context.Context, workflowID, reason
 }
 
 func (s *MSSQLStore) requestCancellationOnce(ctx context.Context, workflowID, reason string) error {
-	return s.requestCancellationOnceTo(ctx, workflowID, reason, nil, false)
+	return s.requestCancellationOnceTo(ctx, workflowID, reason, nil, false, 0)
 }
 
 // requestCancellationOnceTo sets the flag on the END of workflowID's continue-as-new chain, under the lock that orders it against that run's continue (cleat#4340). It is the body the
 // deadlock retry wraps. A flag set on a run that then continues is carried to its successor by ContinueAsNew.
 //
-// guarded is the `cancel-guarded` form (cleat#3552 S5c-1); see preemptivelySettleOnceTo.
-func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, reason string, settled *string, guarded bool) error {
+// guarded is the `cancel-guarded` form (cleat#3552 S5c-1, S5e-3); see preemptivelySettleOnceTo.
+func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, reason string, settled *string, guarded bool, incarnation int64) error {
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
 	if err != nil {
 		return fmt.Errorf("request cancellation: resolve the chain: %w", err)
@@ -1574,10 +1574,8 @@ func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, 
 	}
 	defer tx.Rollback()
 	if guarded {
-		if suspended, err := mssqlLockTenantSuspended(ctx, tx, s.tenantID); err != nil {
+		if err := mssqlGuardTenant(ctx, tx, s.tenantID, incarnation); err != nil {
 			return fmt.Errorf("request cancellation: %w", err)
-		} else if suspended {
-			return ErrTenantSuspended
 		}
 	}
 	end, err := s.lockChainEndTx(ctx, tx, workflowID, hint)

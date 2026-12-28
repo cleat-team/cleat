@@ -317,6 +317,7 @@ func TestTheRequestMirrorsRequiredLists(t *testing.T) {
 	want := map[string][]string{
 		"SignalRequest":                  {"signal_name"},
 		"CancelRequest":                  nil,
+		"CancelGuardedRequest":           {"incarnation"},
 		"PromiseResolveRequest":          nil,
 		"PromiseRejectRequest":           nil,
 		"RoutingRuleRequest":             {"target_version"},

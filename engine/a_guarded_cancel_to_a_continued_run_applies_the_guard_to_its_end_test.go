@@ -5,7 +5,47 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+
+	"github.com/cleat-team/cleat/engine/testutil"
 )
+
+// defaultTenantIncarnation is the incarnation the default tenant's admin.tenants row holds on the backend's database, read as the owner pool Setup itself uses (cleat#3552 S5e-3). A
+// guarded cancel names it, and the row is what the lock function locks, so a test that named 1 would pass on a database whose row is another number only by luck. A backend with no row,
+// or one at or below zero, is UNMEASURED: nothing below it would be evidence about the guard.
+func defaultTenantIncarnation(t *testing.T, backendName string) int64 {
+	t.Helper()
+	var dialect testutil.Dialect
+	q := `SELECT incarnation FROM admin.tenants WHERE tenant_id = $1`
+	switch backendName {
+	case "postgres":
+		dialect = testutil.DialectPostgres
+	case "mssql":
+		dialect = testutil.DialectMSSQL
+		q = `SELECT incarnation FROM admin.tenants WHERE tenant_id = @p1`
+	default:
+		t.Fatalf("UNMEASURED: %s has no tenant row to read an incarnation from", backendName)
+	}
+	db := testutil.TestDB(t, dialect)
+	defer db.Close()
+	var n int64
+	if err := db.QueryRow(q, DefaultTenantUUID).Scan(&n); err != nil {
+		t.Fatalf("UNMEASURED: read the default tenant's incarnation on %s: %v", backendName, err)
+	}
+	if n <= 0 {
+		t.Fatalf("UNMEASURED: the default tenant's incarnation on %s is %d, want at least 1", backendName, n)
+	}
+	return n
+}
+
+// shardTenantIncarnation is defaultTenantIncarnation for one shard's own database, which holds its own copy of admin.tenants.
+func shardTenantIncarnation(t *testing.T, db *sql.DB) int64 {
+	t.Helper()
+	var n int64
+	if err := db.QueryRow(`SELECT incarnation FROM admin.tenants WHERE tenant_id = $1`, DefaultTenantUUID).Scan(&n); err != nil || n <= 0 {
+		t.Fatalf("UNMEASURED: read a shard's default tenant incarnation: %d, %v", n, err)
+	}
+	return n
+}
 
 // cleat#3552 S5c-1: a guarded cancel addressed to a run that continued as new acts on the END of its chain,
 // as /cancel does (cleat#4340), and the guard is applied to THAT run. The addressed run is `done` and has
@@ -44,12 +84,31 @@ func TestAGuardedCancelToAContinuedRunRefusesWhenItsEndIsInItsDeferPhase(t *test
 			}
 			parent := newIntentWorkflow(t, ctx, store, "guarded-chain-parent")
 
+			// MySQL has no tenant row to lock, so its guarded cancel refuses whatever it is given and writes nothing (cleat#3552 S5e-3). The name of this test describes the
+			// mechanism the postgres and mssql arms still exercise.
+			if backend.Name() == "mysql" {
+				first := settleRunOpen(t, ctx, store, parent)
+				end := continueChain(t, ctx, store, first)
+				before := mustGetWorkflow(t, ctx, store, end)
+				if _, err := gs.CancelWorkflowGuardedReceipt(ctx, first, "r", 1); !errors.Is(err, ErrAdminOpNotImplemented) {
+					t.Errorf("the MySQL guarded pre-emptive cancel = %v, want ErrAdminOpNotImplemented", err)
+				}
+				if _, err := gs.RequestCancellationGuardedReceipt(ctx, first, "r", 1); !errors.Is(err, ErrAdminOpNotImplemented) {
+					t.Errorf("the MySQL guarded cooperative cancel = %v, want ErrAdminOpNotImplemented", err)
+				}
+				if after := mustGetWorkflow(t, ctx, store, end); after.Status != before.Status || after.Generation != before.Generation {
+					t.Errorf("the end changed: status %q -> %q", before.Status, after.Status)
+				}
+				return
+			}
+			inc := defaultTenantIncarnation(t, backend.Name())
+
 			forms := []struct {
 				name string
 				do   func(id string) (SettleReceipt, error)
 			}{
-				{"pre-emptive", func(id string) (SettleReceipt, error) { return gs.CancelWorkflowGuardedReceipt(ctx, id, "r") }},
-				{"cooperative", func(id string) (SettleReceipt, error) { return gs.RequestCancellationGuardedReceipt(ctx, id, "r") }},
+				{"pre-emptive", func(id string) (SettleReceipt, error) { return gs.CancelWorkflowGuardedReceipt(ctx, id, "r", inc) }},
+				{"cooperative", func(id string) (SettleReceipt, error) { return gs.RequestCancellationGuardedReceipt(ctx, id, "r", inc) }},
 			}
 			for _, form := range forms {
 				form := form
@@ -141,9 +200,11 @@ func TestAShardedStoreRunsAGuardedCancelOnTheShardThatHoldsTheChain(t *testing.T
 			if got := guardedLeaseStatus(t, rs.dbs[holder], end); got != statusTerminating {
 				t.Fatalf("UNMEASURED: the end reads %q", got)
 			}
+			// The holder shard's own copy of the tenant row: that is the row its store locks.
+			inc := shardTenantIncarnation(t, rs.dbs[holder])
 			for name, do := range map[string]func() (SettleReceipt, error){
-				"pre-emptive": func() (SettleReceipt, error) { return rs.store.CancelWorkflowGuardedReceipt(ctx, first, "r") },
-				"cooperative": func() (SettleReceipt, error) { return rs.store.RequestCancellationGuardedReceipt(ctx, first, "r") },
+				"pre-emptive": func() (SettleReceipt, error) { return rs.store.CancelWorkflowGuardedReceipt(ctx, first, "r", inc) },
+				"cooperative": func() (SettleReceipt, error) { return rs.store.RequestCancellationGuardedReceipt(ctx, first, "r", inc) },
 			} {
 				if _, err := do(); !errors.Is(err, ErrDeferPhaseInProgress) {
 					t.Errorf("the sharded guarded %s cancel = %v, want ErrDeferPhaseInProgress", name, err)
@@ -171,8 +232,8 @@ func TestAShardedStoreWithAShardThatCannotGuardRefusesAGuardedCancel(t *testing.
 		t.Fatal("CONTROL: the shard double can guard, so S2 measures nothing")
 	}
 	for name, do := range map[string]func() (SettleReceipt, error){
-		"pre-emptive": func() (SettleReceipt, error) { return st.CancelWorkflowGuardedReceipt(ctx, id, "r") },
-		"cooperative": func() (SettleReceipt, error) { return st.RequestCancellationGuardedReceipt(ctx, id, "r") },
+		"pre-emptive": func() (SettleReceipt, error) { return st.CancelWorkflowGuardedReceipt(ctx, id, "r", 1) },
+		"cooperative": func() (SettleReceipt, error) { return st.RequestCancellationGuardedReceipt(ctx, id, "r", 1) },
 	} {
 		before := guardedLeaseRow(t, db, id)
 		if _, err := do(); !errors.Is(err, ErrAdminOpNotImplemented) {
@@ -223,13 +284,17 @@ func TestAShardedGuardedCancelRefusesATenantSuspendedOnAnotherShard(t *testing.T
 			t.Fatalf("UNMEASURED: shard %d has %d admin.tenants row(s) for the tenant, want 1", i, n)
 		}
 	}
+	// inc is the incarnation the HOLDER shard's own copy of the tenant row holds, set per subtest below.
+	var inc int64
 	forms := []struct {
 		name string
 		do   func(id string) (SettleReceipt, error)
 	}{
-		{"pre-emptive", func(id string) (SettleReceipt, error) { return rs.store.CancelWorkflowGuardedReceipt(ctx, id, "r") }},
+		{"pre-emptive", func(id string) (SettleReceipt, error) {
+			return rs.store.CancelWorkflowGuardedReceipt(ctx, id, "r", inc)
+		}},
 		{"cooperative", func(id string) (SettleReceipt, error) {
-			return rs.store.RequestCancellationGuardedReceipt(ctx, id, "r")
+			return rs.store.RequestCancellationGuardedReceipt(ctx, id, "r", inc)
 		}},
 	}
 	for holder := range rs.names {
@@ -239,6 +304,7 @@ func TestAShardedGuardedCancelRefusesATenantSuspendedOnAnotherShard(t *testing.T
 			t.Run(rs.names[holder]+"/"+form.name, func(t *testing.T) {
 				setSuspended(holder, false)
 				setSuspended(other, false)
+				inc = shardTenantIncarnation(t, rs.dbs[holder])
 				// CONTROL: nothing suspended, so the cancel acts.
 				ctl := rs.idOnShard(t, holder, "susp-ctl-"+form.name)
 				if _, _, err := rs.store.StartNewRun(ctx, ctl, name, 1, []byte(`{}`), "", DefaultTenantUUID, 0); err != nil {

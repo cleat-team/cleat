@@ -765,6 +765,9 @@ func newTestAPIServer(ms *mockStore) *apiServer {
 		worker:      newTestWorker(ms),
 		maxBodySize: 1 << 20,
 		factory:     &fakeStoreFactory{fallback: ms},
+		// A real worker serves cancel-guarded only when its verdict is true (cleat#3552 S5e-3), so the harness every route-table driver builds from models the served route.
+		// A test of the other answers builds its own literal, as S5e-2's tests do.
+		guardedLockColocated: true,
 	}
 }
 

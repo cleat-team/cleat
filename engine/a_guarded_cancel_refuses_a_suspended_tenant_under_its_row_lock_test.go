@@ -119,7 +119,7 @@ func TestAGuardedCancelOfASuspendedTenantsRunIsRefusedAndWritesNothing(t *testin
 					f.setSuspended(false)
 					control := f.seed(f.tenant, runningOwingDefers)
 					before, _ := f.read(f.tenant, control)
-					if _, err := form.do(ctx, store, control); err != nil {
+					if _, err := form.do(ctx, store, control, f.guardIncarnation()); err != nil {
 						t.Fatalf("CONTROL: the guarded %s cancel with the tenant not suspended = %v", form.name, err)
 					}
 					if after, _ := f.read(f.tenant, control); after == before {
@@ -129,7 +129,7 @@ func TestAGuardedCancelOfASuspendedTenantsRunIsRefusedAndWritesNothing(t *testin
 					id := f.seed(f.tenant, runningOwingDefers)
 					f.setSuspended(true)
 					before, _ = f.read(f.tenant, id)
-					_, err := form.do(ctx, store, id)
+					_, err := form.do(ctx, store, id, f.guardIncarnation())
 					if !errors.Is(err, engine.ErrTenantSuspended) {
 						t.Fatalf("guarded %s cancel for a suspended tenant = %v, want ErrTenantSuspended", form.name, err)
 					}
@@ -173,11 +173,13 @@ func TestAGuardedCancelReadsTheSuspendedFlagUnderTheTenantRowLock(t *testing.T) 
 						id := f.seed(f.tenant, runningOwingDefers)
 						before, _ := f.read(f.tenant, id)
 
+						// Read BEFORE the hold: on SQL Server a plain read of the row would wait behind the holder's lock, and the goroutine below must not call t.Fatal.
+						inc := f.guardIncarnation()
 						h := f.holdTenantRow()
 						type result struct{ err error }
 						done := make(chan result, 1)
 						go func() {
-							_, err := form.do(context.Background(), store, id)
+							_, err := form.do(context.Background(), store, id, inc)
 							done <- result{err}
 						}()
 
@@ -241,10 +243,13 @@ func TestAGuardedCancelReadsTheSuspendedFlagUnderTheTenantRowLock(t *testing.T) 
 	}
 }
 
-// F4 and F5: a tenant with no admin.tenants row is not suspended and has no row to lock, so the cancel
-// proceeds; a tombstone with no tenant row (a dropped tenant) counts as suspended, as IsTenantSuspended
-// reads it.
-func TestAGuardedCancelTreatsAMissingTenantRowAsNotSuspendedAndATombstoneAsSuspended(t *testing.T) {
+// F4, F5 and F6 (cleat#3552 S5e-3): a tenant with no admin.tenants row has no incarnation, so a guarded cancel of its run is ErrIncarnationMoved whether or not a tombstone records it as
+// dropped, and the run is unchanged. S5c-1 treated a missing row as "not suspended" and served the cancel; the lock function reports no row as NULL and the guard compares that with the
+// incarnation the request authenticated as, which no tenant can have once its row is gone.
+//
+// F6 is the case the tombstone read still decides: a row that holds the incarnation named AND a tombstone for the same tenant id (the state a drop's own transaction would never leave,
+// written here as the owner) is ErrTenantSuspended, so the tombstone read survived the change and is reached only after the compare passes.
+func TestAGuardedCancelOfATenantWithNoRowIsAMovedIncarnation(t *testing.T) {
 	for _, d := range tenantLockDialects {
 		d := d
 		t.Run(d.name, func(t *testing.T) {
@@ -256,6 +261,17 @@ func TestAGuardedCancelTreatsAMissingTenantRowAsNotSuspendedAndATombstoneAsSuspe
 					ctx := context.Background()
 					store := f.runtimeStore(f.tenant)
 					id := f.seed(f.tenant, runningOwingDefers)
+					inc := f.guardIncarnation()
+
+					// CONTROL: with the row in place the same call, naming the same incarnation, acts.
+					control := f.seed(f.tenant, runningOwingDefers)
+					beforeControl, _ := f.read(f.tenant, control)
+					if _, err := form.do(ctx, store, control, inc); err != nil {
+						t.Fatalf("CONTROL: the guarded %s cancel with the tenant row in place = %v", form.name, err)
+					}
+					if afterControl, _ := f.read(f.tenant, control); afterControl == beforeControl {
+						t.Fatalf("CONTROL: the cancel changed nothing, so the refusals below prove nothing")
+					}
 
 					if d.dialect == testutil.DialectPostgres {
 						f.exec(f.tenant, `DELETE FROM admin.tenants WHERE tenant_id = $1`, f.tenant)
@@ -267,11 +283,11 @@ func TestAGuardedCancelTreatsAMissingTenantRowAsNotSuspendedAndATombstoneAsSuspe
 					}
 					before, _ := f.read(f.tenant, id)
 					// F4: no row, no tombstone.
-					if _, err := form.do(ctx, store, id); err != nil {
-						t.Fatalf("F4: the guarded %s cancel with no tenant row and no tombstone = %v, want it to proceed", form.name, err)
+					if _, err := form.do(ctx, store, id, inc); !errors.Is(err, engine.ErrIncarnationMoved) {
+						t.Fatalf("F4: the guarded %s cancel with no tenant row and no tombstone = %v, want ErrIncarnationMoved", form.name, err)
 					}
-					if after, _ := f.read(f.tenant, id); after == before {
-						t.Fatalf("F4: the cancel proceeded and changed nothing")
+					if after, _ := f.read(f.tenant, id); after != before {
+						t.Errorf("F4: the run changed:\n before: %s\n after:  %s", before, after)
 					}
 
 					// F5: a tombstone with no tenant row.
@@ -282,11 +298,29 @@ func TestAGuardedCancelTreatsAMissingTenantRowAsNotSuspendedAndATombstoneAsSuspe
 						f.exec(f.tenant, `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, dropped_by) VALUES (@p1, N't', @p2, N'test')`, f.tenant, engine.DefaultTenantUUID)
 					}
 					before, _ = f.read(f.tenant, id2)
-					if _, err := form.do(ctx, store, id2); !errors.Is(err, engine.ErrTenantSuspended) {
-						t.Fatalf("F5: the guarded %s cancel of a dropped tenant's run = %v, want ErrTenantSuspended", form.name, err)
+					if _, err := form.do(ctx, store, id2, inc); !errors.Is(err, engine.ErrIncarnationMoved) {
+						t.Fatalf("F5: the guarded %s cancel of a dropped tenant's run = %v, want ErrIncarnationMoved", form.name, err)
 					}
 					if after, _ := f.read(f.tenant, id2); after != before {
 						t.Errorf("F5: the run changed:\n before: %s\n after:  %s", before, after)
+					}
+
+					// F6: the row is back with the incarnation the request names, beside the tombstone.
+					if d.dialect == testutil.DialectPostgres {
+						f.exec(f.tenant, `INSERT INTO admin.tenants (tenant_id, name, display_name, incarnation) VALUES ($1, $2, $2, $3)`, f.tenant, "t-"+f.tenant[:8], inc)
+					} else {
+						f.exec(f.tenant, `INSERT INTO admin.tenants (tenant_id, name, display_name, incarnation) VALUES (@p1, @p2, @p2, @p3)`, f.tenant, "t-"+f.tenant[:8], inc)
+					}
+					if got := f.tenantIncarnation(f.tenant); got != inc {
+						t.Fatalf("UNMEASURED: F6: the re-inserted row holds incarnation %d, want %d", got, inc)
+					}
+					id3 := f.seed(f.tenant, runningOwingDefers)
+					before, _ = f.read(f.tenant, id3)
+					if _, err := form.do(ctx, store, id3, inc); !errors.Is(err, engine.ErrTenantSuspended) {
+						t.Fatalf("F6: the guarded %s cancel of a tenant whose row matches and whose tombstone exists = %v, want ErrTenantSuspended", form.name, err)
+					}
+					if after, _ := f.read(f.tenant, id3); after != before {
+						t.Errorf("F6: the run changed:\n before: %s\n after:  %s", before, after)
 					}
 				})
 			}
@@ -307,15 +341,17 @@ func (f *guardedFixture) countTenantRows() int {
 	return n
 }
 
-// P2: what the lock needs, MEASURED on both dialects, and a runtime role without it FAILS the cancel rather
-// than skipping the guard.
+// P2: what the guarded cancel needs, MEASURED on both dialects, and a runtime role without it FAILS the cancel rather than skipping the guard.
 //
-//   - PostgreSQL: `FOR UPDATE` needs UPDATE on admin.tenants, which `cleat_app` holds. With it revoked in the
-//     scratch database the guarded cancel fails with SQLSTATE 42501 and writes nothing.
-//   - SQL Server: `UPDLOCK` needs only SELECT. MEASURED 2026-12-27 on mssql/server:2022-latest: with
-//     `DENY UPDATE` on admin.tenants to `cleat_app_role` (and the role's plain UPDATE then refused, as the
-//     control below proves) the guarded cancel still takes the lock and succeeds. The task said to confirm the
-//     privilege "READ, not assumed"; this is that. With `DENY SELECT` the cancel fails and writes nothing.
+// Since cleat#3552 S5e-3 the tenant lock is admin.lock_tenant_incarnation(), and the suspension read after it is a plain SELECT, so two privileges stand behind the guard and each is
+// refused on its own:
+//
+//   - EXECUTE on the lock function. PostgreSQL: with it revoked from `cleat_app` in the scratch database the guarded cancel fails with SQLSTATE 42501 and writes nothing. The function
+//     is SECURITY DEFINER, so the row lock itself needs no privilege on admin.tenants from the caller. SQL Server: with EXECUTE denied to `cleat_app_role` the cancel fails with error
+//     229 and writes nothing. Each has a control showing the revoke took effect: the runtime role really cannot call the function.
+//   - SELECT on admin.tenants, for the read of `suspended` under the lock. It was the locking read's privilege until S5e-3 (FOR UPDATE needed UPDATE, UPDLOCK needed only SELECT).
+//     MEASURED 2026-12-27 on mssql/server:2022-latest, before this change: with `DENY UPDATE` the cancel still took the lock and succeeded, and with `DENY SELECT` it failed. Neither
+//     the lock nor the read needs UPDATE now: the SQL Server procedure's UPDLOCK is reached through ownership chaining, and the read is plain.
 func TestAGuardedCancelFailsClosedWhenTheRuntimeRoleCannotTakeTheTenantLock(t *testing.T) {
 	for _, d := range tenantLockDialects {
 		d := d
@@ -324,9 +360,10 @@ func TestAGuardedCancelFailsClosedWhenTheRuntimeRoleCannotTakeTheTenantLock(t *t
 			f := newGuardedFixture(t, d)
 			ctx := context.Background()
 			store := f.runtimeStore(f.tenant)
+			inc := f.guardIncarnation()
 			for _, form := range guardedForms {
 				id := f.seed(f.tenant, runningOwingDefers)
-				if _, err := form.do(ctx, store, id); err != nil {
+				if _, err := form.do(ctx, store, id, inc); err != nil {
 					t.Fatalf("CONTROL: with the grants in place the guarded %s cancel = %v", form.name, err)
 				}
 			}
@@ -338,15 +375,22 @@ func TestAGuardedCancelFailsClosedWhenTheRuntimeRoleCannotTakeTheTenantLock(t *t
 					t.Run(label+"/"+form.name, func(t *testing.T) {
 						id := f.seed(f.tenant, runningOwingDefers)
 						before, _ := f.read(f.tenant, id)
-						_, err := form.do(ctx, store, id)
+						_, err := form.do(ctx, store, id, inc)
 						if err == nil {
-							t.Fatalf("the guarded %s cancel succeeded without the privilege to take the tenant lock", form.name)
+							t.Fatalf("the guarded %s cancel succeeded without the privilege it needs", form.name)
 						}
-						if errors.Is(err, engine.ErrTenantSuspended) || errors.Is(err, engine.ErrDeferPhaseInProgress) {
+						if errors.Is(err, engine.ErrTenantSuspended) || errors.Is(err, engine.ErrDeferPhaseInProgress) || errors.Is(err, engine.ErrIncarnationMoved) || errors.Is(err, engine.ErrIncarnationLockUnavailable) {
 							t.Errorf("a permission failure is read as a refusal: %v", err)
 						}
-						if d.dialect == testutil.DialectPostgres && !strings.Contains(err.Error(), "42501") && !strings.Contains(err.Error(), "permission denied") {
-							t.Errorf("the failure %v is not a permission failure", err)
+						switch d.dialect {
+						case testutil.DialectPostgres:
+							if !strings.Contains(err.Error(), "42501") && !strings.Contains(err.Error(), "permission denied") {
+								t.Errorf("the failure %v is not a permission failure", err)
+							}
+						default:
+							if !strings.Contains(err.Error(), "permission was denied") && !strings.Contains(err.Error(), "229") && !strings.Contains(err.Error(), "297") {
+								t.Errorf("the failure %v is not a permission failure", err)
+							}
 						}
 						if after, _ := f.read(f.tenant, id); after != before {
 							t.Errorf("the run changed:\n before: %s\n after:  %s", before, after)
@@ -356,19 +400,34 @@ func TestAGuardedCancelFailsClosedWhenTheRuntimeRoleCannotTakeTheTenantLock(t *t
 			}
 
 			if d.dialect == testutil.DialectPostgres {
-				f.exec(f.tenant, `REVOKE UPDATE ON admin.tenants FROM cleat_app`)
-				refused(t, "update revoked")
+				f.exec(f.tenant, `REVOKE EXECUTE ON FUNCTION admin.lock_tenant_incarnation() FROM cleat_app`)
+				// The control for the REVOKE itself: the runtime role really cannot call the function now.
+				if _, err := f.runtime.Exec(`SELECT admin.lock_tenant_incarnation()`); err == nil || !strings.Contains(err.Error(), "42501") {
+					t.Fatalf("UNMEASURED: REVOKE EXECUTE did not stop the runtime role calling the lock function (%v), so the result below says nothing about the function's grant", err)
+				}
+				refused(t, "execute revoked")
+				f.exec(f.tenant, `GRANT EXECUTE ON FUNCTION admin.lock_tenant_incarnation() TO cleat_app`)
+				f.exec(f.tenant, `REVOKE SELECT ON admin.tenants FROM cleat_app`)
+				refused(t, "select revoked")
 				return
 			}
+			f.exec(f.tenant, `DENY EXECUTE ON OBJECT::admin.lock_tenant_incarnation TO cleat_app_role`)
+			if _, err := f.runtime.Exec(`DECLARE @i BIGINT; EXEC admin.lock_tenant_incarnation @incarnation = @i OUTPUT`); err == nil {
+				t.Fatalf("UNMEASURED: DENY EXECUTE did not stop the runtime role calling the lock procedure, so the result below says nothing about the procedure's grant")
+			}
+			refused(t, "execute denied")
+			// REVOKE removes the DENY; the GRANT puts back what the migration gave.
+			f.exec(f.tenant, `REVOKE EXECUTE ON OBJECT::admin.lock_tenant_incarnation FROM cleat_app_role`)
+			f.exec(f.tenant, `GRANT EXECUTE ON OBJECT::admin.lock_tenant_incarnation TO cleat_app_role`)
 			f.exec(f.tenant, `DENY UPDATE ON admin.tenants TO cleat_app_role`)
 			// The control for the DENY itself: the runtime role really cannot update the row now.
 			if _, err := f.runtime.Exec(`UPDATE admin.tenants SET suspended = suspended WHERE tenant_id = @p1`, f.tenant); err == nil {
-				t.Fatalf("UNMEASURED: DENY UPDATE did not stop the runtime role updating admin.tenants, so the result below says nothing about UPDLOCK")
+				t.Fatalf("UNMEASURED: DENY UPDATE did not stop the runtime role updating admin.tenants, so the result below says nothing about what the guard needs")
 			}
 			for _, form := range guardedForms {
 				id := f.seed(f.tenant, runningOwingDefers)
-				if _, err := form.do(ctx, store, id); err != nil {
-					t.Errorf("with UPDATE denied the guarded %s cancel = %v; UPDLOCK was measured to need only SELECT", form.name, err)
+				if _, err := form.do(ctx, store, id, inc); err != nil {
+					t.Errorf("with UPDATE denied the guarded %s cancel = %v; neither the lock nor the read was measured to need it", form.name, err)
 				}
 			}
 			f.exec(f.tenant, `DENY SELECT ON admin.tenants TO cleat_app_role`)
