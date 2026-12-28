@@ -46,11 +46,11 @@ func (s *apiServer) handleAdminRoutes(w http.ResponseWriter, r *http.Request) {
 // preconditions the operation table cannot carry without changing a status.
 // Each is preserved exactly, and each ordering is load-bearing:
 //
-//  1. The seven tenant-level operations (six lifecycle tails and the bare-tenant
+//  1. The tenant-level operations (the lifecycle tails and the bare-tenant
 //     DELETE) are matched on the RAW tail, with today's `hasTail && tenant != ""`
 //     precondition and no trailing-slash trimming, before the tenant is parsed.
 //     A trimmed walk would reach the confirm handler for `…/tenants//confirm`
-//     and `…/T/confirm/`, which are 404 today. The six lifecycle matchers are
+//     and `…/T/confirm/`, which are 404 today. The lifecycle matchers are
 //     method-agnostic, because their handlers write their own 405.
 //  2. The instances/ guard runs BEFORE the tenant parse, so `…/T/` and
 //     `…/T/bogus` are 404 while `…/T/instances/bogus` is 400.

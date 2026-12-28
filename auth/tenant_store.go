@@ -59,6 +59,16 @@ type TenantStore struct {
 
 	afterReleaseInventory func()
 	beforeTombstoneDelete func()
+
+	// Synchronization points of the drained routes and the recovery mint (cleat#3552 S5c-2b). Nil in
+	// production and set only by a test through export_test.go.
+	//
+	// afterDrainedLock runs after a drained request has locked the tenant's row and before it reads the
+	// database clock; beforeDrainedCommit runs after the write and before the commit; afterRecoveryCompare
+	// runs after MintRecoveryKey's incarnation compare, which is itself after the row lock.
+	afterDrainedLock     func()
+	beforeDrainedCommit  func()
+	afterRecoveryCompare func()
 }
 
 // NewTenantStore creates a TenantStore for PostgreSQL.
