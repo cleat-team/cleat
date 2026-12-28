@@ -180,6 +180,10 @@ func TestTheKeyListingNamesItsIncarnation(t *testing.T) {
 
 // executedKeyStatements counts the executions the plan cache holds for the key-resolution statement of this
 // database: one over admin.tenant_api_keys that carries REPEATABLEREAD and joins the tenant's incarnation.
+//
+// The last predicate is not decoration. This query's OWN text contains all three LIKE patterns, so it is in the
+// plan cache matching itself, and its execution count rose with every call: the first version passed with the
+// hint deleted from the statement (found by that mutation, not by reading it).
 func (f *incarnationHTTP) executedKeyStatements(t *testing.T) int64 {
 	t.Helper()
 	var n int64
@@ -188,7 +192,8 @@ func (f *incarnationHTTP) executedKeyStatements(t *testing.T) int64 {
 		CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
 		CROSS APPLY sys.dm_exec_plan_attributes(qs.plan_handle) pa
 		WHERE pa.attribute = N'dbid' AND CONVERT(int, pa.value) = DB_ID()
-		  AND st.text LIKE N'%admin.tenant_api_keys%' AND st.text LIKE N'%REPEATABLEREAD%' AND st.text LIKE N'%t.incarnation%'`).Scan(&n)
+		  AND st.text LIKE N'%admin.tenant_api_keys%' AND st.text LIKE N'%REPEATABLEREAD%' AND st.text LIKE N'%t.incarnation%'
+		  AND st.text NOT LIKE N'%dm_exec_query_stats%'`).Scan(&n)
 	if err != nil {
 		t.Fatalf("UNMEASURED: the plan cache could not be read (%v); this leg needs VIEW SERVER STATE", err)
 	}
