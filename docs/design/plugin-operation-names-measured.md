@@ -1,6 +1,6 @@
 # What a build records about plugin operations, and the smallest check for a misspelt one (measured)
 
-Refs #5321. Measured 2026-12-27 at `develop` `bad042988`. **No behaviour change**: this file is the whole change.
+Refs #5321. Measured 2026-12-27 at `develop` `bad042988`, except the Markdown table in section 3, which was measured at this branch's head (it counts this file among the 316 `.md` files; the base has 315). **No behaviour change**: this file is the whole change.
 
 Every row ends in one of three labels. **READ**: taken from the code at that `file:line`; it says what the code does, not
 what a run did. **MEASURED**: a command was run at the base above; the command is given (Appendices A and B hold the
@@ -22,9 +22,9 @@ call (`PluginCall(plugin, function, input)`), the name a plugin registers with `
    with a non-literal operation** (MEASURED, section 3). 49 of the 63 have a literal operation (the 48 plus one
    site with a run-time plugin and a literal operation). The sample is test-heavy; the rate for real user code is
    UNMEASURED.
-4. **The documentation holds real misspelt operations.** Of 24 two-literal plugin calls in tracked `.md` files, 5
+4. **The documentation holds real misspelt operations.** Of 25 two-literal plugin calls in tracked `.md` files, 5
    name a built-in plugin with an operation it does not register (`llm` with `complete`, `complete_stream`,
-   `Generate`), and 2 name a plugin that is not a built-in (MEASURED, section 3). A user who copies one has the defect.
+   `Generate`), and 3 name a plugin that is not a built-in (MEASURED, section 3). A user who copies one has the defect.
 5. **13 of the 14 plugins that register operations have no machine-readable operation list.** The operations live in Go
    code that runs when a worker starts. One built-in plugin, `llm`, has a `plugin.json`; the registry table holds
    plugin names only (section 4).
@@ -39,7 +39,7 @@ call (`PluginCall(plugin, function, input)`), the name a plugin registers with `
 The fields are `PluginDeps` and `PluginDepsUnknown` (`wasm/metadata.go:25`, `:32`). A non-empty `plugin_deps_unknown`
 is read by nothing that refuses a deploy (`docs/how-to/deploy-workflows.md:296`). MEASURED, tree-wide:
 `git grep -n PluginDepsUnknown -- '*.go' ':!*_test.go'` has no hit in `engine/` or `cmd/cleat-worker/`; outside the
-writers (`wasm/metadata.go:26`, `cmd/cleat/build_metadata.go:54`, `cmd/cleat/main.go:679`, `cmd/cleat-ts-meta/main.go:47`)
+three assignment sites (`cmd/cleat/build_metadata.go:54`, `cmd/cleat/main.go:679`, `cmd/cleat-ts-meta/main.go:47`)
 the readers are `cmd/cleat/deploy_target.go:539` and `cmd/cleat/deploy_target_direct.go:432`, which print a `Warning:` line and
 continue, and `cmd/cleat/main.go:2115`, which renders the list in `deploy` output (READ).
 
@@ -162,12 +162,18 @@ documentation snippet adds to the sample. That was wrong, and the check could no
 only code files (`.go .py .ts .js .rs .java .cs`), and `docs/` holds Markdown only. The measurement that answers the question
 is the same counter pointed at Markdown: `countmd.py` is `count.py` with its `for lang, (ms, exts) in M.items():` line replaced
 by `for lang, (ms, exts) in [('md', (sorted({m for v in M.values() for m in v[0]}), {'.md'}))]:` (every SDK's method names,
-`.md` files only), run as `python3 -I countmd.py . > rows-md.txt`, then joined with `python3 -I ops.py rows-md.txt`.
-It reads fenced code and prose alike, and it reads this file too, which quotes call syntax; this file's own rows are excluded by name.
+`.md` files only), **and with its `COMMENT` rule turned off**: the line `cls = 'COMMENT' if text.startswith(('//', '#', '*', '/*')) else k`
+becomes `cls = k`. That rule is for code, where those prefixes start a comment; in Markdown `*` starts emphasis or a bullet and `#` a heading,
+so the rule dropped a real call (`docs/design/wait-for-event-update-delivery-spike.md:22`, a line beginning `**Shape.**`) from the counts an earlier
+draft published (24 and 2, where this table says 25 and 3). It is run as
+`python3 -I countmd.py . | grep -v '^docs/design/plugin-operation-names-measured.md:' > rows-md.txt`, then joined with `python3 -I ops.py rows-md.txt`.
+It reads fenced code and prose alike, and it reads this file too, which quotes call syntax, so its row count moves with every edit of it; the `grep -v` is the
+exclusion, and without it the join counts this file's both-literal quotations as extra non-built-in plugins (the unfiltered output at this commit was
+29 both-literal rows and 7 non-built-ins, against 25 and 3).
 
 | tracked `.md` files | both-literal rows (this file excluded) | built-in plugin, operation registered | plugin is not a built-in | built-in plugin, operation **not** registered |
 |---|---:|---:|---:|---:|
-| 316 (`git ls-files '*.md' \| grep -c .`); 0 `.mdx`, `.rst`, `.adoc` | 24 | 17 | 2 | **5** |
+| 316 (`git ls-files '*.md' \| grep -c .`, at this branch's head); 0 `.mdx`, `.rst`, `.adoc` | 25 | 17 | 3 | **5** |
 
 The 5 wrong pairs are real known-positives for any future check, each a built-in plugin with an operation its
 registration does not contain (section 4; `llm` registers `chat`, `chat_stream`, `embed`, `list_models`):
@@ -180,14 +186,18 @@ registration does not contain (section 4; `llm` registers `chat`, `chat_stream`,
 | `docs/explanation/plugin-system.md:374` | `llm`, `complete` |
 | `docs/reference/sdk-api.md:218` | `llm`, `Generate` |
 
-The 2 whose plugin is not a built-in are `packages/cleat-csharp/README.md:89` (`notify`, `send`) and
-`python-sdk/README.md:171` (`logger`, `send`). They may be placeholders for a third-party plugin; whether each is meant as one is
-a judgment this file does not make, and the registry cannot say (no `plugins/` directory registers either name). The
-other 30 rows are signatures with placeholder arguments (`plugin`, `function`, `pluginName`), not calls. Negative control:
+The 3 whose plugin is not a built-in are `packages/cleat-csharp/README.md:89` (`notify`, `send`),
+`python-sdk/README.md:171` (`logger`, `send`) and `docs/design/wait-for-event-update-delivery-spike.md:22` (`claimplug`, `claim`, the fixture plugin that document names). They may be placeholders for a third-party plugin; whether each is meant as one is
+a judgment this file does not make, and the registry cannot say (no `plugins/` directory registers any of the three names). The
+other 19 rows (this file excluded; the unfiltered output at this commit has 30, 11 of them this file's) are not both-literal calls: parameter lists with placeholder
+names (`plugin`, `function`, `pluginName`, `String pluginName`), two Go host-function signatures
+(`docs/explanation/wasm-compilation.md:295`, `:298`), and one prose mention with unquoted names
+(`docs/design/wait-for-event-update-delivery-spike.md:50`). Read from the printed rows, `awk -F'\t' '$6=="plugin-nonliteral"'`. Negative control:
 the 17 correct pairs (`audit-log`/`record_event`, `kvstore`/`put`, `webhook-ingest`/`await_webhook` and others) are not reported.
 A narrower grep, `git grep -nE '\.(PluginCall|pluginCall|plugin_call|WaitForEvent|waitForEvent|wait_for_event)\("[^"]+", *"[^"]+"' -- '*.md'`,
-finds 20 (it needs a `.` before the name and omits the streaming method); the counter's 24 are those 20 plus
-`docs/explanation/plugin-system.md:371` and `:374`, `docs/how-to/wait-for-a-webhook.md:111` and `python-sdk/README.md:171`
+finds 20 (it needs a `.` before the name, omits the streaming method, and reads one line, so a call whose arguments sit on the next line is
+missed); the counter's 25 are those 20 plus `docs/explanation/plugin-system.md:371` and `:374`, `docs/how-to/wait-for-a-webhook.md:111` (split
+over two lines), `python-sdk/README.md:171` and `docs/design/wait-for-event-update-delivery-spike.md:22` (no `.` before the name)
 (MEASURED, `comm` over the two `file:line` lists).
 
 **What that changes.** The earlier reading, that no misspelt operation exists to test against, is true of code and false of
@@ -218,7 +228,7 @@ mock), `cleat/cleattest/cleattest_test.go:262` (`other_function`, an expected fa
 `python-sdk/tests/test_plugin_deps_scan.py:48`, `:71`, `:96`, `:178`, `:204` (scanner fixtures). That is **12 of 127**
 built-in-named whole-tree pairs: it sizes the false-positive class "a test double or fixture reusing a built-in
 plugin's name" (section 6). Whether `cleat build` reads such files: READ for Java (`src/main` only, "src/test is not packaged",
-`cmd/cleat/plugin_deps_scan.go:71-75`) and Rust (`src` minus `src/bin`, and `#[cfg(test)]` items removed, `:58-65`), so a fixture
+`cmd/cleat/plugin_deps_scan.go:69-77`) and Rust (`src` minus `src/bin`, and `#[cfg(test)]` items removed, `:56-66`), so a fixture
 under a Java test tree or a Rust test module is not scanned; UNMEASURED for Go (whether the analyzer loads `_test.go`), C# and TypeScript
 (`walkFiles` and their file sets, `cmd/cleat/plugin_deps_scan.go:35`).
 
