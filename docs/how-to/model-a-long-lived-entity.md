@@ -340,9 +340,12 @@ audit log.
   `send_webhook` never compares the event type with it. `webhook_id` is part of the start
   input, so re-creating the webhook and re-sending the start under the same key gets
   `409 idempotency_key_input_mismatch`; create it once and keep it.
-- **The receiver must reconcile and dedupe.** `send_webhook` is registered not idempotent, and
-  each call is a new delivery (`plugins/notifications/host_functions.go`), so a crash between
-  the call and its history record re-sends it. Dedupe on `order_id` plus the event type. The
+- **The receiver must reconcile and dedupe.** A call the engine re-executes after a crash, at
+  the same step of the same run, returns the same delivery and writes no second row: the
+  delivery id is derived from the tenant, workflow, run and step
+  (`plugins/notifications/host_functions.go`). The receiver still dedupes, because HTTP delivery
+  is retried until the receiver answers 2xx, so a lost response sends the same delivery again
+  (it carries one `X-Webhook-Delivery` id throughout). Dedupe on `order_id` plus the event type. The
   exit block notifies and audits before it publishes, so a failure there leaves a *failed* run
   with the last good state and not a decision nobody heard of.
 - **A receiver on a private address is refused** unless the worker runs with

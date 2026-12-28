@@ -91,9 +91,12 @@ So the scenario **kills the worker mid-run and asserts the count afterwards**:
 
 - `send_webhook` does **not** deliver inline. It writes a `pending` delivery row
   and the plugin's own background loop performs the HTTP request.
-- That gives a **countable** artefact: a re-executed call is a **second row**,
-  visible through `GET /webhooks/{id}/deliveries`, and the count does not depend
-  on HTTP timing.
+- That gives a **countable** artefact: the delivery row, visible through
+  `GET /webhooks/{id}/deliveries`, and the count does not depend on HTTP timing.
+  Since cleat#5300 a re-executed call finds its step's row and writes no second
+  one, so the scenario also asserts the worker log holds no
+  `notifications: delivery already created` line after the restart: that line is
+  written only when a call was re-executed.
 - The workflow settles on a `DurableSleep` between the dispatch and the end of
   the run, which is where the kill lands — a durable step, so the resume point
   is unambiguous.
