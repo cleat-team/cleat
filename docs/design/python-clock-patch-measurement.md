@@ -116,7 +116,7 @@ On 3.12.15 the plain replay wall is 0.43-0.57 s for M0 and 1.20-2.66 s for M1, a
   The patch also does not change what the *guest's own runtime* reads, so a Go-pacer-style failure,
   if one exists for the Python component, is a separate question.
 - **Wall time is the cost:** M1 replay is slower than M0 over 2,000,000 reads (the tabled ranges are 0.68-1.09 s against 1.38-1.70 s, which allow 0.3-1.0 s; the runs were not paired, so no tighter figure is derived)
-  (about 0.4 µs per read here, a Python-level clock function). A real host call across the component
+  (0.15–0.5 µs per read at 2,000,000 reads, a Python-level clock function). A real host call across the component
   boundary would cost more, UNMEASURED.
 - **Control (known-positive).** `gc.disable()`, N = 200,000, M0: collections 0/0/0 and a peak of
   30,398,530 B against 161,509 B for the same N with the collector on (188×); the control passed on both
@@ -133,7 +133,7 @@ On 3.12.15 the plain replay wall is 0.43-0.57 s for M0 and 1.20-2.66 s for M1, a
 | c1 | record, M1, `time.sleep(0.5)`: wall 0.500 s, `_now_ms` = `start_ms` + 500, patched `monotonic` delta 0.5 exactly |
 | c2 | replay on a new host given c1's `start_ms`: wall 0.0 s, `would_wait_ms` 0, delta 0.5, **absolute values equal c1's** |
 | c2k | known-positive for c2: replay with `start_ms` = real now gives `would_wait_ms` 383 and absolute values that differ, so c2's zero is not a blind probe |
-| c3 | on `LocalHostCalls`, record the sleep alone and replay with reads around it: delta **0.0** (the replay host's `_now_ms` does not advance), absolute = the replay host's construction time. A record with a read either side then fails replay with `Replay mismatch at cursor 0: expected 'sleep_ms', got 'now'`: `LocalHostCalls` records `now` but never consumes it. Reported, not fixed; **no issue number exists yet** (this task could not file one), so the defect is carried in the task's hand-off and should be filed against `python-sdk/cleat_sdk/local_host.py` |
+| c3 | on `LocalHostCalls`, record the sleep alone and replay with reads around it: delta **0.0** (the replay host's `_now_ms` does not advance), absolute = the replay host's construction time. A record with a read either side then fails replay with `Replay mismatch at cursor 0: expected 'sleep_ms', got 'now'`: `LocalHostCalls` records `now` but never consumes it. Reported, not fixed; filed as **cleat#5341** against `python-sdk/cleat_sdk/local_host.py` |
 | c4 | `time.sleep(0.0005)` becomes `sleep_ms(0)`: no wait (3 µs). `perf_counter()` deltas under 1 ms read 0, and `1000 / (perf_counter() - t0)` raises `ZeroDivisionError` |
 | c5 | on a host whose fresh sleep suspends: a dependency's `for _ in range(3): try: time.sleep(1) ... except Exception: pass` swallowed `SuspendSentinel` **3 times** (it subclasses `Exception`, `host_calls.py:327`). Inside asyncio: awaited, the sentinel propagates; fire-and-forget, it is lost to the loop's exception handler |
 

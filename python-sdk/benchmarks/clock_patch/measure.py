@@ -678,7 +678,7 @@ ARMS = [("M0", 0.0), ("M1", 0.0), ("M3", 1.0), ("M3", 3600.0), ("M2", 0.0)]
 
 def run_b(out_rows: list[dict[str, Any]], runs: int, n: int, n_traced: int, local: bool,
           cap: float, log) -> None:
-    orders = [list(ARMS), list(reversed(ARMS)), list(ARMS)][:runs]
+    orders = ([list(ARMS), list(reversed(ARMS)), list(ARMS)] * ((runs + 2) // 3))[:runs]
     for run, order in enumerate(orders, 1):
         for model, jump in order:
             arm = f"{model}{'' if model != 'M3' else '-' + str(int(jump)) + 's'}"
@@ -757,7 +757,7 @@ def evaluate(rows: list[dict[str, Any]], b_runs: int = 3) -> dict[str, Any]:
     def ok(r: dict[str, Any] | None, name: str, done: bool = False) -> bool:
         """MEASURED; with ``done``, also finished (a capped or killed row has no metrics)."""
         if r is None or r.get("status") != "MEASURED":
-            unmeasured.append(f"{name}: {None if r is None else r.get('reason', 'status')}")
+            unmeasured.append(f"{name}: {'row missing' if r is None else (r.get('reason') or r.get('status'))}")
             return False
         if done and (not r.get("finished") or r.get("killed")):
             unmeasured.append(f"{name}: reached its cap, no metrics")
@@ -819,7 +819,7 @@ def evaluate(rows: list[dict[str, Any]], b_runs: int = 3) -> dict[str, Any]:
                     good = False
                 elif leg != "record":
                     sel.append(r)
-        return sel if good else None
+        return sel if good and sel else None
 
     m0, m1 = b_runs_of("M0"), b_runs_of("M1")
     if not ctrl_b:
@@ -890,6 +890,8 @@ def main() -> int:
     ap.add_argument("--n-traced", type=int, default=2_000_000, help="(b) iterations, tracemalloc leg")
     ap.add_argument("--b-cap", type=float, default=120.0)
     args = ap.parse_args()
+    if args.runs < 1:
+        ap.error("--runs must be at least 1")
     if args.cell:
         run_cell(args.cell, args.model, args.host, args.cap, json.loads(args.params))
         return 0
