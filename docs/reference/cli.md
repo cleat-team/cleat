@@ -98,6 +98,10 @@ the default basename. The sidecar follows the selected output path as
 `<wasm>.schema.json`. The stamped workflow name still comes from the function
 identifier.
 
+`--target ts` writes the same `<wasm>.schema.json` sidecar, read from the TypeScript type of each entry
+point's `input`; an entry whose type cannot be read exactly gets no entry in it and starts untyped
+(see the [TypeScript quick start](../tutorials/typescript-quick-start.md)).
+
 ---
 
 ## init

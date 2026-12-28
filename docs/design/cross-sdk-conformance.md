@@ -1042,7 +1042,7 @@ universe each SDK is checked against (section 6.1):
 | Go | core module (`wasip1`) | `cmd/cleat/main.go:572-595`; imports generated as `//go:wasmimport env …` (`wasm/generator.go:519`) | `cleat build --target go`, as `tests/chaos/env_test.go:184` | `tests/hostcalls/testdata/guests/go/` |
 | Rust | core module (`wasm32-unknown-unknown`) | `cmd/cleat/build_rust.go:61-62`, with no component step after it | as `tests/plugin-harness/hostcall_rust_test.go:156-166` | `tests/hostcalls/testdata/guests/rust/` |
 | Java | core module (TeaVM) | `cmd/cleat/build_java.go:13`; imports declared `@Import(module = "env", …)` (`crates/cleat-java/src/main/java/cleat/HostCalls.java:243`) | as `tests/plugin-harness/hostcall_java_test.go:141` | `tests/hostcalls/testdata/guests/java/` |
-| TypeScript | core module (Javy, relinked) | `packages/cleat-ts/build.sh:157-159`; the host calls are made by the Rust SDK inside the JS plugin (`crates/cleat-js-plugin/src/groups/plugins.rs:114`) | as `tests/typescript/typescript_build_test.go` | `tests/hostcalls/testdata/guests/typescript/` |
+| TypeScript | core module (Javy, relinked) | `packages/cleat-ts/build.sh:160-162`; the host calls are made by the Rust SDK inside the JS plugin (`crates/cleat-js-plugin/src/groups/plugins.rs:114`) | as `tests/typescript/typescript_build_test.go` | `tests/hostcalls/testdata/guests/typescript/` |
 | Python | component (componentize-py) | `cmd/cleat/build_python.go:98-107` | as `tests/chaos/env_test.go:213` (`buildPythonGuest`); needs a 3.12 venv | `tests/hostcalls/testdata/guests/python/` |
 | C# | component | `cmd/cleat/build_csharp.go:3` | as `tests/csharp/conformance_harness_test.go:76` (`conformanceComponent`) | existing `packages/cleat-csharp/conformance/` gains `conformance_script` |
 

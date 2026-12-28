@@ -16,6 +16,11 @@ javy.sha256.linux-x86_64    a68b122d48eb3dfc1b801d4e14c39271fde3638243d3272d206e
 #
 # esbuild is pinned by package.json (exact) and package-lock.json; bootstrap.sh checks `esbuild --version`.
 esbuild.version             0.28.2
+# typescript is pinned by package.json (exact) and package-lock.json; bootstrap.sh checks the installed package's version.
+# It runs only in schema-emitter.mjs (cleat#5320), through its classic API (`ts.createProgram` and the type checker), which
+# is the reason the pin is 6.0.3 and not 7.x: the 7.x package exports only `./lib/version.cjs` (the native port), which has no
+# `createProgram`. It is a build-time tool: it is never bundled into a workflow module.
+typescript.version          6.0.3
 # The Javy plugin API crate is pinned in crates/cleat-js-plugin/Cargo.toml (=7.1.0) and its Cargo.lock; the
 # linker's walrus in crates/cleat-js-link/Cargo.toml (=0.26.4, the version Javy 9.1.0's own codegen uses).
 rust.target                 wasm32-wasip1

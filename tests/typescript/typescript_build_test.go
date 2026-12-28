@@ -14,7 +14,7 @@ import (
 	"github.com/cleat-team/cleat/wasm"
 )
 
-// These tests run packages/cleat-ts/build.sh, which needs the TypeScript toolchain (the pinned javy and esbuild from
+// These tests run packages/cleat-ts/build.sh, which needs the TypeScript toolchain (the pinned javy, esbuild and typescript from
 // packages/cleat-ts/bootstrap.sh, cargo with wasm32-wasip1, python3, go). They live in this package, which is a tier-1 package
 // (cleat#4185) that only the Tier 1 Gate's `tier-gate.sh --typescript` jobs run: the rest pool excludes it, and the gate checks the
 // toolchain BEFORE running and fails on a missing one, so a skip here is a failure there, as tier 1 requires.
@@ -60,7 +60,7 @@ func needToolchain(t *testing.T) (root string) {
 		}
 		t.Skip(why + " (run packages/cleat-ts/bootstrap.sh; only the TypeScript jobs provision this: the Tier 1 Gate's --typescript jobs and typescript-tier2.yml)")
 	}
-	for _, rel := range []string{".tools/javy", "node_modules/.bin/esbuild"} {
+	for _, rel := range []string{".tools/javy", "node_modules/.bin/esbuild", "node_modules/typescript/package.json"} {
 		if _, err := os.Stat(filepath.Join(root, "packages", "cleat-ts", rel)); err != nil {
 			missing("packages/cleat-ts/" + rel + " is missing")
 		}

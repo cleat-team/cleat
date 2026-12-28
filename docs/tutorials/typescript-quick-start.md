@@ -36,7 +36,7 @@ Cleat treats multi-database support as a portability discipline. What is measure
 
 ## 1. Prerequisites
 
-Go, Node, and a Rust toolchain with the `wasm32-wasip1` target. Then, from a checkout, install the pinned Javy and esbuild:
+Go, Node, and a Rust toolchain with the `wasm32-wasip1` target. Then, from a checkout, install the pinned Javy, esbuild and TypeScript:
 
 ```
 packages/cleat-ts/bootstrap.sh
@@ -61,6 +61,22 @@ export const greet = workflow(async (ctx, input: { name: string }) => {
 
 Everything durable goes through `ctx`: `ctx.call`, `ctx.sleep`, `ctx.waitForSignal`, `ctx.child`, `ctx.now()`, `ctx.random()`.
 The engine records each one, so a replay returns the recorded answer instead of repeating the effect.
+
+**The input type is checked when a run starts.** `cleat build --target ts` also writes `out/<name>.wasm.schema.json` beside the
+module, a JSON Schema for each entry point's `input` read from its TypeScript type (`packages/cleat-ts/schema-emitter.mjs`, which
+uses the `typescript` compiler's type checker). The deploy stores it, and the worker answers a start whose input has the wrong
+JSON type, or lacks a required property, with a 400 naming the field and rule, before any run is created. In `greet` above,
+`{"input":{}}` is refused for the missing `name`. Note that an omitted input reaches the workflow as `{}`, so an input type with
+required properties refuses it too, except when the parameter is optional (`input?: T`): that entry point is left untyped.
+
+It reads strings, numbers, booleans, string- and number-literal unions, `T | null`, optional properties, arrays, `Record<string, T>`
+and nested objects (an `interface`, a `type` or a class's public fields, declared in the file or imported from a local file). The
+worker's validator enforces the `type` and `required` of every level, and the elements of an array. It does not yet check that a
+string or number is one of a literal union's members, or that a `Record`'s values have their type: the schema states both, and
+a start that breaks them is accepted today. A type it cannot read exactly (a `Date`, a tuple, an intersection, a `bigint`, an enum,
+a recursive type, a class with `private` or `protected` members, an unresolved import, `any` or `unknown`) leaves that
+entry point untyped, as if there were no schema, and the build says which entry and why on stderr (`schema: <entry>: <reason>`).
+To switch the check off for one deployed version, deploy it with `cleatctl deploy workflow --no-validate-input`.
 
 **Signal and update payloads arrive parsed.** `ctx.waitForSignal` gives `payload` as `JSON.parse` of the delivered text, or the text
 itself when it does not parse, and `payloadText`, the delivered text itself; `ctx.pollSignal` returns that value directly, and `undefined` when nothing is queued. An update

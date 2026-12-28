@@ -32,7 +32,7 @@ var tsEntryName = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
 
 // tsToolchainFiles are what packages/cleat-ts/bootstrap.sh leaves behind and build.sh needs. A build whose toolchain lacks one
 // fails for that reason, named, and not three steps later.
-var tsToolchainFiles = []string{".tools/javy", "node_modules/.bin/esbuild"}
+var tsToolchainFiles = []string{".tools/javy", "node_modules/.bin/esbuild", "node_modules/typescript/package.json"}
 
 // tsToolchainSubdir is where the toolchain lives in a checkout.
 var tsToolchainSubdir = filepath.Join("packages", "cleat-ts")
@@ -181,7 +181,13 @@ func tsBuild(spec, outDir string, channel string, workflowVersion int, stderr io
 		return 2
 	}
 	name := strings.TrimSuffix(filepath.Base(abs), ".ts")
-	fmt.Fprintf(stderr, "  Wrote %s\n", filepath.Join(absOut, name+".wasm"))
+	wasmOut := filepath.Join(absOut, name+".wasm")
+	fmt.Fprintf(stderr, "  Wrote %s\n", wasmOut)
+	// The start-input schema (cleat#5320), written by build.sh beside the module when the emitter could read at least one entry
+	// point's input type. A build with none is a build as before: the entries start untyped.
+	if _, err := os.Stat(wasmOut + ".schema.json"); err == nil {
+		fmt.Fprintf(stderr, "  Wrote %s.schema.json\n", wasmOut)
+	}
 	return 0
 }
 

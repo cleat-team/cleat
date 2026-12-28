@@ -1782,7 +1782,7 @@ for l in $LANGS; do
       if [ "$TS_TOOLCHAIN_HERE" = "0" ]; then
         note "  typescript: not run by this shard (the --typescript jobs run it)"
       else
-        ts_hint="install it with: packages/cleat-ts/bootstrap.sh (javy and esbuild), rustup target add wasm32-wasip1, and Node 24"
+        ts_hint="install it with: packages/cleat-ts/bootstrap.sh (javy, esbuild and typescript), rustup target add wasm32-wasip1, and Node 24"
         if ! command -v node >/dev/null 2>&1; then
           fail "typescript is tier 1 but node is not on PATH -- its tests would skip and this gate would still print ok. $ts_hint"
         else
@@ -1822,6 +1822,12 @@ for l in $LANGS; do
           note "  typescript: esbuild found"
         else
           fail "typescript is tier 1 but packages/cleat-ts/node_modules/.bin/esbuild is missing. $ts_hint"
+        fi
+        # The schema emitter (cleat#5320) runs the compiler's type checker in every build.
+        if [ -f "$REPO_ROOT/packages/cleat-ts/node_modules/typescript/package.json" ]; then
+          note "  typescript: the typescript compiler package found"
+        else
+          fail "typescript is tier 1 but packages/cleat-ts/node_modules/typescript/package.json is missing -- every build runs the schema emitter on it. $ts_hint"
         fi
         # The tests themselves fail rather than skip only when the job DECLARES the
         # toolchain; a gate run that does not is one where a dropped setup step skips.

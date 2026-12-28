@@ -456,12 +456,12 @@ func BuildTypeScriptGuest(ctx context.Context) ([]byte, error) {
 }
 
 // MissingTypeScriptTools names what a TypeScript guest build needs and this checkout or PATH lacks, or "" when all of it is there: the package's own
-// Javy binary under `.tools/`, its bundler under `node_modules/.bin/` (both installed by packages/cleat-ts/bootstrap.sh), `cargo`, `node`, and the
+// Javy binary under `.tools/`, its bundler under `node_modules/.bin/` and the `typescript` package the schema emitter runs on (all installed by packages/cleat-ts/bootstrap.sh), `cargo`, `node`, and the
 // Rust target wasm32-wasip1. It is the same set tests/typescript/typescript_build_test.go gates on, and lives here rather than in a test file because
 // scripts/check-typescript-tier.py keeps the toolchain's name out of every test file outside tests/typescript/.
 func MissingTypeScriptTools(root string) string {
 	var missing []string
-	for _, rel := range []string{".tools/javy", "node_modules/.bin/esbuild"} {
+	for _, rel := range []string{".tools/javy", "node_modules/.bin/esbuild", "node_modules/typescript/package.json"} {
 		if _, err := os.Stat(filepath.Join(root, "packages", "cleat-ts", rel)); err != nil {
 			missing = append(missing, "packages/cleat-ts/"+rel)
 		}

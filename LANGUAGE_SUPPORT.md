@@ -277,7 +277,7 @@ crates/cleat-macro/src/*.rs`) — grown substantially from the original
 `tiers.yaml` lists TypeScript under `tier1.languages`, with Go and Python (owner decision of 2026-12-19, in effect 2026-12-23,
 cleat#4185). Tier 1 means must pass and a skip is a failure: the Tier 1 Gate runs the whole `tests/typescript` suite on PostgreSQL,
 MySQL and SQL Server, in three jobs, and fails a run whose TypeScript toolchain (Node 24, Rust with `wasm32-wasip1`, the pinned
-javy and esbuild) is missing rather than skipping its tests. The language was tier 2 from 2026-11-17 and carried
+javy, esbuild and typescript) is missing rather than skipping its tests. The language was tier 2 from 2026-11-17 and carried
 **IN DEVELOPMENT -- NOT SUPPORTED** before that, from its first commit until cleat#3898's fix removed the last silent divergence
 from Node. It can be built, tested and run, and [the getting-started page](docs/tutorials/typescript-quick-start.md) is where to
 start. What it cannot do or has not been shown to do, each with its issue:
