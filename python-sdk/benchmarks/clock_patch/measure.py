@@ -621,9 +621,6 @@ def run_cell(cell: str, model: str, host_kind: str, cap: float, params: dict[str
 # Parent: the cell matrix, one child per cell
 # ---------------------------------------------------------------------------------------------
 
-M3S, M3H = ("M3", 1.0), ("M3", 3600.0)
-
-
 def spawn(cell: str, model: str, host: str, cap: float, params: dict[str, Any]) -> dict[str, Any]:
     import subprocess
 
@@ -754,9 +751,13 @@ def evaluate(rows: list[dict[str, Any]]) -> dict[str, Any]:
     unmeasured: list[str] = []
     failed: list[str] = []
 
-    def ok(r: dict[str, Any] | None, name: str) -> bool:
+    def ok(r: dict[str, Any] | None, name: str, done: bool = False) -> bool:
+        """MEASURED; with ``done``, also finished (a capped or killed row has no metrics)."""
         if r is None or r.get("status") != "MEASURED":
             unmeasured.append(f"{name}: {None if r is None else r.get('reason', 'status')}")
+            return False
+        if done and (not r.get("finished") or r.get("killed")):
+            unmeasured.append(f"{name}: reached its cap, no metrics")
             return False
         return True
 
@@ -766,7 +767,7 @@ def evaluate(rows: list[dict[str, Any]]) -> dict[str, Any]:
     if a2 is not None and a2.get("status") == "MEASURED" and not ctrl_a:
         unmeasured.append("a2 control did not stretch: (a) UNMEASURED")
     a_detail: dict[str, Any] = {}
-    for cell in ("a1", "a3a", "a3b", "a4", "a5", "a6l"):
+    for cell in ("a1", "a3a", "a3b", "a4", "a5", "a6l") if ctrl_a else ():
         r1, r0 = find(cell, "M1"), find(cell, "M0")
         if not (ok(r1, f"{cell}/M1") and ok(r0, f"{cell}/M0")):
             continue
@@ -788,7 +789,7 @@ def evaluate(rows: list[dict[str, Any]]) -> dict[str, Any]:
     plain = [r for r in rows if r.get("cell") == "b" and r.get("leg") == "replay"]
     gk0, gk1 = find("b", "M0", arm="gc-on-ref"), find("b", "M0", arm="gc-disabled")
     ctrl_b = False
-    if ok(gk0, "b/gc-on-ref") and ok(gk1, "b/gc-disabled"):
+    if ok(gk0, "b/gc-on-ref", True) and ok(gk1, "b/gc-disabled", True):
         zero = all(v == 0 for v in gk1["collections"].values())
         high = gk1["tracemalloc_peak_bytes"] >= 2 * gk0["tracemalloc_peak_bytes"]
         ctrl_b = zero and high
@@ -798,12 +799,21 @@ def evaluate(rows: list[dict[str, Any]]) -> dict[str, Any]:
         if not ctrl_b:
             unmeasured.append("(b) control: gc.disable did not read 0 collections AND a peak "
                               ">= 2x the gc-on reference: (b) UNMEASURED")
-    m0p = [r for r in plain if r["arm"] == "M0" and r.get("status") == "MEASURED"]
-    m1p = [r for r in plain if r["arm"] == "M1" and r.get("status") == "MEASURED"]
-    m0t = [r for r in reps if r["arm"] == "M0" and r.get("status") == "MEASURED"]
-    m1t = [r for r in reps if r["arm"] == "M1" and r.get("status") == "MEASURED"]
-    if not (m0p and m1p and m0t and m1t):
-        unmeasured.append("(b): no MEASURED M0/M1 replay rows")
+    # Every one of the runs (b) registered must be present and MEASURED: a dropped run would
+    # shrink the M0 band's denominator, so any other state makes (b) UNMEASURED.
+    def b_arm(rs: list[dict[str, Any]], arm: str, leg: str) -> list[dict[str, Any]] | None:
+        sel = [r for r in rs if r["arm"] == arm]
+        good = all(ok(r, f"b/{leg}/{arm}/run{r.get('run')}", True) for r in sel)
+        return sel if sel and good else None
+
+    m0p, m1p = b_arm(plain, "M0", "replay"), b_arm(plain, "M1", "replay")
+    m0t, m1t = b_arm(reps, "M0", "replay-traced"), b_arm(reps, "M1", "replay-traced")
+    if not ctrl_b:
+        pass  # the control row failed: (b) is UNMEASURED, no band is computed
+    elif not (m0p and m1p and m0t and m1t):
+        unmeasured.append("(b): an M0/M1 replay row is missing or not MEASURED")
+    elif len(m0p) != len(m1p) or len(m0t) != len(m1t) or len(m0p) != len(m0t):
+        unmeasured.append("(b): M0 and M1 do not have the same number of runs")
     else:
         for gen in ("0", "1", "2"):
             lo = 0.9 * min(r["collections"][gen] for r in m0p)
@@ -823,7 +833,7 @@ def evaluate(rows: list[dict[str, Any]]) -> dict[str, Any]:
     # (c) and (d)
     c1, c2, c2k = find("c1", "M1"), find("c2", "M1"), find("c2k", "M1")
     c_detail: dict[str, Any] = {}
-    if ok(c1, "c1") and ok(c2, "c2") and ok(c2k, "c2k"):
+    if ok(c1, "c1", True) and ok(c2, "c2", True) and ok(c2k, "c2k", True):
         if (c2k.get("would_wait_ms") or 0) < 100:
             unmeasured.append("c2k control read would_wait_ms < 100: (c) UNMEASURED")
         else:
@@ -837,7 +847,7 @@ def evaluate(rows: list[dict[str, Any]]) -> dict[str, Any]:
             if not c2ok:
                 failed.append("(c) c2 did not hold")
     d1, d2 = find("d1e", "M1"), find("d2", "M2")
-    if ok(d1, "d1e") and ok(d2, "d2"):
+    if ok(d1, "d1e", True) and ok(d2, "d2", True):
         if d2["distinct_values"] != d2["reads"]:
             unmeasured.append("d2 control did not read one distinct value per read: (d) UNMEASURED")
         elif d1["distinct_values"] != 1:

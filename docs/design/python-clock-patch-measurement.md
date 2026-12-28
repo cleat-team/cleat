@@ -39,7 +39,7 @@ across the component boundary, the instance timeout, and parking. No wasm-compon
 
 - `now()` records no event and returns the later of two anchors (`engine/lifecycle.go:401`,
   `:421-428`).
-- Both anchors are seeded from one workflow start time (`engine/engine.go:1166`, `seedNowMs`).
+- Both anchors are seeded from one workflow start time (`engine/engine.go:1168`, `seedNowMs`).
 - A sleep records no event (`engine/durablecalls.go:961`). It sets `nowMs = anchor + duration` and
   completes at once if that is not after real now (`:999-1002`).
 - A fresh sleep on a worker with a wake source parks; with none it suspends (`engine/park.go:156-167`,
@@ -53,7 +53,7 @@ across the component boundary, the instance timeout, and parking. No wasm-compon
 One child process per row, one cap per row. "Reached its cap" means the child's own timer expired
 (`finished=false`). Requested wait is 0.5 s for every row below. Wall time is from the saved original clock.
 
-| cell | workload | M0 wall | M1 wall (3.14.6) | M1 wall (3.12.15) | M1 patched reads |
+| cell | workload | M0 wall | M1 wall (3.14.6) | M1 wall (3.12.15) | M1 patched reads (3.14.6) |
 |---|---|---:|---:|---:|---:|
 | a1 | `asyncio.run(asyncio.sleep(0.5))` | 0.526 s | **cap, 10 s** | **cap, 10 s** | 48 in 28 selector wakeups |
 | a3a | `asyncio.wait_for(fut, 0.5)` | 0.520 s | **cap, 10 s** | **cap, 10 s** | 49 |
@@ -71,7 +71,7 @@ One child process per row, one cap per row. "Reached its cap" means the child's 
 - **a5 finishes**, because every `time.sleep` is a durable sleep that advances the recorded clock by
   10 ms. That is only on the model host: on a worker each fresh sleep would park or suspend
   (DERIVED, UNMEASURED on the engine), and a poll loop around `time.sleep` becomes about 50 parks.
-- **a6l is the (a) wedge for code the patch *does* reach**, and the one that no source rule sees:
+- **a6l is the (a) wedge for code the patch *does* reach**, and the one that no source rule on a workflow's own code sees, because the stdlib call has no `time.` text in it:
   `queue` bound `monotonic` at import, so a module first imported after the patch binds the patched,
   flat clock while its lock wait really blocks in C for 0.5 s per pass. Precondition,
   `'queue' not in sys.modules` before `install_patch`, was recorded in the row (it held: importing
@@ -105,6 +105,7 @@ once: 9.9 s against 3.0 s for the same replay cell, so it is kept out of the tim
 | M2, +1 ms per read | 1760 / 160 / 1 | 184,013 B | 44-45 MB | 1.60-1.77 s |
 
 3.12.15: M0 4688 / 426 / 1 and M1 4689 / 426 / 1 (three runs each); peak 125,229 B against 125,757 B.
+On 3.12.15 the plain replay wall is 0.43-0.57 s for M0 and 1.20-2.66 s for M1, and `ru_maxrss` 42.0-42.2 MB for M0 against 41.9-42.2 MB for M1 (re-run 2026-12-28 for the review; the 3.14.6 re-run gave 0.62-0.90 s against 1.35-1.62 s, and 44.7-44.8 MB against 44.8-45.2 MB, so the 3.14 table's ranges are one run's and vary by run). The re-run reproduced both NO-GO verdicts.
 
 - **#1386's failure does not return at this layer.** 3 collections against 17 and 256 MB against
   32 MB came from Go's wasip1 GC pacer reading the WASI monotonic clock (a host-side clock on every
@@ -114,7 +115,7 @@ once: 9.9 s against 3.0 s for the same replay cell, so it is kept out of the tim
   for this note: the claim rests on the measured identity of the counts, UNMEASURED beyond them.)
   The patch also does not change what the *guest's own runtime* reads, so a Go-pacer-style failure,
   if one exists for the Python component, is a separate question.
-- **Wall time is the cost:** M1 replay is about 0.7-0.9 s slower than M0 over 2,000,000 reads
+- **Wall time is the cost:** M1 replay is slower than M0 over 2,000,000 reads (the tabled ranges are 0.68-1.09 s against 1.38-1.70 s, which allow 0.3-1.0 s; the runs were not paired, so no tighter figure is derived)
   (about 0.4 µs per read here, a Python-level clock function). A real host call across the component
   boundary would cost more, UNMEASURED.
 - **Control (known-positive).** `gc.disable()`, N = 200,000, M0: collections 0/0/0 and a peak of
@@ -132,7 +133,7 @@ once: 9.9 s against 3.0 s for the same replay cell, so it is kept out of the tim
 | c1 | record, M1, `time.sleep(0.5)`: wall 0.500 s, `_now_ms` = `start_ms` + 500, patched `monotonic` delta 0.5 exactly |
 | c2 | replay on a new host given c1's `start_ms`: wall 0.0 s, `would_wait_ms` 0, delta 0.5, **absolute values equal c1's** |
 | c2k | known-positive for c2: replay with `start_ms` = real now gives `would_wait_ms` 383 and absolute values that differ, so c2's zero is not a blind probe |
-| c3 | on `LocalHostCalls`, record the sleep alone and replay with reads around it: delta **0.0** (the replay host's `_now_ms` does not advance), absolute = the replay host's construction time. A record with a read either side then fails replay with `Replay mismatch at cursor 0: expected 'sleep_ms', got 'now'`: `LocalHostCalls` records `now` but never consumes it. Reported, not fixed |
+| c3 | on `LocalHostCalls`, record the sleep alone and replay with reads around it: delta **0.0** (the replay host's `_now_ms` does not advance), absolute = the replay host's construction time. A record with a read either side then fails replay with `Replay mismatch at cursor 0: expected 'sleep_ms', got 'now'`: `LocalHostCalls` records `now` but never consumes it. Reported, not fixed; **no issue number exists yet** (this task could not file one), so the defect is carried in the task's hand-off and should be filed against `python-sdk/cleat_sdk/local_host.py` |
 | c4 | `time.sleep(0.0005)` becomes `sleep_ms(0)`: no wait (3 µs). `perf_counter()` deltas under 1 ms read 0, and `1000 / (perf_counter() - t0)` raises `ZeroDivisionError` |
 | c5 | on a host whose fresh sleep suspends: a dependency's `for _ in range(3): try: time.sleep(1) ... except Exception: pass` swallowed `SuspendSentinel` **3 times** (it subclasses `Exception`, `host_calls.py:327`). Inside asyncio: awaited, the sentinel propagates; fire-and-forget, it is lost to the loop's exception handler |
 
@@ -156,8 +157,9 @@ Registered before running: GO needs every required row MEASURED and (a) no requi
 cap and none takes more than 2× or less than 0.5× its wait; (b) M1's per-generation collections and
 `tracemalloc` peak inside [0.9 × min, 1.1 × max] of M0's three runs; (c) c1 and c2 hold, and d1 gives
 1 distinct value against d2's 10,000. Required M1 rows: a1, a3a, a3b, a4, a5, a6l. A failed control
-(a2, gc.disable, c2k, d2) makes its block UNMEASURED, and a killed or capped row counts as having
-reached its cap.
+(a2, gc.disable, c2k, d2) makes its block UNMEASURED and no verdict is computed for it, a block row
+that is missing, not MEASURED, or capped (no metrics) also makes it UNMEASURED, and a killed or capped
+row of (a) counts as having reached its cap. `evaluate()` in `measure.py` applies exactly this.
 
 Result on both interpreters, from `measure.py`: **NO-GO**, `unmeasured` empty. Failed:
 a1, a3a, a3b, a4, a6l (all reached their cap). Passed: a5, (b) (M1's peak is 0.4% above M0's, its
@@ -173,15 +175,22 @@ The identity scan imports asyncio, threading, queue, sched, timeit, selectors, s
 concurrent.futures, logging, http.client, urllib.request, ssl, sqlite3 and multiprocessing (55
 modules) and lists every global that `is` an original `time` function. **Bound at import, so NOT covered** (3.14.6 and 3.12.15 agree):
 `queue.time`, `sched._time`, `subprocess._time`, `threading._time` (all `monotonic`) and
-`timeit.default_timer` (`perf_counter`). A source scan (regex over whole files, then an AST read of the
-same files, which disagree on nothing) finds `time.<clock>(` call sites, which the patch **does**
-reach, in `asyncio.base_events` (1), `concurrent.futures._base` (4), `subprocess` (1) and `timeit` (2).
+`timeit.default_timer` (`perf_counter`). A regex scan over whole files for `time.<name>(` call
+sites, read against the stdlib files by hand (3.14.6 and 3.12.15 agree), gives these: clock reads the
+patch **does** reach, by attribute at call time, in `asyncio.base_events` (1) and `concurrent.futures._base`
+(4); one `time.sleep(delay)` in `subprocess` (a sleep, not a clock read, and a patched durable sleep);
+and two `timeit` matches that are **docstring prose** (`-p/--process: use time.process_time() ...`),
+not calls. `timeit` itself is bound at import (`default_timer`, above), so it is not covered. The AST pass in
+`measure.py` checks only the `from time import ...` half (regex and AST agree there); it never counted
+the `time.X(` call sites, so nothing cross-checks those counts but the hand read.
 
 | path | Python-level, covered | not covered |
 |---|---|---|
 | `asyncio` loop time, `wait_for`, `call_later` | yes, by attribute | but see (a): covered means *wedged*, under a flat clock |
 | code that does `time.monotonic()` at call time, including pure-Python dependencies | yes | |
-| `threading.Event.wait`, `Condition.wait` timeouts, `queue.get(timeout)` | | **bound at import** (`threading._time`, `queue.time`) if imported *before* the patch; the C lock wait uses the C clock either way (a6a/a6b: 0.502 s and 0.500 s, MEASURED). Imported *after*: wedged (a6l) |
+| `threading.Event.wait(timeout)`, `Condition.wait(timeout)` | | C-lock-timed (`waiter.acquire(True, timeout)`, read from `threading.py` on 3.14.6 and 3.12.15): they never read `threading._time`, so import order does not matter and the C clock times them. Not measured here |
+| `queue.get(timeout)` | | `queue` binds `monotonic` at import (`queue.time`). Imported *before* the patch: the deadline uses the original clock, and the C lock wait uses the C clock (a6a/a6b: 0.502 s and 0.500 s, MEASURED). Imported *after*: wedged (a6l, MEASURED) |
+| `threading.Condition.wait_for`, `Semaphore.acquire(timeout)` | | read `threading._time` (bound at import) for the deadline, from the source on both interpreters. A late import's behaviour is **UNMEASURED**: no row |
 | `sched`, `subprocess` timeouts, `timeit` | | bound at import |
 | `select`/`kqueue`/`poll_oneoff`, socket and `ssl` timeouts, `sqlite3` busy timeouts | | C-level, READ FROM THE CODE |
 | `time.clock_gettime`, `time.time`, `datetime.now` | | `clock_gettime` differs from the patched `monotonic` by > 1 s (MEASURED); the other two are PY005's |

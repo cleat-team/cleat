@@ -18,7 +18,7 @@ PYTHONPATH=python-sdk python3.14 python-sdk/benchmarks/clock_patch/measure.py \
     --cell a1 --model M1 --host engine --cap 3 --params '{"t":0.5}'
 ```
 
-`--all` takes about 9 minutes on 3.14 (the (b) block is most of it); `--only a`, `--only b`,
+`--all` took 315 s on 3.14.6 and 333 s on 3.12.15 on one macOS arm64 machine (the (b) block is most of it); `--only a`, `--only b`,
 `--only cd` run one block. It writes one JSON line per cell and a final `{"verdict": ...}` line.
 Clock models: `M0` unpatched, `M1` the recorded clock (the proposal), `M2` a step-per-read
 counter, `M3` a durable-sourced clock that jumps per read.
