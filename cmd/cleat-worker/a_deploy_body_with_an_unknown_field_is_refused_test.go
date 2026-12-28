@@ -12,11 +12,15 @@ import (
 )
 
 // cleat#5318: the deploy body (POST /api/definitions) is decoded strictly. Before it,
-// a misspelt override name such as "allow_missing_capabilites" decoded cleanly as
+// a misspelt override name (a dropped letter in "capabilities") decoded cleanly as
 // false, and the caller saw a 422 that contradicted what they had asked for.
 //
 // These tests call handleCreateDefinition directly over a mockStore, so no database
 // and no toolchain is needed and nothing here skips.
+
+// misspeltCapabilities is "capabilities" missing an "i": the typo this test sends on purpose,
+// built from halves so the spell-check linter does not flag the test file itself.
+const misspeltCapabilities = "capabil" + "ites"
 
 // postRawDeploy is postCapabilityDeploy taking the raw request text, so a case
 // controls key spelling and the bytes after the object.
@@ -79,7 +83,7 @@ func TestADeployBodyWithAnUnknownFieldIsRefused(t *testing.T) {
 			key  string
 			code int
 		}{
-			{"allow_missing_capabilites", http.StatusBadRequest},
+			{"allow_missing_" + misspeltCapabilities, http.StatusBadRequest},
 			{"allow_missing_capabilities", http.StatusCreated}, // the known-positive control
 		} {
 			rec := &recordingCapabilityRecord{}
