@@ -206,6 +206,58 @@ against a mistake, not against a determined caller: `?force=true` removes the la
 operator can restore access: `POST /api/admin/tenants/{tenant}/recovery-key` (below), or `cleat-worker
 --generate-api-key` offline.
 
+### The incarnation a key resolves to
+
+A key authenticates a tenant, and a tenant id can be reused: a tenant that is dropped and recreated under the same
+id is a second **incarnation** of it. On PostgreSQL and SQL Server `GET /api/keys` answers with
+
+    X-Cleat-Tenant-Incarnation: <decimal>
+
+the incarnation of the tenant row the authenticating key resolved to. The key's own resolution statement reads it
+beside the key row, so it is the incarnation the request **authenticated as**, and it stays that for the life of the
+request: a request held while the tenant is dropped and recreated still answers with the first incarnation, and
+the key of the second incarnation answers with the second. It is never a later read of the tenant row. A guarded
+write (the routes that take an `incarnation` in their body) compares it with the body's and with the locked row's.
+
+The header is **absent**, on a `200` as on any reply, when the worker cannot say:
+
+- on **MySQL**, which has no tenant table to read it from (the guarded routes answer `501` there);
+- on a **worker that predates it**;
+- when the key's resolver is one of the engine's own stores (`PostgresStore`, `MSSQLStore`, `MySQLStore`,
+  `ShardedStore`) and not `auth.TenantStore`, which reports none by design;
+- for an operator credential, which has no tenant.
+
+A route that needs an incarnation refuses a request that has none. A client must treat a missing header as "unknown",
+never as zero.
+
+The statement joins the tenant row with a `LEFT JOIN`, so which keys authenticate is unchanged. The cost of the join
+is **UNMEASURED** (one more primary-key lookup per authenticated request). On SQL Server the key table is read
+`WITH (REPEATABLEREAD)`, which holds the key row's shared lock to the end of the statement, so a concurrent
+`UPDATE` of that same key row (revoking or expiring it) waits for the resolution to finish. With read-committed
+snapshot off, that lock and the row lock a tenant drop takes on the tenant row are taken in opposite orders by the
+resolver and the drop, so the two can deadlock and SQL Server picks the victim. If the resolver is chosen the caller
+gets a `401` for a tenant that is being dropped; if the drop is chosen it fails with error 1205 and can be
+repeated. **UNMEASURED.**
+
+### `admin.lock_tenant_incarnation()`
+
+A guarded write locks the tenant's row before it compares incarnations. The migration that adds the routine
+(PostgreSQL `036_a_lock_tenant_incarnation.sql`, SQL Server `051_a_lock_tenant_incarnation.sql`) takes **no tenant
+argument**: it locks the row of the tenant the session's context already names, with the lock a tenant drop takes
+(`FOR UPDATE` / `UPDLOCK, ROWLOCK`), and returns that row's incarnation, or NULL when there is no such row. With no
+tenant in the session it raises. Callers open a transaction first, because the lock lasts to the end of it; on SQL
+Server a call outside a transaction is refused.
+
+| | PostgreSQL | SQL Server |
+|---|---|---|
+| Shape | `admin.lock_tenant_incarnation() RETURNS bigint`, `pg_proc.pronargs = 0` | procedure with one `@incarnation BIGINT OUTPUT` parameter |
+| Runs as | `SECURITY DEFINER`, `search_path = pg_catalog, admin` | the caller, under ownership chaining |
+| `EXECUTE` | revoked from `PUBLIC`, granted to `cleat_app` | revoked from `PUBLIC`, granted to `cleat_app_role` |
+
+With `--plugin-db` the plugin pool's role is **not** granted it, so the guarded plugin route answers `501` there
+rather than locking a row in a database it cannot reach. That rule and the route itself arrive with the guarded
+schedule routes.
+
 ## A tenant's own audit read-logging and retention policy (`/api/tenant/policy`)
 
 **READ** (`cmd/cleat-worker/app.go`, `api_tenant_policy.go`, `auth/operator_middleware.go`):

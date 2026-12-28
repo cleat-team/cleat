@@ -114,7 +114,6 @@ engine/mssql_index_parity_test.go	migrations/postgres/040
 engine/mssql_json_parity_test.go	migrations/mssql/015
 engine/mssql_lifecycle.go	010_idempotency_keys_tenant_id.sql
 engine/mssql_plugin_deps_check_test.go	036_plugin_deps_isjson.sql
-engine/mssql_plugin_deps_check_test.go	migration 036
 engine/mssql_plugin_deps_check_test.go	migration 103
 engine/mssql_rls_enforcement_test.go	migration 103
 engine/mssql_schedule_tenant_id_test.go	migration 103

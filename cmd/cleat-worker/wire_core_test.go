@@ -1174,7 +1174,13 @@ func TestTheCoreDocumentedHeadersAreTheServedOnes(t *testing.T) {
 		run              func(t *testing.T) *httptest.ResponseRecorder
 	}{
 		{http.MethodGet, "/api/keys", func(t *testing.T) *httptest.ResponseRecorder {
-			return serve(keysAPI(), tenantReq(http.MethodGet, "/api/keys", ""))
+			// The incarnation rides on the context the way the auth middleware puts it there (cleat#3552
+			// S5e), so this row also serves X-Cleat-Tenant-Incarnation and the document's promise of it is
+			// checked in both directions. It is a database-free positive control for
+			// setTenantIncarnationHeader.
+			req := tenantReq(http.MethodGet, "/api/keys", "")
+			req = req.WithContext(auth.WithTenantIncarnation(req.Context(), 7))
+			return serve(keysAPI(), req)
 		}},
 		{http.MethodPost, "/api/keys", func(t *testing.T) *httptest.ResponseRecorder {
 			return serve(keysAPI(), tenantReq(http.MethodPost, "/api/keys", ""))
@@ -1234,12 +1240,18 @@ func TestTheCoreDocumentedHeadersAreTheServedOnes(t *testing.T) {
 					documented[name] = true
 				}
 			}
-			// Scoped to the headers this child documents (Cache-Control). The
+			// Scoped to the headers this child documents (Cache-Control, and the keys listing's
+			// X-Cleat-Tenant-Incarnation). The
 			// middleware-set set (Content-Type, Date) is not per-operation
 			// information and is not compared.
 			served := map[string]bool{}
-			if _, ok := rec.Header()["Cache-Control"]; ok {
-				served["Cache-Control"] = true
+			for _, name := range []string{"Cache-Control", tenantIncarnationHeader} {
+				if _, ok := rec.Header()[http.CanonicalHeaderKey(name)]; ok {
+					served[name] = true
+				}
+			}
+			if row.method == http.MethodGet && row.template == "/api/keys" && rec.Header().Get(tenantIncarnationHeader) != "7" {
+				t.Errorf("GET /api/keys answered %s %q, want the context's incarnation 7", tenantIncarnationHeader, rec.Header().Get(tenantIncarnationHeader))
 			}
 			for name := range documented {
 				if !served[name] {
