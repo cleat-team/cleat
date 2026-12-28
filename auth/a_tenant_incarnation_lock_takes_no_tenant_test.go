@@ -15,6 +15,7 @@ package auth_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"strings"
 	"testing"
@@ -24,6 +25,15 @@ import (
 	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/plugin"
 )
+
+// discard closes conn and tells the pool to drop the physical connection instead of reusing it. These tests set
+// a tenant on the SESSION (SQL Server's sp_set_session_context, and SET LOCK_TIMEOUT), and a connection handed
+// back to the pool with that state intermittently failed its next use with "Read: EOF" (measured 2026-12-28:
+// 4 runs of 6 when run together, none alone). A connection nobody reuses cannot carry state into the next case.
+func discard(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	_ = conn.Close()
+}
 
 // lockSession is one connection of the runtime pool with a transaction open, as a guarded route would hold.
 type lockSession struct {
@@ -41,7 +51,7 @@ func (f *checkedDropDB) beginLockSession(t *testing.T, tenant uuid.UUID) *lockSe
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
+	t.Cleanup(func() { discard(conn) })
 	if f.dialect == plugin.DialectMSSQL && tenant != uuid.Nil {
 		if _, err := conn.ExecContext(ctx, "EXEC sp_set_session_context @key=N'tenant_id', @value=N'"+tenant.String()+"'"); err != nil {
 			t.Fatalf("set the session context: %v", err)
@@ -80,7 +90,7 @@ func (f *checkedDropDB) dropLock(t *testing.T, id uuid.UUID) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer discard(conn)
 	stmt := auth.DropLockTenantStatement(string(f.dialect))
 	if f.dialect == plugin.DialectMSSQL {
 		if _, err := conn.ExecContext(ctx, "SET LOCK_TIMEOUT 0"); err != nil {
@@ -268,7 +278,7 @@ func TestTheTenantIncarnationLockTakesNoTenant(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					defer conn.Close()
+					defer discard(conn)
 					if _, err := conn.ExecContext(ctx, "EXEC sp_set_session_context @key=N'tenant_id', @value=N'"+a.String()+"'"); err != nil {
 						t.Fatal(err)
 					}
