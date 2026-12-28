@@ -137,7 +137,7 @@ func runComponentStderr(t *testing.T, budget int, viaExecute bool) (string, []*g
 	if err != nil {
 		t.Fatalf("component execution: %v", err)
 	}
-	if res == nil || !strings.Contains(string(res.Result), `"ok":true`) {
+	if res == nil || !strings.Contains(res.Result, `"ok":true`) {
 		t.Fatalf("component did not complete with {\"ok\":true}: %+v", res)
 	}
 	awaitWriterReleased(t, b.guestStderrs)
