@@ -140,11 +140,7 @@ func TestDrainedRecoveryKeyIncarnation(t *testing.T) {
 				default:
 				}
 				g.open()
-				var m struct {
-					key auth.RecoveryKey
-					err error
-				}
-				m = within(t, minted, "the held mint")
+				m := within(t, minted, "the held mint")
 				if m.err != nil {
 					t.Fatalf("the held mint = %v", m.err)
 				}
