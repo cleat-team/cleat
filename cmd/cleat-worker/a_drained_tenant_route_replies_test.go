@@ -591,3 +591,15 @@ func TestRecoveryKeyPassesItsIncarnationAndRefusesAMovedOne(t *testing.T) {
 		}
 	})
 }
+
+// MySQL's worker has no provisioner at all, which is what makes the three routes answer 501 there (D41): this
+// is the link between "driver mysql" and the nil the 501 test above installs by hand.
+func TestAMySQLWorkerHasNoProvisionerSoTheDrainedRoutesAre501(t *testing.T) {
+	resolver := auth.NewTenantStore(nil)
+	if p := tenantProvisionerFor(auth.DialectMySQL, nil, resolver); p != nil {
+		t.Fatalf("a MySQL worker's provisioner is %T, want nil", p)
+	}
+	if p := tenantProvisionerFor(auth.DialectPostgres, nil, resolver); p == nil {
+		t.Fatal("CONTROL: a PostgreSQL worker has no provisioner")
+	}
+}

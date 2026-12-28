@@ -22,10 +22,25 @@ import (
 // the run) rather than pausing the cancel itself; (i2) runs the real guarded cancel against the real held
 // suspend. S5d (d) holds a raw resume UPDATE, the statement the store writes, uncommitted: the store's own
 // resume is one autocommit statement on PostgreSQL and has no point after the UPDATE to pause at.
+//
+// SQL Server runs under BOTH settings of READ_COMMITTED_SNAPSHOT (the arms `mssql` and `mssql-rcsi`). With it OFF a
+// plain read blocks behind an uncommitted writer and then reads the new row, so a store that compared the fence
+// BEFORE taking its lock would still see the new fence there and answer fence_moved: S5d (d) cannot tell that
+// mistake from the lock on that arm. With it ON a plain read returns the last committed row, which is the stale
+// fence, so the same mistake commits a 200. Measured as cleat#3552's `compare before lock` mutant, 2026-12-27.
 func TestDrainedHolds(t *testing.T) {
-	for _, dialect := range drainedDialects {
-		t.Run(string(dialect), func(t *testing.T) {
-			f := newDrainedDB(t, dialect)
+	arms := []struct {
+		name    string
+		dialect plugin.Dialect
+		rcsi    bool
+	}{
+		{"postgres", plugin.DialectPostgres, false},
+		{"mssql", plugin.DialectMSSQL, false},
+		{"mssql-rcsi", plugin.DialectMSSQL, true},
+	}
+	for _, arm := range arms {
+		t.Run(arm.name, func(t *testing.T) {
+			f := newDrainedDBWithSnapshot(t, arm.dialect, arm.rcsi)
 			ctx := t.Context()
 
 			assertFlag := func(t *testing.T, id uuid.UUID, want bool) {

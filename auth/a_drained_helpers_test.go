@@ -30,9 +30,29 @@ var drainedDialects = []plugin.Dialect{plugin.DialectPostgres, plugin.DialectMSS
 
 func newDrainedDB(t *testing.T, dialect plugin.Dialect) *checkedDropDB {
 	t.Helper()
-	return newCheckedDropDB(t, dialect, func(t *testing.T, db *sql.DB) {
+	return newDrainedDBWithSnapshot(t, dialect, false)
+}
+
+// newDrainedDBWithSnapshot is newDrainedDB with SQL Server's READ_COMMITTED_SNAPSHOT set as asked. With it ON a
+// plain read ignores an uncommitted writer and returns the last committed row; with it OFF the same read BLOCKS
+// behind the writer and then reads the new row. A test about what a read does while a resume is held says
+// different things under the two, so the ones that depend on it run under both and say which.
+func newDrainedDBWithSnapshot(t *testing.T, dialect plugin.Dialect, rcsi bool) *checkedDropDB {
+	t.Helper()
+	f := newCheckedDropDB(t, dialect, func(t *testing.T, db *sql.DB) {
+		if rcsi {
+			checkedDropExec(t, db, `ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`)
+		}
 		testutil.SetupFullSchema(t, db, testutil.Dialect(dialect))
 	})
+	if dialect == plugin.DialectMSSQL {
+		// PRECONDITION: the setting under test is the setting in force, or two arms are one arm.
+		var on bool
+		if err := f.owner.QueryRowContext(t.Context(), `SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name = DB_NAME()`).Scan(&on); err != nil || on != rcsi {
+			t.Fatalf("UNMEASURED: is_read_committed_snapshot_on = %v, want %v (%v)", on, rcsi, err)
+		}
+	}
+	return f
 }
 
 // liveTenant provisions a tenant that is NOT suspended and returns its header.
