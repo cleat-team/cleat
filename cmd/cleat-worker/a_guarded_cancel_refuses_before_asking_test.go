@@ -341,3 +341,37 @@ func TestAGuardedCancelAnswers501OnAMySQLWorker(t *testing.T) {
 		})
 	}
 }
+
+// A body over the signal bound is a 413 with `guarded` and the incarnation header, and nothing was resolved or written. The bound is the one /cancel has and is not moved by
+// --max-body-size (signalBodyLimit). The control is a body just inside it that decodes and is served, so the 413 is the bound's and not a route that refuses everything large.
+func TestAGuardedCancelBoundsItsBody(t *testing.T) {
+	limit := int(signalBodyLimit().max)
+	pad := func(n int) string { return `{"incarnation":7,"reason":"` + strings.Repeat("x", n) + `"}` }
+	over := pad(limit)
+	if len(over) <= limit {
+		t.Fatalf("UNMEASURED: the oversized body is %d bytes, not over the %d-byte bound", len(over), limit)
+	}
+	d := newCancelDouble(t, "owned", true)
+	code, out, hdr := d.do(i64p(7), over)
+	if code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status %d, want 413: %.200s", code, out)
+	}
+	if got := decodeObject(t, out); got["guarded"] != true {
+		t.Errorf("the 413 does not say guarded: %v", got)
+	}
+	if hdr.Get(tenantIncarnationHeader) != "7" {
+		t.Errorf("the 413 does not carry %s", tenantIncarnationHeader)
+	}
+	if !d.untouched() {
+		t.Errorf("a store was resolved (%d) or called (%d) for a body over the bound", len(d.factory.opened), d.g.callCount())
+	}
+	// CONTROL: a body of exactly the bound's size, padded inside a valid object, is read and served.
+	inside := pad(limit - len(pad(0)))
+	if len(inside) != limit {
+		t.Fatalf("UNMEASURED: the control body is %d bytes, want exactly %d", len(inside), limit)
+	}
+	d = newCancelDouble(t, "owned", true)
+	if code, out, _ := d.do(i64p(7), inside); code != http.StatusOK || d.g.callCount() != 1 {
+		t.Fatalf("CONTROL: a body at the bound answered %d %.200s with %d guarded call(s)", code, out, d.g.callCount())
+	}
+}
