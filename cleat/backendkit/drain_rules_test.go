@@ -417,7 +417,7 @@ func ruleLastDrop() *Authorization {
 	return &Authorization{Route: drainRouteDrop, NotAfter: time.Date(2026, 12, 1, 10, 2, 0, 0, time.UTC), Fence: &fence, Incarnation: 7, Wait: time.Minute}
 }
 
-func planReply(inc string) func(w http.ResponseWriter) {
+func rulePlanReply(inc string) func(w http.ResponseWriter) {
 	return func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"tenant_id":"t-1","suspended":true,"now":"2026-12-01T10:00:00Z",` + inc + `"unsettled_runs":0}`))
@@ -443,13 +443,13 @@ func TestRefusal_ResolverLegs(t *testing.T) {
 			func(d DropResult) bool {
 				return d.AlreadyDropped && d.Heads != nil && d.Heads.Audit != nil && d.Heads.Domain == nil
 			}, 1},
-		{"another incarnation", planReply(`"incarnation":8,`), DrainRecord{Incarnation: 7},
+		{"another incarnation", rulePlanReply(`"incarnation":8,`), DrainRecord{Incarnation: 7},
 			func(e error) bool { return errors.Is(e, ErrTenantReplaced) }, func(d DropResult) bool { return d.Heads == nil }, 0},
-		{"another incarnation, LastDrop set: nothing sent", planReply(`"incarnation":8,`), DrainRecord{Incarnation: 7, LastDrop: ruleLastDrop()},
+		{"another incarnation, LastDrop set: nothing sent", rulePlanReply(`"incarnation":8,`), DrainRecord{Incarnation: 7, LastDrop: ruleLastDrop()},
 			func(e error) bool { return errors.Is(e, ErrTenantReplaced) }, func(d DropResult) bool { return d.Replaced && d.Heads == nil }, 0},
-		{"the record's own incarnation", planReply(`"incarnation":7,`), DrainRecord{Incarnation: 7, LastDrop: ruleLastDrop()},
+		{"the record's own incarnation", rulePlanReply(`"incarnation":7,`), DrainRecord{Incarnation: 7, LastDrop: ruleLastDrop()},
 			func(e error) bool { return errors.Is(e, ErrIncarnationConflict) }, nil, 0},
-		{"legacy", planReply(``), DrainRecord{Incarnation: 7}, func(e error) bool {
+		{"legacy", rulePlanReply(``), DrainRecord{Incarnation: 7}, func(e error) bool {
 			var u *ErrDrainUnsupported
 			return errors.As(e, &u) && u.LegacyPlans == 1 && u.Incarnation == 7
 		}, nil, 0},

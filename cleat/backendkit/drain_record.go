@@ -487,7 +487,9 @@ type keyChecked struct {
 //     ErrDrainUnsupported; 501/403 as the resolver; otherwise DrainKeyLostError with the record's incarnation (the
 //     read's when unbound) and the KeyIDs the key store holds.
 //
-// Anything else the probe returns (a transport error that is not a timeout) is returned with nothing else sent.
+// Anything else the probe returns (a transport error that is not a timeout) is returned with nothing else sent. A 5xx
+// or a timeout on the probe is retried until the context ends, so the context must carry a deadline, as
+// EnsureAndConfirm's must.
 func drainKeyCheck(ctx context.Context, clk drainClock, id string, ks KeyStore, base *Client, rec DrainRecord) (keyChecked, error) {
 	for ctx.Err() == nil {
 		kr, err := ks.Load(ctx, id)

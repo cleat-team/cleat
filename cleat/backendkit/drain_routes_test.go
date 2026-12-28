@@ -65,7 +65,7 @@ func (ws *wireServer) requests() []wireReq {
 	return append([]wireReq(nil), ws.reqs...)
 }
 
-func httpTestServer(t *testing.T, h http.Handler) *httptest.Server {
+func wireHTTPServer(t *testing.T, h http.Handler) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -321,8 +321,8 @@ func TestDrainWire_s1_DropPlanDecode(t *testing.T) {
 		{"no now", `{"incarnation":7}`, false, 0, nil},
 		{"now null", `{"now":null,"incarnation":7}`, false, 0, nil},
 		{"current", `{` + now + `"incarnation":7}`, true, 7, nil},
-		{"current with fence", `{` + now + `"incarnation":7,"fence":3}`, true, 7, ptr64(3)},
-		{"current with a zero fence", `{` + now + `"incarnation":7,"fence":0}`, true, 7, ptr64(0)},
+		{"current with fence", `{` + now + `"incarnation":7,"fence":3}`, true, 7, wirePtr64(3)},
+		{"current with a zero fence", `{` + now + `"incarnation":7,"fence":0}`, true, 7, wirePtr64(0)},
 		{"current with null fence", `{` + now + `"incarnation":7,"fence":null}`, true, 7, nil},
 	}
 	for _, row := range rows {
@@ -363,7 +363,7 @@ func TestDrainWire_s1_DropPlanDecode(t *testing.T) {
 	}
 }
 
-func ptr64(n int64) *int64 { return &n }
+func wirePtr64(n int64) *int64 { return &n }
 
 func TestDrainWire_i_ListingAuthority(t *testing.T) {
 	coreBody := `[{"name":"a","disabled_at":null},{"name":"b","disabled_at":"2026-12-01T00:00:00Z"},{"name":"c"}]`
@@ -448,7 +448,7 @@ func TestDrainWire_l_RunPaging(t *testing.T) {
 	const serverCap = 100
 	serve := func(total int) func(w http.ResponseWriter, r wireReq, n int) {
 		return func(w http.ResponseWriter, r wireReq, n int) {
-			q := parseQuery(r.Query)
+			q := wireParseQuery(r.Query)
 			off, _ := strconv.Atoi(q["offset"])
 			lim, _ := strconv.Atoi(q["limit"])
 			lim = min(lim, serverCap)
@@ -470,7 +470,7 @@ func TestDrainWire_l_RunPaging(t *testing.T) {
 		t.Fatalf("requests = %d, want 3", len(reqs))
 	}
 	for i, off := range []string{"0", "100", "200"} {
-		q := parseQuery(reqs[i].Query)
+		q := wireParseQuery(reqs[i].Query)
 		if q["offset"] != off || q["status"] != "running" || q["limit"] != "1000" || reqs[i].Path != "/api/workflows" {
 			t.Fatalf("request %d: %s?%s", i, reqs[i].Path, reqs[i].Query)
 		}
@@ -510,7 +510,7 @@ func TestDrainWire_l_RunPaging(t *testing.T) {
 	}
 }
 
-func parseQuery(raw string) map[string]string {
+func wireParseQuery(raw string) map[string]string {
 	out := map[string]string{}
 	for _, kv := range strings.Split(raw, "&") {
 		k, v, _ := strings.Cut(kv, "=")
