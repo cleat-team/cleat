@@ -1121,6 +1121,44 @@ func (s *PostgresStore) SetScheduleEnabled(ctx context.Context, name string, ena
 	return tx.Commit()
 }
 
+// SetScheduleEnabledGuarded is SetScheduleEnabled under the guard of GuardedScheduleStore: the same existence read and the
+// same UPDATE, in the transaction that first takes the tenant's incarnation lock (cleat#3552 S5e).
+func (s *PostgresStore) SetScheduleEnabledGuarded(ctx context.Context, name string, enabled bool, incarnation int64) error {
+	tx, err := s.beginTxWithRLS(ctx)
+	if err != nil {
+		return fmt.Errorf("set schedule enabled guarded: begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	locked, ok, err := pgLockTenantIncarnation(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !ok || locked != incarnation {
+		return ErrIncarnationMoved
+	}
+
+	var n int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM workflow_schedules WHERE name = $1 AND tenant_id = $2`,
+		name, s.tenantID).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrScheduleNotFound
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		UPDATE workflow_schedules
+		   SET disabled_at = CASE WHEN $2 THEN NULL ELSE COALESCE(disabled_at, now()) END
+		 WHERE name = $1 AND tenant_id = $3
+	`, name, enabled, s.tenantID)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *PostgresStore) GetDueSchedules(ctx context.Context) ([]Schedule, error) {
 	tx, err := s.beginTxWithRLS(ctx)
 	if err != nil {

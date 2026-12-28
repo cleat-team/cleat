@@ -141,6 +141,7 @@ type Environment struct {
     EventsLost    func(pluginName, reason string, n int64) // report events your plugin gave up on; nil means nobody is counting
     CountOperation func(pluginName, tenantID, operation string, n int64) // report an operation an operator wants counted; nil means nobody is counting
     HTTPTransport EgressTransport        // the egress-guarded RoundTripper -- every outbound HTTP request must go through this
+    GuardedWriteLockColocated bool       // the plugin's DB is the database holding admin.tenants (proved by database identity); false, the zero value, means a guarded write answers 501
 }
 ```
 

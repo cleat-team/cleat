@@ -1943,14 +1943,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Whether a guarded schedule write can take the tenant's admin.tenants row lock in the database it writes to, decided ONCE, by database identity (cleat#3552 S5e). The assignments
+	// below take the results as they are: guardedLockVerdicts is what the tests call.
+	guardedCoreColocated, guardedPluginColocated := guardedLockVerdicts(ctx, guardedVerdictInputs{
+		Sharded: *shardsFile != "", Driver: *driver, Store: store, DB: db, PluginDB: pluginDB, Log: logger,
+	})
+
 	pluginEnv := &plugin.Environment{
-		HTTPTransport:    pluginEgressTransport(egressAllow, operatorEgress, pluginPrivateHosts),
-		DB:               getPluginDB(db, pluginDB, plugin.Dialect(factory.Dialect())),
-		Mux:              plugMux,
-		Config:           rawPluginConfig,
-		Logger:           slog.Default(),
-		HostResolver:     authResolver,
-		RequireHostMatch: *requireHostMatch,
+		HTTPTransport:             pluginEgressTransport(egressAllow, operatorEgress, pluginPrivateHosts),
+		DB:                        getPluginDB(db, pluginDB, plugin.Dialect(factory.Dialect())),
+		Mux:                       plugMux,
+		Config:                    rawPluginConfig,
+		Logger:                    slog.Default(),
+		HostResolver:              authResolver,
+		RequireHostMatch:          *requireHostMatch,
+		GuardedWriteLockColocated: guardedPluginColocated,
 		// WS-2's addition to WS-3's file, declared as WORKSTREAM.md asks:
 		// leaving this unwired is worse than the cross-stream edit, because a
 		// nil here is an OAuth login that cannot mint a credential, and the
@@ -3133,6 +3140,8 @@ func main() {
 		slog.Info("subject-token verifier", "available", subjectVerifier != nil)
 		api := &apiServer{
 			store:                  store,
+			guardedNoTenantTable:   *driver == "mysql",
+			guardedLockColocated:   guardedCoreColocated,
 			worker:                 w,
 			maxBodySize:            *maxBodySize,
 			maxDefinitionBodySize:  *maxDefinitionBodySize,

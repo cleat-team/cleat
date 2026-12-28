@@ -659,6 +659,7 @@ func init() {
 	registerRequest("RecoveryKeyRequest", recoveryKeyRequest{})
 	registerRequest("DrainedRequest", drainedRequestBody{})
 	registerRequest("ResumeDrainedRequest", resumeDrainedRequestBody{})
+	registerRequest("SetScheduleEnabledGuardedRequest", setEnabledGuardedRequest{})
 	registerRequest("LibraryInstallRequest", LibraryInstallRequest{})
 	registerRequest("MintKeyRequest", mintKeyRequest{})
 	registerRequest("ProvisionTenantRequest", provisionTenantRequest{})

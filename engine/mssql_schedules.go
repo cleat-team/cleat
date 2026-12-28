@@ -187,6 +187,43 @@ func (s *MSSQLStore) SetScheduleEnabled(ctx context.Context, name string, enable
 	return tx.Commit()
 }
 
+// SetScheduleEnabledGuarded is SetScheduleEnabled under the guard of GuardedScheduleStore: the same existence read and the
+// same UPDATE, in the transaction that first takes the tenant's incarnation lock (cleat#3552 S5e).
+func (s *MSSQLStore) SetScheduleEnabledGuarded(ctx context.Context, name string, enabled bool, incarnation int64) error {
+	tx, err := s.beginTxWithContext(ctx)
+	if err != nil {
+		return fmt.Errorf("SetScheduleEnabledGuarded: begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	locked, ok, err := mssqlLockTenantIncarnation(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !ok || locked != incarnation {
+		return ErrIncarnationMoved
+	}
+
+	var n int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM workflow_schedules WHERE name = @p1 AND tenant_id = @p2`,
+		name, s.tenantID).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrScheduleNotFound
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE workflow_schedules
+		   SET disabled_at = CASE WHEN @p2 = 1 THEN NULL ELSE COALESCE(disabled_at, SYSUTCDATETIME()) END
+		 WHERE name = @p1 AND tenant_id = @p3
+	`, name, enabled, s.tenantID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *MSSQLStore) GetDueSchedules(ctx context.Context) ([]Schedule, error) {
 	// beginTxWithContext, not a plain s.db.QueryContext -- cleat#2210. The
 	// READPAST/UPDLOCK/ROWLOCK hints below hold their row locks a little

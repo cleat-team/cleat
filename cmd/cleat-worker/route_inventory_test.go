@@ -1125,6 +1125,7 @@ func TestMethodMissesKeepTheirStatusAndAllowHeader(t *testing.T) {
 		{"schedules list", http.MethodPatch, "/api/schedules", true, http.StatusMethodNotAllowed, ""},
 		{"schedules subtree: wrong method is 404, not 405", http.MethodGet, "/api/schedules/s-1/enable", true, http.StatusNotFound, ""},
 		{"schedules subtree: unknown tail", http.MethodGet, "/api/schedules/s-1/bogus", true, http.StatusNotFound, ""},
+		{"schedules subtree: the guarded route takes POST only, and a miss is 404", http.MethodGet, "/api/schedules/s-1/set-enabled-guarded", true, http.StatusNotFound, ""},
 		{"admin id-only empty remainder", http.MethodGet, "/api/admin/instances/", false, http.StatusBadRequest, ""},
 		{"admin tenant-named empty remainder", http.MethodGet, "/api/admin/tenants/" + uuid.NewString() + "/instances/", false, http.StatusBadRequest, ""},
 		{"lifecycle handler's own 405", http.MethodGet, "/api/admin/tenants/" + uuid.NewString() + "/confirm", false, http.StatusMethodNotAllowed, ""},

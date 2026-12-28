@@ -705,6 +705,7 @@ an unconfigured one; the cause is only in the worker log (`oauth: config lookup`
 | `POST`, `GET` | `/schedules` |
 | `GET`, `PUT`, `DELETE` | `/schedules/{id}` |
 | `POST` | `/schedules/{id}/trigger` |
+| `POST` | `/schedules/{id}/set-enabled-guarded` |
 
 **`slack-notify`** (`plugins/slacknotify/routes.go`, `plugins/slacknotify/interactive.go`)
 
