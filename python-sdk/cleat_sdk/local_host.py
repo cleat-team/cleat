@@ -851,6 +851,11 @@ class LocalHostCalls:
         if self._mode == "replay":
             return self._replay_next("await_signals_with_quorum")
 
+        # The REAL clock, on purpose, and unlike ``HostCalls.await_signals_with_quorum``
+        # (which reads ``now()``, cleat#5312). Replay returned above, so this is
+        # record mode only: the clock decides how long ``cleat run`` spins, and no
+        # value that a replay must reproduce. ``now()`` here is a frozen
+        # ``_now_ms``, so a deadline keyed on it would never expire in this loop.
         deadline_ns = time.monotonic_ns() + timeout_ms * 1_000_000
         results: list[SignalResult] = []
         rejection_count = 0
