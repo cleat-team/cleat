@@ -25,8 +25,8 @@
 #   REFUSALS_BIN      a directory holding cleat, cleat-ts-check and cleat-worker. Unset: the runner builds fresh copies into a
 #                     directory it creates and removes. Set: binaries found there are reused, missing ones are built there.
 #   REFUSALS_PYTHON   the Python interpreter for the Python rows (3.10 or later). Unset: the first of python3.13 ... python3.
-#   DISK-LOW sentinel: ${REFUSALS_DISK_LOW:-/Users/Shared/localssd/rcownie/DISK-LOW}; if that file exists, the database rows are
-#                     UNMEASURED rather than started.
+#   REFUSALS_DISK_LOW a path; if that file exists, the database rows are UNMEASURED rather than started (a machine that marks itself
+#                     short of disk can point this at its marker). Less than 2 GiB free under ${TMPDIR:-/tmp} does the same.
 #
 # Needs: Go (and `make wasmtime-archive` once per checkout), Python 3.10+ for the Python rows, docker with a local postgres:16-alpine
 # image for the database rows (nothing is pulled). No network is used and no model is called. Bash 3.2 safe (macOS).
@@ -299,9 +299,14 @@ need_py() { # call before a Python row
 db_up() { # start one scratch PostgreSQL container; sets DB_REASON when it cannot
   [ -n "$CONTAINER" ] && return 0
   [ -n "$DB_REASON" ] && return 1
-  local sentinel=${REFUSALS_DISK_LOW:-/Users/Shared/localssd/rcownie/DISK-LOW} name tries=0
-  if [ -e "$sentinel" ]; then
+  local sentinel=${REFUSALS_DISK_LOW:-} name tries=0 avail
+  if [ -n "$sentinel" ] && [ -e "$sentinel" ]; then
     DB_REASON="the disk-low sentinel $sentinel exists, so no scratch database was started"
+    return 1
+  fi
+  avail=$(df -Pk "${TMPDIR:-/tmp}" | awk 'NR == 2 {print $4}')
+  if [ -n "$avail" ] && [ "$avail" -lt 2097152 ]; then
+    DB_REASON="less than 2 GiB free under ${TMPDIR:-/tmp} (${avail} KiB), so no scratch database was started"
     return 1
   fi
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
