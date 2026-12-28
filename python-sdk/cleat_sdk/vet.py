@@ -51,10 +51,12 @@ ERROR_MULTIPLE_ENTRIES = "PY013"  # multiple @cleat_entry functions
 WARN_FUNCTION_IMPORT = "PY014"  # stdlib module imported inside a function
 WARN_LAZY_IMPORT_CALL = "PY015"  # call that imports a module the first time it runs
 
-#: A real-time clock read or sleep in workflow code (cleat#4396). A WARNING, never an error: it must not newly refuse a build that runs today.
-#: ``time.sleep`` written plainly is the PY004 error and is not reported twice; the same call through an alias is reported as PY004 too (an error), and
+#: A real-time clock read or sleep in workflow code (cleat#4396). An ERROR since cleat#5310 (owner decision, 2026-12-27), so ``cleat build`` refuses a
+#: workflow that reads one of these clocks. It was a WARNING under cleat#4396, chosen so that it would not newly refuse a build that ran; that choice was
+#: reversed on purpose, and the upgrade note is in the changelog fragment for cleat#5310.
+#: ``time.sleep`` written plainly is the PY004 error and is not reported twice; the same call through an alias is reported as PY004 too, and
 #: this covers the clock reads that PY004 and PY005 never named.
-WARN_REAL_TIME_CLOCK = "PY016"
+ERROR_REAL_TIME_CLOCK = "PY016"
 
 #: A wait that blocks the worker in code the workflow executes (cleat#4403): ``select.select`` and a ``queue.Queue.get`` that can block. A WARNING, never an
 #: error. Measured 2026-11-26 (develop 4f2addca, PostgreSQL, macOS arm64): ``select.select([], [], [], t)`` blocks in the host for the whole timeout like
@@ -73,7 +75,7 @@ MONOTONIC_CLOCK_CALLS: tuple[str, ...] = (
 
 #: The ``time`` functions that read the process's CPU-time clock. Measured 2026-11-23: two runs of one workflow id read -2.0412 and -2.0397 seconds
 #: (``process_time_ns``: -2041199250 and -2039663875), negative on both, so the value means nothing and differs between a run and its replay. Same
-#: warning as the monotonic reads, with a message that says what these actually read.
+#: code as the monotonic reads, with a message that says what these actually read.
 PROCESS_TIME_CALLS: tuple[str, ...] = (
     "process_time",
     "process_time_ns",
@@ -829,7 +831,7 @@ def _codec_module(name: str) -> str:
 
 
 class RealTimeClockChecker(ast.NodeVisitor):
-    """Warns about a real-time clock read or sleep in the code a workflow executes (cleat#4396).
+    """Refuses a real-time clock read or sleep in the code a workflow executes (cleat#4396, an error since cleat#5310).
 
     The calls are ``MONOTONIC_CLOCK_CALLS`` and ``PROCESS_TIME_CALLS`` (``process_time`` reads a CPU-time clock that returned negative values and
     differed between two runs), plus ``time.sleep`` through an alias.
@@ -839,7 +841,7 @@ class RealTimeClockChecker(ast.NodeVisitor):
     ``monotonic_ns``, ``perf_counter`` and ``perf_counter_ns`` return a different value on a replay, and so does anything computed from one (an
     elapsed time, a loop that runs until a deadline). The owner decided to keep the clock real and say so, which is what this is.
 
-    One warning code, PY016, over the same scope as the forbidden-API checker (the functions the entry points reach). A reference counts as well as
+    One error code, PY016, over the same scope as the forbidden-API checker (the functions the entry points reach). A reference counts as well as
     a call, because ``clock = time.perf_counter`` reads the clock later. Names are resolved through the file's own imports (``import time as t``,
     ``from time import monotonic as m``); a bare ``time`` is taken to be the module as the existing rules do. A ``time.sleep`` written plainly is the
     PY004 error and is skipped here; the same call through an alias is reported as the same PY004 ERROR (cleat#4403): it blocks the same way, and an
@@ -854,8 +856,7 @@ class RealTimeClockChecker(ast.NodeVisitor):
     def __init__(self, filepath: str, tree: ast.AST, target_funcs: set[str]) -> None:
         self.filepath = filepath
         self.target_funcs = target_funcs
-        self.warnings: list[dict[str, Any]] = []
-        self.errors: list[dict[str, Any]] = []  # a sleep through an alias is the PY004 error, as the plain spelling is
+        self.errors: list[dict[str, Any]] = []  # PY016, and a sleep through an alias as PY004, as the plain spelling is
         self._depth = 0  # >0 while inside a function whose code the workflow executes
         # Names that mean the ``time`` module, and local names bound to one of its functions (``from time import x as y``).
         self._modules: set[str] = {"time"}
@@ -887,7 +888,7 @@ class RealTimeClockChecker(ast.NodeVisitor):
                 if isinstance(target, ast.Name):
                     self._functions[target.id] = function
 
-    def _warn(self, node: ast.AST, function: str) -> None:
+    def _report(self, node: ast.AST, function: str) -> None:
         if function == "sleep":
             # The same call as the plain spelling, so the same code and the same severity: an alias must not be the way round PY004.
             self.errors.append(
@@ -923,9 +924,9 @@ class RealTimeClockChecker(ast.NodeVisitor):
                 "Use h.now() for a replayable clock (milliseconds since the epoch; subtract two readings for an elapsed time) "
                 "and h.sleep(seconds) for a durable sleep"
             )
-        self.warnings.append(
+        self.errors.append(
             {
-                "code": WARN_REAL_TIME_CLOCK,
+                "code": ERROR_REAL_TIME_CLOCK,
                 "file": self.filepath,
                 "line": getattr(node, "lineno", 0),
                 "column": getattr(node, "col_offset", 0),
@@ -959,14 +960,14 @@ class RealTimeClockChecker(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if self._depth and isinstance(node.value, ast.Name) and node.value.id in self._modules:
             if node.attr in MONOTONIC_CLOCK_CALLS or node.attr in PROCESS_TIME_CALLS:
-                self._warn(node, node.attr)
+                self._report(node, node.attr)
             elif node.attr == "sleep" and node.value.id != "time":
-                self._warn(node, "sleep")
+                self._report(node, "sleep")
         self.generic_visit(node)
 
     def visit_Name(self, node: ast.Name) -> None:
         if self._depth and isinstance(node.ctx, ast.Load) and node.id in self._functions:
-            self._warn(node, self._functions[node.id])
+            self._report(node, self._functions[node.id])
 
 
 _QUEUE_CLASSES = {"Queue", "LifoQueue", "PriorityQueue", "SimpleQueue"}
@@ -1540,20 +1541,12 @@ def analyze_file(filepath: str) -> AnalysisResult:
             warning["column"],
         )
 
-    # --- A real-time clock read or sleep (warning; cleat#4396) ---
+    # --- A real-time clock read or sleep (an error since cleat#5310; cleat#4396) ---
     # Same scope as the forbidden-API checker: what the workflow executes.
     real_time = RealTimeClockChecker(filepath, tree, to_check)
     real_time.visit(tree)
     for error in real_time.errors:
         result.add_error(error["code"], error["line"], error["message"], error["suggestion"], error["column"])
-    for warning in real_time.warnings:
-        result.add_warning(
-            warning["code"],
-            warning["line"],
-            warning["message"],
-            warning["suggestion"],
-            warning["column"],
-        )
 
     # --- A wait that blocks the worker: select.select, a blocking queue get (warning; cleat#4403) ---
     blocking_wait = BlockingWaitChecker(filepath, tree, to_check)
