@@ -494,6 +494,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	if err := validateIdlePassChunkGap(*idlePassChunkGap, *idlePassPeriod); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := validateIdlePassPeriodPerTenant(*idlePassPeriodPerTenant, *idlePassPeriod); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	// Before anything else, and before any database is needed: --verify-backend
 	// answers "does this binary have the wasmtime backend?" and exits.
@@ -2920,6 +2928,8 @@ func main() {
 		claimAcrossTenants:               *claimAcrossTenants,
 		claimTenantsPerTick:              *claimTenantsPerTick,
 		idlePassPeriod:                   *idlePassPeriod,
+		idlePassChunkGap:                 *idlePassChunkGap,
+		idlePassPeriodPerTenant:          *idlePassPeriodPerTenant,
 		concurrency:                      *concurrency,
 		maxReclaimPerTick:                *maxReclaimPerTick,
 		unservableBackoff:                *unservableBackoffFlag,

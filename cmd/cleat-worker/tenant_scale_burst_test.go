@@ -9,6 +9,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,6 +45,28 @@ import (
 //
 //	TENANTSCALE_SKIP_BURST=1 skips everything between cold_pass and idle_cycle, for a run of the idle rows only.
 //	TENANTSCALE_SKIP_IDLE=1 skips the idle rows, for a run of the burst rows only.
+//
+// cleat#4712, harness revision E (D plus the two lists below; both default to the single value 0, which is D):
+//
+//	TENANTSCALE_GAPS=0,20ms       the burst block (burst, per_connection, refresh_pass, paired, paired_summary,
+//	                              known_positive) is run once per gap, in that order: the least wait between two
+//	                              chunks of one unfinished pass, --idle-pass-chunk-gap. The gap is slept with
+//	                              time.Sleep between continued ticks in onePass AND in the paired burst window's own
+//	                              loop, only while the pass is unfinished, as dispatchLoop does. It is NOT dispatchLoop's
+//	                              select: this harness measures the database's cost of a gapped pass, not wake
+//	                              handling. Every row of the block carries chunk_gap=<configured>, gaps_taken and
+//	                              gap_slept_mean_us (time.Sleep wall over gaps taken since the previous row), so a row
+//	                              shows the gap it really took. cold_pass runs once, before the arms, with gap 0.
+//	                              More than one value is PostgreSQL only: on SQL Server a second arm's windows fall
+//	                              outside the 5-minute connection lifetime the refresh pass protects.
+//	TENANTSCALE_PER_TENANT=0,189ms the idle block is run once per value of --idle-pass-period-per-tenant: the sleep and
+//	                              the quiet and per-tick windows use idlePassPeriodFor(TENANTSCALE_PERIOD, value, N+1),
+//	                              the production function. idle_cycle, idle_rate and idle_rate_per_tick_cap rows carry
+//	                              per_tenant= and effective_period=. The idle block's passes use gap 0.
+//
+//	CLEAT_TEST_POSTGRES=<dsn> TENANTSCALE_N=1000,10000 TENANTSCALE_GAPS=0,20ms TENANTSCALE_SKIP_IDLE=1 \
+//	  TENANTSCALE_RUN=pg-g1 TENANTSCALE_OUT=/tmp/rows.txt \
+//	  go test -tags tenantscale ./cmd/cleat-worker/ -run TestTenantScaleBurstPostgres -count=1 -v -timeout 90m
 //
 //	CLEAT_TEST_MSSQL=<dsn> TENANTSCALE_N=1000,10000 TENANTSCALE_K=16 TENANTSCALE_PASSES=4 TENANTSCALE_PERIOD=30s \
 //	  TENANTSCALE_RUN=ms1 TENANTSCALE_OUT=/tmp/rows.txt \
@@ -333,6 +356,25 @@ func runTenantScaleBurst(t *testing.T, rig *hbRig, db burstDB) {
 		}
 		period = d
 	}
+	durList := func(name string) []time.Duration {
+		v := os.Getenv(name)
+		if v == "" {
+			return []time.Duration{0}
+		}
+		var out []time.Duration
+		for _, part := range strings.Split(v, ",") {
+			d, err := time.ParseDuration(strings.TrimSpace(part))
+			if err != nil || d < 0 {
+				t.Fatalf("%s=%q: %q is not a non-negative duration", name, v, part)
+			}
+			out = append(out, d)
+		}
+		return out
+	}
+	gaps, perTenants := durList("TENANTSCALE_GAPS"), durList("TENANTSCALE_PER_TENANT")
+	if len(gaps) > 1 && db.logins() >= 0 {
+		t.Fatalf("TENANTSCALE_GAPS=%v: more than one gap is PostgreSQL only (on SQL Server a second arm's windows fall outside the connection lifetime the refresh pass protects)", gaps)
+	}
 	run := os.Getenv("TENANTSCALE_RUN")
 	if run == "" {
 		run = "unlabelled"
@@ -376,8 +418,29 @@ func runTenantScaleBurst(t *testing.T, rig *hbRig, db burstDB) {
 		}
 		return len(sticky) + len(general)
 	}
+	// chunkGap is the arm's --idle-pass-chunk-gap. pause sleeps it between two continued chunks and
+	// tallies what the sleep really took; armRow prints the tally with the row and starts it again.
+	var chunkGap, slept time.Duration
+	gapsTaken := 0
+	pause := func() {
+		if chunkGap <= 0 {
+			return
+		}
+		s := time.Now()
+		time.Sleep(chunkGap)
+		slept += time.Since(s)
+		gapsTaken++
+	}
+	armRow := func(fields ...any) {
+		mean := int64(0)
+		if gapsTaken > 0 {
+			mean = slept.Microseconds() / int64(gapsTaken)
+		}
+		row(append(fields, "chunk_gap="+chunkGap.String(), "gaps_taken="+strconv.Itoa(gapsTaken), "gap_slept_mean_us="+strconv.FormatInt(mean, 10))...)
+		slept, gapsTaken = 0, 0
+	}
 	// onePass is dispatchLoop's idle behaviour for one pass: tick, and while the pass is
-	// unfinished tick again with no sleep.
+	// unfinished tick again, after chunkGap when one is set (none: no sleep).
 	onePass := func() (ticks int, lats []time.Duration) {
 		for {
 			start := time.Now()
@@ -389,6 +452,7 @@ func runTenantScaleBurst(t *testing.T, rig *hbRig, db burstDB) {
 			if !w.tenantRotation.passIncomplete() {
 				return
 			}
+			pause()
 			if ticks > 100000 {
 				t.Fatalf("a pass did not complete in %d ticks", ticks)
 			}
@@ -423,250 +487,260 @@ func runTenantScaleBurst(t *testing.T, rig *hbRig, db burstDB) {
 		coldTicks, _ := onePass()
 		coldEnd := time.Now()
 		row("cold_pass", dialect, nlabel, "k="+strconv.Itoa(k), "tenants_listed="+strconv.Itoa(total),
-			"ticks="+strconv.Itoa(coldTicks), "wall_ms="+fmt.Sprint(coldEnd.Sub(coldStart).Milliseconds()), "sessions_after="+strconv.Itoa(db.sessions()))
+			"ticks="+strconv.Itoa(coldTicks), "wall_ms="+fmt.Sprint(coldEnd.Sub(coldStart).Milliseconds()), "sessions_after="+strconv.Itoa(db.sessions()), "chunk_gap=0s")
 
 		if os.Getenv("TENANTSCALE_SKIP_BURST") == "" {
-			// The burst: three warm passes, nothing else running. The counter is read at the pass's
-			// own start and end, so the delta is the worker's, plus one or two batches of those reads.
-			for rep := 1; rep <= 3; rep++ {
-				before := statements()
-				start := time.Now()
-				ticks, lats := onePass()
-				wall := time.Since(start)
-				stmts := statements() - before
-				sl := sortedDur(lats)
-				row("burst", dialect, nlabel, "k="+strconv.Itoa(k), "rep="+strconv.Itoa(rep),
-					"ticks="+strconv.Itoa(ticks), "wall_ms="+fmt.Sprint(wall.Milliseconds()),
-					"statements="+fmt.Sprint(stmts), fmt.Sprintf("per_s=%.0f", float64(stmts)/wall.Seconds()),
-					fmt.Sprintf("per_tenant=%.2f", float64(stmts)/float64(total)),
-					"tick_p50_ms="+fmt.Sprint(pct(sl, 0.5).Milliseconds()), "tick_p95_ms="+fmt.Sprint(pct(sl, 0.95).Milliseconds()), "tick_max_ms="+fmt.Sprint(pct(sl, 1).Milliseconds()),
-					"sessions="+strconv.Itoa(db.sessions()))
-			}
+			for _, armGap := range gaps {
+				chunkGap, slept, gapsTaken = armGap, 0, 0
+				// The burst: three warm passes, nothing else running. The counter is read at the pass's
+				// own start and end, so the delta is the worker's, plus one or two batches of those reads.
+				for rep := 1; rep <= 3; rep++ {
+					before := statements()
+					start := time.Now()
+					ticks, lats := onePass()
+					wall := time.Since(start)
+					stmts := statements() - before
+					sl := sortedDur(lats)
+					armRow("burst", dialect, nlabel, "k="+strconv.Itoa(k), "rep="+strconv.Itoa(rep),
+						"ticks="+strconv.Itoa(ticks), "wall_ms="+fmt.Sprint(wall.Milliseconds()),
+						"statements="+fmt.Sprint(stmts), fmt.Sprintf("per_s=%.0f", float64(stmts)/wall.Seconds()),
+						fmt.Sprintf("per_tenant=%.2f", float64(stmts)/float64(total)),
+						"tick_p50_ms="+fmt.Sprint(pct(sl, 0.5).Milliseconds()), "tick_p95_ms="+fmt.Sprint(pct(sl, 0.95).Milliseconds()), "tick_max_ms="+fmt.Sprint(pct(sl, 1).Milliseconds()),
+						"sessions="+strconv.Itoa(db.sessions()))
+				}
 
-			// Per-connection census of one more pass.
-			var pt int
-			var pw time.Duration
-			fields := db.perConn(func() {
-				s := time.Now()
-				pt, _ = onePass()
-				pw = time.Since(s)
-			})
-			row(append([]any{"per_connection", dialect, nlabel, "k=" + strconv.Itoa(k), "ticks=" + strconv.Itoa(pt), "wall_ms=" + fmt.Sprint(pw.Milliseconds())}, fields...)...)
+				// Per-connection census of one more pass.
+				var pt int
+				var pw time.Duration
+				fields := db.perConn(func() {
+					s := time.Now()
+					pt, _ = onePass()
+					pw = time.Since(s)
+				})
+				armRow(append([]any{"per_connection", dialect, nlabel, "k=" + strconv.Itoa(k), "ticks=" + strconv.Itoa(pt), "wall_ms=" + fmt.Sprint(pw.Milliseconds())}, fields...)...)
 
-			// Paired windows. Probes run only inside a window, so every sample belongs to it.
-			otherPool := db.probePool()
-			runWindow := func(d time.Duration, work func() (passes, ticks int)) (o, s []time.Duration, oe, se, np, nt int, el time.Duration, lg int64) {
-				po, ps := startProbe(selectOne(otherPool)), startProbe(ownPoolOp)
-				l0 := loginsNow() // -1 where the dialect has no cheap login counter
-				start := time.Now()
-				if work != nil {
-					np, nt = work()
-				} else {
-					time.Sleep(d)
+				// Paired windows. Probes run only inside a window, so every sample belongs to it.
+				otherPool := db.probePool()
+				runWindow := func(d time.Duration, work func() (passes, ticks int)) (o, s []time.Duration, oe, se, np, nt int, el time.Duration, lg int64) {
+					po, ps := startProbe(selectOne(otherPool)), startProbe(ownPoolOp)
+					l0 := loginsNow() // -1 where the dialect has no cheap login counter
+					start := time.Now()
+					if work != nil {
+						np, nt = work()
+					} else {
+						time.Sleep(d)
+					}
+					el = time.Since(start)
+					o, oe = po.finish()
+					s, se = ps.finish()
+					lg = -1
+					if l0 >= 0 {
+						lg = loginsNow() - l0
+					}
+					return
 				}
-				el = time.Since(start)
-				o, oe = po.finish()
-				s, se = ps.finish()
-				lg = -1
-				if l0 >= 0 {
-					lg = loginsNow() - l0
+				runWindow(2*time.Second, nil) // warm-up, discarded
+				// Where a pool's connections have a lifetime (SQL Server: 5 minutes, engine/mssql_store.go), the
+				// cold pass's connections expire together, 5 minutes after it, and a window that spans that
+				// instant measures a login storm instead of a warm pass (the first drafts of this harness did
+				// exactly that: logins_in_window of 9,000 to 10,000 in a burst window). So wait until every
+				// connection the cold pass opened has expired, then run one unmeasured pass that reopens them
+				// all, and take the windows inside the next 5 minutes. logins_in_window says whether it held.
+				if db.logins() >= 0 {
+					if d := time.Until(coldStart.Add(5*time.Minute + coldEnd.Sub(coldStart) + 5*time.Second)); d > 0 {
+						time.Sleep(d)
+					}
 				}
-				return
-			}
-			runWindow(2*time.Second, nil) // warm-up, discarded
-			// Where a pool's connections have a lifetime (SQL Server: 5 minutes, engine/mssql_store.go), the
-			// cold pass's connections expire together, 5 minutes after it, and a window that spans that
-			// instant measures a login storm instead of a warm pass (the first drafts of this harness did
-			// exactly that: logins_in_window of 9,000 to 10,000 in a burst window). So wait until every
-			// connection the cold pass opened has expired, then run one unmeasured pass that reopens them
-			// all, and take the windows inside the next 5 minutes. logins_in_window says whether it held.
-			if db.logins() >= 0 {
-				if d := time.Until(coldStart.Add(5*time.Minute + coldEnd.Sub(coldStart) + 5*time.Second)); d > 0 {
-					time.Sleep(d)
+				refreshStart, refreshLogins := time.Now(), loginsNow()
+				onePass()
+				armRow("refresh_pass", dialect, nlabel, "wall_ms="+fmt.Sprint(time.Since(refreshStart).Milliseconds()),
+					"logins="+fmt.Sprint(loginsNow()-refreshLogins))
+				// A burst window is ticks back to back for exactly minWindow (a pass is not finished at the
+				// window's end; the rotation carries on in the next one), and a control is the same length.
+				// Fixed lengths, and short: a window that waits for a whole pass at N=10,000 on SQL Server
+				// is 35 s to 145 s, the block then outlasts the 5-minute connection lifetime, and the later
+				// windows reopen pools (the earlier drafts of this harness did exactly that, and logins_in_window
+				// shows it).
+				ctrlLen := minWindow
+				var pooledO, pooledS = map[string][]time.Duration{}, map[string][]time.Duration{}
+				var winO, winS = map[string][]int64{}, map[string][]int64{}
+				seq := 0
+				record := func(kind string, o, s []time.Duration, oe, se, np, nt int, el time.Duration, lg int64) {
+					seq++
+					pooledO[kind] = append(pooledO[kind], o...)
+					pooledS[kind] = append(pooledS[kind], s...)
+					winO[kind] = append(winO[kind], pct(o, 0.99).Microseconds())
+					winS[kind] = append(winS[kind], pct(s, 0.99).Microseconds())
+					f := []any{"paired", dialect, nlabel, "seq=" + strconv.Itoa(seq), "kind=" + kind, "window_ms=" + fmt.Sprint(el.Milliseconds()),
+						"passes_completed=" + strconv.Itoa(np), "ticks=" + strconv.Itoa(nt), "logins_in_window=" + fmt.Sprint(lg),
+						"pools_warm=" + fmt.Sprint(lg < int64(total)/100)}
+					f = append(f, probeFields("other_pool", o, oe)...)
+					f = append(f, probeFields("own_pool", s, se)...)
+					armRow(f...)
 				}
-			}
-			refreshStart, refreshLogins := time.Now(), loginsNow()
-			onePass()
-			row("refresh_pass", dialect, nlabel, "wall_ms="+fmt.Sprint(time.Since(refreshStart).Milliseconds()),
-				"logins="+fmt.Sprint(loginsNow()-refreshLogins))
-			// A burst window is ticks back to back for exactly minWindow (a pass is not finished at the
-			// window's end; the rotation carries on in the next one), and a control is the same length.
-			// Fixed lengths, and short: a window that waits for a whole pass at N=10,000 on SQL Server
-			// is 35 s to 145 s, the block then outlasts the 5-minute connection lifetime, and the later
-			// windows reopen pools (the earlier drafts of this harness did exactly that, and logins_in_window
-			// shows it).
-			ctrlLen := minWindow
-			var pooledO, pooledS = map[string][]time.Duration{}, map[string][]time.Duration{}
-			var winO, winS = map[string][]int64{}, map[string][]int64{}
-			seq := 0
-			record := func(kind string, o, s []time.Duration, oe, se, np, nt int, el time.Duration, lg int64) {
-				seq++
-				pooledO[kind] = append(pooledO[kind], o...)
-				pooledS[kind] = append(pooledS[kind], s...)
-				winO[kind] = append(winO[kind], pct(o, 0.99).Microseconds())
-				winS[kind] = append(winS[kind], pct(s, 0.99).Microseconds())
-				f := []any{"paired", dialect, nlabel, "seq=" + strconv.Itoa(seq), "kind=" + kind, "window_ms=" + fmt.Sprint(el.Milliseconds()),
-					"passes_completed=" + strconv.Itoa(np), "ticks=" + strconv.Itoa(nt), "logins_in_window=" + fmt.Sprint(lg),
-					"pools_warm=" + fmt.Sprint(lg < int64(total)/100)}
+				// control, burst, control, burst, control, burst, control; every control ctrlLen long.
+				o, s, oe, se, np, nt, el, lg := runWindow(ctrlLen, nil)
+				record("control", o, s, oe, se, np, nt, el, lg)
+				for i := 0; i < pairs; i++ {
+					time.Sleep(3 * time.Second)
+					o, s, oe, se, np, nt, el, lg = runWindow(0, func() (int, int) {
+						start := time.Now()
+						passesRun, ticksRun := 0, 0
+						for time.Since(start) < minWindow {
+							if n := tick(); n > 0 {
+								t.Fatalf("a tick claimed %d runs: the rig is not idle", n)
+							}
+							ticksRun++
+							if !w.tenantRotation.passIncomplete() {
+								passesRun++
+							} else {
+								pause()
+							}
+						}
+						return passesRun, ticksRun
+					})
+					record("burst", o, s, oe, se, np, nt, el, lg)
+					time.Sleep(3 * time.Second)
+					o, s, oe, se, np, nt, el, lg = runWindow(ctrlLen, nil)
+					record("control", o, s, oe, se, np, nt, el, lg)
+				}
+				rng := func(v []int64) string {
+					c := append([]int64(nil), v...)
+					sort.Slice(c, func(i, j int) bool { return c[i] < c[j] })
+					return fmt.Sprintf("%d-%d", c[0], c[len(c)-1])
+				}
+				us := func(d time.Duration) int64 { return d.Microseconds() }
+				for _, pool := range []struct {
+					name string
+					p    map[string][]time.Duration
+					w    map[string][]int64
+				}{{"other_pool", pooledO, winO}, {"own_pool", pooledS, winS}} {
+					b, c := sortedDur(pool.p["burst"]), sortedDur(pool.p["control"])
+					armRow("paired_summary", dialect, nlabel, "pool="+pool.name,
+						"burst_n="+strconv.Itoa(len(b)), "control_n="+strconv.Itoa(len(c)),
+						fmt.Sprintf("p50_us_burst=%d", us(pct(b, 0.5))), fmt.Sprintf("p50_us_control=%d", us(pct(c, 0.5))), fmt.Sprintf("p50_us_diff=%d", us(pct(b, 0.5))-us(pct(c, 0.5))),
+						fmt.Sprintf("p99_us_burst=%d", us(pct(b, 0.99))), fmt.Sprintf("p99_us_control=%d", us(pct(c, 0.99))), fmt.Sprintf("p99_us_diff=%d", us(pct(b, 0.99))-us(pct(c, 0.99))),
+						fmt.Sprintf("max_us_burst=%d", us(pct(b, 1))), fmt.Sprintf("max_us_control=%d", us(pct(c, 1))),
+						"per_window_p99_us_burst="+rng(pool.w["burst"]), "per_window_p99_us_control="+rng(pool.w["control"]))
+				}
+
+				// The known-positive, on its own: 12 CPU-bound queries on a third pool.
+				heavyPool := db.probePool()
+				heavyLoad := func() (int, int) {
+					stop := make(chan struct{})
+					var hw sync.WaitGroup
+					for i := 0; i < 12; i++ {
+						hw.Add(1)
+						go func() {
+							defer hw.Done()
+							for {
+								select {
+								case <-stop:
+									return
+								default:
+								}
+								var x int64
+								_ = heavyPool.QueryRow(db.heavy).Scan(&x)
+							}
+						}()
+					}
+					time.Sleep(10 * time.Second)
+					close(stop)
+					hw.Wait()
+					return 0, 0
+				}
+				o, s, oe, se, _, _, el, lg = runWindow(0, heavyLoad)
+				f := []any{"known_positive", dialect, nlabel, "load=12_cpu_bound_queries", "window_ms=" + fmt.Sprint(el.Milliseconds())}
 				f = append(f, probeFields("other_pool", o, oe)...)
 				f = append(f, probeFields("own_pool", s, se)...)
-				row(f...)
+				armRow(f...)
 			}
-			// control, burst, control, burst, control, burst, control; every control ctrlLen long.
-			o, s, oe, se, np, nt, el, lg := runWindow(ctrlLen, nil)
-			record("control", o, s, oe, se, np, nt, el, lg)
-			for i := 0; i < pairs; i++ {
-				time.Sleep(3 * time.Second)
-				o, s, oe, se, np, nt, el, lg = runWindow(0, func() (int, int) {
-					start := time.Now()
-					passesRun, ticksRun := 0, 0
-					for time.Since(start) < minWindow {
-						if n := tick(); n > 0 {
-							t.Fatalf("a tick claimed %d runs: the rig is not idle", n)
-						}
-						ticksRun++
-						if !w.tenantRotation.passIncomplete() {
-							passesRun++
-						}
-					}
-					return passesRun, ticksRun
-				})
-				record("burst", o, s, oe, se, np, nt, el, lg)
-				time.Sleep(3 * time.Second)
-				o, s, oe, se, np, nt, el, lg = runWindow(ctrlLen, nil)
-				record("control", o, s, oe, se, np, nt, el, lg)
-			}
-			rng := func(v []int64) string {
-				c := append([]int64(nil), v...)
-				sort.Slice(c, func(i, j int) bool { return c[i] < c[j] })
-				return fmt.Sprintf("%d-%d", c[0], c[len(c)-1])
-			}
-			us := func(d time.Duration) int64 { return d.Microseconds() }
-			for _, pool := range []struct {
-				name string
-				p    map[string][]time.Duration
-				w    map[string][]int64
-			}{{"other_pool", pooledO, winO}, {"own_pool", pooledS, winS}} {
-				b, c := sortedDur(pool.p["burst"]), sortedDur(pool.p["control"])
-				row("paired_summary", dialect, nlabel, "pool="+pool.name,
-					"burst_n="+strconv.Itoa(len(b)), "control_n="+strconv.Itoa(len(c)),
-					fmt.Sprintf("p50_us_burst=%d", us(pct(b, 0.5))), fmt.Sprintf("p50_us_control=%d", us(pct(c, 0.5))), fmt.Sprintf("p50_us_diff=%d", us(pct(b, 0.5))-us(pct(c, 0.5))),
-					fmt.Sprintf("p99_us_burst=%d", us(pct(b, 0.99))), fmt.Sprintf("p99_us_control=%d", us(pct(c, 0.99))), fmt.Sprintf("p99_us_diff=%d", us(pct(b, 0.99))-us(pct(c, 0.99))),
-					fmt.Sprintf("max_us_burst=%d", us(pct(b, 1))), fmt.Sprintf("max_us_control=%d", us(pct(c, 1))),
-					"per_window_p99_us_burst="+rng(pool.w["burst"]), "per_window_p99_us_control="+rng(pool.w["control"]))
-			}
-
-			// The known-positive, on its own: 12 CPU-bound queries on a third pool.
-			heavyPool := db.probePool()
-			heavyLoad := func() (int, int) {
-				stop := make(chan struct{})
-				var hw sync.WaitGroup
-				for i := 0; i < 12; i++ {
-					hw.Add(1)
-					go func() {
-						defer hw.Done()
-						for {
-							select {
-							case <-stop:
-								return
-							default:
-							}
-							var x int64
-							_ = heavyPool.QueryRow(db.heavy).Scan(&x)
-						}
-					}()
-				}
-				time.Sleep(10 * time.Second)
-				close(stop)
-				hw.Wait()
-				return 0, 0
-			}
-			o, s, oe, se, _, _, el, lg = runWindow(0, heavyLoad)
-			f := []any{"known_positive", dialect, nlabel, "load=12_cpu_bound_queries", "window_ms=" + fmt.Sprint(el.Milliseconds())}
-			f = append(f, probeFields("other_pool", o, oe)...)
-			f = append(f, probeFields("own_pool", s, se)...)
-			row(f...)
 		}
 
 		if os.Getenv("TENANTSCALE_SKIP_IDLE") != "" {
 			continue
 		}
-		// By-pass idle rate. A quiet window of the same length first, because the counter
-		// is instance-wide (and on PostgreSQL still sees this harness's own stat reads).
-		window := time.Duration(passes) * period
-		q0 := statements()
-		qs := time.Now()
-		time.Sleep(window)
-		quiet := statements() - q0
-		quietS := time.Since(qs).Seconds()
+		// The idle block's passes take no chunk gap, and say so: chunk_gap is a burst-block variable.
+		for _, perTenant := range perTenants {
+			chunkGap = 0
+			eff := idlePassPeriodFor(period, perTenant, total)
+			// By-pass idle rate. A quiet window of the same length first, because the counter
+			// is instance-wide (and on PostgreSQL still sees this harness's own stat reads).
+			window := time.Duration(passes) * eff
+			q0 := statements()
+			qs := time.Now()
+			time.Sleep(window)
+			quiet := statements() - q0
+			quietS := time.Since(qs).Seconds()
 
-		// Each boundary reads logins first at its start and last at its end, so the counter read of
-		// the other kind falls inside the window it bounds by at most one batch.
-		l0 := loginsNow()
-		i0 := statements()
-		is := time.Now()
-		var passWall time.Duration
-		cycleS, cycleL := i0, l0
-		cycleStart := is
-		for i := 0; i < passes; i++ {
-			ps := time.Now()
-			onePass()
-			pw := time.Since(ps)
-			passWall += pw
-			// dispatchLoop sleeps a full period AFTER a completed pass (idleSleep), so a cycle is pass + period.
-			time.Sleep(period)
-			sNow := statements()
-			lNow := int64(-1)
-			if l0 >= 0 {
-				lNow = loginsNow()
-			}
-			lg := int64(-1)
-			if lNow >= 0 {
-				lg = lNow - cycleL
-			}
-			row("idle_cycle", dialect, nlabel, "cycle="+strconv.Itoa(i+1), fmt.Sprintf("cycle_s=%.1f", time.Since(cycleStart).Seconds()),
-				fmt.Sprintf("cycle_ended_s_after_cold_pass=%.0f", time.Since(coldEnd).Seconds()),
-				fmt.Sprintf("pass_wall_ms=%d", pw.Milliseconds()),
-				"statements="+fmt.Sprint(sNow-cycleS), "logins="+fmt.Sprint(lg))
-			cycleS, cycleL, cycleStart = sNow, lNow, time.Now()
-		}
-		idle := statements() - i0
-		idleS := time.Since(is).Seconds()
-		logins := int64(-1)
-		if l0 >= 0 {
-			logins = loginsNow() - l0
-		}
-		net := float64(idle)/idleS - float64(quiet)/quietS
-		row("idle_rate", dialect, nlabel, "k="+strconv.Itoa(k), "period="+period.String(), "passes="+strconv.Itoa(passes),
-			fmt.Sprintf("idle_window_s=%.1f", idleS), "idle_statements="+fmt.Sprint(idle), fmt.Sprintf("idle_per_s=%.1f", float64(idle)/idleS),
-			"quiet_statements="+fmt.Sprint(quiet), fmt.Sprintf("quiet_window_s=%.1f", quietS),
-			fmt.Sprintf("quiet_per_s=%.1f", float64(quiet)/quietS), fmt.Sprintf("net_per_s=%.1f", net),
-			fmt.Sprintf("mean_pass_wall_ms=%d", passWall.Milliseconds()/int64(passes)),
-			"logins_in_idle_window="+fmt.Sprint(logins),
-			fmt.Sprintf("issue_estimate_per_s=%.0f", 7*float64(n)/period.Seconds()))
-
-		// Today's flat cost for comparison: the per-tick ladder (--idle-pass-period=0) at its
-		// cap, one tick of k tenants every maxIdleTicks*poll, for the same window. The pools it
-		// visits are WARM (opened by the passes above); a per-tick worker at this N revisits a
-		// tenant about every N/k ticks of 3 s, far longer than a pool's connection lifetime, and
-		// that reconnection cost is not in this row.
-		{
-			gap := time.Duration(maxIdleTicks) * w.pollInterval
-			ticks := int(window / gap)
-			t0 := statements()
-			ts := time.Now()
-			for i := 0; i < ticks; i++ {
-				if n := tick(); n > 0 {
-					t.Fatalf("a tick claimed %d runs: the rig is not idle", n)
+			// Each boundary reads logins first at its start and last at its end, so the counter read of
+			// the other kind falls inside the window it bounds by at most one batch.
+			l0 := loginsNow()
+			i0 := statements()
+			is := time.Now()
+			var passWall time.Duration
+			cycleS, cycleL := i0, l0
+			cycleStart := is
+			for i := 0; i < passes; i++ {
+				ps := time.Now()
+				onePass()
+				pw := time.Since(ps)
+				passWall += pw
+				// dispatchLoop sleeps a full period AFTER a completed pass (idleSleep), so a cycle is pass + period.
+				time.Sleep(eff)
+				sNow := statements()
+				lNow := int64(-1)
+				if l0 >= 0 {
+					lNow = loginsNow()
 				}
-				time.Sleep(gap)
+				lg := int64(-1)
+				if lNow >= 0 {
+					lg = lNow - cycleL
+				}
+				row("idle_cycle", dialect, nlabel, "cycle="+strconv.Itoa(i+1), fmt.Sprintf("cycle_s=%.1f", time.Since(cycleStart).Seconds()),
+					fmt.Sprintf("cycle_ended_s_after_cold_pass=%.0f", time.Since(coldEnd).Seconds()),
+					fmt.Sprintf("pass_wall_ms=%d", pw.Milliseconds()),
+					"statements="+fmt.Sprint(sNow-cycleS), "logins="+fmt.Sprint(lg), "per_tenant="+perTenant.String(), "effective_period="+eff.String())
+				cycleS, cycleL, cycleStart = sNow, lNow, time.Now()
 			}
-			d := statements() - t0
-			el := time.Since(ts).Seconds()
-			row("idle_rate_per_tick_cap", dialect, nlabel, "k="+strconv.Itoa(k), "gap="+gap.String(), "ticks="+strconv.Itoa(ticks),
-				"statements="+fmt.Sprint(d), fmt.Sprintf("per_s=%.1f", float64(d)/el), fmt.Sprintf("quiet_per_s=%.1f", float64(quiet)/quietS), "pools=warm")
-			// Leave the rotation at a pass boundary, so the next N's cold pass is a whole pass.
-			onePass()
+			idle := statements() - i0
+			idleS := time.Since(is).Seconds()
+			logins := int64(-1)
+			if l0 >= 0 {
+				logins = loginsNow() - l0
+			}
+			net := float64(idle)/idleS - float64(quiet)/quietS
+			row("idle_rate", dialect, nlabel, "k="+strconv.Itoa(k), "period="+period.String(), "per_tenant="+perTenant.String(), "effective_period="+eff.String(), "passes="+strconv.Itoa(passes),
+				fmt.Sprintf("idle_window_s=%.1f", idleS), "idle_statements="+fmt.Sprint(idle), fmt.Sprintf("idle_per_s=%.1f", float64(idle)/idleS),
+				"quiet_statements="+fmt.Sprint(quiet), fmt.Sprintf("quiet_window_s=%.1f", quietS),
+				fmt.Sprintf("quiet_per_s=%.1f", float64(quiet)/quietS), fmt.Sprintf("net_per_s=%.1f", net),
+				fmt.Sprintf("mean_pass_wall_ms=%d", passWall.Milliseconds()/int64(passes)),
+				"logins_in_idle_window="+fmt.Sprint(logins),
+				fmt.Sprintf("issue_estimate_per_s=%.0f", 7*float64(n)/eff.Seconds()))
+
+			// Today's flat cost for comparison: the per-tick ladder (--idle-pass-period=0) at its
+			// cap, one tick of k tenants every maxIdleTicks*poll, for the same window. The pools it
+			// visits are WARM (opened by the passes above); a per-tick worker at this N revisits a
+			// tenant about every N/k ticks of 3 s, far longer than a pool's connection lifetime, and
+			// that reconnection cost is not in this row.
+			{
+				gap := time.Duration(maxIdleTicks) * w.pollInterval
+				ticks := int(window / gap)
+				t0 := statements()
+				ts := time.Now()
+				for i := 0; i < ticks; i++ {
+					if n := tick(); n > 0 {
+						t.Fatalf("a tick claimed %d runs: the rig is not idle", n)
+					}
+					time.Sleep(gap)
+				}
+				d := statements() - t0
+				el := time.Since(ts).Seconds()
+				row("idle_rate_per_tick_cap", dialect, nlabel, "k="+strconv.Itoa(k), "gap="+gap.String(), "ticks="+strconv.Itoa(ticks),
+					"statements="+fmt.Sprint(d), fmt.Sprintf("per_s=%.1f", float64(d)/el), fmt.Sprintf("quiet_per_s=%.1f", float64(quiet)/quietS), "pools=warm", "per_tenant="+perTenant.String(), "effective_period="+eff.String())
+				// Leave the rotation at a pass boundary, so the next N's cold pass is a whole pass.
+				onePass()
+			}
 		}
 	}
 }

@@ -1,6 +1,7 @@
 # The no-sleep burst and the by-pass idle cost, measured (cleat#4712)
 
-Refs #4712, #3552 (item 6, PR 1). Measured 2026-12-14. Nothing in the worker changed.
+Refs #4712, #3552 (item 6, PR 1). Sections 1-3 were measured 2026-12-14, when nothing in the worker had changed. Section 4
+(2026-12-27) records the two flags cleat#4712 then shipped and what was measured for them; sections 1-3 stay as dated.
 
 Every number below is a cell, or a figure derived from cells, of `idle-pass-burst-and-idle-cost-measured.rows.txt`
 (this directory): the raw `TENANTSCALE|` rows of every run made, each labelled `run=`. Which run feeds which
@@ -17,6 +18,7 @@ two runs:
 | `ms-r3` | B: control length fixed from a refresh pass | history: its N=10,000 windows reopened every pool |
 | `ms-r4` | C: windows are exactly 10 s of ticks, fixed control length | history: its N=10,000 burst windows reopened pools |
 | `ms-r5` | D (the committed harness): C, after waiting out the connection lifetime and one refresh pass | SQL Server per-connection, paired windows, warm-pool burst |
+| `pg-g1`, `pg-p1` | E: D plus `TENANTSCALE_GAPS` and `TENANTSCALE_PER_TENANT` (every burst-block row carries `chunk_gap=`, `gaps_taken=`, `gap_slept_mean_us=`; idle rows carry `per_tenant=`, `effective_period=`) | section 4 |
 
 PostgreSQL has no per-connection lifetime that matters here, so revision A is the same experiment there; the
 PostgreSQL paired windows were not re-taken under D. That is a deviation, not an equivalence proof.
@@ -325,3 +327,102 @@ below what warm passes would give: at N=1,000 the same cycle with a 1.7 s pass i
    recorded cycles, none of it in the batch counter; and a session per tenant persists because by-pass keeps every
    pool in use. These are the first things this measurement turned up that are not estimates. A by-pass default at
    large N on SQL Server trades batches for logins and sessions, and the logins are measured here in two runs.
+
+## 4. The shipped bound (cleat#4712, 2026-12-27)
+
+The owner decided on 2026-12-27 to ship an option for each of the two findings in section 3, so the worker now has
+`--idle-pass-chunk-gap` and `--idle-pass-period-per-tenant`. **Both default to `0`, which is the behaviour sections 1
+and 2 measured**, and neither has any effect on MySQL, on a worker with no store factory, or with
+`--claim-across-tenants=false` (a test pins each of those shapes: `TestTheNewFlagsDoNothingWithoutByPass`). Why the
+defaults stay `0` is below; the flags are documented in `docs/reference/worker-config.md`.
+
+**What was run.** Harness revision E (table at the top), PostgreSQL 17 (`postgres:17`, `max_connections=300`,
+`pg_stat_statements`), a fresh container per session on ephemeral ports, one cell at a time, one worker, the same
+machine as sections 1-3 **and heavily loaded by other sessions throughout: the load average read 26 to 114 while these
+cells ran** (`uptime`, 2026-12-27 around 20:10 EST). Every wall time and every latency below is therefore a number for
+that machine on that evening, and the pass wall at N=10,000 (115-122 s, against 18.9-19.2 s in section 1) is the proof.
+Statement counts are the figures that do not move with load. Commands (rows are in
+`idle-pass-burst-and-idle-cost-measured.rows.txt`, `run=pg-g1` and `run=pg-p1`):
+
+    # cell A+B (gap), 2026-12-28T01:22Z to 02:01Z, 2,354 s
+    TENANTSCALE_N=1000,10000 TENANTSCALE_GAPS=0,20ms TENANTSCALE_SKIP_IDLE=1 TENANTSCALE_RUN=pg-g1 \
+      go test -tags tenantscale ./cmd/cleat-worker/ -run TestTenantScaleBurstPostgres -count=1 -v -timeout 90m
+    # cell C (period), 2026-12-28T02:02Z to 02:27Z, 1,436 s
+    TENANTSCALE_N=1000 TENANTSCALE_SKIP_BURST=1 TENANTSCALE_PASSES=2 TENANTSCALE_PER_TENANT=0,189ms TENANTSCALE_RUN=pg-p1 \
+      go test -tags tenantscale ./cmd/cleat-worker/ -run TestTenantScaleBurstPostgres -count=1 -v -timeout 90m
+
+### 4.1 The gap (cell A+B, MEASURED)
+
+| | N=1,000, gap 0 | N=1,000, gap 20 ms | N=10,000, gap 0 | N=10,000, gap 20 ms |
+|---|---|---|---|---|
+| ticks in a whole pass | 63 | 63 | 626 | 626 |
+| statements in a whole pass | 4,371-4,383 | 4,403-4,423 | 43,946-43,990 | 44,050-44,214 |
+| gaps taken in a whole pass | 0 | 62 | 0 | 625 |
+| gap slept, mean | - | 20.9 ms | - | 21.0-21.2 ms |
+| wall for one pass | 3.8-4.5 s | 8.2-11.4 s | 115-122 s | 137-169 s |
+| statements per second | 969-1,163 | 388-539 | 360-382 | 262-322 |
+| one tick, p50 | 57-65 ms | 98-136 ms | 162-174 ms | 167-191 ms |
+
+The first pass of each gapped arm (rep 1) is partial (60 of 63 ticks at N=1,000, 478 of 626 at N=10,000): the rotation
+was left part-way by the previous arm's last paired window, and the harness does not realign it. Its statements are
+excluded from the range above, and its row says `ticks=`.
+
+- **The gap does what it is derived to do (MEASURED).** It was slept 62 and 625 times in a whole pass, at a mean of
+  20.9-21.2 ms for a 20 ms request (the `time.Sleep` overshoot), and it lowers the statement rate: 388-539 against
+  969-1,163 a second at N=1,000, and 262-322 against 360-382 at N=10,000. At N=10,000 the load on the machine had
+  already slowed the ticks to about 170 ms, so a 20 ms gap is a small share of a tick there and the rate falls by
+  17-31%; on the machine of section 1 (a tick of 22 ms) the same gap would roughly halve it (DERIVED: 1/22 ms against 1/42 ms).
+- **The cost is the pass length (DERIVED, partly MEASURED).** The derived addition is 625 x 21 ms = 13.1 s at
+  N=10,000. The measured whole-pass wall was 137-169 s against 115-122 s there, and 8.2-11.4 s against 3.8-4.5 s at N=1,000 (derived 1.3 s); the surplus is
+  the ticks themselves getting slower between the arms (p50 57-65 to 98-136 ms at N=1,000) as other sessions' load moved,
+  which this run cannot separate from the gap. Only the derived figure is a property of the flag.
+- **Latency of other work under the burst: not shown either way (MEASURED, inconclusive).** Own-pool probe p99, burst
+  against control, pooled: N=1,000 62.4 against 39.6 ms ungapped and 41.7 against 27.9 ms gapped; N=10,000 50.3 against
+  44.6 ms ungapped and 58.2 against 81.8 ms gapped. The sign changes between arms and the per-window p99 ranges overlap
+  (ungapped N=1,000 31.9-87.0 ms in burst windows, 29.9-51.1 in control; gapped 20.5-52.0 and 9.4-43.7), with controls
+  alone spreading 9-34 ms across their windows under this load. The known-positive (12 CPU-bound queries) read an own-pool p99 of 351 ms to
+  1,048 ms, so the probes can see contention at that size; they cannot see the burst's at this noise. **The pre-registered
+  rule** (plan D2: the gapped arm's own-pool p99 under the control spread in every repeat at both N) **is not met**
+  (gapped N=1,000 burst windows reach 52.0 ms against a control maximum of 43.7), and the experiment is not the one that
+  could meet it anyway: an idle database shows no harm for a gap to remove (section 3, point 1). **The default stays 0.**
+  Harm under load or from several workers is still UNMEASURED.
+- **A lone busy tenant** is reached through the gaps (`TestALoneBusyTenantIsReachedThroughTheGaps`): a tick that
+  finds work ends the pass and makes no wait, so a tenant in the last of three chunks is claimed after exactly two gaps.
+
+### 4.2 The proportional period (cell C, MEASURED at N=1,000; N=10,000 DERIVED)
+
+`--idle-pass-period-per-tenant=189ms` makes the by-pass sleep `max(--idle-pass-period, 189 ms x tenants)`: 189.2 s here,
+because the worker lists 1,001 tenants (1,001 x 189 ms). Statements a second at N=1,000, by-pass at a 30 s flat period
+against the same pass at the proportional period and against the per-tick cap of section 2 (one tick of 16 tenants every
+3 s), over 2 cycles and a quiet window of the same length that read 0 statements:
+
+| | statements a second | cycle | note |
+|---|---|---|---|
+| flat 30 s period | 106.5 | 40.8 and 42.2 s | 4,419 and 4,427 statements a cycle; the pass took 10.8 and 12.2 s on this loaded machine |
+| `--idle-pass-period-per-tenant=189ms` | **22.3** | 200.0 and 195.3 s | 4,419 and 4,391 statements a cycle |
+| per-tick cap, `pg-p1` (control for the flat arm) | 22.9 | | 1,460 statements in 20 ticks |
+| per-tick cap, `pg-p1` (control for the proportional arm) | 23.5 | | 9,198 statements in 126 ticks |
+
+- **It holds today's idle cost (MEASURED at N=1,000, PostgreSQL): 22.3 a second against a per-tick 22.9-23.5, 0.95-0.97
+  of it,** and the flat 30 s arm is 4.5-4.7 times the cap here (5.8 times in section 2, whose pass took 1.3 s, not
+  10.8: a longer pass on a loaded machine makes the flat arm's cycle longer and so its rate lower).
+- **At N=10,000 it is DERIVED, not measured:** 43,340 statements in a pass over (19 + 1,890 s) is 22.7 a second, against
+  a per-tick cap of 23.9. Two 1,890 s cycles plus equal quiet and per-tick windows take over 3 hours and were not run.
+- **SQL Server was not run** (the optional cell D): the cells above took 63 minutes on a machine under load and SQL Server's
+  emulated image would have been slower; the section 2 figures (4.6x at N=1,000, 23x at N=10,000) stand.
+- **It does not fix a lone busy tenant on a dialect with no wake, and the flag says so.** The revisit interval of an idle
+  tenant is 189 s at N=1,000 (63 ticks of 16 tenants x 3 s of the per-tick cap: a per-tick worker has the same
+  one, section 3 point 2), against 30 s flat. What it does fix is the cost. The default stays `0`: today's cost is matched at
+  the price of a revisit interval six times the flat one, which is an operator's trade. A suspended timer due more than 15
+  minutes ahead, past the dispatch nudge horizon, is claimed up to one effective period late.
+- **"Per-tenant claims flat" is what the option holds, not statements (D8).** Each tick also lists the tenants and claims
+  sticky runs, so the total falls more slowly than N grows: (N + 2 x ceil(N/16)) calls a pass, asserted in
+  `TestTheProportionalPeriodHoldsPerTenantClaimsFlat` (300 a second at N=1 against 112.6 at N=1,000 at 10 ms a tenant).
+
+### 4.3 Not done
+
+- **"Continue without a sleep only after a tick that found work."** A tick that finds work already resets the streak
+  (`recordTick`), and continuing after an empty tick is the burst; inverting it ends a pass at its first empty chunk and
+  starves the rest of the list. Not built.
+- A non-zero default for either flag (4.1, 4.2); the gap under load or with several workers; N=10,000 and SQL Server for
+  the proportional period (above).

@@ -2340,7 +2340,8 @@ An idle worker sleeps only after a completed empty pass over every tenant it
 claims for. That is every tenant, the worker's own included, and a deployment
 with one tenant (READ: `listTenantsToServe` returns `ListTenantIDs`, every
 non-suspended tenant, and a one-tenant tick completes a pass). A pass that is not finished goes straight on to the next
-`--claim-tenants-per-tick` tenants with no sleep. The first five completed empty
+`--claim-tenants-per-tick` tenants with no sleep, unless `--idle-pass-chunk-gap` is
+set. The first five completed empty
 passes sleep 1x to 5x `--poll`; from the sixth on the sleep is this period.
 Before cleat#3552 the worker slept after every chunk of tenants, so one pass
 over many tenants took minutes of sleeping and a lone busy tenant was starved.
@@ -2408,7 +2409,65 @@ The idle cost grows as N divided by the period (DERIVED, not measured): about
 130 statements per second at N=1,000 and 30 s on PostgreSQL, against a flat 21.8;
 on SQL Server 7 batches per tenant visit x N / period, so about 46 batches per
 second at N=200 in the steady state (about 1.3x the flat 36) and about 230 at
-N=1,000 (about 6x). A deployment that wants the flat cost sets a longer period.
+N=1,000 (about 6x). A deployment that wants the flat cost sets a longer period,
+or sets `--idle-pass-period-per-tenant` so the period grows with the tenant count.
+
+### --idle-pass-chunk-gap
+
+| Type | Default | Description |
+|------|---------|-------------|
+| duration | `0` | The least time an idle worker waits between two chunks of one unfinished pass over the tenants it claims for |
+
+`--idle-pass-chunk-gap` applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant.
+
+With the default `0` a pass over N tenants is about N / `--claim-tenants-per-tick`
+chunks, one straight after the other: 63 at N=1,000 and 626 at N=10,000 with the
+default 16 (cited from the measurement in
+`docs/design/idle-pass-burst-and-idle-cost-measured.md`: 1,000 to 3,600
+statements a second for 1.3 to 1.9 s a pass at N=1,000, 19 s on PostgreSQL to
+33 to 53 s on SQL Server at N=10,000, on an idle database; harm to a loaded
+database or to several workers was not measured). A positive gap waits that long
+between two chunks of the same pass. Only a pass that is not finished waits: a pass of one
+chunk (N at most `--claim-tenants-per-tick`) never does, and a tick that finds work
+ends the pass and goes on at once, so a lone busy tenant is reached after at most
+(chunks - 1) gaps.
+
+The cost is the pass length: a pass takes (chunks - 1) x the gap longer, which is
+how late a new run in an idle tenant is first noticed on SQL Server and on
+PostgreSQL without a NOTIFY. At 20 ms that is 12.5 s more per pass at N=10,000
+(DERIVED: 625 x 20 ms). A wake (NOTIFY, a finished child, a timer, a signal, a
+reclaim) cuts the wait short and resets the backoff, so the gap never delays
+one. The value must be below `--idle-pass-period`, which must be positive (the
+dispatch loop's health interval is computed from the period); a negative value is
+refused at startup. The default stays `0`: the measurement found no harm on an
+idle database for the gap to remove (cleat#4712).
+
+### --idle-pass-period-per-tenant
+
+| Type | Default | Description |
+|------|---------|-------------|
+| duration | `0` | Makes the sleep after a completed empty pass grow with the tenant count |
+
+`--idle-pass-period-per-tenant` applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant.
+
+From the sixth completed empty pass the worker sleeps the longer of
+`--idle-pass-period` and this value x the number of tenants it saw in its last
+tick. `0`, the default, is the flat `--idle-pass-period`. The flat period is
+the floor, so one tenant is never polled more often than today.
+`189ms` is the shape 1 s / 5.3 per tenant: 189 s at N=1,000 and 1,890 s at
+N=10,000. It holds **per-tenant claims** per second flat as tenants are added;
+the per-tick tenant listing and sticky claim are not scaled, so total statements
+fall more slowly than N grows (DERIVED: (N + 2 x ceil(N/16)) per pass).
+
+The cost is the same number as the benefit: the revisit interval of an idle
+tenant becomes this value x N, which is the interval a per-tick worker has at
+those N. On a dialect with no wake a new run in an idle tenant can wait up to the
+whole sleep, and a suspended timer due more than 15 minutes out (past the
+dispatch nudge horizon) is claimed up to that late. A wake still ends the sleep.
+The dispatch loop's health interval follows the period. It needs a positive
+`--idle-pass-period`; a negative value is refused at startup. The default stays
+`0`, because matching today's idle cost does not also fix a lone busy tenant on a
+dialect with no wake (cleat#4712).
 
 ### Why SQL Server's opt-in exists, and what it still does
 
@@ -2736,7 +2795,9 @@ The sections above carry the full description of each flag that has one.
 | `--http-write-timeout` | duration | `1m0s` | HTTP write timeout |
 | `--idempotency-key-ops` | string | `""` | Comma-separated service.operation pairs whose service accepts an idempotency key and guarantees a repeated key returns the original outcome (cleat#2897, decision (c) on cleat#1984). This is the DEFAULT path for such a service: when a crash leaves a --write-ahead-intent-ops call's outcome unrecorded, the worker re-dispatches the SAME call under its ORIGINAL idempotency key instead of surfacing [AMBIGUOUS] -- the service's own key table resolves it. A 409 is read as "a request under this key is still being processed" and retried a few times before falling back to [AMBIGUOUS]; see --ambiguity-lookup for the alternative for a service that can answer "what happened to this key" but does not itself deduplicate a repeated one. An operation here must also be declared in --write-ahead-intent-ops, and must NOT also appear in --ambiguity-lookup -- the two are different capabilities a service either has or does not, and the worker refuses to start on either violation rather than leave the precedence between them unstated. |
 | `--idempotency-key-retention` | duration | `24h0m0s` | How long after a call's original dispatch --idempotency-key-ops will still re-send it under the original key. Beyond the service's own key-retention window a resend is a NEW call, not a dedupe candidate -- set this to (or below) whatever window the services named in --idempotency-key-ops actually guarantee (Stripe: 24h; Adyen: &gt;=7 days; check your provider). Default matches Stripe's, the shorter of the two this flag's design issue surveyed, because a bound that is too long is unsafe and one that is too short only costs an occasional avoidable [AMBIGUOUS]. |
-| `--idle-pass-period` | duration | `30s` | How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for (its own tenant included, and a deployment with one tenant too). A pass that is not finished goes straight on to the next --claim-tenants-per-tick tenants with no sleep. The first five completed empty passes sleep 1x..5x --poll; from the sixth on the sleep is this period. 0 restores the per-tick backoff (up to 6x --poll). A negative value stops the worker at startup. A period at or below --poll makes an idle worker sweep every tenant almost continuously. --idle-pass-period applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. The cost: on SQL Server, and on PostgreSQL when its NOTIFY listener is down or disabled, a new run in an idle tenant waits up to one period (cleat#3552) |
+| `--idle-pass-chunk-gap` | duration | `0s` | The least time an idle worker waits between two chunks of one pass over the tenants it claims for, when the pass is not finished (--claim-tenants-per-tick tenants a chunk). 0 (the default) goes straight on, so a pass over N tenants is about N/--claim-tenants-per-tick back-to-back chunks (63 at N=1,000 and 626 at N=10,000 with the default 16), which measured 1.3-1.9 s and 19-53 s of continuous queries on an idle database. A positive value spaces them out. The cost is the pass length: a pass takes (chunks-1) x this longer, which is how late a run is first noticed on a dialect with no wake (625 x 20ms = 12.5 s at N=10,000). A NOTIFY, timer, signal or reclaim wake cuts the wait short, so the gap never delays one, and a pass of one chunk never waits. Must be below --idle-pass-period, which must be positive; a negative value stops the worker at startup. It applies to PostgreSQL and SQL Server and has no effect on MySQL, which is single-tenant and claims only its own tenant (cleat#4712) |
+| `--idle-pass-period` | duration | `30s` | How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for (its own tenant included, and a deployment with one tenant too). A pass that is not finished goes straight on to the next --claim-tenants-per-tick tenants with no sleep unless --idle-pass-chunk-gap is set. The first five completed empty passes sleep 1x..5x --poll; from the sixth on the sleep is this period. 0 restores the per-tick backoff (up to 6x --poll). A negative value stops the worker at startup. A period at or below --poll makes an idle worker sweep every tenant almost continuously. --idle-pass-period applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. The cost: on SQL Server, and on PostgreSQL when its NOTIFY listener is down or disabled, a new run in an idle tenant waits up to one period (cleat#3552) |
+| `--idle-pass-period-per-tenant` | duration | `0s` | Makes the sleep after a completed empty pass grow with the tenant count: from the sixth such pass the worker sleeps the longer of --idle-pass-period and this duration x the number of tenants it saw in its last pass. 0 (the default) is the flat --idle-pass-period. 189ms is the shape 1s/5.3 per tenant: 189 s at N=1,000 and 1,890 s at N=10,000. It holds the per-tenant claims an idle worker issues each second flat as tenants are added (per-tick calls to list the tenants and claim sticky runs are not scaled, so total statements fall more slowly). The cost is the same number as the revisit interval: on a dialect with no wake a new run in an idle tenant can wait up to the whole sleep (up to this duration x N), and a suspended timer due more than 15 minutes out is claimed up to that late. Needs a positive --idle-pass-period; a negative value stops the worker at startup. It applies to PostgreSQL and SQL Server and has no effect on MySQL, which is single-tenant and claims only its own tenant (cleat#4712) |
 | `--internal-addr` | string | `""` | Worker-to-worker internal HTTP listen address (e.g., :7070). Serves /internal/holds for cleat#2196's reaper veto channel. Empty disables it (default). Requires CLEAT_INTERNAL_AUTH_KEY to be set, and is refused otherwise. |
 | `--list-plugins` | bool | `false` | Print the plugins linked into this binary and exit. A plugin registers via init(), so this reports the import block in main.go -- see IMPROVEMENT-PLAN.md 3.315. |
 | `--log-level` | string | `"info"` | Log level: debug, info, warn, error |

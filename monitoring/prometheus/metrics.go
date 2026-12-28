@@ -858,7 +858,7 @@ func New(cfg Config) (*Metrics, error) {
 
 	m.concurrencySlotsInUse, err = meter.Int64Gauge(
 		"cleat_concurrency_slots_in_use",
-		metric.WithDescription("Runs occupying a concurrency slot on this worker: in flight minus held. A woken run waiting for its slot counts; a held run and a claim still being made do not. Read against cleat_concurrency_limit, which it can exceed when the limit drops under memory pressure. Refreshed each dispatch tick: within --poll at capacity, up to --idle-pass-period when idle"),
+		metric.WithDescription("Runs occupying a concurrency slot on this worker: in flight minus held. A woken run waiting for its slot counts; a held run and a claim still being made do not. Read against cleat_concurrency_limit, which it can exceed when the limit drops under memory pressure. Refreshed each dispatch tick: within --poll at capacity, up to --idle-pass-period (or --idle-pass-period-per-tenant x tenants when larger) when idle"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cleat_concurrency_slots_in_use: %w", err)
