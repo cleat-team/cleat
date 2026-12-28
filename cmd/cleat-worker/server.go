@@ -142,6 +142,9 @@ type apiServer struct {
 	// serves no guarded write. cancel-guarded and the schedule listing header read it too (cleat#3552 S5e-3, S5e-4).
 	guardedNoTenantTable bool
 	guardedLockColocated bool
+	// acquireScheduleCoverage starts one listing request's observation of schedule coverage (cleat#3552 S5e-4): the
+	// D-I gate behind plugin.ScheduleCoverage. Nil, the zero value, never marks X-Cleat-Schedules-Guarded.
+	acquireScheduleCoverage func(context.Context) plugin.ScheduleCoverage
 
 	// subjectVerifier verifies X-Cleat-Subject-Token (cleat#4514 S3). nil when the oauth-provider plugin is
 	// not loaded and healthy, which the handlers answer 501.
@@ -3346,7 +3349,14 @@ func (s *apiServer) handleSchedulesList(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleScheduleList serves GET /api/schedules.
+//
+// X-Cleat-Schedules-Guarded: true is written only on a complete 200, when (1) this worker serves the core guarded route
+// (guardedLockColocated), (2) the read completed, and (3) the D-I gate admitted the request before the read and still
+// does after it. Acquire is before the read and Recheck after it, so a generation that changes while the read runs is
+// withheld. Those three are the only inputs: not the dialect, not a flag, not the repository's history.
 func (s *apiServer) handleScheduleList(w http.ResponseWriter, r *http.Request, st engine.WorkflowStore) {
+	cov := plugin.AcquireScheduleListingCoverage(r.Context(), s.guardedLockColocated, s.acquireScheduleCoverage)
+	defer cov.Release(r.Context())
 	schedules, err := st.ListSchedules(r.Context())
 	if err != nil {
 		s.writeStoreError(w, r, err)
@@ -3370,6 +3380,7 @@ func (s *apiServer) handleScheduleList(w http.ResponseWriter, r *http.Request, s
 		}
 		hideInternalScheduleTargets(internalNames, schedules)
 	}
+	cov.MarkIfCovered(r.Context(), w.Header())
 	s.writeJSON(w, 200, scheduleWiresFrom(schedules))
 }
 

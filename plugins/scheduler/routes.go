@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -151,6 +152,17 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// X-Cleat-Schedules-Guarded (cleat#3552 S5e-4): acquire before the read, mark after it and before the status, release
+	// on every path. The wiring input is the host's own co-location verdict, the acquire input the host's gate; a host that
+	// sets neither never marks, and a 500 below never does.
+	var acquire func(context.Context) plugin.ScheduleCoverage
+	wired := p.env != nil && p.env.GuardedWriteLockColocated
+	if p.env != nil {
+		acquire = p.env.AcquireScheduleCoverage
+	}
+	cov := plugin.AcquireScheduleListingCoverage(r.Context(), wired, acquire)
+	defer cov.Release(r.Context())
+
 	rows, err := p.db.Query(r.Context(), `
 		SELECT id, name, cron, workflow_name, input, enabled, last_run_at, next_run_at, created_at, updated_at
 		FROM schedules
@@ -185,6 +197,7 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cov.MarkIfCovered(r.Context(), w.Header())
 	p.writeJSON(w, 200, schedules)
 }
 

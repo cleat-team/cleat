@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -359,6 +360,16 @@ type Environment struct {
 	// copy of the function and a matching tenant row and still be a different database from the one the tenant
 	// drop locks.
 	GuardedWriteLockColocated bool
+
+	// AcquireScheduleCoverage starts one request's observation of schedule coverage: the host's fleet-wide
+	// admission gate (cleat#5142), seen through ScheduleCoverage so this package never names an internal type. The
+	// scheduler's `GET /schedules` calls it before it reads and releases what it returns when the reply is written
+	// (see ScheduleListingCoverage for the order).
+	//
+	// NIL NEVER MARKS. A host that does not set it (an embedding, cleattest, a plugin's own unit test, and a worker
+	// with no coverage controller) sends no X-Cleat-Schedules-Guarded header. The host sets it only from the gate;
+	// it is an OBSERVATION of coverage, never derived from the dialect, a flag or the repository's history.
+	AcquireScheduleCoverage func(ctx context.Context) ScheduleCoverage
 
 	// MintOAuthAPIKey records an API key that a plugin minted on an OAuth
 	// login, bound to the identity that logged in and to an expiry, and
@@ -1012,4 +1023,56 @@ type HasDeploymentSecretPrefix interface {
 type HasDeploymentSecretRemedyHint interface {
 	Plugin
 	DeploymentSecretRemedyHint() string
+}
+
+// SchedulesGuardedHeader is the response header a schedule listing carries when the worker can say, for this reply, that
+// its guarded `set-enabled-guarded` route is served and the fleet-wide gate observed coverage (cleat#3552 S5e-4). The
+// core `GET /api/schedules` and the scheduler's `GET /schedules` both write it, through ScheduleListingCoverage.
+const SchedulesGuardedHeader = "X-Cleat-Schedules-Guarded"
+
+// ScheduleCoverage is one request's standing with the host's coverage gate. The host's *schedulecoverage.Eligibility
+// satisfies it as it is, so this package names no internal type.
+type ScheduleCoverage interface {
+	// Eligible reports the standing as of the last Acquire or Recheck. It does not look again.
+	Eligible() bool
+	// Recheck looks again, after the read. False is final.
+	Recheck(ctx context.Context) bool
+	// Release ends the request's admission. It is idempotent.
+	Release(ctx context.Context)
+}
+
+// ScheduleListingCoverage is what a schedule listing holds for one request. The zero value holds nothing and never marks.
+//
+// THE ORDER IS THE CONTRACT. Acquire BEFORE the read, MarkIfCovered AFTER the read completes and BEFORE the status is
+// written, Release on every path once the reply is written. Acquiring first and rechecking after is the generation
+// interlock: a generation that changes while the read runs is withheld, never marked.
+type ScheduleListingCoverage struct {
+	cov ScheduleCoverage
+}
+
+// AcquireScheduleListingCoverage asks acquire for a coverage only when wired (the worker serves this backend's guarded
+// route) and acquire is set. A false wired, or a nil acquire, makes no call at all and holds nothing, so a worker that
+// cannot serve the route makes no controller request on its listings.
+func AcquireScheduleListingCoverage(ctx context.Context, wired bool, acquire func(ctx context.Context) ScheduleCoverage) ScheduleListingCoverage {
+	if !wired || acquire == nil {
+		return ScheduleListingCoverage{}
+	}
+	return ScheduleListingCoverage{cov: acquire(ctx)}
+}
+
+// MarkIfCovered sets SchedulesGuardedHeader to "true" iff a coverage is held, it was Eligible when acquired, and Recheck
+// still holds. Call it only for a complete 200, after the read, before the status is written. The header is an observation
+// at reply time, never proof of co-location for a deletion.
+func (c ScheduleListingCoverage) MarkIfCovered(ctx context.Context, h http.Header) {
+	if c.cov == nil || !c.cov.Eligible() || !c.cov.Recheck(ctx) {
+		return
+	}
+	h.Set(SchedulesGuardedHeader, "true")
+}
+
+// Release ends the held coverage's admission, if any. It is safe on the zero value and safe to call twice.
+func (c ScheduleListingCoverage) Release(ctx context.Context) {
+	if c.cov != nil {
+		c.cov.Release(ctx)
+	}
 }

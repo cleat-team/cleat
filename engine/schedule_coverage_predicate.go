@@ -12,8 +12,9 @@ import (
 // This file is the runtime coverage predicate of the schedule coverage guard (cleat#5142 D-I
 // task 5, r2 in docs/design/schedule-coverage-guard.md). It answers one question through the
 // engine's own pool, as the runtime role: may THIS database hold positive coverage for the
-// binding the controller issued? It is a READ. It writes nothing, never marks, and is not
-// consulted by any listing handler yet: the routes that call it are S5e's.
+// binding the controller issued? It is a READ. It writes nothing and never marks. Until
+// S5e-4 (2026-12-28) no listing handler consulted it; both schedule listings consult it now,
+// through the gate (internal/schedulecoverage), to decide X-Cleat-Schedules-Guarded.
 
 // ScheduleCoverageBinding is the four ids a controller-issued admission carries. All four
 // must match the live permit row; a zero id withholds.
