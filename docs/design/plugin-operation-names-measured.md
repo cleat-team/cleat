@@ -169,7 +169,7 @@ draft published (24 and 2, where this table says 25 and 3). It is run as
 `python3 -I countmd.py . | grep -v '^docs/design/plugin-operation-names-measured.md:' > rows-md.txt`, then joined with `python3 -I ops.py rows-md.txt`.
 It reads fenced code and prose alike, and it reads this file too, which quotes call syntax, so its row count moves with every edit of it; the `grep -v` is the
 exclusion, and without it the join counts this file's both-literal quotations as extra non-built-in plugins (the unfiltered output at this commit was
-29 both-literal rows and 7 non-built-ins, against 25 and 3).
+27 both-literal rows and 5 non-built-ins, against 25 and 3).
 
 | tracked `.md` files | both-literal rows (this file excluded) | built-in plugin, operation registered | plugin is not a built-in | built-in plugin, operation **not** registered |
 |---|---:|---:|---:|---:|
