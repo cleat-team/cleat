@@ -1,0 +1,11 @@
+cleat#5316 (part 1: test gaps): pin the two early refusals that lack a test — schedule creation 400 on the route, and schema-behind at worker start
+
+Read cleat#5316 (the analysis table it quotes is the owner-relayed "Ten bugs" draft), cmd/cleat-worker/server.go:3326-3348 (the schedule create route and the three validations it does), engine/cron_test.go (the validator tests), cmd/cleat-worker/schema_verify.go:12-51 and migration/runner.go:382-400 (the schema-behind refusal and message), cmd/cleat-worker/a_migration_is_a_deploy_step_test.go, and an existing route test for the harness pattern, e.g. engine/a_signal_to_a_run_closed_for_good_is_409_and_a_redrivable_one_is_qualified_test.go or a cmd/cleat-worker route test that drives the handler. One PR; tests only.
+
+**1. Schedule creation on the route.** Add a route-level test that creating a schedule with (a) a bad cron expression, (b) an unknown timezone, (c) a bad misfire/overlap policy is a 400 quoting the validator's message, and no schedule row is written. Name which of the route's validations each case covers; if the route does not validate one of the three, say so in the PR (that is a finding, not a test to fake).
+
+**2. Schema-behind at worker start.** Read a_migration_is_a_deploy_step_test.go: does it assert the REFUSAL (a worker on a schema behind the binary refuses, with the message from schema_verify.go / migration/runner.go:382-400), or only mention the error? Report READ what is there; if the refusal itself is not asserted on the path a deployed worker takes, add the behavioural test. If it is already asserted, say so and add nothing — do not duplicate.
+
+Verify: `go test ./cmd/cleat-worker/... ./engine/... -count=1` for the packages touched, `gofmt -l`, `go vet ./...`, `go build ./...`, the repo's tree-scanning guards. Not in scope: the runnable examples repository ("run every entry") — tracked separately; the other eight entries already have tests named in the analysis.
+
+PR: READY; `Closes nothing.` on its own line (part 1 of #5316; the examples part keeps the issue open), `Refs #5316`; body Summary, Verification (each command with its result line), Deviations (or none), Not done, every `file:line` cite true at the pushed head; branch `feature/cleat-5316-early-refusal-test-gaps`; merge by the agent; never merge on red.
