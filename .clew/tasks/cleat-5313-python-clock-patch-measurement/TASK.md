@@ -1,4 +1,4 @@
-cleat#5313 (measurement only): measure a guest-side clock patch for Python (time.monotonic and friends on the recorded clock, time.sleep on the durable sleep) against the failures of cleat#1300 and cleat#1386
+cleat#5313 (measurement only): measure a guest-side clock patch for Python — time.monotonic and time.sleep on the recorded clock — against the cleat#1300 and cleat#1386 failures
 
 Read cleat#5313, cleat#1300 and cleat#1386 (the two failed attempts: a step-per-read counter made a 500 ms sleep take 62.5 s; a durable-sourced clock ran 3 GC cycles instead of 17 and reached a 256 MB heap against a 32 MB limit), the python-sdk's time handling (python-sdk/cleat_sdk/host_calls.py, sdk start-up in python-sdk/cleat_sdk/, and the existing determinism tests), and the local harness (python-sdk/cleat_sdk/local_host.py). One PR; measurement only — no product behaviour change.
 
