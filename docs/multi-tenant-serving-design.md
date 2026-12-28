@@ -434,12 +434,15 @@ interfaces, separate middleware chains.
 
 **The `Host`-to-tenant trust chain** is covered above and is the single most important item.
 
-**`fd_write` is allowed and goes to the host's stderr under `InheritStderr`.** The policy table
-calls it "THE WEAKEST ENTRY IN THIS TABLE" and allows it deliberately, because refusing it removes
-a guest's panic output. That trade is right for workflow debugging and wrong for a public request
-path: a tenant-controlled per-request handler can write unbounded data to the worker's stderr,
-which is a log-volume denial of service and a log-injection path into whatever ingests worker logs.
-Routing it through the host logger is already noted in that file as the open follow-up.
+**`fd_write` is allowed and goes to the host's stderr, capped.** The policy table calls it "THE WEAKEST
+ENTRY IN THIS TABLE" and allows it deliberately, because refusing it removes a guest's panic output.
+Both module paths (core `fd_write` and component `wasi:cli/stderr`) keep the first 64 KiB
+(`DefaultWasmtimeGuestStderrBytes`) of a guest's stderr per execution attempt, then write one marker
+line of the host's own and drop the rest (cleat#5301), so a tenant-controlled handler can no longer
+write unbounded data in one attempt. What remains: the budget is per attempt, not per run id, so a
+run's total scales with its replays and retries; the first 64 KiB is still guest-controlled text, so
+the log-injection path into whatever ingests worker logs is not closed; and routing it through the
+host logger is still the open follow-up noted in that file.
 
 **The browser security model is absent.** No session layer, no CSRF tokens, no CORS handling, no
 Content-Security-Policy. Serving a browser application means owning all of it.

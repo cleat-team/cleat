@@ -38,6 +38,7 @@ var engineDefaultsTheWorkerDoesNotUse = map[string]string{
 	"DefaultMaxCompactedEvents":          "no worker flag: a bound inside compaction itself",
 	"DefaultMemoryLimitPages":            "the wazero Runtime's default (developer tooling); the worker's limit is DefaultWasmtimeMemoryLimitBytes",
 	"DefaultScheduleTimezone":            "a per-schedule setting, set through the schedule API",
+	"DefaultWasmtimeGuestStderrBytes":    "no worker flag: an engine-internal cap on one execution's guest stderr (cleat#5301)",
 	"DefaultWasmtimeInstancesLimit":      "no worker flag: a wasmtime resource limit set by the engine",
 	"DefaultWasmtimeInterruptMarginFuel": "no worker flag: an engine-internal margin for the interruption mechanism",
 	"DefaultWasmtimeInterruptMarginTime": "no worker flag: an engine-internal margin for the interruption mechanism",

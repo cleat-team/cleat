@@ -159,6 +159,12 @@ var (
 		what:  "a guest is no longer given no directory and no network",
 		names: regexp.MustCompile(`(?i)(preopen|inherit_?network|allow_?ip_?name_?lookup)`),
 	}
+	// A guest's stderr goes through installGuestWasi's capped writer (wasi_config_set_stderr_custom) and nowhere else. InheritStderr and SetStderrFile
+	// are the two ways wasmtime-go offers to send it to the host's stderr or a file with no byte budget, and the C calls under them are the same.
+	noUncappedStderr = surfaceFact{
+		what:  "a guest's stderr is no longer capped (cleat#5301)",
+		names: regexp.MustCompile(`(?i)(inherit_?stderr|set_?stderr_?file)`),
+	}
 )
 
 // theSurfaceScanCanSee fails when the scan is reading the wrong files, which would make every fact above true of nothing. It asks for two names cleat is known to use, one from the Go and one from a C call, so a scan that lost either half is noticed.
@@ -171,12 +177,12 @@ func theSurfaceScanCanSee(t *testing.T, srcs map[string]string) {
 	for file, src := range srcs {
 		names, _ := wasmtimeSurface(t, file, src)
 		for _, n := range names {
-			goSide = goSide || n == "NewWasiConfig"
+			goSide = goSide || n == "NewStore"
 			cSide = cSide || n == "wasmtime_component_linker_add_wasip2"
 		}
 	}
 	if !goSide || !cSide {
-		t.Fatalf("the scan cannot see names cleat is known to use (NewWasiConfig seen: %v, wasmtime_component_linker_add_wasip2 seen: %v): its facts below would hold vacuously", goSide, cSide)
+		t.Fatalf("the scan cannot see names cleat is known to use (NewStore seen: %v, wasmtime_component_linker_add_wasip2 seen: %v): its facts below would hold vacuously", goSide, cSide)
 	}
 }
 
@@ -192,6 +198,14 @@ func TestCleatNeverLinksWasiHTTP(t *testing.T) {
 	srcs := wasmtimeUsers(t)
 	theSurfaceScanCanSee(t, srcs)
 	for _, p := range noWasiHTTP.problems(t, srcs) {
+		t.Error(p)
+	}
+}
+
+func TestCleatNeverHandsAGuestAnUncappedStderr(t *testing.T) {
+	srcs := wasmtimeUsers(t)
+	theSurfaceScanCanSee(t, srcs)
+	for _, p := range noUncappedStderr.problems(t, srcs) {
 		t.Error(p)
 	}
 }
@@ -448,6 +462,12 @@ func TestTheSurfaceFactsReportTheirOwnViolations(t *testing.T) {
 		{"a call that links wasip2 only", noWasiHTTP, head + "func f() { _ = C.wasmtime_component_linker_add_wasip2 }\n", 0},
 		{"a Go call preopening a directory", noPreopenOrNetwork, head + "func f(c *wasmtime.WasiConfig) { c.PreopenDir(\"/\", \"/\", 0, 0) }\n", 1},
 		{"a cgo call inheriting the network", noPreopenOrNetwork, head + "func f() { _ = C.wasi_config_inherit_network }\n", 1},
+		{"a Go call inheriting stderr", noUncappedStderr, head + "func f(c *wasmtime.WasiConfig) { c.InheritStderr() }\n", 1},
+		{"a cgo call inheriting stderr", noUncappedStderr, head + "func f() { _ = C.wasi_config_inherit_stderr }\n", 1},
+		{"a Go call sending stderr to a file", noUncappedStderr, head + "func f(c *wasmtime.WasiConfig) { c.SetStderrFile(\"x\") }\n", 1},
+		{"C code in a cgo preamble inheriting stderr", noUncappedStderr, "package x\n\n/*\nstatic void f(wasi_config_t *c) { wasi_config_inherit_stderr(c); }\n*/\nimport \"C\"\n", 1},
+		{"a preamble installing the capped stderr", noUncappedStderr, "package x\n\n/*\nstatic void f(wasi_config_t *c) { wasi_config_set_stderr_custom(c, cb, d, fin); }\n*/\nimport \"C\"\n", 0},
+		{"a comment that only mentions InheritStderr", noUncappedStderr, head + "// InheritStderr is not used here.\nvar _ = wasmtime.KindI64\n", 0},
 		{"a configuration that inherits stderr only", noPreopenOrNetwork, head + "func f(c *wasmtime.WasiConfig) { c.InheritStderr() }\n", 0},
 	}
 	for _, c := range cases {
