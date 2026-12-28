@@ -11,19 +11,24 @@ call (`PluginCall(plugin, function, input)`), the name a plugin registers with `
 
 1. **No SDK records an operation.** `cleat.metadata` carries `plugin_deps` (plugin name to `"*"`) and
    `plugin_deps_unknown` (call sites whose plugin name was unreadable), and nothing else about a call
-   (`wasm/metadata.go:25`, `:32`). All six builds read argument 0 only (READ, table 1).
+   (`wasm/metadata.go:25`, `:32`). All six builds read the plugin argument only (argument 0; for Go, the index
+   `PluginParamIndex` returns, which is 1 for `cleat.PluginCallTyped`) (READ, table 1).
 2. **Nothing catches a misspelt operation before run time.** The issue's correction comment says it "is still caught
    only by `cmd/cleat-plugin-verify`". That tool checks plugin **names** only: it extracts one string per call and
    reports one code, `P001 Unknown plugin` (`cmd/cleat-plugin-verify/main.go:534`, `:517`). A misspelt operation on a
    real plugin fails in the worker, when the call runs (`engine/plugins.go:712`, streams `:937`) (READ).
 3. **The operation is a literal at almost every site the counter found.** 48 of 63 plugin call sites in `examples/` and
    `tests/` (76%) pass both the plugin and the operation as string literals, and **no site in those two roots passes a literal plugin
-   with a non-literal operation** (MEASURED, section 3). The sample is test-heavy; the rate for real user code is
+   with a non-literal operation** (MEASURED, section 3). 49 of the 63 have a literal operation (the 48 plus one
+   site with a run-time plugin and a literal operation). The sample is test-heavy; the rate for real user code is
    UNMEASURED.
-4. **13 of the 14 plugins that register operations have no machine-readable operation list.** The operations live in Go
+4. **The documentation holds real misspelt operations.** Of 24 two-literal plugin calls in tracked `.md` files, 5
+   name a built-in plugin with an operation it does not register (`llm` with `complete`, `complete_stream`,
+   `Generate`), and 2 name a plugin that is not a built-in (MEASURED, section 3). A user who copies one has the defect.
+5. **13 of the 14 plugins that register operations have no machine-readable operation list.** The operations live in Go
    code that runs when a worker starts. One built-in plugin, `llm`, has a `plugin.json`; the registry table holds
    plugin names only (section 4).
-5. **Smallest candidate (A): a build-time, warn-only check against a checked-in catalog of the built-in plugins'
+6. **Smallest candidate (A): a build-time, warn-only check against a checked-in catalog of the built-in plugins'
    operations**, pinned to the registration code by a drift test. It covers literal sites in all six SDKs, does not
    depend on Go source at user build time, and has real costs the table in section 6 names: the Python build
    cannot import a Go catalog, and a catalog is a second copy that can be older than the worker (UNMEASURED cost,
@@ -32,15 +37,18 @@ call (`PluginCall(plugin, function, input)`), the name a plugin registers with `
 ## 1. What `cleat.metadata` records, per SDK
 
 The fields are `PluginDeps` and `PluginDepsUnknown` (`wasm/metadata.go:25`, `:32`). A non-empty `plugin_deps_unknown`
-is read by nothing that refuses a deploy (`docs/how-to/deploy-workflows.md:296`; MEASURED:
-`grep -rln PluginDepsUnknown engine cmd/cleat-worker --include='*.go' | grep -v _test` finds no file).
+is read by nothing that refuses a deploy (`docs/how-to/deploy-workflows.md:296`). MEASURED, tree-wide:
+`git grep -n PluginDepsUnknown -- '*.go' ':!*_test.go'` has no hit in `engine/` or `cmd/cleat-worker/`; outside the
+writers (`wasm/metadata.go:26`, `cmd/cleat/build_metadata.go:54`, `cmd/cleat/main.go:679`, `cmd/cleat-ts-meta/main.go:47`)
+the readers are `cmd/cleat/deploy_target.go:539` and `cmd/cleat/deploy_target_direct.go:432`, which print a `Warning:` line and
+continue, and `cmd/cleat/main.go:2115`, which renders the list in `deploy` output (READ).
 
 | SDK | recorded | from which code | call shapes covered | operation read? | where the operation sits (signature) |
 |---|---|---|---|---|---|
 | Go | names + unknown | type checker: `PluginCallSite` (`internal/analyzer/plugin_target.go:85`), collected at `wasm/usage.go:631-676`, stamped by `derivePluginDeps` (`cmd/cleat/main.go:2063`, called `:671`, stored `:678-679`) | any method of `cleat.HostCalls` with a parameter named `plugin` or `pluginName` (`internal/analyzer/plugin_target.go:44`, so there is no method list to fall behind), a `PluginCaller` method read through `PluginTarget` (`internal/analyzer/plugin_target.go:221`), and `cleat.PluginCallTyped`; `NewPluginFunc` itself is excluded (`internal/analyzer/plugin_target.go:114`) | **No**: `argSite` (`internal/analyzer/plugin_target.go:128`) reads only the index `PluginParamIndex` (`internal/analyzer/plugin_target.go:47`) returns | `PluginCall(pluginName, functionName, inputJSON)` interface `cleat/runtime.go:93`, implementation `:1375`; `PluginCallTyped(h, plugin, function, request)` `cleat/plugin.go:48` |
 | Python | names + unknown | `ast`: `visit_Call` (`python-sdk/scripts/stamp_metadata.py:291`); `PLUGIN_METHODS` (`python-sdk/scripts/stamp_metadata.py:212`, five methods); run by `build_wasm.py` (`stamp_script`, `python-sdk/scripts/build_wasm.py:72`, `:79`) | `x.plugin_call`, `plugin_call_streaming`, `plugin_call_typed`, `wait_for_event`, `wait_for_event_ms`; any other mention is unknown (`second_reading`) | **No**: `node.args[0]`, else keyword `plugin_name` or `plugin` (`python-sdk/scripts/stamp_metadata.py:296-300`) | `plugin_call(plugin_name, function_name, input)` `python-sdk/cleat_sdk/host_calls.py:3703`; `wait_for_event(plugin, function, ...)` `:2800`, `wait_for_event_ms` `:2860` |
 | TypeScript | names + unknown | `scanTS` (`cmd/cleat-ts-meta/plugin_deps.go:26`, called `cmd/cleat-ts-meta/main.go:41-48`) into `plugindeps.ScanCode`; the binary runs as `go run ./cmd/cleat-ts-meta` (`packages/cleat-ts/build.sh:184`) | `pluginCall`, `pluginCallStreaming`, `waitForEvent` (`internal/plugindeps/plugindeps.go:93`) | **No**: `ScanCode` cuts the first argument at the first top-level `,` (`firstArgEnd`, `:214`) | `pluginCall(plugin, func, input)` `packages/cleat-ts/groups/plugins.ts:63`; `waitForEvent(plugin, func, signalNames, opts)` `:123` |
-| Rust | names + unknown | `scanRustPluginDeps` (`cmd/cleat/plugin_deps_scan.go:58`), wired `cmd/cleat/build_rust.go:135` | eleven methods (`internal/plugindeps/plugindeps.go:93`), each `.method(`; the `Plugins` wrapper is reported unknown (`wrapperRE`, `:116`) | **No** (same `ScanCode`) | `plugin_call(plugin_name, function_name, input_json)` `crates/cleat-sdk/src/host_calls.rs:1860`; free `coded_plugin_call` `:847` |
+| Rust | names + unknown | `scanRustPluginDeps` (`cmd/cleat/plugin_deps_scan.go:58`), wired `cmd/cleat/build_rust.go:135` | seven of the eleven names (`internal/plugindeps/plugindeps.go:93`) are `.method(` calls and are read; the other four, the free `coded_*` functions (`coded_plugin_call`, `coded_plugin_call_streaming`, `coded_wait_for_event`, `coded_wait_for_event_resumable`), have no `.` receiver, so `callRE` (`:124`) does not read them and the loose reading reports them as unknown, not as names; the `Plugins` wrapper is reported unknown (`wrapperRE`, `:116`) | **No** (same `ScanCode`) | `plugin_call(plugin_name, function_name, input_json)` `crates/cleat-sdk/src/host_calls.rs:1860`; free `coded_plugin_call` `:847` |
 | Java | names + unknown | `scanJavaPluginDeps` (`cmd/cleat/plugin_deps_scan.go:71`), wired `cmd/cleat/build_java.go:235` | six methods; `new Plugins(` is unknown | **No** | `pluginCall(String pluginName, String functionName, String inputJson)` `crates/cleat-java/src/main/java/cleat/HostCalls.java:2027` |
 | C# | names + unknown | `scanCSharpPluginDeps` (`cmd/cleat/plugin_deps_scan.go:87`), wired `cmd/cleat/build_csharp.go:234` | four methods; a named argument is read only as `pluginName:` (`namedArg`, `internal/plugindeps/plugindeps.go:133`) | **No** | `PluginCall(string pluginName, string functionName, string inputJson)` `packages/cleat-csharp/src/Bindings/HostCalls.H.cs:33`; `WaitForEvent` `packages/cleat-csharp/src/Bindings/HostCalls.Wait.cs:34` |
 
@@ -88,7 +96,7 @@ Two gates, neither sees an operation:
 
 | gate | where | compares |
 |---|---|---|
-| plugin dependencies | `engine.EnforcePluginDeps` (`engine/plugin_deps_check.go:179`), `CheckPluginDeps` (`engine/plugin_deps_check.go:100`; semantics `engine/plugin_deps_check.go:1-11`), called from `cmd/cleat-worker/plugin_deps_gate.go:46` and `cmd/cleat-worker/server.go:3874` | plugin **names** (binary and row) against `admin.registered_plugins` |
+| plugin dependencies | `engine.EnforcePluginDeps` (`engine/plugin_deps_check.go:179`), `CheckPluginDeps` (`engine/plugin_deps_check.go:100`; semantics `engine/plugin_deps_check.go:1-11`). Four call sites (MEASURED: `git grep -n 'EnforcePluginDeps(' -- '*.go' ':!*_test.go'`): the worker's `cmd/cleat-worker/plugin_deps_gate.go:46`, reached from the definition POST by `refusePluginDeps` (`cmd/cleat-worker/server.go:3874`); `cmd/cleat/deploy_target.go:739` (`cleat deploy`, direct path); `cmd/cleatctl/deploy.go:381`; `cmd/deploy-workflow/main.go:249` | plugin **names** (binary and row) against `admin.registered_plugins` |
 | capability admission | `engine/capability_admission.go:1-14` | a module's required `call.*` ids against the pool's capability record; it cites the gate above as its precedent |
 
 The claiming worker checks its own loaded plugins and their versions again at claim time (`pluginDepProblems`,
@@ -144,10 +152,49 @@ Total 63 real sites (48 + 15); the counter printed 68 rows (63 + 5 excluded). An
   `packages/cleat-csharp/conformance/GroupDispatch.cs:31` (MEASURED:
   `git grep -nE '\.(PluginCall|PluginCallStreaming|WaitForEvent|WaitForEventMs)\("' -- '*.cs'` has one hit).
 - **Typed-wrapper uses leave no string site** in `examples/order-lifecycle` and `examples/b2b-saas-control-plane` (Go
-  `pluginclients`, e.g. `examples/b2b-saas-control-plane/provision.go:55-56`); the counter cannot see them (READ of the counter's method list). They are the reason 63 is a count of
+  `pluginclients`, e.g. `examples/b2b-saas-control-plane/provision.go:204`, `auditlog.RecordEvent.Call`, and `:218`, `email.Send.Call`); the counter cannot see them (READ of the counter's method list). They are the reason 63 is a count of
   string sites, not of plugin calls.
-- **Real user code is UNMEASURED.** 57 of the 63 sites are under `tests/`, mostly harness fixtures. `python3 -I count.py docs`
-  prints no row (no code in `docs/` matches), so no documentation snippet adds to the sample.
+- **Real user code is UNMEASURED.** 57 of the 63 sites are under `tests/`, mostly harness fixtures. The documentation is
+  the nearest stand-in for user code and is measured next.
+
+**Documentation snippets (MEASURED).** An earlier draft of this section said `python3 -I count.py docs` prints no row, so no
+documentation snippet adds to the sample. That was wrong, and the check could not have said otherwise: `count.py` reads
+only code files (`.go .py .ts .js .rs .java .cs`), and `docs/` holds Markdown only. The measurement that answers the question
+is the same counter pointed at Markdown: `countmd.py` is `count.py` with its `for lang, (ms, exts) in M.items():` line replaced
+by `for lang, (ms, exts) in [('md', (sorted({m for v in M.values() for m in v[0]}), {'.md'}))]:` (every SDK's method names,
+`.md` files only), run as `python3 -I countmd.py . > rows-md.txt`, then joined with `python3 -I ops.py rows-md.txt`.
+It reads fenced code and prose alike, and it reads this file too, which quotes call syntax; this file's own rows are excluded by name.
+
+| tracked `.md` files | both-literal rows (this file excluded) | built-in plugin, operation registered | plugin is not a built-in | built-in plugin, operation **not** registered |
+|---|---:|---:|---:|---:|
+| 316 (`git ls-files '*.md' \| grep -c .`); 0 `.mdx`, `.rst`, `.adoc` | 24 | 17 | 2 | **5** |
+
+The 5 wrong pairs are real known-positives for any future check, each a built-in plugin with an operation its
+registration does not contain (section 4; `llm` registers `chat`, `chat_stream`, `embed`, `list_models`):
+
+| `file:line` | pair |
+|---|---|
+| `docs/explanation/plugin-system.md:216` | `llm`, `complete` |
+| `docs/explanation/plugin-system.md:368` | `llm`, `complete` |
+| `docs/explanation/plugin-system.md:371` | `llm`, `complete_stream` (streaming call) |
+| `docs/explanation/plugin-system.md:374` | `llm`, `complete` |
+| `docs/reference/sdk-api.md:218` | `llm`, `Generate` |
+
+The 2 whose plugin is not a built-in are `packages/cleat-csharp/README.md:89` (`notify`, `send`) and
+`python-sdk/README.md:171` (`logger`, `send`). They may be placeholders for a third-party plugin; whether each is meant as one is
+a judgment this file does not make, and the registry cannot say (no `plugins/` directory registers either name). The
+other 30 rows are signatures with placeholder arguments (`plugin`, `function`, `pluginName`), not calls. Negative control:
+the 17 correct pairs (`audit-log`/`record_event`, `kvstore`/`put`, `webhook-ingest`/`await_webhook` and others) are not reported.
+A narrower grep, `git grep -nE '\.(PluginCall|pluginCall|plugin_call|WaitForEvent|waitForEvent|wait_for_event)\("[^"]+", *"[^"]+"' -- '*.md'`,
+finds 20 (it needs a `.` before the name and omits the streaming method); the counter's 24 are those 20 plus
+`docs/explanation/plugin-system.md:371` and `:374`, `docs/how-to/wait-for-a-webhook.md:111` and `python-sdk/README.md:171`
+(MEASURED, `comm` over the two `file:line` lists).
+
+**What that changes.** The earlier reading, that no misspelt operation exists to test against, is true of code and false of
+documents. A document is also a place a misspelling comes from: a user who copies one of the five lines into a workflow
+has the defect this issue is about. Candidate A would flag it at that user's build, and would not flag the document, which is not
+built. A check on the documents themselves (the same catalog run over Markdown in CI) is a separate possibility and UNMEASURED
+here. Fixing the five lines is out of scope of this change (it adds one file).
 
 **The join, and the claim "no misspelt operation exists today" (MEASURED).** Appendix B joins each both-literal row to
 the registered operations of section 4: `python3 -I ops.py rows-examples.txt rows-tests.txt`.
@@ -170,8 +217,10 @@ mock), `cleat/cleattest/cleattest_test.go:262` (`other_function`, an expected fa
 `cmd/cleat-ts-meta/testdata/fileset/src/helper.ts:1`, `cmd/cleat/plugin_deps_scan_test.go:66-67`, and
 `python-sdk/tests/test_plugin_deps_scan.py:48`, `:71`, `:96`, `:178`, `:204` (scanner fixtures). That is **12 of 127**
 built-in-named whole-tree pairs: it sizes the false-positive class "a test double or fixture reusing a built-in
-plugin's name" (section 6). Whether `cleat build` reads such files is UNMEASURED per SDK (for Go: whether the analyzer loads
-`_test.go`; for the scanned languages, `walkFiles` and the per-SDK file sets, `cmd/cleat/plugin_deps_scan.go:35`).
+plugin's name" (section 6). Whether `cleat build` reads such files: READ for Java (`src/main` only, "src/test is not packaged",
+`cmd/cleat/plugin_deps_scan.go:71-75`) and Rust (`src` minus `src/bin`, and `#[cfg(test)]` items removed, `:58-65`), so a fixture
+under a Java test tree or a Rust test module is not scanned; UNMEASURED for Go (whether the analyzer loads `_test.go`), C# and TypeScript
+(`walkFiles` and their file sets, `cmd/cleat/plugin_deps_scan.go:35`).
 
 ## 4. Where each plugin's operations are declared (MEASURED)
 
@@ -185,7 +234,8 @@ tracked non-test `plugins/**/*.go`; (b) per directory, a count of `scope.Registe
 sites in the same files. Result at `bad042988`: **24 plugin directories, 14 register operations, 27 operations in all,
 and (a) and (b) agree on every directory.** The full listing `git grep -n 'FuncOptions{' -- 'plugins/*.go' ':!*_test.go'`
 has 27 lines, equal to the total, and every `Name:` is a string literal (no `NON-LITERAL` row). Outside `plugins/` the
-same listing (`':!plugins'`) finds only the generators and their fixtures (`cmd/cleat-gen/pluginclient.go`, three `cmd/cleat-gen/testdata/pluginclient/` fixtures, `internal/plugingen/go.go:272`).
+listing `git grep -n 'FuncOptions{' -- '*.go' ':!plugins' ':!*_test.go'` (MEASURED; without the `'*.go'` and `':!*_test.go'` it also returns test and
+documentation hits) finds only the generators and their fixtures: `cmd/cleat-gen/pluginclient.go:20`, `:306`, `:312`, the three `cmd/cleat-gen/testdata/pluginclient/` fixtures, and `internal/plugingen/go.go:272`, `:274`.
 
 | plugin (registered name) | directory under `plugins/` | operations, each at `file:line` |
 |---|---|---|
@@ -250,7 +300,10 @@ argument and somewhere to put it.
 module, run with `go run` from the same tree). It does **not** reach Python: `stamp_metadata.py` is stdlib-only by design
 (`python-sdk/scripts/stamp_metadata.py:205-207`), and its failure is non-fatal, so a Python check can be silently absent. The script is not the CLI's: it is
 found by `locatePythonBuildScript` (`wasm/build.go:755`) in a checkout's `python-sdk/` or in the **installed `cleat-sdk`
-package**, so a CLI and a script from different releases are an ordinary case, not a corner (READ). With a JSON copy of the catalog
+package**, so a CLI and a script from different releases are an ordinary case, not a corner (READ). TypeScript has a milder form of the same
+skew: `cleat build` runs `packages/cleat-ts/build.sh` from a toolchain directory it finds (`cmd/cleat/build_ts.go:164`), and that
+script runs `go run ./cmd/cleat-ts-meta` from the checkout holding it (`packages/cleat-ts/build.sh:184`, `ROOT` at `:29`), so a catalog compiled
+into `cleat-ts-meta` comes from that checkout's release, which can differ from the CLI's (READ; whether it does in practice is UNMEASURED). With a JSON copy of the catalog
 read by the script, the Python check needs no new metadata field (the script prints its own warning); with the pairs carried
 back to `cmd/cleat`, the stamp or a side file gains them.
 
@@ -261,11 +314,11 @@ A deploy-time check needs the pairs recorded in the artifact: a new `cleat.metad
 
 | | A: build-time, warn-only, built-in catalog | B: deploy-time, against the live registry | C: did-you-mean with no catalog |
 |---|---|---|---|
-| when it runs | `cleat build` (all six) | `cleat deploy` and `POST /api/definitions`, beside `EnforcePluginDeps` | n/a |
+| when it runs | `cleat build` (all six) | beside `EnforcePluginDeps`, so at all four of its call sites (section 2), or the paths it skips admit a misspelt operation | n/a |
 | depends on Go source at user build time | no (reads a checked-in catalog) | no | n/a |
-| needs | one catalog; one drift test running each plugin's `RegisterHostFunctions` against a recording registry (the shape `registeredNames` already has, `plugins/llm/manifest_type_parity_test.go:54-75`); the argument-1 reads of section 5; for Python a second copy of the catalog (JSON) and a parity test, or the pairs carried back to `cmd/cleat` | workers report `(plugin, operation)` into a new table beside `admin.registered_plugins` on three dialects, a registration upsert, a metadata field in every SDK, an engine check | a list to compare against: none exists for a third-party plugin, and none is machine-readable for 13 built-ins, so it reduces to A |
+| needs | one catalog; one drift test running each plugin's `RegisterHostFunctions` against a recording registry (the shape `registeredNames` already has, `plugins/llm/manifest_type_parity_test.go:54-75`; or the existing extractor `extractFuncOptionsName`, `cmd/cleat-gen/pluginclient.go:309`, which reads a literal `FuncOptions{Name: ...}` from compiler-checked source, but is called only for `RegisterTyped` calls (`:245`), so `scope.Register` and `RegisterStream` sites would need it extended); the argument-1 reads of section 5; for Python a second copy of the catalog (JSON) and a parity test, or the pairs carried back to `cmd/cleat` | workers report `(plugin, operation)` at registration; a metadata field in every SDK; a check at the four call sites. **Storage may need no new table**: `admin.registered_capabilities` exists on three dialects (`migrations/postgres/028_the_pool_records_which_capabilities_a_worker_serves.sql:35`, `migrations/mysql/026_the_pool_records_which_capabilities_a_worker_serves.sql`, `migrations/mssql/043_the_pool_records_which_capabilities_a_worker_serves.sql`), keys on free text `capability_id` (1 to 128 bytes, `validCapabilityRow`, `engine/capability_record.go:106`), and is written at worker registration (`engine/worker_registry.go:161`), so an id such as `plugin.<name>.<op>` fits the column and the writer. **It cannot be reused as it stands, for three reasons (READ):** (1) `RequiredCallIDs` (`engine/capability_required.go:22`) derives ids from the module's import section, and an operation is a string argument, not an import, so the derivation is still a new metadata field in every SDK; (2) every id there is a `call.*` id (`engine/capability_record.go:3`), and the admission check is built around it (`engine/capability_admission.go:1-14`), so a second id family means changing what "met" means; (3) nothing deletes from the table and a served row is never downgraded (`engine/capability_record.go:11`, `:37`), so an operation removed from a plugin stays recorded, a false negative a live registry would not have. The cost is therefore the metadata field and the check, not a migration | a list to compare against: none exists for a third-party plugin, and none is machine-readable for 13 built-ins, so it reduces to A |
 | covers | literal sites in six SDKs; typed-wrapper use needs no check | literal sites, **third-party plugins included**, no version skew | |
-| cost | UNMEASURED (no line count claimed); no schema or ABI change | UNMEASURED; schema + wire change | |
+| cost | UNMEASURED (no line count claimed); no schema or ABI change | UNMEASURED; wire change in every SDK (schema change only if the capability table is not reused) | |
 | false positives | see below | a worker that has not yet started with the new operation | |
 | false negatives | non-literal sites; plugins outside the catalog (every third-party plugin; the 10 operation-less directories, by policy) | non-literal sites | |
 
@@ -273,7 +326,7 @@ A deploy-time check needs the pairs recorded in the artifact: a new `cleat.metad
 needs no Go source at the user's build. **It must warn, not refuse**, for these reasons (each READ or MEASURED above):
 
 1. **CLI and worker version skew.** An operation added to a plugin after the CLI was built reads as misspelt; the other direction reads as fine. (READ; a catalog is a copy.)
-2. **A third-party plugin that reuses a built-in's name** with different operations. Whether the registry refuses a duplicate name is UNMEASURED (read `plugin.Register`).
+2. **A third-party plugin that reuses a built-in's name** with different operations. In one worker this cannot happen: `plugin.Register` panics `plugin %q registered twice` (`plugin/registry.go:24-32`) (READ). It remains possible in a custom worker that does not link the built-in (the worker links them by blank import, `cmd/cleat-worker/main.go:84-108`, with `pgvector` deliberately not linked, `:110-119`), and for a workflow built against the catalog and deployed to such a worker (READ).
 3. **Test doubles and fixtures that reuse a built-in name with arbitrary operations**: 12 of 127 built-in-named pairs in the whole tree (section 3).
 4. **Python:** the catalog must be a second artefact, and the script that reads it can be from a different release than the CLI (section 5).
 
@@ -282,11 +335,13 @@ The "did you mean" part would be new text, not an existing feature: `cleat-plugi
 
 ## 7. Not measured
 
-- Real user workflows (section 3). A sample of real user repositories would size the literal rate.
-- Whether `cleat build` scans test files, per SDK (section 3).
-- Whether `plugin.Register` refuses a duplicate plugin name.
+- Real user workflows (section 3). A sample of real user repositories would size the literal rate; the Markdown snippets are the only stand-in measured.
+- Documentation fixes and a docs check: the 5 wrong pairs and 2 non-built-in plugin names are listed in section 3, not fixed here.
+  Whether code comments and the docs of non-Markdown formats hold more is UNMEASURED.
+- Whether `cleat build` scans test files, for Go, C# and TypeScript (section 3).
 - The run-time failure end to end, and the cost of B or A in lines: needs a worker and a database, or an implementation.
-- Rust's and Java's `Plugins` wrappers beyond the 19 pairs each that the counter reads.
+- Rust's and Java's `Plugins` wrappers beyond the 19 pairs each that the counter reads. (The figure is the counter's; a looser regex
+  finds 20 in the Rust wrapper because `("then", "too_large")` at `crates/cleat-sdk/src/plugins.rs:879` is a pair of strings inside a JSON literal, not a plugin call.)
 - Dynamic `Name:` in a plugin: none is in the tree today (section 4). A future one would print as a `NON-LITERAL` row in
   Appendix B's derivation (a), and (b) would count it, which is why the full `FuncOptions{` listing is read as well.
 
