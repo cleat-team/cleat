@@ -739,8 +739,11 @@ def _within(v: float, lo: float, hi: float) -> bool:
     return lo <= v <= hi
 
 
-def evaluate(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """The pre-registered go/no-go rule, applied to EngineClockHost rows (see the design doc)."""
+def evaluate(rows: list[dict[str, Any]], b_runs: int = 3) -> dict[str, Any]:
+    """The pre-registered go/no-go rule, applied to EngineClockHost rows (see the design doc).
+
+    ``b_runs`` is the number of runs (b) registered per arm; a run missing from either M0 or M1
+    makes (b) UNMEASURED, whatever the surviving rows say."""
     def find(cell: str, model: str, **kw: Any) -> dict[str, Any] | None:
         for r in rows:
             if r.get("cell") == cell and r.get("model") == model and all(
@@ -785,8 +788,6 @@ def evaluate(rows: list[dict[str, Any]]) -> dict[str, Any]:
                           f"{' (reached its cap)' if reached_cap else ''}")
     # (b)
     b_detail: dict[str, Any] = {}
-    reps = [r for r in rows if r.get("cell") == "b" and r.get("leg") == "replay-traced"]
-    plain = [r for r in rows if r.get("cell") == "b" and r.get("leg") == "replay"]
     gk0, gk1 = find("b", "M0", arm="gc-on-ref"), find("b", "M0", arm="gc-disabled")
     ctrl_b = False
     if ok(gk0, "b/gc-on-ref", True) and ok(gk1, "b/gc-disabled", True):
@@ -799,22 +800,38 @@ def evaluate(rows: list[dict[str, Any]]) -> dict[str, Any]:
         if not ctrl_b:
             unmeasured.append("(b) control: gc.disable did not read 0 collections AND a peak "
                               ">= 2x the gc-on reference: (b) UNMEASURED")
-    # Every one of the runs (b) registered must be present and MEASURED: a dropped run would
-    # shrink the M0 band's denominator, so any other state makes (b) UNMEASURED.
-    def b_arm(rs: list[dict[str, Any]], arm: str, leg: str) -> list[dict[str, Any]] | None:
-        sel = [r for r in rs if r["arm"] == arm]
-        good = all(ok(r, f"b/{leg}/{arm}/run{r.get('run')}", True) for r in sel)
-        return sel if sel and good else None
+    # Every one of the runs (b) registered must be present and MEASURED, for M0 and M1 alike, in
+    # all three legs: a run dropped from both arms would still leave the arm counts equal, so the
+    # expected (arm, run) set is walked rather than the surviving rows counted. A record leg with
+    # no start_ms is also a missing run: its replay legs were never spawned.
+    def b_runs_of(arm: str) -> list[dict[str, Any]] | None:
+        """The arm's record, replay and replay-traced rows for runs 1..b_runs, or None."""
+        sel: list[dict[str, Any]] = []
+        good = True
+        for run in range(1, b_runs + 1):
+            for leg in ("record", "replay", "replay-traced"):
+                name = f"b/{leg}/{arm}/run{run}"
+                r = find("b", arm, leg=leg, arm=arm, run=run)
+                if not ok(r, name, True):
+                    good = False
+                elif leg == "record" and r.get("start_ms") is None:
+                    unmeasured.append(f"{name}: record row has no start_ms")
+                    good = False
+                elif leg != "record":
+                    sel.append(r)
+        return sel if good else None
 
-    m0p, m1p = b_arm(plain, "M0", "replay"), b_arm(plain, "M1", "replay")
-    m0t, m1t = b_arm(reps, "M0", "replay-traced"), b_arm(reps, "M1", "replay-traced")
+    m0, m1 = b_runs_of("M0"), b_runs_of("M1")
     if not ctrl_b:
         pass  # the control row failed: (b) is UNMEASURED, no band is computed
-    elif not (m0p and m1p and m0t and m1t):
-        unmeasured.append("(b): an M0/M1 replay row is missing or not MEASURED")
-    elif len(m0p) != len(m1p) or len(m0t) != len(m1t) or len(m0p) != len(m0t):
-        unmeasured.append("(b): M0 and M1 do not have the same number of runs")
+    elif m0 is None or m1 is None:
+        unmeasured.append("(b): an M0/M1 record or replay row is missing, capped or not MEASURED: "
+                          "(b) UNMEASURED")
     else:
+        m0p = [r for r in m0 if r["leg"] == "replay"]
+        m1p = [r for r in m1 if r["leg"] == "replay"]
+        m0t = [r for r in m0 if r["leg"] == "replay-traced"]
+        m1t = [r for r in m1 if r["leg"] == "replay-traced"]
         for gen in ("0", "1", "2"):
             lo = 0.9 * min(r["collections"][gen] for r in m0p)
             hi = 1.1 * max(r["collections"][gen] for r in m0p)
@@ -901,7 +918,7 @@ def main() -> int:
         run_b(rows, args.runs, args.n, args.n_traced, True, args.b_cap, log)
     if "c" in args.only or "d" in args.only:
         cd_matrix(rows, log)
-    v = evaluate(rows)
+    v = evaluate(rows, args.runs if "b" in args.only else 3)
     v["python"] = py
     v["total_wall_s"] = round(_O.perf_counter() - wall0, 1)
     fh.write(json.dumps({"verdict": v}) + "\n")

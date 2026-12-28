@@ -158,7 +158,9 @@ cap and none takes more than 2× or less than 0.5× its wait; (b) M1's per-gener
 `tracemalloc` peak inside [0.9 × min, 1.1 × max] of M0's three runs; (c) c1 and c2 hold, and d1 gives
 1 distinct value against d2's 10,000. Required M1 rows: a1, a3a, a3b, a4, a5, a6l. A failed control
 (a2, gc.disable, c2k, d2) makes its block UNMEASURED and no verdict is computed for it, a block row
-that is missing, not MEASURED, or capped (no metrics) also makes it UNMEASURED, and a killed or capped
+that is missing, not MEASURED, or capped (no metrics) also makes it UNMEASURED (for (b) that is each of
+M0's and M1's three runs in all of record, replay and replay-traced, a record leg with no `start_ms`
+included, so a run dropped from both arms cannot pass on equal counts), and a killed or capped
 row of (a) counts as having reached its cap. `evaluate()` in `measure.py` applies exactly this.
 
 Result on both interpreters, from `measure.py`: **NO-GO**, `unmeasured` empty. Failed:
