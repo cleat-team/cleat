@@ -125,8 +125,8 @@ type wasmtimeBackend struct {
 	// "Do NOT close the module" rule below, and why the bound counts entries
 	// rather than bytes.
 	moduleCache  *moduleLRU
-	components   *componentCache // compiled components, in moduleCache's LRU (cleat#3748); PerExecution must copy it
-	compileLocks *sync.Map       // per-key *sync.Mutex to serialize compilation
+	components   *componentCache   // compiled components, in moduleCache's LRU (cleat#3748); PerExecution must copy it
+	compileLocks *compileLockTable // per-key lock serializing compilation; an entry lives only while that key is compiling or awaited (cleat#5302)
 
 	// componentCompileSem lets ONE component compile run at a time in this worker's container, whichever way it is compiled (in this process, in a precompile child, or in this process
 	// after the child failed). compileLocks stops two runs compiling the SAME component and nothing stops two DIFFERENT ones, so a cold start that claims runs of six distinct Python
@@ -235,7 +235,7 @@ func NewWasmtimeBackend(ctx context.Context, opts ...WasmtimeOption) (*wasmtimeB
 		engine:              eng,
 		moduleCache:         moduleCache,
 		components:          newComponentCache(moduleCache),
-		compileLocks:        new(sync.Map),
+		compileLocks:        newCompileLockTable(),
 		componentCompileSem: make(chan struct{}, 1),
 		compileHeadroom:     bcfg.compileHeadroom,
 		metaCache:           new(sync.Map),
@@ -806,6 +806,38 @@ const (
 	wasmtimeOutOfFuelTrapText = "all fuel consumed by WebAssembly"
 )
 
+// loadOrCompileModule returns the compiled module for wKey, compiling it only if no
+// execution has already. Compiles of one key are serialised through compileLocks, whose
+// entry is gone again once nobody compiles or awaits that key (cleat#5302).
+func (b *wasmtimeBackend) loadOrCompileModule(wKey string, wasmBytes []byte, compileStart time.Time) (*wasmtime.Module, error) {
+	// Fast path: module already cached.
+	if cached, ok := b.moduleCache.load(wKey); ok {
+		if DebugTiming {
+			fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile CACHE HIT elapsed=%dms\n", time.Since(compileStart).Milliseconds())
+		}
+		return cached, nil
+	}
+	// Slow path: serialize compilation per unique WASM binary.
+	release := b.compileLocks.acquire(wKey)
+	defer release()
+	// Double-check: another goroutine may have compiled while we waited.
+	if cached, ok := b.moduleCache.load(wKey); ok {
+		if DebugTiming {
+			fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile WAIT THEN HIT elapsed=%dms\n", time.Since(compileStart).Milliseconds())
+		}
+		return cached, nil
+	}
+	module, err := wasmtime.NewModule(b.engine, wasmBytes)
+	if DebugTiming {
+		fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile CACHE MISS elapsed=%dms\n", time.Since(compileStart).Milliseconds())
+	}
+	if err != nil {
+		return nil, fmt.Errorf("host: compile: %w", err)
+	}
+	b.moduleCache.store(wKey, module, len(wasmBytes))
+	return module, nil
+}
+
 // Execute compiles, instantiates, and runs a core WASM module via wasmtime.
 //
 // The session provides the HostHandler for all host function calls. The
@@ -931,40 +963,9 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 	}
 
 	// Compile the WASM module (cached by xxhash key, computed above).
-	compileStart := time.Now()
-
-	var module *wasmtime.Module
-
-	// Fast path: module already cached.
-	if cached, ok := b.moduleCache.load(wKey); ok {
-		module = cached
-		if DebugTiming {
-			fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile CACHE HIT elapsed=%dms\n", time.Since(compileStart).Milliseconds())
-		}
-	} else {
-		// Slow path: serialize compilation per unique WASM binary.
-		muI, _ := b.compileLocks.LoadOrStore(wKey, new(sync.Mutex))
-		mu := muI.(*sync.Mutex)
-		mu.Lock()
-		// Double-check: another goroutine may have compiled while we waited.
-		if cached, ok := b.moduleCache.load(wKey); ok {
-			module = cached
-			if DebugTiming {
-				fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile WAIT THEN HIT elapsed=%dms\n", time.Since(compileStart).Milliseconds())
-			}
-		} else {
-			var err error
-			module, err = wasmtime.NewModule(b.engine, wasmBytes)
-			if DebugTiming {
-				fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile CACHE MISS elapsed=%dms\n", time.Since(compileStart).Milliseconds())
-			}
-			if err != nil {
-				mu.Unlock()
-				return nil, fmt.Errorf("host: compile: %w", err)
-			}
-			b.moduleCache.store(wKey, module, len(wasmBytes))
-		}
-		mu.Unlock()
+	module, err := b.loadOrCompileModule(wKey, wasmBytes, time.Now())
+	if err != nil {
+		return nil, err
 	}
 	// Do NOT close the module — it's cached and shared.
 
