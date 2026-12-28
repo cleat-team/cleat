@@ -14,7 +14,7 @@ import (
 	"github.com/cleat-team/cleat/wasm"
 )
 
-// These tests run packages/cleat-ts/build.sh, which needs the TypeScript toolchain (the pinned javy and esbuild from
+// These tests run packages/cleat-ts/build.sh, which needs the TypeScript toolchain (the pinned javy, esbuild and typescript from
 // packages/cleat-ts/bootstrap.sh, cargo with wasm32-wasip1, python3, go). They live in this package, which is a tier-1 package
 // (cleat#4185) that only the Tier 1 Gate's `tier-gate.sh --typescript` jobs run: the rest pool excludes it, and the gate checks the
 // toolchain BEFORE running and fails on a missing one, so a skip here is a failure there, as tier 1 requires.

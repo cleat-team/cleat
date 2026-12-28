@@ -129,7 +129,7 @@ func TestTypeScriptSchemaEmitterReadsTheSupportedSubset(t *testing.T) {
 	root := needToolchain(t)
 	camels := []string{"orderStr", "orderNum", "orderBool", "orderFull", "orderGeneric", "orderNullable", "orderArray", "orderOptionalObject",
 		"orderDefaulted", "orderEmptyObject", "orderVoid", "orderNoInput", "orderEnumInput", "orderNumEnum", "orderRecord",
-		"orderPartial", "orderPick", "orderBox", "orderKeyed"}
+		"orderPartial", "orderPick", "orderBox", "orderKeyed", "orderSorted", "orderNumSorted", "orderNullableEnum", "orderClass", "orderProto", "orderVoidProp"}
 	e := emitSchemas(t, root, schemaFixtures+"typed.ts", camels)
 	if e.exit != 0 {
 		t.Fatalf("the emitter exited %d:\n%s", e.exit, e.stderr)
@@ -155,6 +155,30 @@ func TestTypeScriptSchemaEmitterReadsTheSupportedSubset(t *testing.T) {
 	}
 	if want := `{"additionalProperties":{"items":{"type":"string"},"type":"array"},"type":"object"}`; compact.String() != want {
 		t.Errorf("Record<string, string[]> emitted %s, want %s", compact.String(), want)
+	}
+
+	// The worker's validator ignores `enum`, so no accepted/refused case below can see it: the emitted shape is pinned instead, with
+	// the members sorted whatever order the source declares them in, and `null` appended last for a nullable union.
+	for entry, want := range map[string]string{
+		"order_enum_input":    `{"enum":["a","b"],"type":"string"}`,
+		"order_sorted":        `{"enum":["aa","mm","zz"],"type":"string"}`,
+		"order_num_sorted":    `{"enum":[4,30,200],"type":"number"}`,
+		"order_num_enum":      `{"enum":[1,2],"type":"number"}`,
+		"order_nullable_enum": `{"enum":["x","y",null],"type":["string","null"]}`,
+		// A property named __proto__ is a key of `properties` like any other, not lost to the prototype setter.
+		"order_proto": `{"additionalProperties":true,"properties":{"__proto__":{"type":"string"},"id":{"type":"string"}},"required":["__proto__","id"],"type":"object"}`,
+		// A class instance: its public members, optional ones not required.
+		"order_class": `{"additionalProperties":true,"properties":{"id":{"type":"string"},"n":{"type":"number"}},"required":["id"],"type":"object"}`,
+		// `string | void` is optional, like `string | undefined`.
+		"order_void_prop": `{"additionalProperties":true,"properties":{"id":{"type":"string"},"v":{"type":"string"}},"required":["id"],"type":"object"}`,
+	} {
+		var got bytes.Buffer
+		if err := json.Compact(&got, e.schemas[entry].Params); err != nil {
+			t.Fatalf("%s: %v", entry, err)
+		}
+		if got.String() != want {
+			t.Errorf("%s emitted %s, want %s", entry, got.String(), want)
+		}
 	}
 
 	full := fullOrder()
@@ -243,6 +267,12 @@ func TestTypeScriptSchemaEmitterReadsTheSupportedSubset(t *testing.T) {
 		{"order_box", `{"v":[1]}`, "v.0", "type"},
 		{"order_keyed", `{"x":1,"y":2}`, "", ""},
 		{"order_keyed", `{"x":1}`, "y", "required"},
+		{"order_class", `{"id":"a"}`, "", ""},
+		{"order_class", `{}`, "id", "required"},
+		{"order_proto", `{"id":"a","__proto__":"p"}`, "", ""},
+		{"order_proto", `{"id":"a","__proto__":1}`, "__proto__", "type"},
+		{"order_proto", `{"id":"a"}`, "__proto__", "required"},
+		{"order_void_prop", `{"id":"a"}`, "", ""},
 	}
 	for _, c := range cases {
 		v := violation(t, e, c.entry, c.input)
@@ -286,6 +316,11 @@ var unsupportedCases = []struct{ camel, reason string }{
 	{"optionalString", "would refuse the {} an omitted input"},
 	{"restOne", "a rest parameter"},
 	{"restTuple", "a rest parameter"},
+	{"classPrivate", `the property "secret" is private or protected`},
+	{"classProtected", `the property "shared" is private or protected`},
+	{"classHash", `the property "#hidden" is private or protected`},
+	{"classParamProp", `the property "token" is private or protected`},
+	{"voidUnionRequired", "would refuse the {} an omitted input"},
 	{"recordNever", "the type never"},
 	{"neverField", "the type never"},
 	{"nullTop", "standalone null, undefined or void"},

@@ -87,7 +87,8 @@ const sdkReal = real(sdkIndex);
 // can be neither `undefined` nor a function, so those are never in the way), or throws Unsupported.
 
 const isUndefinedLike = (t) => (t.flags & (F.Undefined | F.Void)) !== 0;
-const hasUndefined = (t) => t.isUnion() && t.types.some((m) => m.flags & F.Undefined);
+// `T | void` is optional like `T | undefined`: a value of type void is undefined at run time, and JSON carries neither.
+const hasUndefined = (t) => t.isUnion() && t.types.some((m) => m.flags & (F.Undefined | F.Void));
 
 function toSchema(type, depth, inProgress) {
   if (depth > MAX_DEPTH) unsupported(`the type is nested deeper than ${MAX_DEPTH} levels`);
@@ -177,10 +178,17 @@ function objectSchema(type, depth, inProgress) {
     }
     // `{}` and an interface with no members admit every non-nullish value, wider than "an object": no constraint is stated.
     if (props.length === 0) return {};
-    const properties = {};
+    // No prototype: a property named `__proto__` must be a key of this map, not the setter that replaces its prototype.
+    const properties = Object.create(null);
     const required = [];
     for (const p of props) {
       if (p.escapedName.startsWith("__@")) unsupported("a symbol-keyed property");
+      // A class instance's private, protected and #private members are not part of what JSON carries, and getPropertiesOfType returns
+      // them. Their accessibility is on the declaration (the symbol's flags do not carry it), so read it there. Omitting the entry is
+      // the conservative reading: listing them as required would refuse every start.
+      if (p.declarations?.some((d) => (ts.getCombinedModifierFlags(d) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) !== 0 || (d.name && ts.isPrivateIdentifier(d.name)))) {
+        unsupported(`the property ${JSON.stringify(p.name)} is private or protected (a class instance)`);
+      }
       const pt = checker.getTypeOfSymbol(p);
       if (pt.getCallSignatures().length) unsupported(`the property ${JSON.stringify(p.name)} is a function (a method, or a type like Date or Map)`);
       let optional = (p.flags & ts.SymbolFlags.Optional) !== 0 || hasUndefined(pt) || (pt.flags & (F.Any | F.Unknown)) !== 0;
@@ -275,6 +283,8 @@ for (const { entry, camel } of wanted) {
   }
 }
 
+// Keys sorted at every level, except that JS enumerates integer-like keys ("2", "10") numerically first whatever the insertion order;
+// the output is still one fixed order for one input, which is what the deploy needs.
 const sortKeys = (v) => {
   if (Array.isArray(v)) return v.map(sortKeys);
   if (v && typeof v === "object") return Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])]));

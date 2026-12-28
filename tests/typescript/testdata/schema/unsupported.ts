@@ -18,6 +18,24 @@ interface WithMethod {
   id: string;
   run(): void;
 }
+class WithPrivate {
+  id = "";
+  private secret = 1;
+}
+class WithProtected {
+  id = "";
+  protected shared = 2;
+}
+class WithHash {
+  id = "";
+  #hidden = 3;
+}
+class WithParamProp {
+  constructor(
+    public id: string,
+    private token: string,
+  ) {}
+}
 type Deep = { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: { a: string } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } };
 type Order = { id: string };
 
@@ -59,3 +77,8 @@ export const methodField = workflow(async (_ctx, input: WithMethod) => input);
 export const notAWorkflow = async (_ctx: unknown, input: { id: string }) => input;
 export function plainFunction(): void {}
 export const localWorkflow = ((fn: (ctx: unknown, input: { id: string }) => unknown) => fn)(async (_ctx, input) => input);
+export const classPrivate = workflow(async (_ctx, input: WithPrivate) => input);
+export const classProtected = workflow(async (_ctx, input: WithProtected) => input);
+export const classHash = workflow(async (_ctx, input: WithHash) => input);
+export const classParamProp = workflow(async (_ctx, input: WithParamProp) => input);
+export const voidUnionRequired = workflow(async (_ctx, input: { id: string } | void) => input);

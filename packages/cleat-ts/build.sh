@@ -7,7 +7,7 @@
 # module's export for it is the camelCase form (place_order -> placeOrder) and its WIT name the kebab-case form
 # (place-order). The language label stamped into the module is "javascript" (engine.WasmtimeLanguages).
 #
-# Run packages/cleat-ts/bootstrap.sh first: it installs the pinned javy and esbuild, verified against toolchain.lock.
+# Run packages/cleat-ts/bootstrap.sh first: it installs the pinned javy, esbuild and typescript, verified against toolchain.lock.
 #
 # Exit: 0 built; 1 the static check refused the source; 2 UNMEASURED (a tool or input is missing, or a build step
 # failed): a failure of the setup, not a finding about the workflow.
@@ -194,7 +194,7 @@ PY
 schema="$W/$out.wasm.schema.json"
 rm -f "$schema"
 rc=0
-node schema-emitter.mjs "$SRC_ABS" "$W/$out.exports" "$schema" "$HERE/index.ts" || rc=$?
+node schema-emitter.mjs "$SRC_ABS" "$exports_file" "$schema" "$HERE/index.ts" || rc=$?
 case "$rc" in
   0) ;;
   2) unmeasured "the entry-point schema emitter could not run (see above)" ;;

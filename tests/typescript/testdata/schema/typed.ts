@@ -21,6 +21,19 @@ interface Order {
   nested: { deep: { flag: boolean } };
 }
 
+class Pub {
+  id = "";
+  n?: number;
+}
+interface WithProto {
+  id: string;
+  __proto__: string;
+}
+interface WithVoid {
+  id: string;
+  v: string | void;
+}
+
 type Alias = { name: string };
 interface Box<T> {
   v: T;
@@ -45,3 +58,10 @@ export const orderPartial = workflow(async (_ctx, input: Partial<{ a: string; b:
 export const orderPick = workflow(async (_ctx, input: Pick<Order, "id" | "paid">) => input);
 export const orderBox = workflow(async (_ctx, input: Box<string[]>) => input);
 export const orderKeyed = workflow(async (_ctx, input: Record<"x" | "y", number>) => input);
+// Literals no earlier entry created, declared out of order: TypeScript orders a union's members by type id, i.e. by first appearance.
+export const orderSorted = workflow(async (_ctx, input: "zz" | "mm" | "aa") => input);
+export const orderNumSorted = workflow(async (_ctx, input: 30 | 4 | 200) => input);
+export const orderNullableEnum = workflow(async (_ctx, input: "x" | "y" | null) => input);
+export const orderClass = workflow(async (_ctx, input: Pub) => input);
+export const orderProto = workflow(async (_ctx, input: WithProto) => input);
+export const orderVoidProp = workflow(async (_ctx, input: WithVoid) => input);
