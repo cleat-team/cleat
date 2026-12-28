@@ -54,9 +54,11 @@ import (
 //
 //export goGuestStderrWrite
 func goGuestStderrWrite(id C.uintptr_t, buf *C.uchar, n C.size_t) C.ptrdiff_t {
-	ret := C.ptrdiff_t(n)
-	if uint64(n) > uint64(1<<63-1) {
-		ret = C.ptrdiff_t(1<<63 - 1)
+	// maxPtrdiff is the largest ptrdiff_t on this target (2^63-1 on 64-bit, 2^31-1 on 32-bit), so the constant fits either.
+	const maxPtrdiff = ^uint(0) >> 1
+	ret := C.ptrdiff_t(maxPtrdiff)
+	if uint64(n) <= uint64(maxPtrdiff) {
+		ret = C.ptrdiff_t(n)
 	}
 	if n == 0 || buf == nil {
 		return ret

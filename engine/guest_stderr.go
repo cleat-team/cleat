@@ -36,7 +36,7 @@ type guestStderr struct {
 }
 
 // newGuestStderr returns a writer to w that keeps at most budget bytes. The caller resolves a nil w and a budget <= 0 (see
-// wasmtimeBackend.guestStderrOptions), so this function has nothing to default.
+// wasmtimeBackend.installGuestWasi), so this function has nothing to default.
 func newGuestStderr(w io.Writer, budget int) *guestStderr {
 	return &guestStderr{w: w, budget: budget, done: make(chan struct{})}
 }

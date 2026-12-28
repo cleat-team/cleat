@@ -79,10 +79,10 @@ func coreStderrWat(chunks int) string {
 func newStderrTestBackend(t *testing.T, budget int) (*wasmtimeBackend, *lockedBuffer) {
 	t.Helper()
 	sink := &lockedBuffer{}
-	root := newDeadlineTestBackend(t)
-	root.guestStderrSink = sink
-	root.guestStderrBudget = budget
-	return root.PerExecution(0).(*wasmtimeBackend), sink
+	parent := newDeadlineTestBackend(t)
+	parent.guestStderrSink = sink
+	parent.guestStderrBudget = budget
+	return parent.PerExecution(0).(*wasmtimeBackend), sink
 }
 
 // awaitWriterReleased waits for every writer the execution installed to be released, with a bound and no sleep. wasmtime releases it when the store
@@ -109,6 +109,8 @@ func runCoreStderr(t *testing.T, budget, chunks int) (string, []*guestStderr) {
 	if res == nil {
 		t.Fatal("Execute returned no result")
 	}
+	// Wait for the release first, so the read does not depend on wasmtime delivering the bytes synchronously.
+	awaitWriterReleased(t, b.guestStderrs)
 	return sink.String(), b.guestStderrs
 }
 
@@ -138,6 +140,7 @@ func runComponentStderr(t *testing.T, budget int, viaExecute bool) (string, []*g
 	if res == nil || !strings.Contains(string(res.Result), `"ok":true`) {
 		t.Fatalf("component did not complete with {\"ok\":true}: %+v", res)
 	}
+	awaitWriterReleased(t, b.guestStderrs)
 	return sink.String(), b.guestStderrs
 }
 
