@@ -93,7 +93,7 @@ var (
 	heartbeatInterval = flag.Duration("heartbeat", 5*time.Second, "How often a worker proves it is alive. This ALSO sets two expiry windows unless --reclaim-timeout overrides the first: a run is reclaimable after heartbeat + a 30s tolerated-stall margin + 2x the database-call deadline + a fixed SQL Server reconnect allowance + the retry interval + 1s of slack (about 47s at the default -- raised from ~14.5s, cleat#3258, to actually cover a real multi-second database-network stall rather than only one up to one heartbeat interval long), and a worker's membership lease expires on a related shape. Raising --heartbeat to survive a longer database outage therefore also delays how quickly a genuinely dead worker's runs are picked up -- use --reclaim-timeout to separate those. It must stay below 150s: past that a stalled worker can be invisible to a secret writer and not know it (cleat#2167), so the worker refuses to start.")
 	reclaimTimeout    = flag.Duration("reclaim-timeout", 0, "How long a run may go without a heartbeat before another worker may claim it. 0 (the default) derives it from --heartbeat (about 47s at the 5s default; see --heartbeat's own help for the formula), which is the historical behaviour and changes nothing. Set it to decouple the two: the heartbeat is how often a live worker checks in, this is how long a DEAD one's work stays stranded, and a database outage stops the heartbeat without the worker being dead. Sizing it to a failover window (tens of seconds for streaming replication, longer for managed Multi-AZ) buys outage tolerance at the cost of that much extra delay before a crashed worker's runs are recovered. Refused if below the derived default for the current --heartbeat, which would reap runs whose workers are heartbeating normally. Does NOT move the worker-membership lease, which is a different question -- which workers exist, for shard distribution -- and still follows --heartbeat.")
 	pollInterval      = flag.Duration("poll", 500*time.Millisecond, "Poll interval when no work. Also how often a run held through a store-driven wait (a signal or a promise; --resident-max-runs) checks the store, which is what bounds how long a signal, or a promise settlement, can wait on a held run")
-	idlePassPeriod    = flag.Duration("idle-pass-period", 30*time.Second, "How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for (its own tenant included, and a deployment with one tenant too). A pass that is not finished goes straight on to the next --claim-tenants-per-tick tenants with no sleep. The first five completed empty passes sleep 1x..5x --poll; from the sixth on the sleep is this period. 0 restores the per-tick backoff (up to 6x --poll). A negative value stops the worker at startup. A period at or below --poll makes an idle worker sweep every tenant almost continuously. --idle-pass-period applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. The cost: on SQL Server, and on PostgreSQL when its NOTIFY listener is down or disabled, a new run in an idle tenant waits up to one period (cleat#3552)")
+	idlePassPeriod    = flag.Duration("idle-pass-period", 30*time.Second, "How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for (its own tenant included, and a deployment with one tenant too). A pass that is not finished goes straight on to the next --claim-tenants-per-tick tenants with no sleep unless --idle-pass-chunk-gap is set. The first five completed empty passes sleep 1x..5x --poll; from the sixth on the sleep is this period. 0 restores the per-tick backoff (up to 6x --poll). A negative value stops the worker at startup. A period at or below --poll makes an idle worker sweep every tenant almost continuously. --idle-pass-period applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. The cost: on SQL Server, and on PostgreSQL when its NOTIFY listener is down or disabled, a new run in an idle tenant waits up to one period (cleat#3552)")
 	notifyChannel     = flag.String("notify-channel", "cleat_dispatch", "PostgreSQL NOTIFY channel for dispatch wake-up (empty disables)")
 	apiAddr           = flag.String("api-addr", "", "HTTP API listen address (e.g., :8080)")
 	// Off by default (empty) -- cleat#2345. A browser-based caller holding a
@@ -728,6 +728,13 @@ var (
 	listPlugins    = flag.Bool("list-plugins", false, "Print the plugins linked into this binary and exit. A plugin registers via init(), so this reports the import block in main.go -- see IMPROVEMENT-PLAN.md 3.315.")
 )
 
+// The flags that shape an idle worker's pass over the tenants (cleat#4712). A block of their own, beside the
+// one above, so adding them does not realign its columns.
+var (
+	idlePassChunkGap        = flag.Duration("idle-pass-chunk-gap", 0, "The least time an idle worker waits between two chunks of one pass over the tenants it claims for, when the pass is not finished (--claim-tenants-per-tick tenants a chunk). 0 (the default) goes straight on, so a pass over N tenants is about N/--claim-tenants-per-tick back-to-back chunks (63 at N=1,000 and 626 at N=10,000 with the default 16), which measured 1.3-1.9 s and 19-53 s of continuous queries on an idle database. A positive value spaces them out. The cost is the pass length: a pass takes (chunks-1) x this longer, which is how late a run in a tenant late in the rotation is first reached (625 x 20ms = 12.5 s at N=10,000), on every dialect, a wake or none. A NOTIFY, timer, signal or reclaim wake ends only the gap it lands in: it names no tenant, so the pass carries on from where it was and takes its remaining gaps. A pass of one chunk never waits. Must be below --idle-pass-period, which must be positive; a negative value stops the worker at startup. It applies to PostgreSQL and SQL Server and has no effect on MySQL, which is single-tenant and claims only its own tenant (cleat#4712)")
+	idlePassPeriodPerTenant = flag.Duration("idle-pass-period-per-tenant", 0, "Makes the sleep after a completed empty pass grow with the tenant count: from the sixth such pass the worker sleeps the longer of --idle-pass-period and this duration x the number of tenants it saw in its last pass. 0 (the default) is the flat --idle-pass-period. 189ms is the shape 1s/5.3 per tenant: 189 s at N=1,000 and 1,890 s at N=10,000. It holds the per-tenant claims an idle worker issues each second flat as tenants are added (per-tick calls to list the tenants and claim sticky runs are not scaled, so total statements fall more slowly). The cost is the same number as the revisit interval: on a dialect with no wake a new run in an idle tenant can wait up to the whole sleep (up to this duration x N), and a suspended timer due more than 15 minutes out is claimed up to that late. Needs a positive --idle-pass-period; a negative value stops the worker at startup. It applies to PostgreSQL and SQL Server and has no effect on MySQL, which is single-tenant and claims only its own tenant (cleat#4712)")
+)
+
 func applyChildBindingOverrideEnv() {
 	if *childBindingOverride == "" {
 		if env := os.Getenv("CLEAT_CHILD_BINDING_OVERRIDE"); env != "" {
@@ -787,6 +794,35 @@ func parseWriteAheadIntentOps(v *string) []string {
 func validateIdlePassPeriod(d time.Duration) error {
 	if d < 0 {
 		return fmt.Errorf("--idle-pass-period %v is negative; use 0 for the per-tick idle backoff or a positive duration", d)
+	}
+	return nil
+}
+
+// validateIdlePassChunkGap refuses a --idle-pass-chunk-gap no store could act on (cleat#4712): a negative
+// gap; a positive gap with --idle-pass-period 0, which turns the by-pass backoff off for every store; and a
+// gap at or above a positive period. That last one keeps the dispatch health interval, computed from the
+// period (dispatchHealthInterval), covering a gap wait. A store that cannot rotate (MySQL) is accepted:
+// the flag then does nothing, as --idle-pass-period does not either.
+func validateIdlePassChunkGap(gap, period time.Duration) error {
+	switch {
+	case gap < 0:
+		return fmt.Errorf("--idle-pass-chunk-gap %v is negative; use 0 for no gap or a positive duration below --idle-pass-period", gap)
+	case gap > 0 && period == 0:
+		return fmt.Errorf("--idle-pass-chunk-gap %v needs a positive --idle-pass-period: with --idle-pass-period 0 the worker keeps the per-tick idle backoff and never continues a pass", gap)
+	case period > 0 && gap >= period:
+		return fmt.Errorf("--idle-pass-chunk-gap %v is not below --idle-pass-period %v; a gap that long makes the dispatch loop look stale, use a shorter gap", gap, period)
+	}
+	return nil
+}
+
+// validateIdlePassPeriodPerTenant refuses a negative --idle-pass-period-per-tenant, and a positive one with
+// --idle-pass-period 0 (the per-tick backoff has no period to scale). Zero is the flat period (cleat#4712).
+func validateIdlePassPeriodPerTenant(perTenant, period time.Duration) error {
+	switch {
+	case perTenant < 0:
+		return fmt.Errorf("--idle-pass-period-per-tenant %v is negative; use 0 for the flat --idle-pass-period or a positive duration", perTenant)
+	case perTenant > 0 && period == 0:
+		return fmt.Errorf("--idle-pass-period-per-tenant %v needs a positive --idle-pass-period: with --idle-pass-period 0 the worker keeps the per-tick idle backoff", perTenant)
 	}
 	return nil
 }

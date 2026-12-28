@@ -2830,6 +2830,17 @@ type Worker struct {
 	// reaches maxIdleTicks (cleat#3552). Zero (the struct's zero value) is the per-tick backoff; the 30 s
 	// default lives in the flag.
 	idlePassPeriod time.Duration
+	// idlePassChunkGap is the least wait between two continued chunks of one unfinished empty pass
+	// (cleat#4712). Zero (the struct's zero value, and the flag's default) is the burst: the next chunk goes
+	// straight on. A wake cuts the wait short. Reached only in by-pass mode (idleByPass).
+	idlePassChunkGap time.Duration
+	// idlePassPeriodPerTenant makes the by-pass sleep max(idlePassPeriod, this x tenant count) (cleat#4712).
+	// Zero is the flat period. READ: idlePassPeriodFor.
+	idlePassPeriodPerTenant time.Duration
+	// idleAfter is the seam the dispatch loop's idle waits take their timer from: nil is time.After. A test
+	// sets it to see every requested duration and to fire it without waiting. Only the idle sleep and the
+	// chunk gap use it.
+	idleAfter func(time.Duration) <-chan time.Time
 
 	// tenantRotation is the cursor the claim resumes from. Worker-local: see
 	// the type's doc for why there is no shared counter table.
@@ -3978,7 +3989,7 @@ func (w *Worker) startPluginBackground() {
 
 // maxIdleTicks caps the dispatch loop's progressive idle backoff at
 // maxIdleTicks * pollInterval. In by-pass mode (idleByPass) it is the number of rungs: from the
-// maxIdleTicks-th completed empty pass on, the sleep is --idle-pass-period instead.
+// maxIdleTicks-th completed empty pass on, the sleep is --idle-pass-period instead (or --idle-pass-period-per-tenant x the tenant count, when that is longer; cleat#4712).
 //
 // Package-scoped rather than function-local so a test can bind to the real
 // value instead of a copy: TestTheRunnableCountIsAskedOnlyAtFullBackoff asserts
@@ -3998,6 +4009,55 @@ func idleSleep(idleTicks int, poll, period time.Duration, byPass bool) time.Dura
 		idleTicks = maxIdleTicks
 	}
 	return time.Duration(idleTicks) * poll
+}
+
+// idlePassPeriodFor is the by-pass sleep from rung maxIdleTicks on: the flat period, or perTenant x tenants
+// when that is longer (cleat#4712). perTenant <= 0, an unknown tenant count (<= 0) and a zero period leave
+// the period as it is, so every default is today's behaviour. The product saturates at MaxInt64/2 so that
+// the health tracker's 6x interval (healthTracker.isStale) cannot overflow.
+func idlePassPeriodFor(period, perTenant time.Duration, tenants int) time.Duration {
+	if perTenant <= 0 || tenants <= 0 || period <= 0 {
+		return period
+	}
+	const ceiling = time.Duration(math.MaxInt64 / 2)
+	scaled := ceiling
+	if perTenant <= ceiling/time.Duration(tenants) {
+		scaled = perTenant * time.Duration(tenants)
+	}
+	return max(period, scaled)
+}
+
+// effectiveIdlePassPeriod is the by-pass period now: --idle-pass-period, raised to
+// --idle-pass-period-per-tenant x the tenant count the last rotating tick saw.
+func (w *Worker) effectiveIdlePassPeriod() time.Duration {
+	return idlePassPeriodFor(w.idlePassPeriod, w.idlePassPeriodPerTenant, w.tenantRotation.count())
+}
+
+// after is time.After through the idleAfter seam.
+func (w *Worker) after(d time.Duration) <-chan time.Time {
+	if w.idleAfter != nil {
+		return w.idleAfter(d)
+	}
+	return time.After(d)
+}
+
+// idleWait is the dispatch loop's one idle wait: d, cut short by shutdown (stop) or by any of the four
+// wakes (woke), after which the caller resets its ladder and polls now.
+func (w *Worker) idleWait(d time.Duration) (stop, woke bool) {
+	select {
+	case <-w.ctx.Done():
+		return true, false
+	case <-w.parentWakeCh:
+		return false, true // reset backoff, poll immediately
+	case <-w.notifyCh:
+		return false, true // PostgreSQL NOTIFY: reset backoff, poll immediately
+	case <-w.timerWakeCh:
+		return false, true // a timer this worker suspended came due (cleat#4491), or this worker accepted a signal (cleat#4507): poll now, not at the next rung of the ladder
+	case <-w.reclaimWakeCh:
+		return false, true // READ: reclaimWakeCh field doc above (cleat#4719): this worker's reaper reclaimed a run; the loop polls now
+	case <-w.after(d):
+		return false, false
+	}
 }
 
 // idleByPass reports whether the idle backoff counts passes. It needs a positive period,
@@ -4044,7 +4104,8 @@ func (w *Worker) dispatchLoop() {
 
 	const maxBatchSize = 20 // cap claims per query to avoid oversized batches
 	idleTicks := 0
-	healthWidened := false
+	// healthPeriod is the by-pass period the health interval was last set for; 0 = not widened yet.
+	var healthPeriod time.Duration
 
 	for {
 		// A backstop for every `continue` below that leaves a claim pass early: a reservation never outlives the pass that made it (cleat#4684).
@@ -4230,19 +4291,37 @@ func (w *Worker) dispatchLoop() {
 		if len(wfs) == 0 {
 			// No work found — progressive backoff.
 			byPass := w.idleByPass()
-			if byPass && !healthWidened {
-				// Before any sleep this branch takes in by-pass mode, so the tracker never judges a
-				// period-long sleep against 6x --poll (cleat#3552; READ: healthTracker.isStale).
-				w.healthTracker.setInterval("dispatch", dispatchHealthInterval(w.pollInterval, w.idlePassPeriod, true))
-				healthWidened = true
+			// The by-pass period: flat unless --idle-pass-period-per-tenant raises it (cleat#4712).
+			period := w.idlePassPeriod
+			if byPass {
+				period = w.effectiveIdlePassPeriod()
+				if period != healthPeriod {
+					// Before any sleep this branch takes in by-pass mode, so the tracker never judges a
+					// period-long sleep against 6x --poll (cleat#3552; READ: healthTracker.isStale). Set again
+					// when the period changes with the tenant count.
+					w.healthTracker.setInterval("dispatch", dispatchHealthInterval(w.pollInterval, period, true))
+					healthPeriod = period
+				}
 			}
 			if byPass && w.tenantRotation.passIncomplete() {
-				// The pass over the tenant list is not finished: the next chunk now, no sleep,
-				// idleTicks unchanged (cleat#3552).
+				// The pass over the tenant list is not finished: the next chunk now, idleTicks unchanged
+				// (cleat#3552). --idle-pass-chunk-gap, when set, is the least wait first (cleat#4712); a
+				// wake cuts that one gap short and resets the ladder. It names no tenant, so the pass carries on
+				// from the rotation cursor and takes its remaining gaps: a run in a later tenant is still up to
+				// (chunks - 1) x gap late.
+				if w.idlePassChunkGap > 0 {
+					stop, woke := w.idleWait(w.idlePassChunkGap)
+					if stop {
+						return
+					}
+					if woke {
+						idleTicks = 0
+					}
+				}
 				continue
 			}
 			idleTicks++
-			sleep := idleSleep(idleTicks, w.pollInterval, w.idlePassPeriod, byPass)
+			sleep := idleSleep(idleTicks, w.pollInterval, period, byPass)
 
 			// A zero claim has two meanings and this loop cannot tell them
 			// apart: ClaimWorkflows uses FOR UPDATE SKIP LOCKED (READPAST on
@@ -4280,18 +4359,12 @@ func (w *Worker) dispatchLoop() {
 						"poll_interval", w.pollInterval)
 				}
 			}
-			select {
-			case <-w.ctx.Done():
+			stop, woke := w.idleWait(sleep)
+			if stop {
 				return
-			case <-w.parentWakeCh:
-				idleTicks = 0 // reset backoff, poll immediately
-			case <-w.notifyCh:
-				idleTicks = 0 // PostgreSQL NOTIFY: reset backoff, poll immediately
-			case <-w.timerWakeCh:
-				idleTicks = 0 // a timer this worker suspended came due (cleat#4491), or this worker accepted a signal (cleat#4507): poll now, not at the next rung of the ladder
-			case <-w.reclaimWakeCh:
-				idleTicks = 0 // READ: reclaimWakeCh field doc above (cleat#4719): this worker's reaper reclaimed a run; the loop polls now
-			case <-time.After(sleep):
+			}
+			if woke {
+				idleTicks = 0
 			}
 			continue
 		}
