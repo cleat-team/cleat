@@ -72,8 +72,9 @@ What the code says a TypeScript start with bad input does:
   non-optional properties are `required` (`:183-205`). The message has the form `<field> (<rule>): <message>`
   (`internal/jsonschema/validate.go:30-35`), with `want <type>, got <type>` for a type mismatch (`:305`).
 
-So for `workflow<Order, ...>` with `interface Order { id: string; quantity: number }` (the shape of
-`tests/typescript/testdata/schema/order.ts`), the code predicts: `{"input":{"id":"A1","quantity":"three"}}` is
+So for `workflow<Order, ...>` with `interface Order { id: string; quantity: number }` (the same
+`workflow<Order, ...>` form as `tests/typescript/testdata/schema/order.ts`, whose `Order` has different fields:
+`{ id: string; tags: string[]; qty?: number }`, so no test instance covers `quantity`), the code predicts: `{"input":{"id":"A1","quantity":"three"}}` is
 refused with HTTP 400, field `quantity`, rule `type`, error `quantity (type): want number, got string`; and
 `{"input":{"quantity":3}}` with field `id`, rule `required`. The error text is a prediction, not a quote. The repo's
 test checks the field and the rule, not the text, and it also checks the control that matters here: the same module

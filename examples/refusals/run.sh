@@ -19,7 +19,7 @@
 #   1  at least one row did not (a finding about the examples or the product)
 #   2  at least one row could not be measured: a missing toolchain, docker, or a failed setup step. This is a failure of the
 #      check, not a finding about the tree, and it is never the same status as 0.
-# A row that is DECLARED UNMEASURED (a feature that does not exist yet, named by its issue) does not change the exit status.
+# A row that is DECLARED UNMEASURED (a feature that cannot exist yet, or a row with no fixture yet, with the reason given) does not change the exit status.
 #
 # Environment:
 #   REFUSALS_BIN      a directory holding cleat, cleat-ts-check and cleat-worker. Unset: the runner builds fresh copies into a
@@ -206,7 +206,7 @@ row() { # row ID WANT_EXIT CMD FRAGMENT...   (CMD runs under bash -c in ENTRY_DI
   fi
 }
 
-declared_unmeasured() { # declared_unmeasured ID WHY: a row that cannot exist yet, named by its issue
+declared_unmeasured() { # declared_unmeasured ID WHY: a row that cannot exist yet, or has no fixture yet, with the reason
   if [ "$LIST" = 1 ]; then
     printf '%-34s DECLARED UNMEASURED  %s\n' "$1" "$2"
     return
