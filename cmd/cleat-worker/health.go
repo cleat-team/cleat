@@ -12,7 +12,7 @@ import (
 //	/readyz   /livez, AND started, AND not draining, AND the database answered its last bounded call.
 //	          503 means "do not send this worker traffic"; the process is left alone.
 //	/healthz  an alias of /livez, kept because callers exist.
-//	/api/admin/health  the same facts with the detail, behind authentication.
+//	/api/admin/health  the same facts with the detail, for an operator credential; any other key gets only the five public facts.
 //
 // The three unauthenticated bodies carry ONLY ok, degraded and reason codes (owner decision 2A on #2007):
 // no loop names, plugin names or messages, and no database error text. Degraded states (memory pressure,
@@ -202,14 +202,28 @@ func (s *apiServer) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, publicBody(true, nil, rep.degraded))
 }
 
-// handleAdminHealth is GET /api/admin/health: the facts the public bodies leave out. It is behind the
-// same authentication as the other /api/admin routes, and is exactly as open as they are.
+// handleAdminHealth is GET /api/admin/health: the facts the public bodies leave out. An operator credential
+// gets all of them (AdminHealthWire); any other caller gets only AdminHealthTenantWire, the facts the public
+// bodies already carry (cleat#5297). Both are 200.
 func (s *apiServer) handleAdminHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		s.writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	rep := s.worker.healthReport()
+	if !s.callerIsWorkerOperator(r) {
+		// A tenant key gets the five facts /livez and /readyz already publish and nothing else: the report holds
+		// no per-tenant datum, so the rest (loop and plugin names and messages, database error text and
+		// timings, migration names) is detail about the worker (cleat#5297).
+		s.writeJSON(w, http.StatusOK, AdminHealthTenantWire{
+			Live:     len(rep.notLive) == 0,
+			Ready:    len(rep.notReady) == 0,
+			NotReady: rep.notReady,
+			Degraded: rep.degraded,
+			Draining: rep.draining,
+		})
+		return
+	}
 	db := AdminHealthDatabaseWire{
 		Known:               rep.db.Known,
 		Reachable:           rep.db.Reachable,

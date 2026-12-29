@@ -14,6 +14,36 @@ import (
 	"github.com/google/uuid"
 )
 
+// operatorRefusal is the body of the 403 an operator-only admin route answers a caller with no operator
+// credential. requireProvisionOperator and requireWorkerOperator share it, so the two refusals are one text.
+const operatorRefusal = "this route requires an operator credential"
+
+// callerIsWorkerOperator reports whether the caller may use the worker-level admin routes: drain, the
+// retention sweep, the capability advertisement and the health detail (cleat#5297).
+//
+// With --require-auth=false there is no auth chain, so no operator key could be presented and every caller is
+// the one default tenant: the routes stay open, which the startup warning already says (adminAPIExposure).
+// With auth on, only an operator credential qualifies. A provision-scoped operator key never gets here,
+// because the operator middleware refuses it before the handler (auth.Operator.MayReach); only an
+// admin-scoped key reaches a worker-level route.
+func (s *apiServer) callerIsWorkerOperator(r *http.Request) bool {
+	if !s.requireAuth {
+		return true
+	}
+	_, isOperator := auth.OperatorFromContext(r.Context())
+	return isOperator
+}
+
+// requireWorkerOperator writes the 403 for a caller that is not a worker operator and reports false. It must
+// be the first thing a worker-level handler does, so a refused caller changes nothing.
+func (s *apiServer) requireWorkerOperator(w http.ResponseWriter, r *http.Request) bool {
+	if s.callerIsWorkerOperator(r) {
+		return true
+	}
+	s.writeError(w, http.StatusForbidden, operatorRefusal)
+	return false
+}
+
 // handleAdminRoutes routes /api/admin/instances/* requests.
 //
 // Every route below is gated on callerOwnsTarget: the admin operations are
@@ -525,7 +555,8 @@ func (s *apiServer) handleAdminOpError(w http.ResponseWriter, r *http.Request, e
 // PREDICATES so the two cannot drift -- see engine/retention_predicates.go.
 //
 // Gated on *enableAdminAPI like the other destructive admin routes, so it
-// inherits that exposure decision rather than making a new one.
+// inherits that exposure decision, and on an operator credential (cleat#5297):
+// a sweep deletes for the whole worker, so a tenant key is refused with 403.
 func (s *apiServer) handleRetentionSweep(w http.ResponseWriter, r *http.Request) {
 	if !*enableAdminAPI {
 		s.writeError(w, 404, "not found")
@@ -533,6 +564,10 @@ func (s *apiServer) handleRetentionSweep(w http.ResponseWriter, r *http.Request)
 	}
 	if r.Method != http.MethodPost {
 		s.writeError(w, 405, "method not allowed")
+		return
+	}
+	// Before the body is read: a refused caller decodes nothing and runs nothing (cleat#5297).
+	if !s.requireWorkerOperator(w, r) {
 		return
 	}
 
