@@ -452,7 +452,7 @@ var startupFetchDial fetchDialFunc
 
 func main() {
 	// The precompile child. Matched on os.Args[1] BEFORE flag parsing and before anything else main does, so no flag, workflow, HTTP route or environment reaches it: only an exec of this binary with
-	// exactly this first argument does, and the parent that does it is a worker with --component-precompile (see engine.ComponentPrecompile).
+	// exactly this first argument does, and the parent that does it is a worker with --component-precompile (see engine.ComponentPrecompile), for a component or, with --kind=core, a core module.
 	if len(os.Args) > 1 && os.Args[1] == engine.SerializeComponentArg {
 		os.Exit(engine.RunSerializeComponentChild(os.Args[2:], os.Stdout, os.Stderr))
 	}
@@ -3747,7 +3747,7 @@ func componentPrecompileOptionFromFlags(logger *slog.Logger) []engine.WasmtimeOp
 		logger.Warn("--component-precompile is on but its parallel setting is not usable; compiling in-process", "error", err)
 		return nil
 	}
-	logger.Info("component precompile in a child process is ON", "parallel_compilation", parallel, "why", reason, "child", exe)
+	logger.Info("component and core module precompile in a child process is ON", "parallel_compilation", parallel, "why", reason, "child", exe)
 	return []engine.WasmtimeOption{engine.WithWasmtimeComponentPrecompile(engine.ComponentPrecompile{
 		Executable:          exe,
 		Timeout:             *componentPrecompileTimeout,

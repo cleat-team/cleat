@@ -30,8 +30,10 @@
 #   scripts/check-test-only-code.sh --update     # rewrite the baseline
 #
 # The baseline exists because there is a backlog. New entries fail the build;
-# clearing the existing ones is tracked in IMPROVEMENT-PLAN.md. Removing an
-# entry from the baseline (by wiring the code up or deleting it) never fails.
+# clearing the existing ones is tracked in IMPROVEMENT-PLAN.md. Removing a line
+# from the baseline never fails, but wiring a symbol up while its line stays
+# DOES: the scan no longer reports it, so the line is stale (stale_entries,
+# cleat#1746) and the line has to go in the same change.
 
 set -uo pipefail
 

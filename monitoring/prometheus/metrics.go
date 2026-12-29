@@ -467,7 +467,7 @@ func New(cfg Config) (*Metrics, error) {
 
 	m.componentPrecompileFallbacks, err = meter.Int64Counter(
 		"cleat_component_precompile_fallbacks_total",
-		metric.WithDescription("Components a failed precompile child sent back to this worker to compile in-process, by the stage that failed (timeout, child_exit, record, artifact, deserialize, workdir, other). A rate here means --component-precompile is not protecting the worker's memory"),
+		metric.WithDescription("Components or core modules a failed precompile child sent back to this worker to compile in-process, by the stage that failed (timeout, child_exit, record, artifact, deserialize, workdir, other). A rate here means --component-precompile is not protecting the worker's memory"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cleat_component_precompile_fallbacks_total: %w", err)

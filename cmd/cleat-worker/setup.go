@@ -10120,11 +10120,11 @@ func (w *Worker) releaseForLimitsUnavailable(wf *engine.WorkflowInstance, cause 
 	w.returnToQueueAfterBackoff(wf)
 }
 
-// releaseForComponentCompileRefused returns a run to the queue because the precompile child that would have compiled its component was killed, almost certainly by the container's
-// memory limit (engine.ErrComponentCompileRefused). The guest never ran, so there is no outcome to record; the run is released, not failed, and it may be served by a worker with more
-// memory. It is released for the refusal's retry-after, which is also how long THIS worker refuses to start another child for that component.
+// releaseForComponentCompileRefused returns a run to the queue because the precompile child that would have compiled its component or core module was killed, almost certainly by the container's
+// memory limit, or (a core module only) ran past --component-precompile-timeout (engine.ErrComponentCompileRefused). The guest never ran, so there is no outcome to record; the run is released, not failed, and it may be served by a worker with more
+// memory. It is released for the refusal's retry-after, which is also how long THIS worker refuses to start another child for that component or module.
 //
-// ERROR, rate-limited per run, and counted on cleat_workflow_releases_total{check="component_compile_refused"} with the memory limit, the compile mode and the reason (child_killed, or low_headroom for an in-process compile the container had no memory left for) as labels: a deployment
+// ERROR, rate-limited per run, and counted on cleat_workflow_releases_total{check="component_compile_refused"} with the memory limit, the compile mode and the reason (child_killed; low_headroom for an in-process compile the container had no memory left for; timeout for a core module whose child ran past --component-precompile-timeout) as labels: a deployment
 // whose limit is too small for its component stops running that workflow here, and has to be able to see it.
 func (w *Worker) releaseForComponentCompileRefused(wf *engine.WorkflowInstance, cause error) {
 	ctx := context.Background()
@@ -10146,8 +10146,15 @@ func (w *Worker) releaseForComponentCompileRefused(wf *engine.WorkflowInstance, 
 	if w.shouldWarnUnservable(wf.ID, op, time.Now()) {
 		level = slog.LevelError
 	}
-	w.logger.Log(ctx, level,
-		"could not compile this workflow's component for want of memory; returning it to the queue rather than failing it",
+	// A component keeps its message verbatim; a core module names itself, and a timeout names the flag that bounded it.
+	msg := "could not compile this workflow's component for want of memory; returning it to the queue rather than failing it"
+	if ref != nil && ref.CoreModule {
+		msg = "could not compile this workflow's core module for want of memory; returning it to the queue rather than failing it"
+		if ref.Reason == engine.ComponentCompileRefusedTimeout {
+			msg = "could not compile this workflow's core module within --component-precompile-timeout; returning it to the queue rather than failing it"
+		}
+	}
+	w.logger.Log(ctx, level, msg,
 		"worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID,
 		"def_name", wf.DefName, "def_version", wf.DefVersion, "retry_after", retryAfter.Round(time.Second), "error", cause)
 	w.returnToQueueAfter(wf, retryAfter)

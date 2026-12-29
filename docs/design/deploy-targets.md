@@ -76,8 +76,8 @@ registered request type. The table resolves the field inventory called out in
 
 ## 4. Behaviour beyond the request fields
 
-- **READ.** The decoder accepts unknown JSON keys
-  (`cmd/cleat-worker/server.go:80-82,620`). The CLI must reject unsupported
+- **READ.** Until cleat#5318 the decoder accepted unknown JSON keys
+  (`cmd/cleat-worker/server.go:80-82,620`); the deploy route now refuses one with a 400. The CLI must reject unsupported
   options locally. In particular, the worker has no upload equivalent of
   `--force` (`cmd/cleat-worker/server.go:3508-3523`).
 - **DERIVED.** An HTTP upsert can clear a definition's deprecation state.
