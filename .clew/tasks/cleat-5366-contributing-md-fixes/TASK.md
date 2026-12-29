@@ -1,0 +1,17 @@
+cleat#5366: fix stale contributor docs — CONTRIBUTING.md (Go matrix, PyPI claim, SDK versions, AI-disclosure anchor, Discord) and the CLAUDE.md/ARCHITECTURE.md inventory drift
+
+Read cleat#5366, then at the pushed head: `CONTRIBUTING.md` (the test-matrix row ~:684; the AI-disclosure link ~:702; the "SDK versions: which numbers are load-bearing" section ~:755-805; the PyPI sentence ~:825; the Discord line ~:942), `CLAUDE.md` (`:25` and the repo-structure section), `ARCHITECTURE.md` (the engine file count sentence), `IMPROVEMENT-PLAN.md:890`, and the ground truth the docs describe: `go.mod` (`go` line), `.github/workflows/ci.yml` (its Go setup), `python-sdk/pyproject.toml` and whether `cleat-sdk` is on PyPI (do not call the network unless the PR needs it — state the PyPI claim from pyproject/`docs`/changelog evidence, or note UNMEASURED), the Rust/Java/TypeScript/C#/Python manifest versions (`crates/*/Cargo.toml`, `HostCalls.java`/build files, `packages/cleat-ts/package.json`, `python-sdk/pyproject.toml`), `.github/PULL_REQUEST_TEMPLATE.md` (the "AI disclosure" heading), a listing of `cmd/` (`ls cmd/`), `cleat/` (`ls cleat/`), `crates/` (`ls crates/`), and the file count under `engine/` (`find engine -name '*.go' | wc -l` or the equivalent the sentence counts — say which command). One PR; docs only.
+
+**1. CONTRIBUTING.md**
+- The Go test-matrix row says "Go (1.22/1.23/1.24 matrix)"; `go.mod` is `go 1.27.0` and CI uses `go-version-file`. Say what the repo's policy is (two-version policy per the owner's decision if the doc states one; otherwise the current Go version).
+- The SDK-version section says all SDKs carry one number `0.3.0` and that `cleat-sdk` is "still not on PyPI"; the manifests at the head say otherwise (Rust/Java 0.8.0, TypeScript omitted from the table). Update the table to the real versions and publishers at the head; rewrite the PyPI sentence (it is published) or state the evidence.
+- The AI-disclosure link `[AI disclosure](#ai-disclosure)` has no target in CONTRIBUTING.md; the heading lives in `.github/PULL_REQUEST_TEMPLATE.md` → link there.
+- "Discord (link coming soon)": remove the item or reword so it is not a promise.
+
+**2. CLAUDE.md / ARCHITECTURE.md / IMPROVEMENT-PLAN.md**
+- `CLAUDE.md` repo-structure inventory: `cmd/` lists 9 binaries but 14 exist (missing `cleat-coverage-controller`, `cleat-mcp`, `cleat-ts-check`, `cleat-ts-meta`, `cleat-ts-run`); `cleat/ai` does not exist (now `agentworkflow`; `dagrun` and `pluginclients` unlisted); `crates/` omits `cleat-js-link`, `cleat-js-plugin`; `engine/` "~174 files" is stale (count it). Re-derive every number at the head and state the command in the PR; the same engine count appears in `ARCHITECTURE.md` — fix both.
+- `CLAUDE.md:25` and `IMPROVEMENT-PLAN.md:890` cite `docs/review-status.md` in the present tense as a live doc-rot example; it was deleted 2026-08-10 (`fb4347d39`). Reword as a past-tense example to keep the warning.
+
+Verify: each count with the command and output in the PR; the repo's tree-scanning guards; no Go change, so no `go test`. Out of scope: NOTICE (owner decision), any other doc, code.
+
+PR: READY; `Closes #5366` on its own line; body Summary, Verification (each command with its result line), Deviations (or none), every file:line true at the pushed head; branch `feature/cleat-5366-contributing-md-fixes`; merge by the agent; never merge on red. Docs-only: light merge gate (D58).
