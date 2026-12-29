@@ -945,6 +945,50 @@ a drop's order.
 run can hold its own `admin.tenants`, and that row is not provably the one a tenant drop locks. A worker started without
 `--require-auth` now answers `403 incarnation_unauthenticated`, where the previous version served it.
 
+## The guarded drain helpers: where they can run
+
+`backendkit` carries the helpers that drive the routes above (cleat#3552): `DrainTenant` disables a tenant's schedules,
+cancels every unsettled run with `cancel-guarded` and suspends the tenant with `suspend-drained`; `DropTenantDrained` sends
+the fenced `drop-drained`; `BackOutDrain` and `RestoreSchedules` undo a drain, or find that its drop already happened. They
+send only the guarded routes, and never the plain `/cancel`, `/suspend`, `/resume`, schedule enable or disable, or `DELETE`.
+
+**The guarded drain is available on no deployment until D-I's coverage mechanism is enabled.** A drain may cancel runs and
+suspend a tenant only when it knows no schedule can start another run behind it, and it knows that only from a schedule
+listing that says so: `X-Cleat-Schedules-Guarded: true` on a complete `200`. Today a worker can set that header only if it is
+
+- unsharded, with no `--plugin-db` (a sharded or split worker holds a withheld gate and never marks a listing), and on
+  PostgreSQL or SQL Server (the MySQL worker refuses `--coverage-controller-url`);
+- started with `--coverage-controller-url` and `CLEAT_COVERAGE_ENROLLMENT_TOKEN`, so that it is enrolled with the schedule
+  coverage controller; and
+- started with `--coverage-engine-alias` and `CLEAT_COVERAGE_ADMISSION_TOKEN` (a different credential from the enrollment
+  token), which together name its lineage and prove it to the controller's admission routes. Setting only one of the two is a
+  refusal to start.
+
+Against any other deployment `DrainTenant` cancels nothing: it returns `ErrDrainUnsupported` with `UnguardedListings` set
+after its stall wait. A fleet that serves the guarded schedule routes only on some workers, or answers
+`501 incarnation_lock_unavailable`, ends the same way (`LockUnavailable`), and a restore that meets that `501` leaves the
+drain record `restoring`: a `501` settles nothing.
+
+**The audit loss is accepted by the helper.** Every `drop-drained` the helpers send carries `X-Audit-Loss: accepted`: the
+helper's signature has no audit disposition, so it records, between the operator's audit export and the drop, the caller's
+acceptance of the loss of the tenant's audit rows with the tenant. The export therefore **precedes** `DropTenantDrained`;
+nothing in the helper can check that it happened.
+
+**Where the guarded drain is not available, and the deployment is unsharded and meets the co-location precondition below,
+use the plain two-step drop** through `SuspendTenant` and `DropTenant` (with `AcceptAuditLoss()`), after the operator's audit
+export. Stop the application's own starts and cancels first, and let the tenant's runs settle: the plain `DELETE` acts on
+whatever the tenant is when it arrives.
+
+**The co-location precondition**, for the plain `DELETE` and for every verb that drops: no worker that serves or has served
+the engine database ran with `--plugin-db`, or with a shards file listing it beside another database; or every such other
+database holds no row of the tenant. It is established from evidence that covers past workers and every shards file ever
+deployed, as well as the current ones: the configuration history, or a read of each such database. **Where that history is
+missing, the precondition is not established, and the `DELETE` is an engine-only delete:** it deletes the tenant from the
+engine database and nothing else, and whatever the tenant has in the plugin database or in the other shard stays behind.
+
+**A sharded worker serves no tenant drop** (`501`: it has no tenant provisioner). That does not cover a `DELETE` served by an **unsharded** worker on a database that is or was a shard: that worker serves
+the route, and the precondition above is what makes it safe.
+
 ## Acting on another tenant
 
 `/api/admin/tenants/{tenant}/instances/{id}/…` is the same four operations addressed at an explicit tenant.
