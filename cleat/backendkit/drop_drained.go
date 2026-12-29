@@ -29,11 +29,17 @@ const ddPollInterval = 5 * time.Second
 // DrainOptions.ClockOnly says to. A reply lost in transit is answered by resending the identical recorded request,
 // never a new authorization.
 //
-// A tenant that is already gone is not an error. A drop-plan 404, or another incarnation behind the id, is read as
-// "dropped": the recorded request is resent once for the audit heads, and a call whose record holds no drop to resend
-// returns ErrTenantNotFound (a tenant this drain never dropped) or ErrTenantReplaced. Because a resend is judged as a
-// first send, a fenced resend that meets a tenant recreated and suspended since returns ErrFenceMoved: that error is
-// not proof that nothing was dropped.
+// A tenant that is already gone is read from one drop-plan read (or, after a guarded drop-drained 404 or 409
+// incarnation_moved, from one more) and answered by what the record holds, as droppedResult does:
+//   - gone, and the record holds a drop: the recorded request is resent, identical, until a guarded reply arrives or the
+//     call ends. The result is the reply's heads when it carried them, otherwise DropResult{}, and the error is nil.
+//   - gone, and the record holds no drop (this drain never authorized one): ErrTenantNotFound, with nothing sent.
+//   - another incarnation behind the id: NOTHING is sent, so the replacement sees no request. The error is always
+//     ErrTenantReplaced; the result is DropResult{Replaced: true} when the record holds a drop (the incarnation this
+//     drain was bound to is gone) and DropResult{} when it holds none.
+//
+// Because a resend is judged as a first send, a fenced resend that meets a tenant recreated and suspended since returns
+// ErrFenceMoved: that error is not proof that nothing was dropped.
 //
 // Every request goes through base, the provision-scoped client, and carries X-Confirm and X-Audit-Loss: accepted. The
 // signature carries no audit disposition, so the helper records the caller's acceptance of the audit loss between the
