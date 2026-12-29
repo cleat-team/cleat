@@ -37,7 +37,7 @@ and it is not for 0.5.0 to 0.6.0 (see
 2. [Database Connection Issues](#2-database-connection-issues)
 3. [Replay Divergence Debugging](#3-replay-divergence-debugging)
 4. [Plugin Issues](#4-plugin-issues)
-5. [Worker Scaling and Performance](#5-worker-scaling--performance)
+5. [Worker Scaling and Performance](#5-worker-scaling-and-performance)
 6. [Common Error Codes](#6-common-error-codes)
 
 ---
@@ -57,7 +57,7 @@ cleat vet ./workflows/my-workflow/
 ```
 
 The output includes an error code (E001--E021). Each code maps to a specific violation.
-See the [complete error code reference](#61-determinism-violation-codes-e001-e021) below.
+See the [complete error code reference](#61-determinism-violation-codes-e001--e021) below.
 
 **Fix: How to resolve**
 
@@ -188,7 +188,7 @@ export CLEAT_DATABASE_URL="postgres://user:pass@host:5432/cleat?sslmode=require"
 export CLEAT_DATABASE_URL="postgres://user:pass@host:5432/cleat?sslmode=require"
 ```
 
-See [Credentials](engine/credentials.go) for the full resolution logic.
+See [Credentials](../engine/credentials.go) for the full resolution logic.
 
 ---
 
@@ -316,7 +316,7 @@ cleat-worker --db "sqlserver://host:1433?database=cleat&encrypt=disable&trusted_
   `sqlserver://host:1433?instance=INSTANCENAME&database=cleat`.
 
 Connection pools are configured per-tenant when using MSSQL RLS; see
-[mssql_store.go](engine/mssql_store.go) for details.
+[mssql_store.go](../engine/mssql_store.go) for details.
 
 ---
 
@@ -338,7 +338,7 @@ or a transaction isolation issue.
 - **MySQL**: `SKIP LOCKED` is supported in MySQL 8.0+ and MariaDB 10.6+.
   Older versions will return a syntax error.
 - **MSSQL**: `SKIP LOCKED` syntax differs slightly. The engine's `READPAX`
-  hint is used instead; see [mssql_store.go](engine/mssql_store.go).
+  hint is used instead; see [mssql_store.go](../engine/mssql_store.go).
 
 The `SKIP LOCKED` query is the core claim pattern:
 
@@ -620,7 +620,7 @@ called in dependency order.
    engine loads plugins in topological order; if a dependency is missing, the
    plugin fails to initialise.
 
-See [Plugin Reference](plugin/plugin.go) for the `Plugin` interface and
+See [Plugin Reference](../plugin/plugin.go) for the `Plugin` interface and
 `PluginInfo` structure.
 
 ---
@@ -709,7 +709,7 @@ cleatctl plugin status
 
 **Long-term solution**: Compile plugins as WASM modules instead of linking them
 into the worker binary. WASM provides process-level isolation, so a plugin crash
-cannot affect the worker or other plugins. See the [plugin recovery docs](plugin/recovery.go)
+cannot affect the worker or other plugins. See the [plugin recovery docs](../plugin/recovery.go)
 for details on the crash recovery boundary.
 
 ---
@@ -841,7 +841,7 @@ Monitor cache metrics:
    cleatctl versions gc --dry-run
    cleatctl versions gc  # remove --dry-run to apply
    ```
-   See [version_gc.go](engine/version_gc.go) for configuration.
+   See [version_gc.go](../engine/version_gc.go) for configuration.
 
 3. **Tune the LRU eviction policy**: The cache evicts the least recently used
    entry when the max entries or max bytes limit is hit. High eviction rates
@@ -969,7 +969,7 @@ value is rejected with 400 before the row is touched.
   on the server side even though the response was not persisted.
 - `ErrPermanent` is never retried.
 
-See [engine/errors.go](engine/errors.go) for the implementation.
+See [engine/errors.go](../engine/errors.go) for the implementation.
 
 ---
 
@@ -987,7 +987,7 @@ On panic, the `PluginHealthTracker` marks the plugin unhealthy and subsequent
 invocations return the panic error without calling into the plugin. Restart
 the worker to recover.
 
-See [plugin/recovery.go](plugin/recovery.go) for panic recovery wrappers and
+See [plugin/recovery.go](../plugin/recovery.go) for panic recovery wrappers and
 the `PanicError` type.
 
 ---
@@ -1000,8 +1000,8 @@ the `PanicError` type.
 | WASM transformer pipeline | [WASM Compilation](explanation/wasm-compilation.md) |
 | Determinism rules | [Determinism Guide](determinism.md) |
 | Replay mechanism | [Execution Engine](explanation/execution-engine.md) |
-| Plugin interface and lifecycle | [Plugin Reference](plugin/plugin.go) |
+| Plugin interface and lifecycle | [Plugin Reference](../plugin/plugin.go) |
 | WASM sandbox and security | [Security Model](explanation/security-model.md) |
 | Worker configuration flags | [CLI Reference](reference/cli.md) |
-| Database schema | [Database Reference](reference/database.md) |
+| Database schema | [Database Reference](reference/database-backends.md) |
 | Testing workflows with replay | [Testing Workflows](how-to/test-workflows.md) |
