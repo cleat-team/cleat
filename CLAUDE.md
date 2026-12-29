@@ -1858,7 +1858,8 @@ to check a PR against before asking for a review.
 - `crates/` — Rust SDK (`cleat-sdk`, `cleat-macro`, `cleat-test`), Java SDK (`cleat-java`), and
   `cleat-js-link`, `cleat-js-plugin`; re-derive with `ls crates/`
 - `python-sdk/` — Python SDK
-- `packages/` — TypeScript SDK (`cleat-ts`) and C# SDK (`cleat-csharp`)
+- `packages/` — TypeScript SDK (`cleat-ts`) and C# SDK (`cleat-csharp`);
+  re-derive with `ls packages/`
 - `examples/` — Example workflows
 - `tests/` — Integration test suites (cluster, cross-language, integrity, plugin-harness,
   scale, soak, upgrade)

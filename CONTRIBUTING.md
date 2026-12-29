@@ -699,9 +699,10 @@ The AI review is advisory, not blocking. It exists to save reviewer time, not
 replace human judgment. Contributors may address AI feedback directly or
 respond with a rationale for why the suggestion does not apply.
 
-The PR template includes an [AI disclosure](.github/PULL_REQUEST_TEMPLATE.md#ai-disclosure) section. If AI/LLM
-tools assisted in creating the PR, this must be disclosed so the reviewer can
-calibrate accordingly.
+The PR template includes an
+[AI disclosure](.github/PULL_REQUEST_TEMPLATE.md#ai-disclosure) section. If
+AI/LLM tools assisted in creating the PR, this must be disclosed so the
+reviewer can calibrate accordingly.
 
 ### 4. Human review
 
@@ -767,7 +768,8 @@ owner decision 4 in cleat#2058, put on disk by cleat#2452, and
 `.github/workflows/publish-pypi.yml` is built around it: its own header says the
 whole repo is released under one tag, not a per-SDK `python-sdk/vX.Y.Z` tag. The
 TypeScript package and the two `cleat-js-*` crates do not take part: they sit at
-`0.0.0`. Only one of the SDKs below has a publisher at all. Values as read at
+`0.0.0`. Only two of the SDKs below have a publisher: Go, through the module
+proxy serving the tag, and Python, through a workflow. Values as read at
 `0e0f4fe9f` (2026-12-29):
 
 | SDK | version | set by | publisher |
@@ -810,7 +812,8 @@ overrides it is the publish path above: that workflow is designed around one
 number for the whole repo, so uniformity is worth more than an unclaimed first
 release. The cost was accepted rather than denied: if crate or npm publishing is
 wired up later, its first release is numbered above the number then on disk
-(cleat#2452 set it to `0.3.0`; it is `0.8.0` now).
+(cleat#2452 set it to `0.3.0`; re-derive the current number with
+`grep '^version' python-sdk/pyproject.toml`).
 
 Before cleat#2452 the values on disk were Python `0.2.0`, and Rust and Java
 `0.1.0`.
@@ -831,11 +834,12 @@ release branch before tagging, per #2058.
 
 Which registries the project depends on is decided by tier, and
 `.github/workflows/tier1-gate.yml` already states it: PyPI is accepted because
-python is tier 1; crates.io and Maven Central are not, because their languages
-are tier 2. TypeScript has been tier 1 since 2026-12-23 (cleat#4185), so its
-jobs depend on npm, but `@cleat/ts` is `private` and nothing publishes it.
-That is the reason the Rust and Java versions have no publisher, and it is a
-deliberate position rather than an oversight.
+python is tier 1; Maven Central is not, because Java is tier 2. TypeScript has
+been tier 1 since 2026-12-23 (cleat#4185), so its three jobs depend on npm and
+crates.io (and Node and the javy release), but `@cleat/ts` is `private` and
+nothing publishes it. Rust is not a tier-1 language, so nothing publishes the
+Rust crates either. That is the reason the Rust and Java versions have no
+publisher, and it is a deliberate position rather than an oversight.
 
 **The Python publish path's trigger and version-check were fixed in
 cleat#2127 — see IMPROVEMENT-PLAN 3.304.** `cleat-sdk` is on PyPI: 0.5.0 is
