@@ -5,7 +5,12 @@ issue. Every issue named here is still open. The report records, for 25 issues, 
 and the merged history already answer the issue's ask, and where they do not, what is still
 missing.
 
-Read on `develop` at `c6d3425c1e1517af6f330e74829e893dc9e5d61d` (2026-12-12).
+Read on `develop` at `c6d3425c1e1517af6f330e74829e893dc9e5d61d` (2026-12-12). Every present-tense statement below ("still open", "Open, still true (24)", the
+reconciliation row reading "**Still true**") is the state at that date.
+
+**Update 2026-12-29 (cleat#5365):** #3782 and #3792 have closed since this pass. Their entries
+under "Open, still true (24)" carry a dated note, and the "Still true" verdict for #3782 in the
+reconciliation table below is superseded by it. No other entry was re-checked.
 
 Refs #4931
 
