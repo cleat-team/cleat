@@ -540,7 +540,7 @@ entry_07() {
   row 07/py-valid-input-accepted 0 \
     'curl -sS --max-time 15 -w "\nHTTP %{http_code}\n" -H "Content-Type: application/json" -d "{\"input\":{\"order_id\":\"A1\",\"quantity\":3}}" "http://$API/api/workflows/typed_input_py/start"' \
     'HTTP 201' '"status":"ready"'
-  declared_unmeasured 07/ts-start-input "TypeScript, Rust, Java and C# build no input schema yet: cleat#5320 is open, so there is no refusal to measure"
+  declared_unmeasured 07/ts-start-input "TypeScript builds an input schema since cleat#5320 (READ: cmd/cleat/build_ts.go:186-190, cmd/cleat-worker/server.go:1391-1412); this runner has no TypeScript fixture, so no TypeScript start was measured"
   stop_worker
 }
 
