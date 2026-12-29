@@ -35,7 +35,7 @@ func TestDeploySortableStateKeysOnEveryDialect(t *testing.T) {
 			}
 			name := "sort-keys-" + uuid.NewString()
 			artifact, err := wasm.WriteMetadata(bareWASM, &wasm.Metadata{
-				WorkflowVersion: 1, SourceDigest: strings.Repeat("a", 64),
+				WorkflowVersion: 1, EntryPoints: []string{"run"}, SourceDigest: strings.Repeat("a", 64),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -75,7 +75,7 @@ func TestDeploySortableStateKeysOnEveryDialect(t *testing.T) {
 			}
 			// A rebuilt artifact can have different bytes with the same source digest.
 			artifact, err = wasm.WriteMetadata(bareWASM, &wasm.Metadata{
-				WorkflowVersion: 1, ABIVersion: 2, SourceDigest: strings.Repeat("a", 64),
+				WorkflowVersion: 1, ABIVersion: 2, EntryPoints: []string{"run"}, SourceDigest: strings.Repeat("a", 64),
 			})
 			if err != nil {
 				t.Fatal(err)
