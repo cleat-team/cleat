@@ -35,7 +35,7 @@ tenant keys a leaked key of one organisation must not be able to stop the shared
   `200`.
 
 **Only an admin-scoped operator key reaches these routes.** A provision-scoped operator key is refused by the
-operator layer before the handler runs (also `403`). Mint one with `cleatctl operator-key create --scope admin`.
+operator layer before the handler runs (also `403`). Mint one with `cleatctl --db "$DSN" operator-key create --description "what it is for"` (`admin` is the default scope; `--description` is required, and `--db` is a global flag that goes before the command name).
 
 With `--require-auth=false` there is no credential to present, so the routes are open to everyone who can reach
 the port, as they always were. The worker logs a warning at startup that says so. Enable the flag on a deployment
@@ -980,7 +980,7 @@ ordinary tenant API and are not affected by this flag.
 ```bash
 cleat-worker --db "$DATABASE_URL" --enable-admin-api ...
 
-# CLEAT_OPERATOR_KEY is an admin-scoped operator key (cleatctl operator-key create --scope admin);
+# CLEAT_OPERATOR_KEY is an admin-scoped operator key (minted with `cleatctl --db "$DSN" operator-key create --description "..."`, whose default scope is admin);
 # a tenant key is refused with 403.
 curl -X POST -H "Authorization: Bearer $CLEAT_OPERATOR_KEY" http://worker:8080/api/admin/drain
 ```

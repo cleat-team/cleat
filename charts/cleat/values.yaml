@@ -156,7 +156,8 @@ adminApi:
 # with 403 (cleat#5297), and the hook's `|| true` swallows that, so the pod would terminate without draining.
 # The chart cannot tell which kind of key it was given. Mint one against your database out of band
 # (there is no way for the chart to provision one for you):
-#   cleatctl operator-key create --scope admin
+#   cleatctl --db "$DSN" operator-key create --description "helm preStop drain"
+# (`admin` is the default scope, and `--description` is required. `--db` is a global flag and goes before the command name.)
 # Then either paste the result into adminApiKey below (the chart creates a
 # Secret for it) or store it in your own Secret and set existingSecret +
 # existingSecretKey instead.
