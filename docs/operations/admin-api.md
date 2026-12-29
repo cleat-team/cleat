@@ -56,8 +56,10 @@ carry `x-cleat-admin-api: true` even when the flag is off. See below for
 credential scope, concrete status codes, refusal reasons, and `X-Confirm`
 requirements.
 
-Scope was audited on 2026-09-24 from `cmd/cleat-worker/app.go`. The registrations
-now live in the inventory in `routes.go` and `routes_core.go`.
+Scope was first audited on 2026-09-24 from `cmd/cleat-worker/app.go`. The registrations
+now live in the inventory in `routes.go` and `routes_core.go`. The guarded-route rows at the end of the table were
+summarised on 2026-12-29 from their sections below, and checked against `routes_workflows.go`, `routes_core.go`,
+`plugins/scheduler/routes.go` and `auth/operator_scope.go`.
 
 | Operation or family | Scope and operational constraints |
 |---|---|
@@ -72,6 +74,10 @@ now live in the inventory in `routes.go` and `routes_core.go`.
 | Read tenant quota (`GET`) | **Admin** for any tenant. **Provision** for a tenant its principal created. Tenant keys get `403`. |
 | Create or replace tenant quota (`PUT`) | **Admin** for any tenant. **Provision** for a tenant its principal created. Tenant keys get `403`. |
 | Recovery key | **Admin-scoped operator key only.** A provision-scoped key or tenant key gets `403`. The tenant must have no live key. |
+| Guarded cancel (`cancel-guarded`) | **Tenant-scoped, tenant key.** Refused unless the tenant that holds the run is the incarnation the key authenticated as. A credential whose key resolves to no incarnation gets `403 incarnation_unauthenticated`. An operator key never reaches the route: it is confined to `/api/admin/*` and gets a plain `403` on this path. `501` on MySQL and on a sharded worker. See [guarded cancel](#guarded-cancel-cancel-guarded). |
+| Guarded schedule writes (`set-enabled-guarded`, core and `scheduler` plugin) | **Tenant-scoped, tenant key**, with the same incarnation rule and the same `403 incarnation_unauthenticated` for a key with no incarnation. An operator key is refused before the handler (a plain `403` on the core route, `401` on the plugin route). `501` on MySQL, and where the worker cannot take the tenant lock. See [guarded schedule writes](#guarded-schedule-writes-set-enabled-guarded). |
+| Drained suspend and drop (`suspend-drained`, `drop-drained`) | **Operator credential only.** **Admin** for any tenant. **Provision** for a tenant its principal created; any other tenant, or one that does not exist, gets `404`. A tenant key gets `403`. PostgreSQL and SQL Server only: `501` on MySQL and on a sharded worker. See [the drained routes](#guarded-suspend-drop-and-resume-the-drained-routes). |
+| Drained resume (`resume-drained`) | **Admin-scoped operator key only.** A provision-scoped key gets `403` at the scope gate, as does a tenant key. Same `501` on MySQL and on a sharded worker. See [the drained routes](#guarded-suspend-drop-and-resume-the-drained-routes). |
 
 The id-only tenant-scoped routes are checked by `callerOwnsTarget` before anything runs, and answer 404 (never
 403) for another tenant's workflow, so they do not confirm it exists. They sit behind the flag because they are
@@ -489,15 +495,18 @@ The `recovery-key` route requires an **admin-scoped operator key**. A provision-
 recovery path on 2026-12-17 (D-B). When the tenant has no live confirmed key, its creator can
 replay the matching create request to get a fresh provisional key.
 
+The rows are in the order the worker checks them, and a request that fails two checks gets the earlier row. The `400` and `413` share one row because the body-size check falls between the `400` checks on the id and the `400` checks on the body. The `404` and the three `409`s are decided inside the mint, under the tenant's row lock, in the order of their rows.
+
 | Result | When |
 |---|---|
-| `201` with `key_id`, **`secret` (shown once)**, `provisional: true`, `expires_at`, `valid_for_seconds: 900`, `Cache-Control: no-store` | the tenant has **no live key** and is not suspended |
-| `409 tenant_has_live_keys` with `live_keys` | the tenant can still act for itself. Nothing is minted. This includes a recovery key minted a moment ago that has not lapsed, so **at most one is outstanding** |
-| `409 tenant_suspended` | an operator suspended the tenant: resume it first |
+| `403` | not an admin-scoped operator key: a provision-scoped key at the route's scope gate, a tenant key in the handler |
+| `501` | no tenant provisioner on this worker: MySQL, or a sharded worker (the same `501` as the tenant lifecycle routes) |
+| `400`, `413` | in this order: the id is not a UUID or is the default tenant; `X-Confirm` is not the same id, typed back; a body over 4 KiB is `413`; the body is not exactly `{"reason": …}` with, optionally, a positive `incarnation`; the reason is unacceptable (below); or `incarnation` is not positive |
 | `404` | no such tenant, a dropped tenant (its row went with it) |
 | `409 incarnation_moved` | the body carried an `incarnation` and the tenant that holds this id now is another incarnation of it (it was dropped and recreated). Nothing is minted, and the refusal is logged and **not** written to the tenant's audit chain: that tenant is not the one the operator meant |
-| `400` | the id is not a UUID or is the default tenant; `X-Confirm` is not the same id, typed back; the body is not exactly `{"reason": …}` with, optionally, a positive `incarnation`; or the reason is unacceptable (below). A body over 4 KiB is `413` |
-| `403` | not an admin-scoped operator key |
+| `409 tenant_suspended` | an operator suspended the tenant: resume it first |
+| `409 tenant_has_live_keys` with `live_keys` | the tenant can still act for itself. Nothing is minted. This includes a recovery key minted a moment ago that has not lapsed, so **at most one is outstanding** |
+| `201` with `key_id`, **`secret` (shown once)**, `provisional: true`, `expires_at`, `valid_for_seconds: 900`, `Cache-Control: no-store` | the tenant has **no live key** and is not suspended |
 
 **`incarnation` is optional and binds the mint to one incarnation of the tenant.** It is compared with the tenant's
 row under the same lock as the "no live key" guard, so a drop and recreate cannot slip in between the compare and the
@@ -967,8 +976,14 @@ listing that says so: `X-Cleat-Schedules-Guarded: true` on a complete `200`. Tod
 
 Against any other deployment `DrainTenant` cancels nothing, and what it returns says which refusal it met:
 
-- a sharded or MySQL worker has no tenant provisioner and answers `501` on `drop-plan` itself, so the first read ends the
-  drain at once with `ErrDrainUnsupported` and `GateRefusals` set; it does not wait;
+- a MySQL worker attaches no incarnation to its key replies (it has no `admin.tenants` to read one from), so the first
+  step, the `GET /api/keys` probe, ends the drain at once with `ErrDrainUnsupported` and `LegacyPlans` set. Nothing is
+  cancelled, disabled or suspended, and it does not wait. Only when the tenant has no usable key (none stored, or one the
+  worker refuses with `401`) does that step take the lost-key read instead. That read is a `drop-plan`, which MySQL answers
+  `501`, and then the drain ends with `GateRefusals` set;
+- a sharded PostgreSQL or SQL Server worker has no tenant provisioner, but its key replies carry the incarnation, so the
+  probe passes. The first `drop-plan` read answers `501`, and the drain ends at once with `ErrDrainUnsupported` and
+  `GateRefusals` set; it does not wait;
 - an unsharded worker that is not configured as above serves `drop-plan` but marks no listing guarded: after its stall wait
   the drain ends `ErrDrainUnsupported` with `UnguardedListings` set;
 - a fleet in which some workers lack the guarded schedule routes answers the older ones with an unguarded `404`: the drain
