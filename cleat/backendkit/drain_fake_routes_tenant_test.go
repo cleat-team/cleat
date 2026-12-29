@@ -64,6 +64,10 @@ func (fw *fakeWorker) tenantAtLocked(tid string, ia int64) (*fwTenant, *fwResp) 
 	return t, nil
 }
 
+// fwNoTenantTable is the 501 of a worker on a dialect with no tenant row to lock (server.go
+// guardedNoTenantTable): a 501 WITHOUT `detail`, unlike incarnation_lock_unavailable's.
+const fwNoTenantTable = "this dialect has no tenant row to lock, so a guarded write is not available"
+
 var fwOldWorker404 = func() *fwResp { return fwErr(http.StatusNotFound, "not found") }
 
 // ---- cancel-guarded and cancel ----
@@ -87,6 +91,9 @@ func (fw *fakeWorker) rCancelGuarded(q *fwReq) (*fwResp, func() *fwResp) {
 		if fw.o.OldWorker || (n%2 == 0) != fw.o.MixedStartNew {
 			return fwOldWorker404(), nil
 		}
+	}
+	if fw.o.NoTenantTable {
+		return fw.guardedReply(q, fwErr(http.StatusNotImplemented, fwNoTenantTable)), nil
 	}
 	if fw.o.LockUnavailable {
 		return fw.guardedReply(q, fwGuardedErr(http.StatusNotImplemented, "this worker cannot take the tenant lock where the run is", "incarnation_lock_unavailable")), nil
@@ -136,7 +143,7 @@ func (fw *fakeWorker) rCancelGuarded(q *fwReq) (*fwResp, func() *fwResp) {
 			// defer segment reads `running` and is refused too. The marker is left as it is.
 			return fw.guardedReply(q, fwGuardedErr(http.StatusConflict, "workflow is in its defer phase", "defer_phase_in_progress"))
 		}
-		fw.markRunLocked(r)
+		fw.markRunLocked(r, body.Preemptive)
 		status := "cancellation_requested"
 		if body.Preemptive {
 			status = "cancelled"
@@ -145,23 +152,40 @@ func (fw *fakeWorker) rCancelGuarded(q *fwReq) (*fwResp, func() *fwResp) {
 	}
 }
 
-// markRunLocked is a cancel of a run that is not settled: a pending run is cancelled at once, any other
-// owes the phase a worker will run, so it is marked and `terminating`.
-func (fw *fakeWorker) markRunLocked(r *fwRun) {
-	if r.status == "pending" {
-		r.status = "cancelled"
+// markRunLocked is one cancel of a run that is not settled, and it follows the two forms of the store:
+//
+//   - cooperative (`preemptive` absent or false; engine RequestCancellation*): only the lease's
+//     cancellation flag is set. The status stays, no marker is written, and nothing settles until the guest
+//     reads the flag, which this fake's guests never do.
+//   - pre-emptive (engine CancelWorkflow*, preemptivelySettleTo): a run that owes a defer phase
+//     (deferPhaseOwed: a claimable status AND defers) is marked and goes `terminating`; any other run
+//     (no defers, or already `terminating`) takes the terminal status in one write, marker and lease
+//     cleared. A `terminating` run reaches this only through the unguarded /cancel, because cancel-guarded
+//     refuses on the marker first; that one write is the hazard the guard exists for (design 697).
+func (fw *fakeWorker) markRunLocked(r *fwRun, preemptive bool) {
+	if !preemptive {
+		r.cancelRequested = true
 		return
 	}
-	r.status, r.pendingTerminal, r.markedAt, r.pollsSinceMark, r.assignedTo = "terminating", "cancelled", fw.Clock.Now(), 0, ""
+	if fwClaimable(r.status) && r.owesDefers {
+		r.status, r.pendingTerminal, r.markedAt, r.pollsSinceMark, r.assignedTo = "terminating", "cancelled", fw.Clock.Now(), 0, ""
+		return
+	}
+	r.status, r.pendingTerminal, r.assignedTo = "cancelled", "", ""
 }
 
-// rCancel is the UNGUARDED /cancel, which is the hazard cancel-guarded exists for (design 697): it cancels
-// whatever holds the id, clears the markers of a `terminating` run (cutting its defers short) and re-marks
-// a claimed defer segment with a new deadline, fencing out the worker running it.
+// rCancel is the UNGUARDED /cancel (server.go handleCancel, CancelRequest{reason, preemptive}). Cooperative
+// it changes neither status nor marker; pre-emptive it is markRunLocked's second form, which on a
+// `terminating` run clears the marker (cutting its defers short) and on a claimed defer segment re-marks
+// it with a new deadline, fencing out the worker running it.
 func (fw *fakeWorker) rCancel(q *fwReq) (*fwResp, func() *fwResp) {
 	if fw.ownedRunLocked(q) == nil {
 		return fwErr(http.StatusNotFound, "not found"), nil
 	}
+	var body struct {
+		Preemptive bool `json:"preemptive"`
+	}
+	_ = json.Unmarshal(q.raw, &body)
 	return nil, func() *fwResp {
 		r := fw.runs[q.p1]
 		if r == nil || r.tenant != q.key.tenant {
@@ -170,11 +194,9 @@ func (fw *fakeWorker) rCancel(q *fwReq) (*fwResp, func() *fwResp) {
 		if !fwUnsettled(r.status) {
 			return fwObj(http.StatusConflict, "error", "workflow is already "+r.status, "detail", "state_conflict")
 		}
-		switch {
-		case r.status == "terminating":
-			r.status, r.pendingTerminal, r.assignedTo = "cancelled", "", ""
-		default:
-			fw.markRunLocked(r)
+		fw.markRunLocked(r, body.Preemptive)
+		if body.Preemptive {
+			return fwObj(http.StatusOK, "status", "cancelled")
 		}
 		return fwObj(http.StatusOK, "status", "cancellation_requested")
 	}
@@ -206,7 +228,7 @@ func (fw *fakeWorker) rListWorkflows(q *fwReq) (*fwResp, func() *fwResp) {
 		rows = rows[:min(limit, len(rows))]
 		out := make([]any, 0, len(rows))
 		for _, r := range rows {
-			out = append(out, map[string]any{"id": r.id, "status": r.status, "input": nil,
+			out = append(out, map[string]any{"id": r.id, "def_name": r.defName, "def_version": 1, "min_version": 1, "status": r.status, "input": nil,
 				"created_at": fakeClockEpoch.Add(time.Duration(r.seq) * time.Second).Format(time.RFC3339)})
 		}
 		return (&fwResp{status: http.StatusOK, val: out}).H("X-Total-Count", strconv.Itoa(total))
@@ -223,7 +245,11 @@ func (fw *fakeWorker) rKeys(q *fwReq) (*fwResp, func() *fwResp) {
 		}
 		if q.route == "keys-mint" {
 			k := fw.newKeyLocked(fwKindTenant, "", t.id, t.incarnation, fwOriginHelper)
-			return (&fwResp{status: http.StatusOK, obj: map[string]any{"key_id": k.id, "secret": k.secret}}).H("Cache-Control", "no-store")
+			// 201, {"key": {...}} with the secret inside it (MintKeyReplyWire, api_keys.go keyJSON), never cached.
+			return (&fwResp{status: http.StatusCreated, obj: map[string]any{"key": map[string]any{
+				"key_id": k.id, "description": "", "created_at": fw.Clock.Now().UTC().Format(time.RFC3339), "expires_at": nil,
+				"disabled_at": nil, "provisional": false, "status": "active", "act_on_behalf": nil, "secret": k.secret,
+			}}}).H("Cache-Control", "no-store")
 		}
 		keys := []any{}
 		var ids []string
@@ -261,8 +287,9 @@ func (fw *fakeWorker) rScheduleListing(q *fwReq) (*fwResp, func() *fwResp) {
 		n := fw.listings[q.route]
 		out := []any{}
 		for _, s := range fw.scheds {
-			// A listing shows only D1's schedules of its kind; D2's appear in none (index: Schedules).
-			if s.tenant != q.key.tenant || s.plugin != plugin || s.db != 1 {
+			// A listing shows only the schedules of the database its worker is bound to (W1: D1, W2: D2), the
+			// same binding scheduleLocked writes under.
+			if s.tenant != q.key.tenant || s.plugin != plugin || s.db != q.srv {
 				continue
 			}
 			if plugin {
@@ -334,7 +361,7 @@ func (fw *fakeWorker) rUnguardedSchedule(q *fwReq) (*fwResp, func() *fwResp) {
 			return fwObj(http.StatusOK, "status", "deleted")
 		}
 		if t := fw.tenants[s.tenant]; t != nil {
-			fw.addRunLocked(t, fwRunSpec{Status: "pending"})
+			fw.addRunLocked(t, fwRunSpec{Status: "ready"})
 		}
 		return fwObj(http.StatusOK, "status", "triggered", "schedule_id", s.id)
 	}
@@ -349,11 +376,18 @@ func (fw *fakeWorker) rSetEnabledGuarded(q *fwReq) (*fwResp, func() *fwResp) {
 	if fw.o.OldWorkerSchedules || (plugin && fw.o.PluginAbsent) {
 		return fwOldWorker404(), nil
 	}
+	if !plugin && fw.o.NoTenantTable {
+		return fw.guardedReply(q, fwErr(http.StatusNotImplemented, fwNoTenantTable)), nil
+	}
 	if (!plugin && fw.o.LockUnavailable) || (plugin && fw.o.PluginLockUnavailable) {
 		return fw.guardedReply(q, fwGuardedErr(http.StatusNotImplemented, "this worker cannot take the tenant lock where the schedules are written", "incarnation_lock_unavailable")), nil
 	}
-	if plugin && !fwIsUUID(q.p1) {
-		return fw.guardedReply(q, fwErr(http.StatusBadRequest, "invalid schedule id")), nil
+	if plugin {
+		id, ok := fwParseUUID(q.p1) // uuid.Parse: any case; the store keys on the canonical text
+		if !ok {
+			return fw.guardedReply(q, fwErr(http.StatusBadRequest, "invalid schedule id")), nil
+		}
+		q.p1 = id
 	}
 	bad400 := func(msg string) *fwResp { return fw.guardedReply(q, fwErr(http.StatusBadRequest, msg)) }
 	if !q.isObj {
@@ -384,6 +418,10 @@ func (fw *fakeWorker) rSetEnabledGuarded(q *fwReq) (*fwResp, func() *fwResp) {
 		}
 		s := fw.scheduleLocked(q, plugin)
 		if s == nil {
+			if plugin {
+				// plugins/scheduler/routes.go: {"error": "schedule not found"}, no `detail`; the wrapper adds `guarded`.
+				return fw.guardedReply(q, fwErr(http.StatusNotFound, "schedule not found"))
+			}
 			return fw.guardedReply(q, fwGuardedErr(http.StatusNotFound, fmt.Sprintf("no schedule named %q", q.p1), "schedule_not_found"))
 		}
 		s.enabled = body.Enabled

@@ -12,9 +12,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -34,7 +37,12 @@ func (fw *fakeWorker) dispatchLocked(q *fwReq) (*fwResp, func() *fwResp) {
 		case q.key.kind == fwKindProvision && !fwProvisionMayReach(q.route):
 			return fwPlain(http.StatusForbidden, fwScopeGateBody), nil
 		case fw.o.Gate403 && (q.route == "suspend-drained" || q.route == "drop-drained" || q.route == "resume-drained"):
-			return fwPlain(http.StatusForbidden, fwScopeGateBody), nil
+			// The old allow-list refuses a PROVISION-scoped key only. An admin key passes the gate, finds no
+			// route for the path in the tenant tail and gets the unguarded 404 (no `guarded`).
+			if q.key.kind == fwKindProvision {
+				return fwPlain(http.StatusForbidden, fwScopeGateBody), nil
+			}
+			return fwErr(http.StatusNotFound, "not found"), nil
 		case fw.o.DropPlan403 && q.route == "drop-plan":
 			return fwPlain(http.StatusForbidden, fwScopeGateBody), nil
 		}
@@ -103,14 +111,19 @@ func fwMethodRefused(q *fwReq, want string, guarded bool) *fwResp {
 	return fwGuard(fwErr(http.StatusMethodNotAllowed, "method not allowed"), guarded)
 }
 
+// fwTenantID parses the tenant segment (uuid.Parse: any case, braced, urn:uuid: and 32-digit forms) and
+// returns the canonical lower-case id the store keys on. `what` is the 400 the handler gives the nil UUID;
+// "" is a handler with no nil check (suspend-drained, resume-drained), where the store answers the nil
+// tenant as it answers any absent one, 404 (auth/tenant_drained.go ErrTenantNotFound).
 func fwTenantID(q *fwReq, guarded bool, what string) (string, *fwResp) {
-	if !fwIsUUID(q.p1) {
+	id, ok := fwParseUUID(q.p1)
+	if !ok {
 		return "", fwGuard(fwErr(http.StatusBadRequest, "tenant must be a UUID"), guarded)
 	}
-	if q.p1 == "00000000-0000-0000-0000-000000000000" {
+	if id == "00000000-0000-0000-0000-000000000000" && what != "" {
 		return "", fwGuard(fwErr(http.StatusBadRequest, what), guarded)
 	}
-	return q.p1, nil
+	return id, nil
 }
 
 func fwDecodeStrict(raw []byte, dst any) error {
@@ -345,7 +358,7 @@ func (fw *fakeWorker) rDrainedSuspendResume(q *fwReq) (*fwResp, func() *fwResp) 
 			return fwErr(http.StatusForbidden, "resuming a tenant requires an admin operator key").G(), nil
 		}
 	}
-	tid, bad := fwTenantID(q, true, "the default tenant cannot be dropped")
+	tid, bad := fwTenantID(q, true, "")
 	if bad != nil {
 		return bad, nil
 	}
@@ -629,11 +642,12 @@ func (fw *fakeWorker) rRecoveryKey(q *fwReq) (*fwResp, func() *fwResp) {
 	if bad != nil {
 		return bad, nil
 	}
-	if !admin {
-		return fwErr(http.StatusForbidden, "minting a recovery key requires an admin-scoped operator key"), nil
-	}
+	// provisionActor is the operator check THEN the provisioner check, and both come before the admin check.
 	if fw.o.NoProvisioner {
 		return fwErr(http.StatusNotImplemented, fwProvisionerUnavailable), nil
+	}
+	if !admin {
+		return fwErr(http.StatusForbidden, "minting a recovery key requires an admin-scoped operator key"), nil
 	}
 	tid, bad := fwTenantID(q, false, "the default tenant has no recovery key")
 	if bad != nil {
@@ -649,8 +663,8 @@ func (fw *fakeWorker) rRecoveryKey(q *fwReq) (*fwResp, func() *fwResp) {
 	if err := fwDecodeStrict(q.raw, &body); err != nil {
 		return fwErr(http.StatusBadRequest, "invalid request body: expected {\"reason\": \"...\"} and optionally an incarnation"), nil
 	}
-	if strings.TrimSpace(body.Reason) == "" {
-		return fwErr(http.StatusBadRequest, "reason is required: say why this tenant is being recovered"), nil
+	if msg := fwRecoveryReasonRefusal(body.Reason); msg != "" {
+		return fwErr(http.StatusBadRequest, msg), nil
 	}
 	if body.Incarnation != nil && *body.Incarnation <= 0 {
 		return fwErr(http.StatusBadRequest, "incarnation must be a positive integer"), nil
@@ -677,9 +691,11 @@ func (fw *fakeWorker) rRecoveryKey(q *fwReq) (*fwResp, func() *fwResp) {
 			return fwObj(http.StatusConflict, "error", "the tenant has a live key", "reason", "tenant_has_live_keys", "live_keys", live)
 		}
 		k := fw.newKeyLocked(fwKindTenant, "", t.id, t.incarnation, fwOriginHelper)
-		return fwObj(http.StatusOK, "tenant_id", t.id, "key_id", k.id, "secret", k.secret, "provisional", true,
+		// 201 and no-store, as RecoveryKeyReplyWire is written (api_admin_recovery_key.go).
+		return fwObj(http.StatusCreated, "tenant_id", t.id, "key_id", k.id, "secret", k.secret, "provisional", true,
 			"expires_at", fw.Clock.Now().Add(15*time.Minute).UTC().Format(time.RFC3339), "valid_for_seconds", 900,
-			"next", "Use this key to POST /api/keys for a permanent key, then DELETE /api/keys/"+k.id+" to revoke the recovery one.")
+			"next", "Use this key to POST /api/keys for a permanent key, then DELETE /api/keys/"+k.id+" to revoke the recovery one.").
+			H("Cache-Control", "no-store")
 	}
 }
 
@@ -687,6 +703,9 @@ func (fw *fakeWorker) rDeleteTombstone(q *fwReq) (*fwResp, func() *fwResp) {
 	_, admin, bad := fw.operatorActor(q, false)
 	if bad != nil {
 		return bad, nil
+	}
+	if fw.o.NoProvisioner {
+		return fwErr(http.StatusNotImplemented, fwProvisionerUnavailable), nil
 	}
 	if !admin {
 		return fwErr(http.StatusForbidden, "deleting a tombstone requires an admin-scoped operator key"), nil
@@ -715,6 +734,9 @@ func (fw *fakeWorker) rCreateTenant(q *fwReq) (*fwResp, func() *fwResp) {
 	creator, _, bad := fw.operatorActor(q, false)
 	if bad != nil {
 		return bad, nil
+	}
+	if fw.o.NoProvisioner {
+		return fwErr(http.StatusNotImplemented, fwProvisionerUnavailable), nil
 	}
 	var body struct {
 		TenantID    string `json:"tenant_id"`
@@ -761,11 +783,47 @@ func (fw *fakeWorker) rCreateTenant(q *fwReq) (*fwResp, func() *fwResp) {
 		default:
 			outcome = "exists"
 		}
-		out := fwObj(http.StatusOK, "outcome", outcome, "tenant", map[string]any{"tenant_id": id, "name": t.name,
+		// 201 when created, 200 when it already existed; the response carries a secret only when created,
+		// and is never cached.
+		status := http.StatusOK
+		if outcome == "created" {
+			status = http.StatusCreated
+		}
+		out := fwObj(status, "outcome", outcome, "tenant", map[string]any{"tenant_id": id, "name": t.name,
 			"display_name": body.DisplayName, "org_id": body.OrgID})
 		if key != nil {
-			out.obj["key"] = map[string]any{"key_id": key.id, "secret": key.secret, "valid_for_seconds": 900}
+			out.obj["key"] = map[string]any{"key_id": key.id, "secret": key.secret, "provisional": true, "valid_for_seconds": 900,
+				"confirm": "POST /api/admin/tenants/" + id + `/confirm with {"key_id":"` + key.id + `"}`}
 		}
-		return out
+		return out.H("Cache-Control", "no-store")
 	}
 }
+
+// fwRecoveryReasonRefusal is validateRecoveryReason (api_admin_recovery_key.go): the sentence that says what
+// is wrong with a reason, or "". Its length bound is 500 characters; the key-prefix test spells
+// auth.OperatorKeyPrefix ("cleat_op_") out, since this file imports no cleat package.
+func fwRecoveryReasonRefusal(raw string) string {
+	reason := strings.TrimSpace(raw)
+	switch {
+	case reason == "":
+		return "reason is required: say why this tenant is being recovered"
+	case utf8.RuneCountInString(reason) > 500:
+		return "reason is too long: at most 500 characters"
+	case !utf8.ValidString(reason):
+		return "reason must be valid UTF-8"
+	}
+	for _, r := range reason {
+		if unicode.IsControl(r) {
+			return "reason must not contain control characters"
+		}
+	}
+	if lower := strings.ToLower(reason); strings.Contains(lower, "cleat_op_") || strings.Contains(lower, "cleat_sk_") {
+		return "reason must not contain an API key"
+	}
+	if fwBareHex64.MatchString(reason) {
+		return "reason must not contain a 64-digit hex string (it may be a token); refer to a digest by its first 12 digits"
+	}
+	return ""
+}
+
+var fwBareHex64 = regexp.MustCompile(`(?i)(?:^|[^0-9a-f])[0-9a-f]{64}(?:$|[^0-9a-f])`)

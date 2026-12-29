@@ -58,6 +58,13 @@ func (fw *fakeWorker) call2(key, method, path string, hdr http.Header, body any)
 	return fwDecode(st, h, b)
 }
 
+// fwMintedSecret is the secret of a POST /api/keys reply, which nests the key under "key".
+func fwMintedSecret(r fwRes) string {
+	k, _ := r.Obj["key"].(map[string]any)
+	s, _ := k["secret"].(string)
+	return s
+}
+
 func fwDecode(st int, h http.Header, b []byte) fwRes {
 	r := fwRes{Status: st, Header: h, Raw: string(b)}
 	_ = json.Unmarshal(b, &r.Obj)
@@ -175,6 +182,12 @@ func TestFakeClock_SleepAdvancesAndBoundFires(t *testing.T) {
 	if len(ticks) != n+1 {
 		t.Fatalf("Advance ran the hooks %d times, want once", len(ticks)-n)
 	}
+	// KP: a Sleep after an Advance past the bound returns the bound error and does NOT move the clock back
+	// to the bound (the fake clock never moves back).
+	past := c.Now()
+	if err := c.Sleep(context.Background(), time.Second); !errors.Is(err, errFakeClockBound) || c.Now().Before(past) {
+		t.Fatalf("Sleep past an Advance: err=%v, clock moved %v, want errFakeClockBound and no step back", err, c.Now().Sub(past))
+	}
 }
 
 func TestFakeClock_DBClockFreezeStepBack(t *testing.T) {
@@ -232,21 +245,33 @@ func TestFake_CancelClearsMarker_CancelGuardedKeepsIt(t *testing.T) {
 		}
 	}
 
-	// KP: the unguarded /cancel clears the marker of a terminating run, cutting its defers short.
-	r := fw.call(key, http.MethodPost, "/api/workflows/"+terminating+"/cancel", nil, map[string]any{})
+	// The cooperative /cancel (no `preemptive`) touches neither status nor marker, on either run.
+	for _, id := range []string{terminating, claimed} {
+		before, _ := fw.Run(id)
+		fwWant(t, "cooperative /cancel "+id, fw.call(key, http.MethodPost, "/api/workflows/"+id+"/cancel", nil, map[string]any{}), 200)
+		after, _ := fw.Run(id)
+		before.CancelRequested = true
+		if after != before {
+			t.Fatalf("a cooperative /cancel moved run %s: %+v -> %+v, want only the cancellation flag", id, before, after)
+		}
+	}
+
+	// KP: the PRE-EMPTIVE unguarded /cancel clears the marker of a terminating run, cutting its defers short.
+	pre := map[string]any{"preemptive": true}
+	r := fw.call(key, http.MethodPost, "/api/workflows/"+terminating+"/cancel", nil, pre)
 	fwWant(t, "/cancel terminating", r, 200)
 	s, _ := fw.Run(terminating)
 	if s.PendingTerminal != "" || s.Status != "cancelled" || s.DefersRan {
 		t.Fatalf("/cancel of a terminating run: %+v, want cancelled, marker cleared, defers not run", s)
 	}
 	// And it re-marks a claimed defer segment: a new deadline, the worker fenced out (lease cleared).
-	fwWant(t, "/cancel claimed", fw.call(key, http.MethodPost, "/api/workflows/"+claimed+"/cancel", nil, map[string]any{}), 200)
+	fwWant(t, "/cancel claimed", fw.call(key, http.MethodPost, "/api/workflows/"+claimed+"/cancel", nil, pre), 200)
 	s, _ = fw.Run(claimed)
 	if s.PendingTerminal == "" || s.Status != "terminating" || s.AssignedTo != "" {
 		t.Fatalf("/cancel of a claimed defer segment: %+v, want re-marked, terminating, lease cleared", s)
 	}
-	if got := fw.UnguardedWrites(fwOriginHelper); got != 2 {
-		t.Fatalf("unguarded writes by the helper's key = %d, want 2", got)
+	if got := fw.UnguardedWrites(fwOriginHelper); got != 4 {
+		t.Fatalf("unguarded writes by the helper's key = %d, want 4", got)
 	}
 }
 
@@ -257,7 +282,7 @@ func TestFake_CancelGuardedRefusalOrder(t *testing.T) {
 	run := fw.InsertRun(tid, fwRunSpec{})
 	internal := fw.InsertRun(tid, fwRunSpec{Internal: true})
 	foreign := fw.InsertRun(otherTid, fwRunSpec{})
-	settled := fw.InsertRun(tid, fwRunSpec{Status: "completed"})
+	settled := fw.InsertRun(tid, fwRunSpec{Status: "done"})
 	body := map[string]any{"incarnation": inc}
 
 	// An operator key never reaches a tenant route: the confinement 403, no `guarded`.
@@ -319,26 +344,50 @@ func TestFake_CancelGuardedRefusalOrder(t *testing.T) {
 
 	fwWantDetail(t, "settled", fw.cancelGuarded(key, settled, body), 409, "state_conflict")
 
-	// 200: guarded, the header, `cancellation_requested` without preemptive; the run is marked.
+	// 200, the COOPERATIVE form (no `preemptive`): guarded, the header, `cancellation_requested`, and the
+	// store only sets the lease's flag. The run stays `running` with no marker, so a second cancel is a 200
+	// again and not defer_phase_in_progress (engine/store_signals.go RequestCancellationGuardedReceipt).
 	r = fw.cancelGuarded(key, run, body)
 	fwWant(t, "200", r, 200)
 	if !r.guarded() || r.str("status") != "cancellation_requested" || r.Header.Get(fwIncarnationHeader) != fmt.Sprint(inc) {
 		t.Fatalf("200 reply %q header %q", r.Raw, r.Header.Get(fwIncarnationHeader))
 	}
-	if s, _ := fw.Run(run); s.Status != "terminating" || s.PendingTerminal == "" {
-		t.Fatalf("the cancelled run: %+v, want terminating with a marker", s)
+	if s, _ := fw.Run(run); s.Status != "running" || s.PendingTerminal != "" || !s.CancelRequested {
+		t.Fatalf("a cooperative cancel: %+v, want running, no marker, the flag set", s)
 	}
-	// A second cancel is the one the guard exists for.
-	fwWantDetail(t, "second cancel", fw.cancelGuarded(key, run, body), 409, "defer_phase_in_progress")
-	// The reply's status follows `preemptive` alone: KP, a pending run cancelled preemptively.
-	pending := fw.InsertRun(tid, fwRunSpec{Status: "pending"})
-	r = fw.cancelGuarded(key, pending, map[string]any{"incarnation": inc, "preemptive": true})
-	fwWant(t, "preemptive", r, 200)
+	fwWant(t, "second cooperative cancel", fw.cancelGuarded(key, run, body), 200)
+
+	// The PRE-EMPTIVE form (`preemptive: true`) on a run that owes no defer phase settles it in one write:
+	// reply status `cancelled`, no marker, nothing to guard a second cancel against, so the second is a
+	// state_conflict (preemptivelySettleTo: deferPhaseOwed is false without defers).
+	pre := map[string]any{"incarnation": inc, "preemptive": true}
+	plain := fw.InsertRun(tid, fwRunSpec{})
+	r = fw.cancelGuarded(key, plain, pre)
+	fwWant(t, "preemptive, no defers", r, 200)
 	if r.str("status") != "cancelled" {
 		t.Fatalf("preemptive reply status %q, want cancelled", r.str("status"))
 	}
-	if s, _ := fw.Run(pending); s.Status != "cancelled" {
-		t.Fatalf("a pending run cancelled: %+v", s)
+	if s, _ := fw.Run(plain); s.Status != "cancelled" || s.PendingTerminal != "" {
+		t.Fatalf("a pre-emptive cancel of a run with no defers: %+v, want cancelled at once, no marker", s)
+	}
+	fwWantDetail(t, "second preemptive, no defers", fw.cancelGuarded(key, plain, pre), 409, "state_conflict")
+
+	// On a run that owes defers it marks the run `terminating`, and THEN a second cancel is the one the
+	// guard exists for.
+	owes := fw.InsertRun(tid, fwRunSpec{OwesDefers: true})
+	fwWant(t, "preemptive, owes defers", fw.cancelGuarded(key, owes, pre), 200)
+	if s, _ := fw.Run(owes); s.Status != "terminating" || s.PendingTerminal == "" {
+		t.Fatalf("a pre-emptive cancel of a run that owes defers: %+v, want terminating with a marker", s)
+	}
+	fwWantDetail(t, "second cancel", fw.cancelGuarded(key, owes, pre), 409, "defer_phase_in_progress")
+	fwWantDetail(t, "second cancel, cooperative", fw.cancelGuarded(key, owes, body), 409, "defer_phase_in_progress")
+
+	// `suspended` is a claimable, UNSETTLED status (the drop plan counts it): a run in it that owes defers
+	// is marked like a running one, and one that does not is cancelled at once.
+	susp := fw.InsertRun(tid, fwRunSpec{Status: "suspended", OwesDefers: true})
+	fwWant(t, "suspended run", fw.cancelGuarded(key, susp, pre), 200)
+	if s, _ := fw.Run(susp); s.Status != "terminating" {
+		t.Fatalf("a suspended run that owes defers: %+v, want terminating", s)
 	}
 	if got := fw.UnguardedWrites(fwOriginHelper); got != 0 {
 		t.Fatalf("unguarded writes = %d, want 0", got)
@@ -368,7 +417,7 @@ func TestFake_OldWorkerCancelGuardedChangesNothing(t *testing.T) {
 		mt, mk, mi := mw.tenantWithKey("m")
 		var got []int
 		for range 3 {
-			p := mw.InsertRun(mt, fwRunSpec{Status: "pending"})
+			p := mw.InsertRun(mt, fwRunSpec{})
 			got = append(got, mw.cancelGuarded(mk, p, map[string]any{"incarnation": mi}).Status)
 		}
 		want := []int{404, 200, 404}
@@ -404,10 +453,11 @@ func TestFake_SuspendedTerminatingNeverSettles_LiveSettlesAfterN(t *testing.T) {
 	// The live twin settles at exactly SettleAfterPolls (default 2), with its defers when it owed them.
 	lTid, lKey, lInc := fw.tenantWithKey("live")
 	run := fw.InsertRun(lTid, fwRunSpec{OwesDefers: true})
-	five := fw.InsertRun(lTid, fwRunSpec{SettleAfter: 5})
-	never := fw.InsertRun(lTid, fwRunSpec{SettleAfter: fwNever})
+	five := fw.InsertRun(lTid, fwRunSpec{SettleAfter: 5, OwesDefers: true})
+	never := fw.InsertRun(lTid, fwRunSpec{SettleAfter: fwNever, OwesDefers: true})
 	for _, id := range []string{run, five, never} {
-		fwWant(t, "cancel "+id, fw.cancelGuarded(lKey, id, map[string]any{"incarnation": lInc}), 200)
+		// Pre-emptive: only that form marks a run that owes defers.
+		fwWant(t, "cancel "+id, fw.cancelGuarded(lKey, id, map[string]any{"incarnation": lInc, "preemptive": true}), 200)
 	}
 	polls := func() { fw.plan(lTid) }
 	polls()
@@ -439,8 +489,8 @@ func TestFake_SuspendedTerminatingNeverSettles_LiveSettlesAfterN(t *testing.T) {
 	// The 5-minute expiry fires on a default run (polls cannot reach it here), and only at 5 minutes.
 	fw2 := newFakeWorker(t, fwOptions{SettleAfterPolls: 1000})
 	tid, key, inc := fw2.tenantWithKey("expiry")
-	r := fw2.InsertRun(tid, fwRunSpec{})
-	fwWant(t, "cancel", fw2.cancelGuarded(key, r, map[string]any{"incarnation": inc}), 200)
+	r := fw2.InsertRun(tid, fwRunSpec{OwesDefers: true})
+	fwWant(t, "cancel", fw2.cancelGuarded(key, r, map[string]any{"incarnation": inc, "preemptive": true}), 200)
 	fw2.Clock.Advance(5*time.Minute - time.Second)
 	if s, _ := fw2.Run(r); s.Status != "terminating" {
 		t.Fatalf("expired 1s early: %+v", s)
@@ -745,7 +795,7 @@ func TestFake_DrainedRoutesPermissionsAnd501(t *testing.T) {
 	fwWant(t, "recovery-key by a provision key", r, 403)
 	// Nothing was minted: the operator's own call finds no live key.
 	ks := &memoryKeyStore{}
-	if st, b := fw.OpRecoveryKey(tid2, 0, ks); st != 200 {
+	if st, b := fw.OpRecoveryKey(tid2, 0, ks); st != http.StatusCreated {
 		t.Fatalf("recovery-key after the refused provision attempt: %d %s (a key was minted)", st, b)
 	}
 
@@ -761,6 +811,37 @@ func TestFake_DrainedRoutesPermissionsAnd501(t *testing.T) {
 		if !r.guarded() {
 			t.Fatalf("%s: the 501 must carry guarded: %q", what, r.Raw)
 		}
+	}
+	// The three unguarded provisionActor routes refuse the same way, before their admin check: create,
+	// the tombstone delete and recovery-key (KP: a provision key would otherwise get recovery-key's 403).
+	for what, r := range map[string]fwRes{
+		"create":           fw.call(fw.HelperProvisionKey(), http.MethodPost, "/api/admin/tenants", nil, map[string]any{"name": "x", "org_name": "o"}),
+		"delete-tombstone": fw.call(fw.admin(), http.MethodDelete, fwTenantPath(tid3, "/tombstone"), http.Header{"X-Confirm": {tid3}}, nil),
+		"recovery-key":     fw.call(fw.admin(), http.MethodPost, fwTenantPath(tid3, "/recovery-key"), http.Header{"X-Confirm": {tid3}}, map[string]any{"reason": "x"}),
+	} {
+		fwWant(t, what+" without a provisioner", r, 501)
+		if r.has("guarded") {
+			t.Fatalf("%s: an unguarded route's 501 must not carry guarded: %q", what, r.Raw)
+		}
+	}
+}
+
+// create answers 201 when it created the tenant and 200 when it already existed, the key (created only)
+// carries `provisional` and `confirm`, and neither reply is cached (api_admin_provision.go).
+func TestFake_CreateStatusAndKeyShape(t *testing.T) {
+	fw := newFakeWorker(t, fwOptions{})
+	prov := fw.HelperProvisionKey()
+	body := map[string]any{"tenant_id": "00000000-0000-4000-8000-0000000000aa", "name": "n", "org_name": "o"}
+	r := fw.call(prov, http.MethodPost, "/api/admin/tenants", nil, body)
+	fwWant(t, "create", r, 201)
+	key, _ := r.Obj["key"].(map[string]any)
+	if r.str("outcome") != "created" || key["provisional"] != true || !strings.Contains(fmt.Sprint(key["confirm"]), "/confirm") || key["secret"] == "" || r.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("create reply %q (Cache-Control %q), want outcome created and a provisional key with a confirm line", r.Raw, r.Header.Get("Cache-Control"))
+	}
+	r = fw.call(prov, http.MethodPost, "/api/admin/tenants", nil, body)
+	fwWant(t, "create again", r, 200)
+	if r.str("outcome") != "exists" || r.has("key") {
+		t.Fatalf("create replay %q, want outcome exists and no key", r.Raw)
 	}
 }
 
@@ -879,10 +960,16 @@ func TestFake_PreS5dAndGate403AndOlderResume(t *testing.T) {
 	// Gate403: the old allow-list's 403, text/plain, no guarded; nothing applied.
 	tid2, _, inc2 := fw.tenantWithKey("b")
 	fw.Set(func(o *fwOptions) { o.Gate403 = true })
-	r = fw.suspendDrained(fw.admin(), tid2, fw.drainedBody(time.Hour, fw.plan(tid2).num("fence"), inc2))
+	r = fw.suspendDrained(fw.HelperProvisionKey(), tid2, fw.drainedBody(time.Hour, fw.plan(tid2).num("fence"), inc2))
 	fwWant(t, "Gate403", r, 403)
 	if r.Raw != fwScopeGateBody+"\n" || r.has("guarded") || fw.Tenant(tid2).Suspended {
 		t.Fatalf("Gate403 reply %q suspended=%v", r.Raw, fw.Tenant(tid2).Suspended)
+	}
+	// KP: an ADMIN key passes the old gate and meets the tenant tail's unguarded 404, not the gate's 403.
+	r = fw.suspendDrained(fw.admin(), tid2, fw.drainedBody(time.Hour, fw.plan(tid2).num("fence"), inc2))
+	fwWant(t, "Gate403, admin key", r, 404)
+	if r.has("guarded") || r.Raw == fwScopeGateBody+"\n" || fw.Tenant(tid2).Suspended {
+		t.Fatalf("Gate403 with an admin key: %q suspended=%v, want the unguarded 404 and nothing written", r.Raw, fw.Tenant(tid2).Suspended)
 	}
 	fw.Set(func(o *fwOptions) { o.Gate403 = false })
 
@@ -1061,7 +1148,13 @@ func TestFake_GuardedScheduleWrites(t *testing.T) {
 	if !r.guarded() {
 		t.Fatalf("schedule_not_found must be guarded: %q", r.Raw)
 	}
-	fwWantDetail(t, "unknown plugin schedule", fw.call(key, http.MethodPost, "/schedules/00000000-0000-4000-9000-999999999999/set-enabled-guarded", nil, body(true, inc)), 404, "schedule_not_found")
+	// The plugin route's 404 carries no `detail` (plugins/scheduler/routes.go): a case keyed on `detail` would
+	// pass on the core route and fail on the plugin one.
+	pr := fw.call(key, http.MethodPost, "/schedules/00000000-0000-4000-9000-999999999999/set-enabled-guarded", nil, body(true, inc))
+	fwWant(t, "unknown plugin schedule", pr, 404)
+	if pr.has("detail") || !pr.guarded() || pr.str("error") != "schedule not found" {
+		t.Fatalf("unknown plugin schedule reply %q, want {\"error\":\"schedule not found\",\"guarded\":true}", pr.Raw)
+	}
 	fwWant(t, "plugin id not a UUID", fw.call(key, http.MethodPost, "/schedules/not-a-uuid/set-enabled-guarded", nil, body(true, inc)), 400)
 
 	// An old worker: the unguarded 404, nothing written.
@@ -1073,10 +1166,14 @@ func TestFake_GuardedScheduleWrites(t *testing.T) {
 	}
 	fw.Set(func(o *fwOptions) { o.OldWorkerSchedules = false })
 
-	// D2: a schedule on a second database that no listing shows fires every round until the peer disables it.
+	// D2: a schedule on a second database that no listing on W1 shows fires every round until the peer
+	// disables it. A listing is the worker's own database's, as the write is: W2's listing shows it.
 	d2 := fw.AddSchedule(tid, fwSchedSpec{Name: "hidden", Enabled: true, DB: 2})
 	if l := fw.call(key, http.MethodGet, "/api/schedules", nil, nil); strings.Contains(l.Raw, "hidden") {
-		t.Fatalf("a D2 schedule is listed: %q", l.Raw)
+		t.Fatalf("a D2 schedule is listed on W1: %q", l.Raw)
+	}
+	if l := fw.call2(key, http.MethodGet, "/api/schedules", nil, nil); !strings.Contains(l.Raw, "hidden") || strings.Contains(l.Raw, `"s1"`) {
+		t.Fatalf("W2's listing: %q, want the D2 schedule and none of D1's", l.Raw)
 	}
 	runs := func() int { return len(fw.Runs(tid)) }
 	n := runs()
@@ -1125,6 +1222,10 @@ func TestFake_RunsListingPages(t *testing.T) {
 	if !slices.Equal(sizes, []int{100, 100, 50}) || len(seen) != 250 {
 		t.Fatalf("pages %v, %d distinct runs, want 100/100/50 and 250", sizes, len(seen))
 	}
+	// A row carries def_name and def_version, as the engine's WorkflowInstance does.
+	if r := fw.call(key, http.MethodGet, "/api/workflows?limit=1", nil, nil); !strings.Contains(r.Raw, `"def_name":"wf"`) || !strings.Contains(r.Raw, `"def_version":1`) {
+		t.Fatalf("a listing row: %q, want def_name and def_version", r.Raw)
+	}
 	// KP: a limit above the cap is cut to the cap, and the default limit is 100.
 	for _, q := range []string{"?limit=250", "?limit=1000", ""} {
 		var rows []any
@@ -1157,8 +1258,12 @@ func TestFake_KeysIncarnationHeaderAndDroppedKey401(t *testing.T) {
 	fw.Set(func(o *fwOptions) { o.KeysLegacyNoHeader = false })
 	// POST /api/keys mints a working, helper-origin key.
 	m := fw.call(key, http.MethodPost, "/api/keys", nil, map[string]any{})
-	fwWant(t, "mint", m, 200)
-	if r = fw.call(m.str("secret"), http.MethodGet, "/api/keys", nil, nil); r.Status != 200 || strings.Count(r.Raw, "key_id") != 2 {
+	fwWant(t, "mint", m, 201)
+	// {"key": {..., "secret"}}: the secret is inside `key`, and the reply is never cached.
+	if m.has("secret") || m.Header.Get("Cache-Control") != "no-store" || fwMintedSecret(m) == "" {
+		t.Fatalf("mint reply %q (Cache-Control %q), want 201 {\"key\": {..., \"secret\"}} and no-store", m.Raw, m.Header.Get("Cache-Control"))
+	}
+	if r = fw.call(fwMintedSecret(m), http.MethodGet, "/api/keys", nil, nil); r.Status != 200 || strings.Count(r.Raw, "key_id") != 2 {
 		t.Fatalf("the minted key: %d %q", r.Status, r.Raw)
 	}
 
@@ -1184,14 +1289,32 @@ func TestFake_KeysIncarnationHeaderAndDroppedKey401(t *testing.T) {
 func TestFake_RecoveryKeyRefusalsAndMint(t *testing.T) {
 	fw := newFakeWorker(t, fwOptions{})
 	ks := &memoryKeyStore{}
-	untouched := func(what string) {
-		t.Helper()
-		if rec, _ := ks.Load(context.Background(), "t"); rec.Version != 0 || rec.Current != nil {
-			t.Fatalf("%s: the key store changed: %+v", what, rec)
-		}
-	}
 	tid := fw.NewTenant("a")
 	inc := fw.Tenant(tid).Incarnation
+	// untouched is the "mints nothing" half of each refusal, read two ways: the caller's key store (loaded
+	// under the REAL tenant id: this once loaded a literal key no test writes and could not fail) and the
+	// number of keys the worker holds for the tenant, which a refusal that minted before replying would raise.
+	keysHeld := func() int {
+		fw.mu.Lock()
+		defer fw.mu.Unlock()
+		n := 0
+		for _, k := range fw.keys {
+			if k.tenant == tid {
+				n++
+			}
+		}
+		return n
+	}
+	held := -1
+	untouched := func(what string) {
+		t.Helper()
+		if rec, _ := ks.Load(context.Background(), tid); rec.Version != 0 || rec.Current != nil {
+			t.Fatalf("%s: the key store changed: %+v", what, rec)
+		}
+		if held >= 0 && keysHeld() != held {
+			t.Fatalf("%s: the tenant holds %d keys, want the %d it held before the refused mint", what, keysHeld(), held)
+		}
+	}
 
 	// X-Confirm is checked before the body.
 	r := fw.call(fw.admin(), http.MethodPost, fwTenantPath(tid, "/recovery-key"), nil, "not json")
@@ -1200,6 +1323,7 @@ func TestFake_RecoveryKeyRefusalsAndMint(t *testing.T) {
 	}
 	// A live key refuses, naming it.
 	keyID, _ := fw.MintTenantKey(tid, nil)
+	held = keysHeld()
 	st, b := fw.OpRecoveryKey(tid, 0, ks)
 	r = fwResOf(st, b)
 	fwWant(t, "live key", r, 409)
@@ -1218,6 +1342,7 @@ func TestFake_RecoveryKeyRefusalsAndMint(t *testing.T) {
 	fw.OpDeleteTombstone(tid)
 	i2 := fw.OpRecreate(tid)
 
+	held = keysHeld()
 	// KP: naming I1 after the recreate is 409 detail=incarnation_moved (not `reason`, no guarded) and mints nothing.
 	r = fwResOf(fw.OpRecoveryKey(tid, inc, ks))
 	fwWant(t, "I1 after recreate", r, 409)
@@ -1227,7 +1352,7 @@ func TestFake_RecoveryKeyRefusalsAndMint(t *testing.T) {
 	untouched("incarnation_moved")
 	// Naming the current incarnation mints a key into the caller's KeyStore, and the key works.
 	r = fwResOf(fw.OpRecoveryKey(tid, i2, ks))
-	fwWant(t, "I2", r, 200)
+	fwWant(t, "I2", r, 201)
 	if !r.has("secret") || r.str("provisional") != "true" {
 		t.Fatalf("recovery-key reply %q", r.Raw)
 	}
@@ -1238,6 +1363,17 @@ func TestFake_RecoveryKeyRefusalsAndMint(t *testing.T) {
 	g := fw.call(rec.Current.Secret, http.MethodGet, "/api/keys", nil, nil)
 	if g.Status != 200 || g.Header.Get(fwIncarnationHeader) != fmt.Sprint(i2) {
 		t.Fatalf("the minted key: %d header %q", g.Status, g.Header.Get(fwIncarnationHeader))
+	}
+	// The wire reply is 201 and never cached (the header is read off a direct call).
+	tidC := fw.NewTenant("c")
+	r = fw.call(fw.admin(), http.MethodPost, fwTenantPath(tidC, "/recovery-key"), http.Header{"X-Confirm": {tidC}}, map[string]any{"reason": "lost the key"})
+	fwWant(t, "recovery-key wire", r, 201)
+	if r.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("recovery-key Cache-Control %q, want no-store", r.Header.Get("Cache-Control"))
+	}
+	// validateRecoveryReason: control characters, an API-key-shaped reason and a 64-hex run are 400.
+	for name, reason := range map[string]string{"control": "a\x07b", "key": "see cleat_op_abc", "hex64": strings.Repeat("ab", 32), "long": strings.Repeat("x", 501)} {
+		fwWant(t, "reason "+name, fw.call(fw.admin(), http.MethodPost, fwTenantPath(tid, "/recovery-key"), http.Header{"X-Confirm": {tid}}, map[string]any{"reason": reason}), 400)
 	}
 	// A second mint finds the first one live.
 	if r = fwResOf(fw.OpRecoveryKey(tid, i2, ks)); r.Status != 409 || r.str("reason") != "tenant_has_live_keys" {
@@ -1370,8 +1506,10 @@ func TestFake_DropReplyCommits(t *testing.T) {
 		t.Fatalf("arrivals %d, want 1", n)
 	}
 
-	// A GET: with a pooled-connection-style setup (a successful request just before), nothing replays it,
-	// so exactly one round ran.
+	// A GET: net/http replays an idempotent request only on a REUSED connection, and keep-alives are off at
+	// both ends (mutation M13 turns them on and sees the replay), so nothing replays it and exactly one round
+	// ran. The successful request just before is NOT what prevents the replay: with keep-alives off it
+	// pools nothing, and it stays only as the one the replay would have ridden on had they been on.
 	fw.StartRunEveryRound(tid)
 	fw.OpResumeDrained(tid, inc)
 	fwWant(t, "warm-up", fw.call(key, http.MethodGet, "/api/keys", nil, nil), 200)
@@ -1464,6 +1602,63 @@ func TestFake_RoundSources(t *testing.T) {
 	}
 }
 
+// A run a source starts has the status a started run has (`ready`: the lease row's default, no `pending`,
+// which is a promise's status), so a listing by status finds it where the helper looks, and one
+// pre-emptive cancel settles it (it owes no defer phase). KP: a source run that read `pending` would be
+// in no listing the helper makes.
+func TestFake_SourceRunsAreListedAndSettleOnAPreemptiveCancel(t *testing.T) {
+	fw := newFakeWorker(t, fwOptions{})
+	tid, key, inc := fw.tenantWithKey("a")
+	fw.StartRunEveryRound(tid)
+	fw.Round(tid)
+	fw.Round(tid)
+	listed := func(status string) int {
+		r := fw.call(key, http.MethodGet, "/api/workflows?status="+status, nil, nil)
+		var rows []map[string]any
+		if r.Status != 200 || json.Unmarshal([]byte(r.Raw), &rows) != nil {
+			t.Fatalf("listing status=%s: %d %s", status, r.Status, r.Raw)
+		}
+		return len(rows)
+	}
+	if n := listed("ready"); n != 2 {
+		t.Fatalf("status=ready lists %d runs, want 2", n)
+	}
+	for _, status := range []string{"pending", "running", "terminating"} {
+		if n := listed(status); n != 0 {
+			t.Fatalf("status=%s lists %d source runs, want 0", status, n)
+		}
+	}
+	runs := fw.Runs(tid)
+	for _, s := range runs {
+		fwWant(t, "cancel "+s.ID, fw.cancelGuarded(key, s.ID, map[string]any{"incarnation": inc, "preemptive": true}), 200)
+	}
+	for _, s := range runs {
+		if got, _ := fw.Run(s.ID); got.Status != "cancelled" {
+			t.Fatalf("source run %s after a pre-emptive cancel: %+v, want cancelled", s.ID, got)
+		}
+	}
+}
+
+// The drop plan and the drained routes count every status NOT in the settled five. KP: `suspended` (a real,
+// claimable status) is unsettled and `done` is not; and a status this fake has never heard of is unsettled,
+// where an allow-list of the unsettled ones would call it settled.
+func TestFake_UnsettledIsTheServersDenyList(t *testing.T) {
+	fw := newFakeWorker(t, fwOptions{})
+	tid, _, _ := fw.tenantWithKey("a")
+	for _, st := range []string{"done", "failed", "dead_lettered", "terminated", "cancelled"} {
+		fw.InsertRun(tid, fwRunSpec{Status: st})
+	}
+	if r := fw.plan(tid); r.num("unsettled_runs") != 0 {
+		t.Fatalf("five settled runs: %s, want unsettled_runs 0", r.Raw)
+	}
+	for i, st := range []string{"ready", "running", "terminating", "suspended", "something-new"} {
+		fw.InsertRun(tid, fwRunSpec{Status: st, SettleAfter: fwNever}) // a `terminating` run must not settle on the polls
+		if r := fw.plan(tid); r.num("unsettled_runs") != int64(i+1) {
+			t.Fatalf("after a %q run: %s, want unsettled_runs %d", st, r.Raw, i+1)
+		}
+	}
+}
+
 func TestFake_UnguardedCounterSplitsOrigin(t *testing.T) {
 	fw := newFakeWorker(t, fwOptions{})
 	tid, key, _ := fw.tenantWithKey("a")
@@ -1511,7 +1706,7 @@ func TestFake_UnguardedCounterSplitsOrigin(t *testing.T) {
 	check("OpSuspendAndDrop on a ghost (its suspend is a 404, so no DELETE follows)", o)
 	tid2 := fw.NewTenant("b")
 	ks := &memoryKeyStore{}
-	if st, b := fw.OpRecoveryKey(tid2, 0, ks); st != 200 {
+	if st, b := fw.OpRecoveryKey(tid2, 0, ks); st != http.StatusCreated {
 		t.Fatalf("recovery-key: %d %s", st, b)
 	}
 	rec, _ := ks.Load(context.Background(), tid2)
@@ -1520,7 +1715,7 @@ func TestFake_UnguardedCounterSplitsOrigin(t *testing.T) {
 	check("/cancel with a recovery-minted key", h)
 	m := fw.call(rec.Current.Secret, http.MethodPost, "/api/keys", nil, map[string]any{})
 	run3 := fw.InsertRun(tid2, fwRunSpec{})
-	fw.call(m.str("secret"), http.MethodPost, "/api/workflows/"+run3+"/cancel", nil, map[string]any{})
+	fw.call(fwMintedSecret(m), http.MethodPost, "/api/workflows/"+run3+"/cancel", nil, map[string]any{})
 	check("/cancel with a POST /api/keys key", h)
 	// Guarded routes count for neither.
 	fw.cancelGuarded(key, run, map[string]any{"incarnation": 1})
@@ -1596,6 +1791,65 @@ func TestFake_TwoServersOneStore(t *testing.T) {
 	for _, call := range []func(string, string, string, http.Header, any) fwRes{fw.call, fw.call2} {
 		if r := call(fw.admin(), http.MethodGet, "/api/admin/nothing", nil, nil); r.Status != 404 || r.has("guarded") {
 			t.Fatalf("unmatched: %d %q", r.Status, r.Raw)
+		}
+	}
+}
+
+// The tenant segment is parsed as uuid.Parse parses it, and the nil tenant is a 404 on suspend-drained and
+// resume-drained (the store has no such tenant; those handlers have no nil check) but a 400 on drop-drained,
+// which has one. KP: a lower-case-only parse answers an upper-case id with a 400 the real route never gives.
+func TestFake_TenantSegmentParsingAndNilTenant(t *testing.T) {
+	fw := newFakeWorker(t, fwOptions{})
+	tid, _, inc := fw.tenantWithKey("a")
+	nilID := "00000000-0000-0000-0000-000000000000"
+	body := fw.drainedBody(time.Hour, fw.plan(tid).num("fence"), inc)
+	r := fw.suspendDrained(fw.admin(), nilID, body)
+	fwWant(t, "suspend-drained, nil tenant", r, 404)
+	if !r.guarded() {
+		t.Fatalf("nil tenant 404 %q must be guarded", r.Raw)
+	}
+	fwWant(t, "resume-drained, nil tenant", fw.call(fw.admin(), http.MethodPost, fwTenantPath(nilID, "/resume-drained"), nil, map[string]any{"incarnation": 1}), 404)
+	fwWant(t, "drop-drained, nil tenant", fw.dropDrained(fw.admin(), nilID, body), 400)
+	fwWant(t, "not a UUID", fw.suspendDrained(fw.admin(), "not-a-uuid", body), 400)
+
+	for name, form := range map[string]string{
+		"upper case": strings.ToUpper(tid),
+		"braced":     "{" + tid + "}",
+		"urn":        "urn:uuid:" + tid,
+		"no dashes":  strings.ReplaceAll(tid, "-", ""),
+	} {
+		fw.OpResumeDrained(tid, inc)
+		fwWant(t, "plan, "+name, fw.call(fw.admin(), http.MethodGet, fwTenantPath(form, "/drop-plan"), nil, nil), 200)
+		fwWant(t, "suspend-drained, "+name, fw.suspendDrained(fw.admin(), form, fw.drainedBody(time.Hour, fw.plan(tid).num("fence"), inc)), 200)
+		if !fw.Tenant(tid).Suspended {
+			t.Fatalf("%s: the tenant was not suspended", name)
+		}
+	}
+}
+
+// KP: the other 501 of the guarded routes, a dialect with no tenant row to lock, has no `detail`, so a reader
+// that keys on incarnation_lock_unavailable does not mistake it for the lock one; nothing is written.
+func TestFake_NoTenantTable501HasNoDetail(t *testing.T) {
+	fw := newFakeWorker(t, fwOptions{NoTenantTable: true})
+	tid, key, inc := fw.tenantWithKey("a")
+	run := fw.InsertRun(tid, fwRunSpec{OwesDefers: true})
+	name := fw.AddSchedule(tid, fwSchedSpec{Name: "s", Enabled: true})
+	r := fw.cancelGuarded(key, run, map[string]any{"incarnation": inc, "preemptive": true})
+	fwWant(t, "cancel-guarded", r, 501)
+	if r.has("detail") || !r.guarded() {
+		t.Fatalf("cancel-guarded 501 %q, want guarded and no detail", r.Raw)
+	}
+	r = fw.call(key, http.MethodPost, "/api/schedules/"+name+"/set-enabled-guarded", nil, map[string]any{"enabled": false, "incarnation": inc})
+	fwWant(t, "core set-enabled-guarded", r, 501)
+	if r.has("detail") || !r.guarded() {
+		t.Fatalf("set-enabled-guarded 501 %q, want guarded and no detail", r.Raw)
+	}
+	if s, _ := fw.Run(run); s.Status != "running" || s.PendingTerminal != "" {
+		t.Fatalf("a refused cancel wrote: %+v", s)
+	}
+	for _, sc := range fw.Schedules() {
+		if sc.Name == "s" && !sc.Enabled {
+			t.Fatal("a refused set-enabled-guarded wrote")
 		}
 	}
 }

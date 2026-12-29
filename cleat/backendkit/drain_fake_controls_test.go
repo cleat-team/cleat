@@ -279,10 +279,13 @@ func (fw *fakeWorker) InsertRun(tid string, spec fwRunSpec) string {
 func (fw *fakeWorker) addRunLocked(t *fwTenant, spec fwRunSpec) *fwRun {
 	fw.runSeq++
 	r := &fwRun{id: fmt.Sprintf("run-%d", fw.runSeq), seq: fw.runSeq, tenant: t.id, incarnation: t.incarnation,
-		status: spec.Status, internal: spec.Internal, owesDefers: spec.OwesDefers, settleAfter: spec.SettleAfter,
+		status: spec.Status, defName: spec.DefName, internal: spec.Internal, owesDefers: spec.OwesDefers, settleAfter: spec.SettleAfter,
 		assignedTo: spec.AssignedTo, heartbeatAt: spec.HeartbeatAt}
 	if r.status == "" {
 		r.status = "running"
+	}
+	if r.defName == "" {
+		r.defName = "wf"
 	}
 	if r.assignedTo != "" && r.heartbeatAt.IsZero() {
 		r.heartbeatAt = fw.Clock.Now()
@@ -364,9 +367,24 @@ func (fw *fakeWorker) Round(tid string) {
 
 // ---- rounds, settling, expiry and the reaper ----
 
-func fwUnsettled(status string) bool {
+// fwSettled is the engine's settled set (engine/status_vocabulary.go isSettledStatus), a deny-list on
+// purpose: the drop plan and the drained routes count every status NOT in it (internal/tenantdrop/plan.go
+// UnsettledPostgres), so `suspended` and any status this fake has never heard of count as unsettled.
+func fwSettled(status string) bool {
 	switch status {
-	case "pending", "running", "ready", "terminating":
+	case "done", "failed", "dead_lettered", "terminated", "cancelled":
+		return true
+	}
+	return false
+}
+
+func fwUnsettled(status string) bool { return !fwSettled(status) }
+
+// fwClaimable is engine.claimableStatus: a run in one of these can still be dispatched, so a defer phase
+// can replay it.
+func fwClaimable(status string) bool {
+	switch status {
+	case "ready", "running", "suspended":
 		return true
 	}
 	return false
@@ -388,11 +406,11 @@ func (fw *fakeWorker) roundLocked(t *fwTenant) {
 		return
 	}
 	if t.runEveryRound {
-		fw.addRunLocked(t, fwRunSpec{Status: "pending"})
+		fw.addRunLocked(t, fwRunSpec{Status: "ready"})
 	}
 	for _, s := range fw.scheds {
 		if s.tenant == t.id && s.enabled {
-			fw.addRunLocked(t, fwRunSpec{Status: "pending"})
+			fw.addRunLocked(t, fwRunSpec{Status: "ready"})
 		}
 	}
 	for _, r := range fw.sortedRunsLocked() {
@@ -416,10 +434,9 @@ func (fw *fakeWorker) settleLocked(r *fwRun) {
 	if r.owesDefers {
 		r.defersRan = true
 	}
-	switch r.pendingTerminal {
-	case "failed", "completed", "cancelled":
+	if fwSettled(r.pendingTerminal) {
 		r.status = r.pendingTerminal
-	default:
+	} else {
 		r.status = "cancelled"
 	}
 	r.pendingTerminal, r.assignedTo = "", ""
@@ -511,7 +528,7 @@ func (fw *fakeWorker) OpRecoveryKey(tid string, inc int64, ks KeyStore) (int, []
 		body["incarnation"] = inc
 	}
 	st, b := fw.opDo(http.MethodPost, fwTenantPath(tid, "/recovery-key"), http.Header{"X-Confirm": {tid}}, body)
-	if st == http.StatusOK && ks != nil {
+	if st == http.StatusCreated && ks != nil {
 		var reply struct {
 			KeyID  string `json:"key_id"`
 			Secret string `json:"secret"`
@@ -545,6 +562,7 @@ func (fw *fakeWorker) OpEnterDeferPhase(id string) {
 	fw.mu.Lock()
 	defer fw.mu.Unlock()
 	r := fw.runLocked(id)
+	r.owesDefers = true
 	r.status, r.pendingTerminal, r.markedAt, r.pollsSinceMark, r.assignedTo = "terminating", "cancelled", fw.Clock.Now(), 0, ""
 }
 
@@ -554,6 +572,7 @@ func (fw *fakeWorker) OpClaimDeferSegment(id string) {
 	fw.mu.Lock()
 	defer fw.mu.Unlock()
 	r := fw.runLocked(id)
+	r.owesDefers = true
 	r.status, r.pendingTerminal, r.markedAt, r.pollsSinceMark = "running", "cancelled", fw.Clock.Now(), 0
 	r.assignedTo, r.heartbeatAt = "w-defer", fw.Clock.Now()
 }
@@ -590,19 +609,32 @@ func (fw *fakeWorker) OpStartEligibleWorker() {
 	fw.eligibleWorker = true
 }
 
-func fwIsUUID(s string) bool {
+// fwParseUUID is uuid.Parse for the forms it documents, returning the canonical lower-case text: 36
+// characters with dashes, the same in braces or after `urn:uuid:`, or 32 hex digits. Any hex case. (The
+// real parser also admits a stray byte at the brace positions, which is not modelled.)
+func fwParseUUID(s string) (string, bool) {
+	switch {
+	case len(s) == 38 && s[0] == '{' && s[37] == '}':
+		s = s[1:37]
+	case len(s) == 45 && strings.EqualFold(s[:9], "urn:uuid:"):
+		s = s[9:]
+	case len(s) == 32:
+		s = s[:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:]
+	}
 	if len(s) != 36 {
-		return false
+		return "", false
 	}
 	for i, c := range s {
 		switch {
 		case i == 8 || i == 13 || i == 18 || i == 23:
 			if c != '-' {
-				return false
+				return "", false
 			}
-		case !strings.ContainsRune("0123456789abcdef", c):
-			return false
+		case !strings.ContainsRune("0123456789abcdefABCDEF", c):
+			return "", false
 		}
 	}
-	return true
+	return strings.ToLower(s), true
 }
+
+func fwIsUUID(s string) bool { _, ok := fwParseUUID(s); return ok }

@@ -49,6 +49,9 @@ package backendkit
 //   LockUnavailable, PluginLockUnavailable
 //                                       501 incarnation_lock_unavailable from cancel-guarded and the core
 //                                       set-enabled-guarded / from the plugin one
+//   NoTenantTable                       cancel-guarded and the CORE set-enabled-guarded answer the other 501,
+//                                       the one with no `detail` (a dialect with no tenant row to lock). The
+//                                       plugin route's own version of it is not modelled.
 //   NoProvisioner                       drop-plan and the three drained routes answer 501 (a MySQL or sharded
 //                                       worker has no provisioner): the drained ones with `guarded`, with
 //                                       provisionActor's text, the reply a worker WITHOUT a provisioner
@@ -56,8 +59,9 @@ package backendkit
 //                                       methods differs; helpers read the status and `guarded`, not the text)
 //   PreS5d                              no fence in drop-plan; a fenced drained send is a strict-decode 400;
 //                                       an unfenced one executes with no fence check
-//   Gate403                             the old allow-list: the drained POSTs answer the scope gate's 403
-//                                       for every key
+//   Gate403                             the old allow-list: the drained POSTs answer the scope gate's 403 to
+//                                       a PROVISION-scoped key; an admin key passes the gate and meets the
+//                                       tenant tail's unguarded 404 (so a (f2) leg needs a provision key)
 //   OlderResume, OlderResumeExecutesPlain
 //                                       resume-drained answers the unguarded 404 and writes nothing; the
 //                                       known-positive switch makes it perform a plain resume by id,
@@ -77,6 +81,13 @@ package backendkit
 //
 // CONTROLS (drain_fake_controls_test.go; each takes an fwMatch{Route, Tenant, Origin, Server, BodyField,
 // Value, Nth}; Nth 0 or 1 is the first match)
+//
+//   A GATE FIRES ONLY ON A REQUEST THAT REACHES `apply`. A request refused on arrival never reaches it, so
+//   a gate on one is never released and fw.WaitArrived reports "never reached": an old-worker 404, a 400,
+//   the early 409 incarnation_moved, the scope gate's 403 and a 501 mode all answer before any gate is
+//   consulted. Gate a request that is going to be applied (or refused under the lock: suspended, settled,
+//   dropped and recreated), and use fw.FailNth or fw.Script to shape the others.
+//
 //   fw.Gate(m) *fwGate           a match finishes `arrive`, is logged, signals g.arrived, parks until
 //                                g.Release() or the bound below, then runs `apply` (it reads the store at
 //                                RELEASE, not at arrival). fw.WaitArrived(g) fails the test if nothing
@@ -95,12 +106,14 @@ package backendkit
 //   running, marker set, leased: a defer segment a worker has claimed), fw.OpRecreate(t) (the id at I2),
 //   fw.OpStartOwnTenantWorker(t), fw.OpStartEligibleWorker().
 //
-// SETUP (acts as the helper's creator, not logged): fw.NewTenant(name) id, fw.InsertRun(t, fwRunSpec) id,
+// SETUP (acts as the helper's creator, not logged): fw.NewTenant(name) id, fw.NewTenantFor(name, principal)
+// id (a tenant another principal created), fw.InsertRun(t, fwRunSpec) id,
 // fw.AddSchedule(t, fwSchedSpec) id, fw.MintTenantKey(t, ks), fw.MintProvisionKey(principal),
 // fw.HelperAdminKey(), fw.HelperProvisionKey(), fw.StartRunEveryRound(t), fw.Round(t).
 //
 // ACCESSORS: fw.Log(), fw.Arrivals(m), fw.Count(route, origin), fw.UnguardedWrites(origin), fw.Run(id),
-// fw.Runs(t), fw.Tenant(id), fw.Schedules(), fw.Tombstone(id), fw.Do(key, method, path, hdr, body).
+// fw.Runs(t), fw.Tenant(id), fw.Schedules(), fw.Tombstone(id), fw.Do(key, method, path, hdr, body) (W1),
+// fw.Do2(key, method, path, hdr, body) (the same on W2), and fw.NewTenantFor(...) (setup, below).
 //
 // WHAT THE STORE MODELS
 //   Tenants: incarnation from one sequence seeded at 1 (migration 032); fence from ONE global sequence,
@@ -108,7 +121,18 @@ package backendkit
 //   schedules and keys; create of a tombstoned id is 409 reason=tenant_id_dropped; the admin deleting the
 //   tombstone and the creator recreating the id gives I2.
 //   Runs: status, the owed-phase marker (pendingTerminal, which is what cancel-guarded keys on, as
-//   engine/db.go pgRefuseIfDeferPhase does), terminating, lease, internal. An internal run is hidden from
+//   engine/db.go pgRefuseIfDeferPhase does), terminating, lease, internal. The status vocabulary is the
+//   engine's: ready, running, suspended, terminating (unsettled) and done, failed, dead_lettered,
+//   terminated, cancelled (settled); `pending` is a promise's status and no run has it. A run that
+//   something starts (a source, a plugin trigger) is `ready`. UNSETTLED is a deny-list, as the drop plan's
+//   SQL is: every status not among the five settled counts, whatever it is called.
+//   A CANCEL has two forms and the fake keeps them apart. Cooperative (no `preemptive`, the default of
+//   /cancel and cancel-guarded): only a cancellation flag is set (fw.Run's CancelRequested); status and
+//   marker stay, nothing settles, because no guest here ever reads the flag. Pre-emptive (`preemptive:
+//   true`): a run in a claimable status that owes defers (fwRunSpec.OwesDefers) is marked and goes
+//   `terminating`; any other run is cancelled in one write, no marker. A helper that omits `preemptive`
+//   therefore leaves its runs running and a drain stalls, as it would on a real worker. The unguarded
+//   /cancel on a `terminating` run clears the marker (cutting its defers short) only in the pre-emptive form. An internal run is hidden from
 //   the listing, 404 to cancel-guarded, and counted in drop-plan's unsettled_runs AND unsettled_internal_runs
 //   and in the drained routes' unsettled count. A ROUND is one drop-plan read of a tenant; a LIVE tenant's
 //   marked run settles when the round count since its mark reaches its settle count (so at the poll that
@@ -130,6 +154,14 @@ package backendkit
 //   - drop-drained's audit comparison: a well-formed X-Audit-Expect (unpadded base64url of a JSON object)
 //     is decoded and then ACCEPTED, so audit_moved and audit_unchained never come from the fake itself
 //     (fw.Script produces them). A malformed X-Audit-Expect is 400 "invalid X-Audit-Expect header".
+//   - a cooperative guest: nothing ever reads a run's cancellation flag, so a cooperative cancel never
+//     settles anything; a case that needs the guest to settle must cancel pre-emptively.
+//   - recovery-key's other 501 ("recovery keys are not available on this worker": a provisioner that
+//     lacks the minter), and the plugin set-enabled-guarded route's no-tenant-table 501.
+//   - on a pre-S5d worker, a drop-drained REPEAT: the fake answers `already_dropped` with no fence compare,
+//     as a worker whose code has none would (UNMEASURED: no pre-S5d code is in the tree to read). The
+//     merged server answers a repeat that sends no fence `fence_required`.
+//   - uuid.Parse's stray byte at the brace positions of a braced id.
 //   - the handler's own 403 on resume-drained for a non-admin key (the gate answers first, so it is never
 //     reached), quotas, confirm, the 413 body bounds, org handling beyond "give exactly one", and the
 //     tenant routes' own 401 body (an unknown or dropped key's 401 is a plain JSON error).
@@ -205,8 +237,10 @@ type fwRun struct {
 	incarnation     int64
 	status          string
 	internal        bool
+	defName         string
 	owesDefers      bool
 	defersRan       bool
+	cancelRequested bool // a cooperative cancel: the lease's flag, nothing else moves (engine/store_signals.go)
 	pendingTerminal string
 	markedAt        time.Time
 	assignedTo      string
@@ -226,6 +260,7 @@ type fwSchedule struct {
 // fwRunSpec describes a run InsertRun adds. Status defaults to "running".
 type fwRunSpec struct {
 	Status      string
+	DefName     string // default "wf"
 	Internal    bool
 	OwesDefers  bool
 	SettleAfter int // 0: opts.SettleAfterPolls; fwNever: never
@@ -243,11 +278,11 @@ type fwSchedSpec struct {
 
 // Snapshots handed to tests.
 type fwRunSnap struct {
-	ID, Tenant, Status, PendingTerminal, AssignedTo string
-	Incarnation                                     int64
-	Internal, OwesDefers, DefersRan                 bool
-	PollsSinceMark                                  int
-	MarkedAt                                        time.Time
+	ID, Tenant, Status, PendingTerminal, AssignedTo  string
+	Incarnation                                      int64
+	Internal, OwesDefers, DefersRan, CancelRequested bool
+	PollsSinceMark                                   int
+	MarkedAt                                         time.Time
 }
 
 type fwTenantSnap struct {
@@ -277,6 +312,7 @@ type fwOptions struct {
 	OldWorker, Mixed, MixedStartNew bool
 	OldWorkerSchedules              bool
 	LockUnavailable                 bool
+	NoTenantTable                   bool
 	PluginLockUnavailable           bool
 	NoProvisioner                   bool
 	PreS5d                          bool
@@ -831,7 +867,7 @@ func (fw *fakeWorker) Run(id string) (fwRunSnap, bool) {
 
 func snapRun(r *fwRun) fwRunSnap {
 	return fwRunSnap{ID: r.id, Tenant: r.tenant, Status: r.status, PendingTerminal: r.pendingTerminal, AssignedTo: r.assignedTo,
-		Incarnation: r.incarnation, Internal: r.internal, OwesDefers: r.owesDefers, DefersRan: r.defersRan,
+		Incarnation: r.incarnation, Internal: r.internal, OwesDefers: r.owesDefers, DefersRan: r.defersRan, CancelRequested: r.cancelRequested,
 		PollsSinceMark: r.pollsSinceMark, MarkedAt: r.markedAt}
 }
 

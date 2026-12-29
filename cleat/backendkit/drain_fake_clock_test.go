@@ -63,7 +63,7 @@ func (c *fakeClock) OnTick(h func(time.Time)) {
 }
 
 // Sleep advances the clock by d and runs the tick hooks once. A cancelled ctx returns ctx.Err() and does
-// not advance. Past the bound the clock is moved to the bound and errFakeClockBound is returned, then and
+// not advance. Past the bound the clock is moved up to the bound (never back from where an Advance put it) and errFakeClockBound is returned, then and
 // on every later call. It never waits.
 func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
 	if err := ctx.Err(); err != nil {
@@ -74,7 +74,10 @@ func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
 	}
 	c.mu.Lock()
 	if c.now.Add(d).Sub(c.start) > c.bound {
-		c.now = c.start.Add(c.bound)
+		// Never backward: an Advance past the bound has already moved the clock beyond it.
+		if limit := c.start.Add(c.bound); c.now.Before(limit) {
+			c.now = limit
+		}
 		c.mu.Unlock()
 		return errFakeClockBound
 	}
