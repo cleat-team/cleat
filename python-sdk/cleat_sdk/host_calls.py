@@ -2006,7 +2006,7 @@ class HostCalls:
         Parameters
         ----------
         timeout_seconds : float
-            Sleep duration in seconds.
+            Sleep duration in seconds; 0 or less completes at once (cleat#5186).
 
         Returns
         -------
@@ -2033,7 +2033,7 @@ class HostCalls:
         Parameters
         ----------
         timeout_ms : int
-            Sleep duration in milliseconds.
+            Sleep duration in milliseconds; 0 or less completes at once (cleat#5186).
 
         Returns
         -------
@@ -2047,7 +2047,7 @@ class HostCalls:
             If the workflow should suspend (fresh execution).
         """
         self.dispatch_updates()  # dispatch point; see dispatch_updates
-        result = _import_cleat_sleep(timeout_ms)
+        result = _import_cleat_sleep(max(timeout_ms, 0))
 
         # Some host runtimes return SUSPEND_SENTINEL directly.
         if result == SUSPEND_SENTINEL:
