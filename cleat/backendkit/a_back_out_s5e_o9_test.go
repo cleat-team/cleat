@@ -300,7 +300,7 @@ func carriesRefs(t, want reflect.Type, depth int) bool {
 		return false
 	}
 	switch t.Kind() {
-	case reflect.Ptr, reflect.Slice, reflect.Array:
+	case reflect.Pointer, reflect.Slice, reflect.Array:
 		return carriesRefs(t.Elem(), want, depth+1)
 	case reflect.Map:
 		return carriesRefs(t.Key(), want, depth+1) || carriesRefs(t.Elem(), want, depth+1)
