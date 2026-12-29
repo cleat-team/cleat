@@ -346,7 +346,8 @@ var decompositionStatus = map[string]string{
 // The guest's start order: batch 1 is the roots and the Done root's released dependent, by (priority, name); batch 2 follows fast's end; join follows slow's.
 var decompositionOrder = []string{"after_prior", "errs", "fast", "slow", "after_fast", "fails", "join"}
 
-func (e *dagRunEnv) assertDecomposition(t *testing.T, rep dagReport, kids map[string]childRow) {
+// restarted is true when the run's worker was killed and replaced partway; the level-mate timing check below does not hold after a restart.
+func (e *dagRunEnv) assertDecomposition(t *testing.T, rep dagReport, kids map[string]childRow, restarted bool) {
 	t.Helper()
 	if !equalStrMap(rep.Status, decompositionStatus) {
 		t.Errorf("statuses = %v\nwant       %v", rep.Status, decompositionStatus)
@@ -387,7 +388,9 @@ func (e *dagRunEnv) assertDecomposition(t *testing.T, rep dagReport, kids map[st
 			t.Errorf("%s was created before fast completed", b2)
 		}
 		// slow runs 10 s and fast 1 s: a 9 s margin, not causality. A later edit that shortens slow below fast's end plus the start latency will make this flaky.
-		if s := kids["slow"]; !s.completed.Valid || !kids[b2].created.Before(s.completed.Time) {
+		// Only without a restart: after one, both sleeps' deadlines have passed (DurableSleep completes at once when its deadline is behind real time), so slow can complete
+		// before the parent processes fast's end and creates batch 2. That is a legal state, not a held level-mate.
+		if s := kids["slow"]; !restarted && (!s.completed.Valid || !kids[b2].created.Before(s.completed.Time)) {
 			t.Errorf("%s was created after slow completed: it waited for its level-mate", b2)
 		}
 	}
@@ -422,7 +425,7 @@ func TestADagRunReportsEveryTaskOnARealWorker(t *testing.T) {
 		t0 := time.Now()
 		id := w.startDag(t, map[string]any{"scenario": "decomposition", "done": []string{"prior"}})
 		rep, _, _ := env.parentOutcome(t, id, 120*time.Second)
-		env.assertDecomposition(t, rep, env.children(t, id))
+		env.assertDecomposition(t, rep, env.children(t, id), false)
 		t.Logf("A: ended in %v, divergence lines: %d", time.Since(t0).Round(100*time.Millisecond), w.divergences())
 	})
 
@@ -439,7 +442,8 @@ func TestADagRunReportsEveryTaskOnARealWorker(t *testing.T) {
 		// A claimed run cannot be reclaimed faster than about 57 s (the reclaim floor plus a reaper tick), and tests/crash allows 240 s for the same reason.
 		rep, _, _ := env.parentOutcome(t, id, 240*time.Second)
 		// B's property is the same statuses and order after a restart, and no duplicate start: assertDecomposition checks both (one row per task).
-		env.assertDecomposition(t, rep, env.children(t, id))
+		// It skips the level-mate margin check (restarted=true): the restart expires slow's deadline, see the comment in assertDecomposition.
+		env.assertDecomposition(t, rep, env.children(t, id), true)
 		t.Logf("B: ended in %v after the restart; divergence lines on the second worker: %d", time.Since(t0).Round(100*time.Millisecond), w2.divergences())
 	})
 
