@@ -681,7 +681,7 @@ CI runs automatically on every push. The following checks must all pass:
 | Branch naming | Branch name follows `feature/`, `bugfix/`, `fix/`, `docs/`, `release/`, or `hotfix/` prefix convention |
 | CLA Assistant | The author has signed the ICLA, recorded in `signatures/version1/cla.json` on the `cla-signatures` branch |
 | Lint | `go vet`, `golangci-lint`, `ruff`, `shellcheck`, `clippy` |
-| Test | Go (1.22/1.23/1.24 matrix), Python (3.10–3.12), Java, Rust |
+| Test | Go (the version in `go.mod`; CI reads `go-version-file: go.mod`), Python (3.10–3.13), Java, Rust |
 | Vulncheck | `govulncheck` for known vulnerabilities |
 | CodeQL | CodeQL static analysis |
 | Fuzz | Fuzz tests on the WASM runtime |
@@ -699,9 +699,10 @@ The AI review is advisory, not blocking. It exists to save reviewer time, not
 replace human judgment. Contributors may address AI feedback directly or
 respond with a rationale for why the suggestion does not apply.
 
-The PR template includes an [AI disclosure](#ai-disclosure) section. If AI/LLM
-tools assisted in creating the PR, this must be disclosed so the reviewer can
-calibrate accordingly.
+The PR template includes an
+[AI disclosure](.github/PULL_REQUEST_TEMPLATE.md#ai-disclosure) section. If
+AI/LLM tools assisted in creating the PR, this must be disclosed so the
+reviewer can calibrate accordingly.
 
 ### 4. Human review
 
@@ -760,31 +761,45 @@ Release candidates follow semver pre-release tags (e.g., `v0.5.0-rc.1`).
 
 ### SDK versions: which numbers are load-bearing
 
-All five SDKs and the chart carry **one number, `0.3.0`** — the version the repo
-tag releases. That is owner decision 4 in cleat#2058, put on disk by cleat#2452,
-and `.github/workflows/publish-pypi.yml` is built around it: its own header says
-the whole repo is released under one tag, "All manifest versions become 0.3.0",
-not a per-SDK `python-sdk/vX.Y.Z` tag. Only one of the five is versioned by the
-repo tag, and only one more has a publisher at all:
+The Python, Rust and Java SDKs, the stamps below and the chart carry **one
+number, the version the repo tag releases** (`0.8.0` at `v0.8.0`; commit
+`5c18f5692`, "release: v0.8.0 changelog and version stamp", moved them). That is
+owner decision 4 in cleat#2058, put on disk by cleat#2452, and
+`.github/workflows/publish-pypi.yml` is built around it: its own header says the
+whole repo is released under one tag, not a per-SDK `python-sdk/vX.Y.Z` tag. The
+TypeScript package and the two `cleat-js-*` crates do not take part: they sit at
+`0.0.0`. Only two of the SDKs below have a publisher: Go, through the module
+proxy serving the tag, and Python, through a workflow. Values as read at
+`0e0f4fe9f` (2026-12-29):
 
 | SDK | version | set by | publisher |
 |---|---|---|---|
-| Go | repo tag | `git tag` (`v0.1.0`, `v0.2.0`) | the module path — Go's proxy serves the tag |
-| Python (`cleat-sdk`) | `0.3.0` | `python-sdk/pyproject.toml` | `.github/workflows/publish-pypi.yml` |
-| Rust (`cleat-sdk`, `cleat-macro`, `cleat-test`) | `0.3.0` | `crates/*/Cargo.toml` | **none** |
-| Java | `0.3.0` | `crates/cleat-java/build.gradle.kts` | **none** |
+| Go | repo tag (`v0.8.0`) | `git tag` | the module path — Go's proxy serves the tag |
+| Python (`cleat-sdk`) | `0.8.0` | `python-sdk/pyproject.toml` | `.github/workflows/publish-pypi.yml` |
+| Rust (`cleat-sdk`, `cleat-macro`, `cleat-test`) | `0.8.0` | `crates/*/Cargo.toml` | **none** |
+| Java | `0.8.0` | `crates/cleat-java/build.gradle.kts` | **none** |
+| TypeScript (`@cleat/ts`) | `0.0.0`, and `"private": true` | `packages/cleat-ts/package.json` | **none** — not published to npm |
+| C# | no version declared | `packages/cleat-csharp` | **none** |
 
-The chart takes the same number (`charts/cleat/Chart.yaml`), and the number lives
+`crates/cleat-js-link` and `crates/cleat-js-plugin` are also `0.0.0` with no
+publisher. Re-derive the table with
+`grep -n '^version' crates/*/Cargo.toml python-sdk/pyproject.toml crates/cleat-java/build.gradle.kts`
+and `grep -n '"version"' packages/cleat-ts/package.json`.
+
+The chart takes the repo number (`charts/cleat/Chart.yaml`), and the number lives
 in more places than the manifests. Each SDK stamps its own version into the
 metadata of every workflow it compiles, so a bump that stops at the manifest
 leaves the stamp behind — cleat#2452 moved
 `python-sdk/cleat_sdk/version.py`, `python-sdk/scripts/stamp_metadata.py`,
 `crates/cleat-sdk/src/bin/inject_metadata.rs`,
-and `crates/cleat-java/scripts/inject-metadata.sh`. The Go module is the same story
-from the other side: five modules in this repo consume it, so each pins the
-version in its own `go.mod` — `cleat/`, `cleat/backendkit/`, `examples/`,
-`tests/cross-language/` and `tests/plugin-harness/` — and those move with the
-tag, in the same change.
+and `crates/cleat-java/scripts/inject-metadata.sh`. The Go module is a different
+story: five modules in this repo consume it — `cleat/`, `cleat/backendkit/`,
+`examples/`, `tests/cross-language/` and `tests/plugin-harness/` — and each
+names it in its own `go.mod`. At `0e0f4fe9f` all five require `v0.6.1`, not the
+current tag, and each carries a `replace` that points the root module at the
+in-tree copy, so what builds is the working tree and the pinned version does
+**not** move with the tag. Re-derive with
+`grep -n 'cleat-team/cleat v' cleat/go.mod cleat/backendkit/go.mod examples/go.mod tests/cross-language/go.mod tests/plugin-harness/go.mod`.
 
 **Measured 2026-09-04, overridden 2026-09-23.** This section used to argue the
 opposite, and the argument it made is worth keeping, because it is sound as far as
@@ -795,10 +810,12 @@ because it would assert a release of a package whose `0.1.0` never shipped eithe
 so a first crate or npm release would find its version already claimed. What
 overrides it is the publish path above: that workflow is designed around one
 number for the whole repo, so uniformity is worth more than an unclaimed first
-release. The cost is accepted rather than denied — **if crate or npm publishing is
-wired up later, its first release is numbered above `0.3.0`.**
+release. The cost was accepted rather than denied: if crate or npm publishing is
+wired up later, its first release is numbered above the number then on disk
+(cleat#2452 set it to `0.3.0`; re-derive the current number with
+`grep '^version' python-sdk/pyproject.toml`).
 
-Until cleat#2452 the values on disk were Python `0.2.0`, and Rust and Java
+Before cleat#2452 the values on disk were Python `0.2.0`, and Rust and Java
 `0.1.0`.
 
 The Python number is different: it *is* load-bearing, because a publisher reads
@@ -811,23 +828,26 @@ Re-derive the history with
 
 **As of cleat#2127 this is enforced, not coincidental.** `publish-pypi.yml`
 fails the run before any upload if the pushed tag's version and
-`python-sdk/pyproject.toml`'s version disagree, so from the 0.3.0 release
-onward the two cannot drift apart silently — bump `pyproject.toml` on the
+`python-sdk/pyproject.toml`'s version disagree, so since the 0.3.0 release
+the two cannot drift apart silently — bump `pyproject.toml` on the
 release branch before tagging, per #2058.
 
 Which registries the project depends on is decided by tier, and
 `.github/workflows/tier1-gate.yml` already states it: PyPI is accepted because
-python is tier 1; crates.io, npm and Maven Central are not, because their
-languages are tier 2. That is the reason the three inert versions have no
+python is tier 1; Maven Central is not, because Java is tier 2. TypeScript has
+been tier 1 since 2026-12-23 (cleat#4185), so its three jobs depend on npm and
+crates.io (and Node and the javy release), but `@cleat/ts` is `private` and
+nothing publishes it. Rust is not a tier-1 language, so nothing publishes the
+Rust crates either. That is the reason the Rust and Java versions have no
 publisher, and it is a deliberate position rather than an oversight.
 
 **The Python publish path's trigger and version-check were fixed in
-cleat#2127 — see IMPROVEMENT-PLAN 3.304.** `cleat-sdk` is still not on PyPI as
-of this writing (`curl -s -o /dev/null -w '%{http_code}'
-https://pypi.org/pypi/cleat-sdk/json` → `404`, against `200` for a control
-package), and `publish-pypi.yml` still has never run — both expected to stay
-true until the 0.3.0 release tag is actually pushed, which is what would
-exercise it for the first time.
+cleat#2127 — see IMPROVEMENT-PLAN 3.304.** `cleat-sdk` is on PyPI: 0.5.0 is
+recorded as published at `CHANGELOG.md:1016` and `python-sdk/README.md:41`
+(READ from those files), and `publish-pypi.yml` publishes on a pushed `v*` tag.
+Whether 0.8.0 itself is on PyPI is **UNMEASURED** here, because no network call
+was made. This settles it:
+`curl -s https://pypi.org/pypi/cleat-sdk/json | python3 -c 'import sys,json;print(json.load(sys.stdin)["info"]["version"])'`.
 
 ## Areas that need help
 
@@ -857,7 +877,7 @@ other languages. Clear documentation is a force multiplier for the community.
 
 ### Answer questions
 
-Help others in GitHub Discussions and on Discord. Answering questions is one of
+Help others in GitHub Discussions. Answering questions is one of
 the most impactful ways to contribute — it helps people get unstuck and frees
 up maintainers to focus on development.
 
@@ -939,4 +959,4 @@ README covers all seven sections.
 
 ## Questions?
 
-Open a GitHub issue or reach out on Discord (link coming soon).
+Open a GitHub issue or start a GitHub Discussion.

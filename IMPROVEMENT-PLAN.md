@@ -887,8 +887,8 @@ for attention at the seams, and it went unspent there.
 - `README.md:62` — "full feature parity across all three" backends. Not true for RLS.
 - `ARCHITECTURE.md:17` — names wasmtime; README names wazero; reality is two backends.
   The whole module table also still uses pre-refactor `internal/` paths.
-- `docs/review-status.md` — declares the project production-ready off an audit of 11 plugins
-  and pre-refactor paths.
+- `docs/review-status.md` — declared the project production-ready off an audit of 11 plugins
+  and pre-refactor paths; deleted 2026-08-10 (`fb4347d39`).
 - `specs/CleatClaim.tla` — **fixed in cleat#1996.** Parses under SANY and checks clean under
   TLC (`make tla`, wired into CI on `specs/**` and its named implementers), with a real
   `.cfg`. **cleat#2034 (2026-09-23) found that "checks clean" had been true and unsound at
