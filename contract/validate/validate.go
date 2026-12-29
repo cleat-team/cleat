@@ -506,6 +506,8 @@ func fetchServed(base string, client *http.Client, getenv func(string) string, r
 		return nil, ref, fmt.Errorf("the worker answered HTTP 404; is --enable-admin-api on? A 404 means the route is not registered, not an empty capability set")
 	case http.StatusUnauthorized:
 		return nil, ref, fmt.Errorf("the worker answered HTTP 401; set CLEAT_API_KEY or CLEAT_API_KEY_FILE")
+	case http.StatusForbidden:
+		return nil, ref, fmt.Errorf("the worker answered HTTP 403; /api/admin/capabilities needs an admin-scoped operator key (a tenant key is refused), so set CLEAT_API_KEY or CLEAT_API_KEY_FILE to one")
 	default:
 		return nil, ref, fmt.Errorf("the worker answered HTTP %d (%s)", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}

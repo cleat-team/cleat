@@ -175,21 +175,22 @@ func TestEveryAdminRouteIsAbsentUntilTheAdminAPIIsEnabled(t *testing.T) {
 	}
 
 	// The known-positive: the same requests with the flag on reach the handlers, so the 404s above were the
-	// gate and not routes that were never registered.
+	// gate and not routes that were never registered. adminTestServer runs auth OFF, so a tenant context
+	// is not refused here (cleat#5297 pins that refusal, with auth on, in
+	// drain_and_sweep_need_an_operator_test.go).
 	withAdminAPI(t, true)
 	if rec := do(http.MethodPost, "/api/admin/drain"); rec.Code != http.StatusAccepted {
-		t.Errorf("[flag on] POST /api/admin/drain = %d %q, want 202: the route is not reachable when enabled", rec.Code, rec.Body.String())
+		t.Errorf("[flag on, auth off] POST /api/admin/drain = %d %q, want 202: the route is not reachable when enabled", rec.Code, rec.Body.String())
 	}
 	if rec := do(http.MethodGet, "/api/admin/drain"); rec.Code != http.StatusOK {
-		t.Errorf("[flag on] GET /api/admin/drain = %d, want 200", rec.Code)
+		t.Errorf("[flag on, auth off] GET /api/admin/drain = %d, want 200", rec.Code)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/retention/sweep", strings.NewReader(`{"older_than":"-1h"}`))
-	req = req.WithContext(auth.WithTenantID(req.Context(), tenant))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		body, _ := io.ReadAll(rec.Body)
-		t.Errorf("[flag on] POST /api/admin/retention/sweep with a bad window = %d %q, want 400 from the handler", rec.Code, body)
+		t.Errorf("[flag on, auth off] POST /api/admin/retention/sweep with a bad window = %d %q, want 400 from the handler", rec.Code, body)
 	}
 }
 
@@ -199,7 +200,7 @@ func TestTheAdminAPIWarningNamesTheExposure(t *testing.T) {
 		t.Errorf("with the flag off there is nothing to warn about, got %q", got)
 	}
 	on := adminAPIExposure(true, true)
-	for _, want := range []string{"any authenticated API key", "drain", "cleat#2169"} {
+	for _, want := range []string{"operator credential", "drain", "403"} {
 		if !strings.Contains(on, want) {
 			t.Errorf("the warning %q does not mention %q", on, want)
 		}

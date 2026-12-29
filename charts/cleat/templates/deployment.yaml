@@ -56,8 +56,9 @@ spec:
             - "--shutdown-grace={{ .Values.worker.shutdownGrace }}"
             - "--worker-service-name={{ include "cleat.fullname" . }}-headless"
             {{- if .Values.adminApi.enabled }}
-            # Off unless asked for (cleat#2267): while it is on, any authenticated key of any tenant can drain a
-            # worker and trigger an all-tenant retention sweep. See values.yaml and docs/operations/admin-api.md.
+            # Off unless asked for (cleat#2267): while it is on, an operator credential can drain a worker and
+            # trigger a retention sweep (a tenant key is refused with 403, cleat#5297). See values.yaml and
+            # docs/operations/admin-api.md.
             - "--enable-admin-api"
             {{- end }}
           env:

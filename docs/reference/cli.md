@@ -583,7 +583,9 @@ with a suggestion rather than silently ignored.
 | `--json` | `false` | Print the declared JSON report instead of text |
 
 The `--worker-url` credential comes from `CLEAT_API_KEY_FILE` (a file holding
-the key) or `CLEAT_API_KEY`, sent as a bearer token, and is never printed. A URL
+the key) or `CLEAT_API_KEY`, sent as a bearer token, and is never printed. It
+must be an admin-scoped operator key: `GET /api/admin/capabilities` refuses a
+tenant key with 403 (cleat#5297), which this command reports as exit 2. A URL
 carrying userinfo, a query string or a fragment is refused rather than echoed —
 including a URL that does not parse and carries userinfo — because credentials
 belong in those variables, not in the URL. A worker that redirects the

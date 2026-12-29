@@ -67,7 +67,10 @@ func tenantSecurity() []any {
 // operator bearer token, or either tenant credential. The tenant arms are not
 // decoration -- while --enable-admin-api is on, an ordinary tenant key reaches
 // /api/admin/* (see apiServer.adminAPIOnly's comment in app.go: the gate answers
-// "is this deployment's admin surface on", not "who is this caller").
+// "is this deployment's admin surface on", not "who is this caller"). The handler
+// then decides: POST drain, POST retention/sweep and GET capabilities refuse a
+// tenant key with a declared 403, and GET health answers it with the reduced body
+// (cleat#5297). The document carries that in those responses, not in this value.
 func adminSecurity() []any {
 	return []any{
 		map[string]any{"operatorBearer": []any{}},

@@ -828,8 +828,12 @@ func (s *apiServer) handleDrain(w http.ResponseWriter, r *http.Request) {
 	s.walkMethod(drainRoute, w, r)
 }
 
-// handleDrainStart initiates a worker drain.
+// handleDrainStart initiates a worker drain. It requires an operator credential (cleat#5297): a drain stops
+// the whole worker taking work, so a tenant key is refused with 403 before anything is touched.
 func (s *apiServer) handleDrainStart(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWorkerOperator(w, r) {
+		return
+	}
 	s.worker.draining.Store(true)
 
 	count := 0

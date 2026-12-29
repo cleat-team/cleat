@@ -66,7 +66,7 @@ func coreOperations() []coreOpRow {
 		{method: http.MethodGet, template: "/readyz", schema: ref("HealthWire")},
 		{method: http.MethodGet, template: "/healthz", schema: ref("HealthWire")},
 		{method: http.MethodGet, template: "/metrics", mediaType: "text/plain", schema: ref("MetricsText")},
-		{method: http.MethodGet, template: "/api/admin/health", schema: ref("AdminHealthWire")},
+		{method: http.MethodGet, template: "/api/admin/health", schema: map[string]any{"anyOf": []any{ref("AdminHealthWire"), ref("AdminHealthTenantWire")}}},
 		{method: http.MethodGet, template: "/api/admin/capabilities", schema: ref("ServedAdvertisement")},
 		{method: http.MethodGet, template: "/api/admin/drain", schema: ref("DrainStatusWire")},
 		{method: http.MethodPost, template: "/api/admin/drain", schema: ref("DrainStatusWire")},
@@ -399,6 +399,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 	properties := map[string][]string{
 		"HealthWire":              {"degraded", "ok", "reason", "reasons"},
 		"AdminHealthWire":         {"database", "degraded", "draining", "live", "loops_blocked_on_database", "memory_pressure", "not_ready", "plugins", "ready", "schema", "stale_loops"},
+		"AdminHealthTenantWire":   {"degraded", "draining", "live", "not_ready", "ready"},
 		"AdminHealthDatabaseWire": {"consecutive_failures", "known", "last_error", "last_probe_ms", "last_success", "reachable", "unreachable_since"},
 		"AdminHealthSchemaWire":   {"behind", "last_error", "latest_applied", "latest_shipped", "pending"},
 		"KeyListWire":             {"keys", "live_only"},
@@ -476,6 +477,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		"DropPlan":                {"fence", "name", "now", "retained", "suspended", "tables", "tenant_id", "total_rows", "unsettled_runs"},
 		"HealthWire":              {"ok"},
 		"AdminHealthWire":         {"database", "degraded", "draining", "live", "loops_blocked_on_database", "memory_pressure", "not_ready", "plugins", "ready", "schema", "stale_loops"},
+		"AdminHealthTenantWire":   {"degraded", "draining", "live", "not_ready", "ready"},
 		"AdminHealthDatabaseWire": {"consecutive_failures", "known", "last_error", "last_probe_ms", "reachable"},
 		"AdminHealthSchemaWire":   {"behind"},
 		"KeyListWire":             {"keys"},
@@ -730,17 +732,24 @@ func TestTheExtractedAndMirroredRepliesServeTheirComponents(t *testing.T) {
 		{name: "GET /livez", component: "HealthWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
 			return serve(plainAPI(&mockStore{}), tenantReq(http.MethodGet, "/livez", "")), http.StatusOK
 		}},
-		{name: "GET /api/admin/health", component: "AdminHealthWire",
+		{name: "GET /api/admin/health (auth off)", component: "AdminHealthWire",
 			nested: map[string]string{"database": "AdminHealthDatabaseWire", "schema": "AdminHealthSchemaWire"},
 			run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
 				enableAdminRoutes(t)
 				return serve(plainAPI(&mockStore{}), tenantReq(http.MethodGet, "/api/admin/health", "")), http.StatusOK
 			}},
-		{name: "GET /api/admin/drain", component: "DrainStatusWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
+		{name: "GET /api/admin/health (tenant key, auth on)", component: "AdminHealthTenantWire",
+			run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
+				enableAdminRoutes(t)
+				api := plainAPI(&mockStore{})
+				api.requireAuth = true
+				return serve(api, tenantReq(http.MethodGet, "/api/admin/health", "")), http.StatusOK
+			}},
+		{name: "GET /api/admin/drain (auth off)", component: "DrainStatusWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
 			enableAdminRoutes(t)
 			return serve(plainAPI(&mockStore{}), tenantReq(http.MethodGet, "/api/admin/drain", "")), http.StatusOK
 		}},
-		{name: "POST /api/admin/drain", component: "DrainStatusWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
+		{name: "POST /api/admin/drain (auth off)", component: "DrainStatusWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
 			enableAdminRoutes(t)
 			return serve(plainAPI(&mockStore{}), tenantReq(http.MethodPost, "/api/admin/drain", "")), http.StatusAccepted
 		}},
