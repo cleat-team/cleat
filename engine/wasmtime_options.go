@@ -193,13 +193,19 @@ type wasmtimeConfig struct {
 	compileHeadroom       *compileHeadroom
 }
 
-// ComponentPrecompile turns on compiling a Component Model component in a CHILD process instead of in the worker (cleat-internal/component-precompile-design-2026-11-23.md, Option A).
+// ComponentPrecompile turns on compiling a Component Model component, or a core module (Go, Rust, Java, TypeScript), in a CHILD process instead of in the worker (cleat-internal/component-precompile-design-2026-11-23.md, Option A; core modules: cleat#5298).
 //
 // A component compile raises a process's resident memory by ~490 MiB (Python) of Cranelift scratch, most of which the allocator keeps after the compile, and the engine retains ~145 MiB of the
 // result for the life of the process. A child that compiles, serializes and exits returns all of it to the OS, and the worker loads the serialized artifact for ~27 MiB. EXPERIMENTAL, off by
 // default, and it does not remove the compile PEAK: the child shares the worker's cgroup, so the peak is the worker's baseline plus the child's.
 //
-// Every failure (the child cannot start, times out, exits nonzero, writes an artifact the worker will not accept) is logged and falls back to the in-process compile; it never fails a workflow.
+// WHAT A FAILURE DOES, by what failed and which kind of module it was. A child that cannot start, exits nonzero, or writes an artifact the worker will not accept is logged, counted on
+// cleat_component_precompile_fallbacks_total and falls back to the in-process compile, for either kind (and the fallback is refused below the memory headroom, when one is set). A child killed by
+// SIGKILL, nearly always the out-of-memory killer, is refused for either kind: the run is released with ComponentCompileRefusedError and this worker does not try that module again within
+// RefusalWindow. A child that runs past Timeout differs: a component falls back to the in-process compile, and a core module is refused (ComponentCompileRefusedTimeout), because an in-process
+// compile cannot be stopped. A core module the child cannot compile at all is the module's own compile error: not retried in the worker, not a fallback, not a refusal.
+//
+// Without it (--component-precompile=false) neither kind has a child. A core module compiles in this process with NO time bound: one at a time and behind the headroom check when a headroom check is configured (--component-compile-min-headroom-mb > 0, the worker's default), and in parallel with nothing in front of it when it is not, as it always did.
 type ComponentPrecompile struct {
 	// Executable is the worker's own binary, resolved once at start-up to an absolute path. It is never looked up on PATH, so the child is the same build and runs the same config code.
 	// Empty disables the feature (the in-process compile is used and nothing is logged as a failure).
@@ -240,12 +246,19 @@ type ComponentCompileRefusedError struct {
 	Reason string
 	// HeadroomBytes and NeededBytes are, for ComponentCompileRefusedLowHeadroom, the memory the container had left when the worker looked and what one in-process compile was judged to need.
 	HeadroomBytes, NeededBytes uint64
+	// Timeout is, for ComponentCompileRefusedTimeout, the bound the child was given.
+	Timeout time.Duration
+	// CoreModule is true when what was refused is a core module (Go, Rust, Java, TypeScript) and not a Component Model component. It only changes the wording.
+	CoreModule bool
 }
 
 // The values of ComponentCompileRefusedError.Reason, which are also the `reason` label of cleat_workflow_releases_total{check="component_compile_refused"}.
 const (
 	ComponentCompileRefusedChildKilled = "child_killed"
 	ComponentCompileRefusedLowHeadroom = "low_headroom"
+	// ComponentCompileRefusedTimeout is a core module whose precompile child ran past --component-precompile-timeout. A component in that case falls back to compiling in the worker; a core
+	// module is refused, because an in-process compile cannot be stopped.
+	ComponentCompileRefusedTimeout = "timeout"
 )
 
 // ReasonLabel is Reason with the empty value read as a killed child, which is the only reason that existed before headroom.
@@ -259,19 +272,36 @@ func (e *ComponentCompileRefusedError) ReasonLabel() string {
 func (e *ComponentCompileRefusedError) Error() string {
 	if e.Reason == ComponentCompileRefusedLowHeadroom {
 		what := "this worker has %d MiB of memory left, and compiling a component of this size in the worker is judged to need %d MiB (a Python-sized component: about 500 MiB of scratch during the compile and about 300 MiB it keeps; a small C# one far less)"
+		subject, fix := "components", "keep --component-precompile on so compiles run in a child that gives its memory back"
+		if e.CoreModule {
+			what = "this worker has %d MiB of memory left, and compiling a core module of this size in the worker is judged to need %d MiB (the floor, unless the module is large)"
+			subject, fix = "core modules", "keep --component-precompile on so compiles run in a child that gives its memory back, which also bounds the compile in time"
+		}
 		if e.Repeat {
-			what = "an earlier compile of this component was refused within the last " + e.Window.String() + " (%d MiB left against %d MiB needed)"
+			what = "an earlier compile of this " + e.subject() + " was refused within the last " + e.Window.String() + " (%d MiB left against %d MiB needed)"
 		}
 		return fmt.Sprintf("%s: "+what+". The compile was not attempted, because the worker would be killed with every run it holds; this run is released and will be retried in %s, possibly on another worker, "+
-			"and components already compiled keep running. WHAT A COMPILE KEEPS DOES NOT COME BACK: memory a worker compiled with in its own process stays with that process (the allocator keeps it, and wasm memory never shrinks), so a refusal for want of memory usually lasts until this worker is RESTARTED or its memory limit is RAISED, whichever you do first. "+
-			"To fix it: raise the memory limit or restart the worker, and keep --component-precompile on so compiles run in a child that gives its memory back, or lower --resident-memory-percent; lower --component-compile-min-headroom-mb only if you have measured that this component needs less",
+			"and "+subject+" already compiled keep running. WHAT A COMPILE KEEPS DOES NOT COME BACK: memory a worker compiled with in its own process stays with that process (the allocator keeps it, and wasm memory never shrinks), so a refusal for want of memory usually lasts until this worker is RESTARTED or its memory limit is RAISED, whichever you do first. "+
+			"To fix it: raise the memory limit or restart the worker, and "+fix+", or lower --resident-memory-percent; lower --component-compile-min-headroom-mb only if you have measured that this "+e.subject()+" needs less",
 			ErrComponentCompileRefused.Error(), e.HeadroomBytes>>20, e.NeededBytes>>20, e.RetryAfter.Round(time.Second))
+	}
+	if e.Reason == ComponentCompileRefusedTimeout {
+		what := "the precompile child ran past --component-precompile-timeout (" + e.Timeout.String() + ")"
+		if e.Repeat {
+			what = "an earlier precompile child for this core module ran past --component-precompile-timeout within the last " + e.Window.String() + ", so none was started"
+		}
+		return fmt.Sprintf("%s: %s. The core module was not compiled in the worker instead, because an in-process compile cannot be stopped once it has started; this run is released and will be retried in %s, possibly on another worker. "+
+			"To fix it: raise --component-precompile-timeout if the module is only slow to compile, or fix the module if it is not",
+			ErrComponentCompileRefused.Error(), what, e.RetryAfter.Round(time.Second))
 	}
 	limit := "an unknown memory limit"
 	if e.MemoryLimitBytes > 0 {
 		limit = fmt.Sprintf("a %d MiB memory limit", e.MemoryLimitBytes>>20)
 	}
 	advice := "raise the memory limit, or compile the component outside the worker"
+	if e.CoreModule {
+		advice = "raise the memory limit, or compile the module outside the worker"
+	}
 	if e.ParallelCompilation {
 		advice = "set --component-precompile-parallel=false or raise the memory limit"
 	}
@@ -280,11 +310,19 @@ func (e *ComponentCompileRefusedError) Error() string {
 		what += " (" + e.Cause.Error() + ")"
 	}
 	if e.Repeat {
-		what = "an earlier precompile child for this component was killed within the last " + e.Window.String() + ", so none was started"
+		what = "an earlier precompile child for this " + e.subject() + " was killed within the last " + e.Window.String() + ", so none was started"
 	}
-	return fmt.Sprintf("%s: %s, most likely by %s with parallel_compilation=%t. Compiling the component in the worker would need more memory than the child did, "+
+	return fmt.Sprintf("%s: %s, most likely by %s with parallel_compilation=%t. Compiling the "+e.subject()+" in the worker would need more memory than the child did, "+
 		"so it was not attempted; this run is released and will be retried in %s, possibly on another worker. To fix it: %s",
 		ErrComponentCompileRefused.Error(), what, limit, e.ParallelCompilation, e.RetryAfter.Round(time.Second), advice)
+}
+
+// subject is what was refused, in the words of the error.
+func (e *ComponentCompileRefusedError) subject() string {
+	if e.CoreModule {
+		return "core module"
+	}
+	return "component"
 }
 
 // Is makes errors.Is(err, ErrComponentCompileRefused) true, so the worker can tell this from a workflow's own failure.
@@ -387,7 +425,7 @@ func (h *compileHeadroom) check(key string, wasmLen int) (err error, unreadable 
 	return h.refusal(avail, need, false, h.window), false
 }
 
-// WithWasmtimeCompileHeadroom makes the worker refuse to compile a component IN THIS PROCESS (the fallback after a failed precompile child, and every compile when precompile is off) while
+// WithWasmtimeCompileHeadroom makes the worker refuse to compile a component or a core module IN THIS PROCESS (the fallback after a failed precompile child, and every compile when precompile is off) while
 // read reports less than need bytes of memory left. A refused run is released with the same back-off as a killed child. A zero need or a nil read leaves the check off. limitBytes is the worker's
 // memory limit as it read it, for the error and its metric labels.
 func WithWasmtimeCompileHeadroom(read func() (available uint64, ok bool), need uint64, window time.Duration, limitBytes uint64) WasmtimeOption {
@@ -412,7 +450,7 @@ const SerializeComponentArg = "--serialize-component"
 const DefaultComponentPrecompileTimeout = 5 * time.Minute
 
 // WithWasmtimeComponentPrecompileFallbackHook sets a function called with a short reason (timeout, child_exit, record, artifact, deserialize, workdir, other) each time a precompile child failed
-// for an ordinary reason and the worker compiled the component itself. It is how the worker counts the fallbacks on a metric: every one is a compile in this process, with the memory that
+// for an ordinary reason and the worker compiled the component or core module itself. It is how the worker counts the fallbacks on a metric: every one is a compile in this process, with the memory that
 // costs, and a child that fails systematically turns precompile into the in-process case without any other sign. nil, or no precompile, means no calls.
 func WithWasmtimeComponentPrecompileFallbackHook(fn func(reason string)) WasmtimeOption {
 	return func(c *wasmtimeConfig) { c.componentFallbackHook = fn }
