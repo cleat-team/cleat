@@ -1371,8 +1371,8 @@ func TestFake_RecoveryKeyRefusalsAndMint(t *testing.T) {
 	if r.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("recovery-key Cache-Control %q, want no-store", r.Header.Get("Cache-Control"))
 	}
-	// validateRecoveryReason: control characters, an API-key-shaped reason and a 64-hex run are 400.
-	for name, reason := range map[string]string{"control": "a\x07b", "key": "see cleat_op_abc", "hex64": strings.Repeat("ab", 32), "long": strings.Repeat("x", 501)} {
+	// validateRecoveryReason: an empty or blank reason, control characters, an API-key-shaped reason and a 64-hex run are 400.
+	for name, reason := range map[string]string{"empty": "", "blank": " \t ", "control": "a\x07b", "key": "see cleat_op_abc", "hex64": strings.Repeat("ab", 32), "long": strings.Repeat("x", 501)} {
 		fwWant(t, "reason "+name, fw.call(fw.admin(), http.MethodPost, fwTenantPath(tid, "/recovery-key"), http.Header{"X-Confirm": {tid}}, map[string]any{"reason": reason}), 400)
 	}
 	// A second mint finds the first one live.
@@ -1812,6 +1812,16 @@ func TestFake_TenantSegmentParsingAndNilTenant(t *testing.T) {
 	fwWant(t, "drop-drained, nil tenant", fw.dropDrained(fw.admin(), nilID, body), 400)
 	fwWant(t, "not a UUID", fw.suspendDrained(fw.admin(), "not-a-uuid", body), 400)
 
+	// The forms are tried on a tenant whose id carries hex LETTERS: the sequential ids NewTenant mints are all
+	// digits, so ToUpper of one is the same text and the "upper case" form would pass a lower-case-only parse.
+	fw.mu.Lock()
+	tid = "0000000a-0000-4000-8000-00000000abcd"
+	fw.createTenantLocked(tid, "letters", fwHelperPrincipal)
+	fw.mu.Unlock()
+	inc = fw.Tenant(tid).Incarnation
+	if strings.ToUpper(tid) == tid {
+		t.Fatalf("the form tenant %s has no lower-case letter, so its upper-case form is the same text", tid)
+	}
 	for name, form := range map[string]string{
 		"upper case": strings.ToUpper(tid),
 		"braced":     "{" + tid + "}",
