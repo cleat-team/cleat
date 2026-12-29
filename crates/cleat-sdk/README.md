@@ -210,6 +210,7 @@ The `HostCalls` struct wraps all WASM imports from the `"env"` module.
 | `continue_as_new` / `continue_as_new_versioned` | Workflow history compaction |
 | `run_detached` | Execute detached from cancellation |
 | `cleat_defer` | Register cleanup action on exit |
+| `defer_phase(&self, on: bool)` | Tells the host that the code running next is, or is no longer, a defer drain: the low-level bracket `defer`'s drain already makes around every deferred function, exposed for a program that brackets a drain itself. A supported call, not a test hook, but a low-level one that workflow code should not need. Returns nothing, records no event and takes no step. Pair `defer_phase(true)` with `defer_phase(false)` and call nothing that can suspend between them. Does not touch the SDK's own `crate::defer::in_defer_phase` guard; a no-op off WASM ([ABI §2.10a](../../ABI.md#210a-cleat_defer_phase)) |
 
 Published state is how an app finds a run: see [Find a run by a value it published](../../docs/how-to/find-a-run.md). On a PostgreSQL deployment that runs with `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the `state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default 5,000): a [window, not a full search](../../docs/how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window) ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
 
