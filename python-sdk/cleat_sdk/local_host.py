@@ -380,6 +380,8 @@ class LocalHostCalls:
 
     def now(self) -> int:
         """Get the current wall-clock time in milliseconds since epoch."""
+        if self._mode == "replay":
+            return self._replay_next("now")
         result = self._now_ms
         self._record("now", result=result)
         return result
@@ -390,6 +392,8 @@ class LocalHostCalls:
 
     def random(self) -> int:
         """Get a deterministic random value."""
+        if self._mode == "replay":
+            return self._replay_next("random")
         result = 42
         self._record("random", result=result)
         return result
@@ -400,6 +404,8 @@ class LocalHostCalls:
 
     def current_workflow_id(self) -> str:
         """Get the current workflow's unique identifier."""
+        if self._mode == "replay":
+            return self._replay_next("current_workflow_id")
         result = self._workflow_id
         self._record("current_workflow_id", result=result)
         return result
@@ -410,6 +416,8 @@ class LocalHostCalls:
 
     def current_run_id(self) -> str:
         """Get the current workflow run's unique identifier."""
+        if self._mode == "replay":
+            return self._replay_next("current_run_id")
         result = self._run_id
         self._record("current_run_id", result=result)
         return result
@@ -420,6 +428,8 @@ class LocalHostCalls:
 
     def version(self) -> int:
         """Get the workflow definition version."""
+        if self._mode == "replay":
+            return self._replay_next("version")
         result = self._workflow_version
         self._record("version", result=result)
         return result
@@ -430,6 +440,8 @@ class LocalHostCalls:
 
     def min_version(self) -> int:
         """Get the minimum supported version for this workflow definition."""
+        if self._mode == "replay":
+            return self._replay_next("min_version")
         result = self._workflow_min_version
         self._record("min_version", result=result)
         return result
