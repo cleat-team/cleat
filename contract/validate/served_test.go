@@ -109,6 +109,14 @@ func TestCheckWorkerErrorsAreUnmeasuredWithTheLikelyCause(t *testing.T) {
 			t.Errorf("target precondition = %+v, want ref=%s registry_version=0", res.Preconditions.Target, srv.URL)
 		}
 	})
+	t.Run("403 says the route needs an operator key", func(t *testing.T) {
+		srv := newServedServer(t, http.StatusForbidden, servedAdvertisement(), nil)
+		res := Check(Options{ArtifactPath: javaFixture, WorkerURL: srv.URL})
+		mustExit(t, res, 2)
+		if !strings.Contains(res.Unmeasured, "403") || !strings.Contains(res.Unmeasured, "operator") {
+			t.Errorf("unmeasured = %q, want the status and that an operator key is needed", res.Unmeasured)
+		}
+	})
 	t.Run("401 names the credential variables", func(t *testing.T) {
 		srv := newServedServer(t, http.StatusUnauthorized, servedAdvertisement(), nil)
 		res := Check(Options{ArtifactPath: javaFixture, WorkerURL: srv.URL})

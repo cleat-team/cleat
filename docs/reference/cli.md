@@ -146,6 +146,7 @@ Upload a compiled WASM workflow to a worker or directly to a database.
 | `--max-history-length <n>` | `0` | Per-definition history threshold before compaction. Use 0 for the global threshold or a positive integer up to 2147483647. Worker uploads validate this range |
 | `--allow-missing-plugins` | off | Deploy even if a required plugin has never been registered |
 | `--allow-missing-capabilities` | off | Worker only. Admit a definition with missing worker capabilities. The worker logs and records the override |
+| `--allow-no-entry-point` | off | Worker only. Deploy a module whose metadata declares no entry point and which exports no `handle_*` function. The worker logs the override and does not record it |
 | `--force` | off | Direct database only. Permit replacing a version's WASM while it has open runs |
 | `--dry-run` | off | Preview the deploy without connecting to the database or worker |
 
@@ -583,7 +584,9 @@ with a suggestion rather than silently ignored.
 | `--json` | `false` | Print the declared JSON report instead of text |
 
 The `--worker-url` credential comes from `CLEAT_API_KEY_FILE` (a file holding
-the key) or `CLEAT_API_KEY`, sent as a bearer token, and is never printed. A URL
+the key) or `CLEAT_API_KEY`, sent as a bearer token, and is never printed. It
+must be an admin-scoped operator key: `GET /api/admin/capabilities` refuses a
+tenant key with 403 (cleat#5297), which this command reports as exit 2. A URL
 carrying userinfo, a query string or a fragment is refused rather than echoed —
 including a URL that does not parse and carries userinfo — because credentials
 belong in those variables, not in the URL. A worker that redirects the

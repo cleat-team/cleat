@@ -32,7 +32,7 @@ func (f dialectOnlyFactory) Dialect() engine.Dialect { return f.d }
 func depBinary(t *testing.T, name string, deps map[string]string) []byte {
 	t.Helper()
 	out, err := wasm.WriteMetadata([]byte("\x00asm\x01\x00\x00\x00"),
-		&wasm.Metadata{WorkflowName: name, WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, PluginDeps: deps})
+		&wasm.Metadata{EntryPoints: []string{"run"}, WorkflowName: name, WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, PluginDeps: deps})
 	if err != nil {
 		t.Fatalf("WriteMetadata: %v", err)
 	}

@@ -149,6 +149,7 @@ func TestADeployBodyWithEveryDeclaredFieldIsAccepted(t *testing.T) {
 			"sortable_state_keys":        []string{"rank", "A"},
 			"allow_missing_plugins":      true,
 			"allow_missing_capabilities": true,
+			"allow_no_entry_point":       true,
 		}
 		var sent, want []string
 		for k := range values {

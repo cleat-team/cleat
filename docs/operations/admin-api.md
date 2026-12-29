@@ -7,27 +7,44 @@ gated route from one that does not exist.
 ## Read this before you turn it on
 
 cleat has an operator credential — a `cleat_op_…` key, distinct from a tenant key, which resolves to no tenant and
-is confined to `/api/admin/*` (cleat#2169, delivered in two parts). It changes what the **tenant-scoped** instance
-routes can reach, and nothing at all about the worker-level ones. **The routes that act on the worker do not check
-whose key it is**: they are not tenant-scoped, so an operator credential confers nothing on them and any
-authenticated key reaches them just as it always did. So while the flag is on:
+is confined to `/api/admin/*` (cleat#2169, delivered in two parts). **The routes that act on the worker require
+it.** Decided 2026-12-27 (cleat#5297, closing the question cleat#2267 left open): a drain, a retention sweep
+and the capability advertisement are about the whole worker, not about one tenant, and with per-organisation
+tenant keys a leaked key of one organisation must not be able to stop the shared worker. So while the flag is on:
 
-- **any authenticated API key of any tenant can drain the worker** (`POST /api/admin/drain`), which takes it
-  out of rotation (`/readyz` answers 503 `draining`); it stops claiming and keeps running until SIGTERM;
-- **any authenticated key can read this worker's detailed health** (`GET /api/admin/health`): stale loops,
-  the last database error, and other plugins' health messages;
-- **any authenticated key can trigger a retention sweep** (`POST /api/admin/retention/sweep`), which runs the
-  worker's own retention with a cutoff the caller chooses (`older_than`). It does not enable a retention arm
-  that is switched off, but for an arm that is on, a short `older_than` deletes completed history older than
-  that. **Whose history depends on the worker's database login.** Through the application login, where
-  row-level security applies, it reaches the worker's own tenant only: measured on PostgreSQL as that role
-  (cleat#3572, `TestTheAdminRetentionSweepReachesTheWorkersOwnTenantOnly`), not measured on SQL Server. The
-  retention predicates carry no tenant filter of their own, so through a login that bypasses row-level security
-  it would reach every tenant's; that is read from the code, not measured.
+- **`POST /api/admin/drain` needs an operator credential.** A tenant key gets `403
+  {"error":"this route requires an operator credential"}` (the same refusal the tenant provisioning routes give)
+  and the worker is not touched. A drain takes the worker out of rotation (`/readyz` answers 503 `draining`);
+  it stops claiming and keeps running until SIGTERM;
+- **`POST /api/admin/retention/sweep` needs an operator credential.** A tenant key gets the same `403` before
+  the body is read, and nothing is deleted. A sweep runs the worker's own retention with a cutoff the caller
+  chooses (`older_than`). It does not enable a retention arm that is switched off, but for an arm that is on, a
+  short `older_than` deletes completed history older than that. **Whose history depends on the worker's database
+  login.** Through the application login, where row-level security applies, it reaches the worker's own tenant
+  only: measured on PostgreSQL as that role (cleat#3572, `TestTheAdminRetentionSweepReachesTheWorkersOwnTenantOnly`),
+  not measured on SQL Server. The retention predicates carry no tenant filter of their own, so through a login
+  that bypasses row-level security it would reach every tenant's; that is read from the code, not measured;
+- **`GET /api/admin/capabilities` needs an operator credential.** A tenant key gets the same `403`. Every field
+  of that body describes the worker (deployment tier, what it serves and why not, the flags and database
+  settings behind that, process limits) and none belongs to a tenant, so there is no reduced body of a tenant's
+  own that would still be true;
+- **`GET /api/admin/health` answers a tenant key with five facts only:** `live`, `ready`, `not_ready`,
+  `degraded` and `draining`, which `/livez` and `/readyz` already publish without a credential. It leaves out
+  `stale_loops`, `loops_blocked_on_database`, `plugins`, `memory_pressure`, `database` (error text and probe
+  timings) and `schema` (migration names), which an operator credential still gets, unchanged. Both answers are
+  `200`.
 
-With `--require-auth=false` the same routes are open to everyone who can reach the port. The worker logs a
-warning at startup that says so. Enable the flag on a deployment whose keys you trust to this degree, keep
-the port off the public network, and leave it off otherwise.
+**Only an admin-scoped operator key reaches these routes.** A provision-scoped operator key is refused by the
+operator layer before the handler runs (also `403`). Mint one with `cleatctl --db "$DSN" operator-key create --description "what it is for"` (`admin` is the default scope; `--description` is required, and `--db` is a global flag that goes before the command name).
+
+With `--require-auth=false` there is no credential to present, so the routes are open to everyone who can reach
+the port, as they always were. The worker logs a warning at startup that says so. Enable the flag on a deployment
+whose operator keys you trust to this degree, keep the port off the public network, and leave it off otherwise.
+
+**Upgrading.** Automation that drained a worker, ran a sweep, or ran `cleat validate --worker-url` /
+`cleat capability-check --worker-url` with a tenant key now gets `403`. Switch it to an admin-scoped operator
+key. The Helm `preStop` hook swallows a failed drain (`|| true`), so a chart still holding a tenant key there
+stops draining silently rather than failing; see [the Helm section](#the-helm-chart).
 
 ## Which routes are worker-level and which are tenant-scoped
 
@@ -44,10 +61,10 @@ now live in the inventory in `routes.go` and `routes_core.go`.
 
 | Operation or family | Scope and operational constraints |
 |---|---|
-| Drain | **Worker-level.** Any admitted key from any tenant. See [the drain lifecycle](#get-apiadmindrain-is-read-only-and-post-is-a-cordon). |
-| Admin health | **Worker-level.** Any admitted key from any tenant can read database error text and plugin health messages. During a database outage, key lookup prevents access. |
-| Admin capabilities | **Worker-level.** Any admitted key from any tenant. On an unsharded PostgreSQL worker, failure to read the change-feed switch returns `501`. The worker reads the switch per request, so changes take effect without a restart. |
-| Retention sweep | **Worker-level.** Any admitted key from any tenant. With the application login the sweep operates on the worker's own tenant data. |
+| Drain | **Worker-level, operator credential only.** `POST` refuses a tenant key with `403`; `GET` (read-only status) is still open to any admitted key. See [the drain lifecycle](#get-apiadmindrain-is-read-only-and-post-is-a-cordon). |
+| Admin health | **Worker-level.** An operator credential gets the full detail. A tenant key gets only `live`, `ready`, `not_ready`, `degraded` and `draining`. During a database outage, key lookup prevents access. |
+| Admin capabilities | **Worker-level, operator credential only.** A tenant key gets `403`. On an unsharded PostgreSQL worker, failure to read the change-feed switch returns `501`. The worker reads the switch per request, so changes take effect without a restart. |
+| Retention sweep | **Worker-level, operator credential only.** A tenant key gets `403`. With the application login the sweep operates on the worker's own tenant data. |
 | Id-only instance actions | **Tenant-scoped.** The caller's tenant must own the instance. |
 | Tenant-named instance actions | **Tenant-scoped.** An operator can act across tenants as described [below](#acting-on-another-tenant). |
 | Tenant creation | **Operator credential only.** A tenant key gets `403`. Creation returns `409` on a worker whose connection is exempt from row-level security. See [the startup check](../explanation/postgresql-schema.md#the-startup-check). |
@@ -963,18 +980,20 @@ ordinary tenant API and are not affected by this flag.
 ```bash
 cleat-worker --db "$DATABASE_URL" --enable-admin-api ...
 
-curl -X POST -H "Authorization: Bearer $CLEAT_API_KEY" http://worker:8080/api/admin/drain
+# CLEAT_OPERATOR_KEY is an admin-scoped operator key (minted with `cleatctl --db "$DSN" operator-key create --description "..."`, whose default scope is admin);
+# a tenant key is refused with 403.
+curl -X POST -H "Authorization: Bearer $CLEAT_OPERATOR_KEY" http://worker:8080/api/admin/drain
 ```
 
 ## The Helm chart
 
 `adminApi.enabled` (default `false`) is what passes `--enable-admin-api`. It is a separate value on purpose:
-a drain key being configured does not turn on a route that lets any tenant drain workers.
+a drain key being configured does not turn on a route that lets an operator key drain workers.
 
 | `adminApi.enabled` | the pod's `preStop` hook |
 |---|---|
 | `false` (default) | `sleep` for `worker.preStopSleepSeconds` (5), so the pod leaves Service endpoints before SIGTERM arrives |
-| `true`, with `auth.adminApiKey` or `auth.existingSecret` | `POST /api/admin/drain` with that key |
+| `true`, with `auth.adminApiKey` or `auth.existingSecret` | `POST /api/admin/drain` with that key, which must be an **admin-scoped operator key**: a tenant key gets `403`, and the hook's `\|\| true` swallows it, so the pod terminates without draining |
 | `true`, no key | the same `sleep`: the drain call cannot authenticate |
 
 The kubelet sends SIGTERM as soon as the `preStop` command returns, and the drain hook returns when the POST is
@@ -984,8 +1003,10 @@ pod's `terminationGracePeriodSeconds` (chart: `worker.terminationGracePeriodSeco
 `preStop` command plus that drain, and a template test fails if it does not. See
 [zero-downtime-deploy.md](zero-downtime-deploy.md#what-sigterm-does) for what happens to a run that outlasts the grace.
 
-Set `adminApi.enabled` only where every API key you have issued is trusted to drain workers and to run the
-retention sweep.
+Set `adminApi.enabled` only where the operator keys you have issued are trusted to drain workers and to run the
+retention sweep, and put an admin-scoped operator key in `auth.adminApiKey` (or the Secret `auth.existingSecret`
+names). **Whether a given chart's key is an operator key is not something the chart can check**: a tenant key there
+fails silently.
 
 ## `GET /api/admin/drain` is read-only, and `POST` is a cordon
 

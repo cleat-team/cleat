@@ -3,7 +3,6 @@ cleat/backendkit	func BackOutOptions.withDefaults
 cleat/backendkit	func drainKeyCheck
 cleat/backendkit	func drainKeyDropped
 cleat/backendkit	func drainLostKey
-cleat/backendkit	func drainProbe
 cleat/backendkit	type keyChecked
 cleat/embedded	field scopeInstKey
 cleat/embedded	field scopeObjType

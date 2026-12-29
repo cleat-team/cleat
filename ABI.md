@@ -6,8 +6,8 @@ This document defines the exact WebAssembly contract between workflow modules an
 
 ABI version: 1 — the value of `CurrentABIVersion` in `wasm/metadata.go`, stamped into every
 compiled workflow and used to gate redeploy compatibility in `engine/version_compat.go`.
-The ABI is versioned separately from the workflow definition version. The host runtime
-supports all ABI versions it was compiled for.
+The ABI is versioned separately from the workflow definition version. A worker implements
+`CurrentABIVersion`; a module stamped with a newer ABI is not refused, so a rolling upgrade can deploy first. The worker warns when it runs one (`warnIfModuleWantsANewerABI`), and a module that imports a host function that worker lacks fails when it is instantiated.
 
 > This document previously claimed version 4, and its changelog below claimed 5. Neither
 > was ever the shipped value. If you change `CurrentABIVersion`, change it here too.

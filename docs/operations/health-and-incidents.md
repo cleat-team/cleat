@@ -8,7 +8,7 @@ outage and a worker fault look different to a load balancer, to Kubernetes, and 
 | `/livez` | is the process alive and are its background loops ticking? | yes | a background loop is stuck (`background_loop_stuck`) |
 | `/readyz` | can it serve traffic right now? | `/livez`, and started, and not draining, and its database answered | `starting`, `draining`, `database_unreachable`, or `background_loop_stuck` |
 | `/healthz` | an alias of `/livez`, kept because callers exist | as `/livez` | as `/livez` |
-| `GET /api/admin/health` | the same facts with the detail (needs `--enable-admin-api` and an API key) | always 200 | (404 unless `--enable-admin-api`; 401 without a key) |
+| `GET /api/admin/health` | the same facts with the detail (needs `--enable-admin-api` and an operator key; a tenant key gets only the five public facts) | always 200 | (404 unless `--enable-admin-api`; 401 without a key) |
 
 **`/livez` does not look at the database.** A database outage must not restart workers: restarting cannot
 fix it, and every restart strands the worker's in-flight runs. That includes the loops it causes to stall: a background loop whose database call is hanging goes stale after a few of its intervals, and a loop the database is holding does not fail `/livez` (it is listed under `stale_loops` on `/api/admin/health`, with `loops_blocked_on_database`; how that is decided is under [How the database is measured](#how-the-database-is-measured)). A loop that is stuck while the database answers still does. Measured against a real `docker pause`: without this, `/livez` answered 503 six seconds in and a kubelet would have restarted every worker. `/readyz` does look at it, so a worker that
@@ -31,9 +31,10 @@ combine: memory pressure no longer hides an unhealthy plugin.
 
 Loop names, plugin names and messages, and database error text are **not** in a public body (a host name or a
 DSN fragment can be in an error). They are on `GET /api/admin/health`, which is off unless the worker runs with
-`--enable-admin-api` (it answers 404 otherwise) and, when on, is callable by ANY authenticated API key of any
-tenant, plugin messages included, until cleat has an operator credential (cleat#2169). See
-[The admin API](admin-api.md). With `--require-auth=false` it is open to everyone who can reach the port.
+`--enable-admin-api` (it answers 404 otherwise) and, when on, gives this detail, plugin messages included, to an
+operator credential only (cleat#2169, cleat#5297). Any other key gets `live`, `ready`, `not_ready`, `degraded`
+and `draining`, which the public bodies already carry. See [The admin API](admin-api.md). With
+`--require-auth=false` it is open to everyone who can reach the port.
 
 ## How the database is measured
 
