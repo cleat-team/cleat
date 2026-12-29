@@ -188,6 +188,7 @@ type deployWorkerRequest struct {
 	Schemas                  json.RawMessage   `json:"entry_point_schemas,omitempty"`
 	AllowMissingPlugins      bool              `json:"allow_missing_plugins,omitempty"`
 	AllowMissingCapabilities bool              `json:"allow_missing_capabilities,omitempty"`
+	AllowNoEntryPoint        bool              `json:"allow_no_entry_point,omitempty"`
 }
 
 func (t *httpDeployTarget) payload(req deployRequest) (deployWorkerRequest, error) {
@@ -203,6 +204,7 @@ func (t *httpDeployTarget) payload(req deployRequest) (deployWorkerRequest, erro
 	body := deployWorkerRequest{
 		Name: req.Name, WASMBytes: req.WASMBytes, MaxHistory: req.MaxHistory, MaxMemoryMB: req.MaxMemoryMB, Schemas: schemas,
 		AllowMissingPlugins: req.AllowMissingPlugins, AllowMissingCapabilities: req.AllowMissingCapabilities,
+		AllowNoEntryPoint: req.AllowNoEntryPoint,
 	}
 	if req.TaskQueueSet {
 		body.TaskQueue = &req.TaskQueue
@@ -246,6 +248,9 @@ func (t *httpDeployTarget) preview(stdout io.Writer, source string, req deployRe
 	}
 	if body.AllowMissingCapabilities {
 		fmt.Fprintln(stdout, "  Override: --allow-missing-capabilities")
+	}
+	if body.AllowNoEntryPoint {
+		fmt.Fprintln(stdout, "  Override: --allow-no-entry-point")
 	}
 	return nil
 }

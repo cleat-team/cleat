@@ -99,7 +99,8 @@ cleat deploy --worker-url https://worker.example.com ./out/place_order.wasm
 
 Direct deploy uses database credentials and supports `--force` to replace bytes
 under an open run. Worker deploy uses the API key's tenant and supports
-`--allow-missing-capabilities`. Both accept `--allow-missing-plugins`.
+`--allow-missing-capabilities` and `--allow-no-entry-point`. Both accept
+`--allow-missing-plugins`.
 See the [CLI deploy reference](../reference/cli.md#deploy) for target precedence,
 credential providers, flags and tenant rules.
 
@@ -268,6 +269,33 @@ redeploy whose bytes differ but whose `source_digest` matches the stored one is 
 (with `source_digest`), and the deployed bytes are kept. This is the Python rebuild case
 (cleat#4545); every other target, and every build from before that change, carries no
 digest and is answered exactly as before.
+
+## Entry points are checked at deploy
+
+A worker upload **refuses** a module whose `cleat.metadata` is readable, declares no entry point, and which
+exports no `handle_*` function, with `400` and a message that says so. A workflow start that names no entry
+point cannot run such a module, so it would deploy cleanly and fail at its first start. A module whose
+metadata cannot be read at all is not checked, as before, and neither is one that declares an entry point.
+
+Which modules this refuses, as read from the build code (not every producer has been run):
+
+- a `cleat build --target python` whose entry-point schema emitter failed. The build prints
+  `Warning: could not compute an entry point schema` and then stamps no entry points. Fix what that warning
+  names, usually that `cleat_sdk` is not importable, and rebuild;
+- a Java build with an empty entry-point manifest;
+- a Go module built before `cleat build` stamped entry points (first released in v0.3.0), and a module
+  stamped by a standalone script that was given none.
+
+Rebuilding with `cleat build` is the fix. If every start of the workflow names its entry point (`__entry_point`
+in the input, or `entry_point` on the HTTP start), deploy it anyway with the override:
+
+    cleat deploy --worker-url https://worker.example.com --allow-no-entry-point ./out/place_order.wasm
+    POST /api/definitions   {..., "allow_no_entry_point": true}
+
+The override covers this one deploy and is **logged at `WARN`, not recorded**: unlike the two overrides below,
+it writes no audit row. A new `cleat` refuses `--allow-no-entry-point` locally against a worker that predates it,
+because the CLI checks every field it sends against the worker's own schema before it posts. `cleat deploy --db`
+does not run this check and refuses the flag.
 
 ## Plugin dependencies are checked at deploy
 

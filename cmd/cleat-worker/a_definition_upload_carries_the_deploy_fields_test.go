@@ -189,7 +189,7 @@ func TestAnUploadTakesItsABIAndMinVersionFromTheBinary(t *testing.T) {
 					t.Fatal("control: the bare module's metadata is readable")
 				}
 			} else {
-				m := wasm.Metadata{WorkflowName: "stamped", WorkflowVersion: 1, ABIVersion: c.abi, MinCompatibleVersion: c.min}
+				m := wasm.Metadata{EntryPoints: []string{"run"}, WorkflowName: "stamped", WorkflowVersion: 1, ABIVersion: c.abi, MinCompatibleVersion: c.min}
 				var err error
 				if b, err = wasm.WriteMetadata(bareWASM, &m); err != nil {
 					t.Fatal(err)
@@ -577,7 +577,7 @@ func TestNumberTokenArms(t *testing.T) {
 
 func TestDefinitionUploadRejectsMemoryBelowCSharpStartupMinimum(t *testing.T) {
 	artifact, err := wasm.WriteMetadata(bareWASM, &wasm.Metadata{
-		WorkflowName: "n", WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, Language: "csharp",
+		WorkflowName: "n", WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, Language: "csharp", EntryPoints: []string{"run"},
 	})
 	if err != nil {
 		t.Fatal(err)

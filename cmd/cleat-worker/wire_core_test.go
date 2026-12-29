@@ -455,7 +455,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		// field -- which the required-list table cannot see -- reds here. The
 		// concrete handler test that pins each one's meaning is named in the PR
 		// body's per-extraction table.
-		"CreateDefRequest":                 {"allow_missing_capabilities", "allow_missing_plugins", "entry_point_schemas", "entry_points", "max_history_length", "max_memory_mb", "name", "plugin_deps", "sortable_state_keys", "task_queue", "version", "wasm_bytes_base64"},
+		"CreateDefRequest":                 {"allow_missing_capabilities", "allow_missing_plugins", "allow_no_entry_point", "entry_point_schemas", "entry_points", "max_history_length", "max_memory_mb", "name", "plugin_deps", "sortable_state_keys", "task_queue", "version", "wasm_bytes_base64"},
 		"ScheduleCreateRequest":            {"catch_up_limit", "cron", "def_name", "entry_point", "input", "misfire_policy", "name", "overlap_policy", "timezone"},
 		"RetentionSweepRequest":            {"dry_run", "older_than"},
 		"ConfirmTenantRequest":             {"key_id"},

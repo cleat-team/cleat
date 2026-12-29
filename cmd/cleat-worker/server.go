@@ -115,6 +115,12 @@ type createDefRequest struct {
 	// written to admin.capability_admission_overrides. The docs spell this name exactly:
 	// decodeBody does not reject unknown fields, so a misspelt name silently means false.
 	AllowMissingCapabilities bool `json:"allow_missing_capabilities,omitempty"`
+	// AllowNoEntryPoint is the explicit override of the entry-point check (cleat#5315): without
+	// it a module whose cleat.metadata is readable but declares no entry point, and which exports
+	// no handle_* function, is refused with 400, because a start that names no entry point cannot
+	// run it. With it the deploy proceeds and the override is logged at WARN. It is not recorded:
+	// there is no audit row for it. A module whose metadata cannot be read is never checked.
+	AllowNoEntryPoint bool `json:"allow_no_entry_point,omitempty"`
 }
 
 // ---- HTTP API server ----
@@ -3909,6 +3915,31 @@ func classifyDeployError(err error) (deployErrorClassification, bool) {
 	return deployErrorClassification{}, false
 }
 
+// noEntryPointMessage is the 400 body for cleat#5315. It names what is wrong and both fixes: the
+// build that records entry points, and the override for a deployment where every start names its
+// entry point. Tests assert the substrings "declares no entry point", "cleat build",
+// "--allow-no-entry-point" and "allow_no_entry_point".
+const noEntryPointMessage = "the module's cleat.metadata declares no entry point and the module exports no handle_* function, " +
+	"so a workflow start that names no entry point cannot run it; " +
+	"rebuild it with `cleat build`, which records the entry points (if that build printed " +
+	"\"could not compute an entry point schema\", fix what that warning names first; for Python, usually that cleat_sdk is not importable); " +
+	"or, if every start names its entry point, deploy it anyway with `cleat deploy --allow-no-entry-point` " +
+	"or \"allow_no_entry_point\": true in the POST /api/definitions body"
+
+// deployFirstHandleExport is firstHandleExport for a deploy: an upload is untrusted bytes, and
+// firstHandleExport (setup.go) has no bounds checks (decodeULEB128 indexes past the end of a
+// truncated section) and reads a component's section id 7, a type section, as if it were an export
+// section. A panic here counts as "no handle_* export", so the caller refuses or applies the
+// override rather than failing the request.
+func deployFirstHandleExport(b []byte) (name string) {
+	defer func() {
+		if recover() != nil {
+			name = ""
+		}
+	}()
+	return firstHandleExport(b)
+}
+
 func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Request) {
 	if _, ok := auth.TenantIDFromContext(r.Context()); s.requireAuth && !ok {
 		s.writeError(w, http.StatusUnauthorized, "authentication required")
@@ -3990,6 +4021,18 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		version = stamp
+		// cleat#5315. The same predicate determineEntryPoint fails on for a start that names no
+		// entry point: nothing declared and no handle_* export. Before anything is written, so a
+		// refusal leaves no row. A module whose metadata cannot be read (the else branch) is not
+		// asked, as before.
+		if len(meta.EntryPoints) == 0 && deployFirstHandleExport(wasmBytes) == "" {
+			if !req.AllowNoEntryPoint {
+				s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": noEntryPointMessage})
+				return
+			}
+			slog.WarnContext(r.Context(), "deploying a module that declares no entry point and exports no handle_* function (allow_no_entry_point)",
+				"name", req.Name, "version", version, "allow_no_entry_point", true)
+		}
 	} else if version <= 0 {
 		defs, err := st.ListWorkflowDefs(ctx, req.Name)
 		if err == nil {

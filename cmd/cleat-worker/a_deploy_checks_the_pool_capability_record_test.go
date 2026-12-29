@@ -111,7 +111,7 @@ func capGuest(t *testing.T, name string, imports ...string) []byte {
 	mod = append(mod, capLeb(uint32(len(content)))...)
 	mod = append(mod, content...)
 	out, err := wasm.WriteMetadata(mod, &wasm.Metadata{
-		WorkflowName: name, WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1,
+		WorkflowName: name, WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, EntryPoints: []string{"run"},
 	})
 	if err != nil {
 		t.Fatalf("WriteMetadata: %v", err)

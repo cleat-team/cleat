@@ -26,7 +26,7 @@ func TestAPythonSizedComponentUploadsThroughTheAPI(t *testing.T) {
 	component := func(t *testing.T) []byte {
 		t.Helper()
 		stamped, err := wasm.WriteMetadata([]byte("\x00asm\x01\x00\x00\x00"),
-			&wasm.Metadata{WorkflowName: "py", WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1})
+			&wasm.Metadata{EntryPoints: []string{"run"}, WorkflowName: "py", WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1})
 		if err != nil {
 			t.Fatalf("WriteMetadata: %v", err)
 		}

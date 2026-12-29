@@ -133,7 +133,7 @@ func TestARedeployOverHTTPKeepsTheStoredQueueUnlessOneIsSent(t *testing.T) {
 		}
 	})
 	t.Run("s06_stamped_binary_sets_abi_and_min", func(t *testing.T) {
-		b, err := wasm.WriteMetadata([]byte("\x00asm\x01\x00\x00\x00"), &wasm.Metadata{WorkflowName: "q-stamped", WorkflowVersion: 1, ABIVersion: 3, MinCompatibleVersion: 2})
+		b, err := wasm.WriteMetadata([]byte("\x00asm\x01\x00\x00\x00"), &wasm.Metadata{EntryPoints: []string{"run"}, WorkflowName: "q-stamped", WorkflowVersion: 1, ABIVersion: 3, MinCompatibleVersion: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,7 +155,7 @@ func TestARedeployOverHTTPKeepsTheStoredQueueUnlessOneIsSent(t *testing.T) {
 	})
 	t.Run("s09_stamp_past_int32_is_stored_as_1", func(t *testing.T) {
 		over := int(int64(2147483647) + 1)
-		b, err := wasm.WriteMetadata([]byte("\x00asm\x01\x00\x00\x00"), &wasm.Metadata{WorkflowName: "q-over", WorkflowVersion: 1, ABIVersion: over, MinCompatibleVersion: over})
+		b, err := wasm.WriteMetadata([]byte("\x00asm\x01\x00\x00\x00"), &wasm.Metadata{EntryPoints: []string{"run"}, WorkflowName: "q-over", WorkflowVersion: 1, ABIVersion: over, MinCompatibleVersion: over})
 		if err != nil {
 			t.Fatal(err)
 		}
