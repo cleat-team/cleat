@@ -1,5 +1,3 @@
-cleat/backendkit	const drainDefaultUnresolvedReports
-cleat/backendkit	func BackOutOptions.withDefaults
 cleat/embedded	field scopeInstKey
 cleat/embedded	field scopeObjType
 cleat/embedded	field scopePrefix
