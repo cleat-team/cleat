@@ -19,7 +19,7 @@
 #   1  at least one row did not (a finding about the examples or the product)
 #   2  at least one row could not be measured: a missing toolchain, docker, or a failed setup step. This is a failure of the
 #      check, not a finding about the tree, and it is never the same status as 0.
-# A row that is DECLARED UNMEASURED (a feature that does not exist yet, named by its issue) does not change the exit status.
+# A row that is DECLARED UNMEASURED (a feature that cannot exist yet, or a row with no fixture yet, with the reason given) does not change the exit status.
 #
 # Environment:
 #   REFUSALS_BIN      a directory holding cleat, cleat-ts-check and cleat-worker. Unset: the runner builds fresh copies into a
@@ -206,7 +206,7 @@ row() { # row ID WANT_EXIT CMD FRAGMENT...   (CMD runs under bash -c in ENTRY_DI
   fi
 }
 
-declared_unmeasured() { # declared_unmeasured ID WHY: a row that cannot exist yet, named by its issue
+declared_unmeasured() { # declared_unmeasured ID WHY: a row that cannot exist yet, or has no fixture yet, with the reason
   if [ "$LIST" = 1 ]; then
     printf '%-34s DECLARED UNMEASURED  %s\n' "$1" "$2"
     return
@@ -540,7 +540,7 @@ entry_07() {
   row 07/py-valid-input-accepted 0 \
     'curl -sS --max-time 15 -w "\nHTTP %{http_code}\n" -H "Content-Type: application/json" -d "{\"input\":{\"order_id\":\"A1\",\"quantity\":3}}" "http://$API/api/workflows/typed_input_py/start"' \
     'HTTP 201' '"status":"ready"'
-  declared_unmeasured 07/ts-start-input "TypeScript, Rust, Java and C# build no input schema yet: cleat#5320 is open, so there is no refusal to measure"
+  declared_unmeasured 07/ts-start-input "TypeScript builds an input schema since cleat#5320 (READ: cmd/cleat/build_ts.go:186-190, cmd/cleat-worker/server.go:1391-1412); this runner has no TypeScript fixture, so no TypeScript start was measured"
   stop_worker
 }
 
