@@ -168,7 +168,7 @@ func TestBackOut_S5o3_StaleAttemptAfterFlip(t *testing.T) {
 	res, err := e.backOut()
 	e.requireRestored(res, err)
 	tr.Release()
-	if err := y.wait(t, e.fw); err == nil || !isAbandoned(err) {
+	if err := y.wait(t, e.fw); err == nil || !boIsAbandoned(err) {
 		t.Fatalf("Y returned %v, want ErrDrainAbandoned", err)
 	}
 	if got := len(e.disablesWritten()); got != before {
@@ -224,7 +224,7 @@ func TestBackOut_S5o4_DisableInFlightAcrossRestore(t *testing.T) {
 		t.Fatalf("Finish %v called before pass 6 ran", e.finished())
 	}
 	disable5.Release() // Y's disable of #5 lands between pass 5 and pass 6
-	if err := y.wait(t, e.fw); !isAbandoned(err) {
+	if err := y.wait(t, e.fw); !boIsAbandoned(err) {
 		t.Fatalf("Y returned %v, want ErrDrainAbandoned after its disable", err)
 	}
 	pass6.Release()
@@ -245,7 +245,7 @@ func TestBackOut_S5o4_DisableInFlightAcrossRestore(t *testing.T) {
 func (e *boEnv) disablesWritten() []fwRequest {
 	var out []fwRequest
 	for _, r := range e.disables() {
-		if jsonField(r.Body, "enabled") == "false" {
+		if boJSONField(r.Body, "enabled") == "false" {
 			out = append(out, r)
 		}
 	}

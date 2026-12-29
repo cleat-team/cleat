@@ -255,6 +255,20 @@ func TestBackOut_S5eO9_NoCallerInput(t *testing.T) {
 	if carries(reflect.TypeOf(BackOutOptions{})) {
 		t.Fatal("BackOutOptions carries a []ScheduleRef")
 	}
+	// carriesRefs reads only a func's inputs, so a callback's RESULT (design :2864-2866 forbids a "callback result") is
+	// scanned here. Flip alone is exempt: it returns the DrainRecord, whose Saved is the helper's own list, not the caller's.
+	bo := reflect.TypeOf(BackOutOptions{})
+	for i := 0; i < bo.NumField(); i++ {
+		f := bo.Field(i)
+		if f.Type.Kind() != reflect.Func || f.Name == "Flip" {
+			continue
+		}
+		for j := 0; j < f.Type.NumOut(); j++ {
+			if carriesRefs(f.Type.Out(j), refs, 0) {
+				t.Fatalf("BackOutOptions.%s returns a []ScheduleRef", f.Name)
+			}
+		}
+	}
 	count := func(method string) int {
 		m, ok := reflect.TypeOf(&Provisioner{}).MethodByName(method)
 		if !ok {
@@ -276,7 +290,8 @@ func TestBackOut_S5eO9_NoCallerInput(t *testing.T) {
 	}
 }
 
-// carriesRefs reports whether t is, or holds in a field, slice element, pointer, map or func signature, the type want.
+// carriesRefs reports whether t is, or holds in a field, slice element, pointer, map or func INPUT, the type want. A func's
+// outputs are not read here: the caller scans them, with Flip's exemption.
 func carriesRefs(t, want reflect.Type, depth int) bool {
 	if t == want {
 		return true

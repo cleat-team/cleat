@@ -958,16 +958,26 @@ listing that says so: `X-Cleat-Schedules-Guarded: true` on a complete `200`. Tod
 
 - unsharded, with no `--plugin-db` (a sharded or split worker holds a withheld gate and never marks a listing), and on
   PostgreSQL or SQL Server (the MySQL worker refuses `--coverage-controller-url`);
-- started with `--coverage-controller-url` and `CLEAT_COVERAGE_ENROLLMENT_TOKEN`, so that it is enrolled with the schedule
-  coverage controller; and
+- started with `--coverage-controller-url` and `CLEAT_COVERAGE_ENROLLMENT_TOKEN`. This worker enrolls nothing (only a sharded
+  or split worker does); the token is required because the worker refuses to start with the controller URL and no token, and
+  its schedule gate comes from the admission alias below; and
 - started with `--coverage-engine-alias` and `CLEAT_COVERAGE_ADMISSION_TOKEN` (a different credential from the enrollment
   token), which together name its lineage and prove it to the controller's admission routes. Setting only one of the two is a
   refusal to start.
 
-Against any other deployment `DrainTenant` cancels nothing: it returns `ErrDrainUnsupported` with `UnguardedListings` set
-after its stall wait. A fleet that serves the guarded schedule routes only on some workers, or answers
-`501 incarnation_lock_unavailable`, ends the same way (`LockUnavailable`), and a restore that meets that `501` leaves the
-drain record `restoring`: a `501` settles nothing.
+Against any other deployment `DrainTenant` cancels nothing, and what it returns says which refusal it met:
+
+- a sharded or MySQL worker has no tenant provisioner and answers `501` on `drop-plan` itself, so the first read ends the
+  drain at once with `ErrDrainUnsupported` and `GateRefusals` set; it does not wait;
+- an unsharded worker that is not configured as above serves `drop-plan` but marks no listing guarded: after its stall wait
+  the drain ends `ErrDrainUnsupported` with `UnguardedListings` set;
+- a fleet in which some workers lack the guarded schedule routes answers the older ones with an unguarded `404`: the drain
+  ends `ErrDrainUnsupported` with `Unguarded` set when every reply to a guarded-route send in the last round was unguarded,
+  and `ErrDrainBlocked` when a round mixes a guarded reply with an unguarded one;
+- `LockUnavailable` is only the guarded `501 incarnation_lock_unavailable` reply, from a worker that serves the routes and
+  cannot take the incarnation lock.
+
+A restore that meets a guarded `501` leaves the drain record `restoring`: a `501` settles nothing.
 
 **The audit loss is accepted by the helper.** Every `drop-drained` the helpers send carries `X-Audit-Loss: accepted`: the
 helper's signature has no audit disposition, so it records, between the operator's audit export and the drop, the caller's

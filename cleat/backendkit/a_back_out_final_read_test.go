@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 )
 
 // bind makes the record's bind-only Checkpoint, as step 0 does: the drain is bound to the tenant's incarnation and has
@@ -302,16 +303,28 @@ func TestBackOut_Options_BrokenFlip(t *testing.T) {
 // A record that names no incarnation cannot have authorized a suspend or saved a schedule: Checkpoint refuses both. A Flip
 // that says otherwise is broken, and nothing is sent to a tenant with it.
 func TestBackOut_Options_UnboundRecordThatAuthorized(t *testing.T) {
-	e := boNewEnv(t, fwOptions{})
-	opt := e.opts()
-	opt.Flip = func(context.Context, string) (DrainRecord, error) {
-		return DrainRecord{State: "restoring", SuspendAuthorized: true, Fenced: true}, nil
-	}
-	if _, err := e.backOutWith(opt); !errors.Is(err, ErrInvalidDrainOptions) {
-		t.Fatalf("err = %v, want ErrInvalidDrainOptions", err)
-	}
-	if len(e.fw.Log()) != 0 || len(e.op.calls()) != 0 {
-		t.Fatalf("requests %d, resumes %v", len(e.fw.Log()), e.op.calls())
+	at := time.Now()
+	for name, rec := range map[string]DrainRecord{
+		"suspend authorized": {SuspendAuthorized: true, Fenced: true},
+		"unfenced":           {Unfenced: true},
+		"fenced":             {Fenced: true},
+		"authorized wait":    {AuthorizedWait: time.Minute},
+		"last drop":          {LastDrop: &Authorization{NotAfter: at}},
+		"saved":              {Saved: []ScheduleRef{{Kind: ScheduleKindCore, ID: "c"}}},
+		"negative inc":       {Incarnation: -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := boNewEnv(t, fwOptions{})
+			rec.State = "restoring"
+			opt := e.opts()
+			opt.Flip = func(context.Context, string) (DrainRecord, error) { return rec, nil }
+			if _, err := e.backOutWith(opt); !errors.Is(err, ErrInvalidDrainOptions) {
+				t.Fatalf("err = %v, want ErrInvalidDrainOptions", err)
+			}
+			if len(e.fw.Log()) != 0 || len(e.op.calls()) != 0 {
+				t.Fatalf("requests %d, resumes %v", len(e.fw.Log()), e.op.calls())
+			}
+		})
 	}
 }
 
@@ -378,4 +391,22 @@ func TestBackOut_FinishFailureIsReturned(t *testing.T) {
 			t.Fatalf("state %q, want restoring", e.state())
 		}
 	})
+}
+
+// step 3 reads a 404 on an unbound record: that reply carries no clock. BackOutDrain refuses such a record before step 3, so
+// this drives wait directly: the reply is unresolved and bounded, never a nil dereference.
+func TestBackOut_S5o8_WaitReadWithNoClockIsUnresolved(t *testing.T) {
+	e := boNewEnv(t, fwOptions{})
+	if st, b := e.fw.OpSuspendAndDrop(e.tid); st != http.StatusOK {
+		t.Fatalf("drop = %d %s", st, b)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	opt := e.opts().withDefaults()
+	b := &boRun{ctx: ctx, clk: e.fw.Clock, id: e.tid, ks: e.ks, base: e.base, opt: opt, rec: DrainRecord{State: "restoring", Unfenced: true}}
+	_, err := b.wait()
+	var u *ErrBackOutUnsupported
+	if !errors.As(err, &u) || u.Phase != "wait" || len(u.Reports) != opt.UnresolvedReports {
+		t.Fatalf("wait = %v, want ErrBackOutUnsupported{wait} with %d reports", err, opt.UnresolvedReports)
+	}
 }

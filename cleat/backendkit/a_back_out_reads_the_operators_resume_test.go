@@ -203,3 +203,19 @@ func TestBackOut_S5o6d_TwoUnresolvedThenSettled(t *testing.T) {
 	}
 	e.noUnguarded()
 }
+
+// (o6d) variant 5xx with an error: Resume returns the status it saw beside the error. The Reports keep both, so a 5xx and
+// a refused connection stay apart; three of them still end ErrBackOutUnsupported{resume}.
+func TestBackOut_S5o6d_StatusKeptBesideError(t *testing.T) {
+	e, refs := boFencedHeld(t, fwOptions{})
+	e.op.script = func(n int, forward func() ResumeReport) (ResumeReport, error) {
+		return ResumeReport{Status: http.StatusBadGateway}, errors.New("upstream 502")
+	}
+	boNeverCapable(t, e, refs, func(reports []ResumeReport) {
+		for i, r := range reports {
+			if r.Status != http.StatusBadGateway || r.Err != "upstream 502" || r.Guarded {
+				t.Fatalf("report %d = %+v, want status 502 kept beside the error", i, r)
+			}
+		}
+	})
+}

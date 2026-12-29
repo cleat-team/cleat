@@ -69,7 +69,7 @@ func (e *boEnv) authorizingDrops() int {
 func (e *boEnv) restoreRequests() int {
 	n := 0
 	for _, r := range e.disables() {
-		if jsonField(r.Body, "enabled") == "true" {
+		if boJSONField(r.Body, "enabled") == "true" {
 			n++
 		}
 	}
@@ -377,7 +377,7 @@ func TestBackOut_S5o11a_EndToEnd(t *testing.T) {
 	if e.fw.Tenant(e.tid).Exists || !e.fw.Tenant(e.tid).Tombstoned {
 		t.Fatalf("tenant = %+v, want dropped with a tombstone", e.fw.Tenant(e.tid))
 	}
-	if r := e.arrivals("drop-drained"); len(r) != 1 || jsonField(r[0].Body, "incarnation") != fmt.Sprint(e.inc) || jsonField(r[0].Body, "fence") == "" {
+	if r := e.arrivals("drop-drained"); len(r) != 1 || boJSONField(r[0].Body, "incarnation") != fmt.Sprint(e.inc) || boJSONField(r[0].Body, "fence") == "" {
 		t.Fatalf("drop-drained arrivals = %+v, want one carrying the incarnation and the fence", r)
 	}
 	e.noUnguarded()

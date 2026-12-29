@@ -87,8 +87,8 @@ func (t *boTap) setAfter(f func(path string, status int)) {
 	t.mu.Unlock()
 }
 
-// jsonField is the text of a top-level field of a JSON object body ("" when absent or not an object).
-func jsonField(body []byte, name string) string {
+// boJSONField is the text of a top-level field of a JSON object body ("" when absent or not an object).
+func boJSONField(body []byte, name string) string {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var m map[string]any
@@ -101,8 +101,8 @@ func jsonField(body []byte, name string) string {
 	return ""
 }
 
-// isAbandoned reports ErrDrainAbandoned.
-func isAbandoned(err error) bool { return errors.Is(err, ErrDrainAbandoned) }
+// boIsAbandoned reports ErrDrainAbandoned.
+func boIsAbandoned(err error) bool { return errors.Is(err, ErrDrainAbandoned) }
 
 // detail is the JSON `detail` of a recorded reply.
 func (r boTapped) detail() string {
@@ -293,9 +293,9 @@ func (e *boEnv) dropAttempt(clk drainClock, opt DrainOptions) *boAttempt {
 // It models an attempt past its AttemptTimeout.
 type boDiesOnSleep struct{ drainClock }
 
-var errBoAttemptTimeout = errors.New("bo: the attempt's timeout ended")
+var boErrAttemptTimeout = errors.New("bo: the attempt's timeout ended")
 
-func (boDiesOnSleep) Sleep(context.Context, time.Duration) error { return errBoAttemptTimeout }
+func (boDiesOnSleep) Sleep(context.Context, time.Duration) error { return boErrAttemptTimeout }
 
 // boDiesWhen is a clock whose Sleep fails once when() holds, and otherwise sleeps on the underlying clock.
 type boDiesWhen struct {
@@ -305,7 +305,7 @@ type boDiesWhen struct {
 
 func (c boDiesWhen) Sleep(ctx context.Context, d time.Duration) error {
 	if c.when() {
-		return errBoAttemptTimeout
+		return boErrAttemptTimeout
 	}
 	return c.drainClock.Sleep(ctx, d)
 }

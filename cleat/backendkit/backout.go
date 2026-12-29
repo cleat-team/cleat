@@ -131,8 +131,14 @@ func boBackOut(ctx context.Context, clk drainClock, id string, ks KeyStore, base
 	default:
 		return BackOutResult{}, fmt.Errorf("%w: Flip returned state %q, want \"restoring\"", ErrInvalidDrainOptions, rec.State)
 	}
-	if rec.Incarnation == 0 && (rec.SuspendAuthorized || len(rec.Saved) > 0) {
-		return BackOutResult{}, fmt.Errorf("%w: the record authorized or saved something but names no incarnation", ErrInvalidDrainOptions)
+	if rec.Incarnation < 0 {
+		return BackOutResult{}, fmt.Errorf("%w: the record names incarnation %d", ErrInvalidDrainOptions, rec.Incarnation)
+	}
+	// An unbound record has had no Checkpoint with an incarnation, so it cannot have authorized, fenced, saved or dropped
+	// anything. A Flip that says otherwise is broken: step 3 would read a 404 with no clock and step 4 would settle nothing.
+	if rec.Incarnation == 0 && (rec.SuspendAuthorized || rec.Unfenced || rec.Fenced || rec.AuthorizedWait != 0 ||
+		rec.LastDrop != nil || len(rec.Saved) > 0 || len(rec.Gens) > 0) {
+		return BackOutResult{}, fmt.Errorf("%w: the record authorized, fenced or saved something but names no incarnation", ErrInvalidDrainOptions)
 	}
 	b := &boRun{ctx: ctx, clk: clk, id: id, ks: ks, base: base, opt: opt, rec: rec}
 	// Step 2.
@@ -263,7 +269,7 @@ func (b *boRun) dropped(tr *boTrack, dr DropResult, err error) (boPlanRead, erro
 // after T0 + AuthorizedWait. Ordinary polls (current, the clock not yet past) are not counted; the context bounds the
 // loop. A dropped outcome skips step 4.
 func (b *boRun) wait() (boOutcome, error) {
-	tr := &boTrack{}
+	tr, noClock := &boTrack{}, &boTrack{}
 	var t0 time.Time
 	have := false
 	for {
@@ -271,6 +277,18 @@ func (b *boRun) wait() (boOutcome, error) {
 		if err != nil || r.out.dropped {
 			return r.out, err
 		}
+		// A reply with no clock (an unbound record's 404) says nothing about the wait: unresolved, never a dereference.
+		if r.plan.Plan.Now == nil {
+			// poll reset tr for this reply, so the no-clock replies are counted in their own tracker.
+			if noClock.unresolved(ResumeReport{Status: r.plan.Status, Detail: "no clock"}, b.opt.UnresolvedReports) {
+				return boOutcome{}, noClock.unsupported("wait")
+			}
+			if err := b.clk.Sleep(b.ctx, boPollInterval); err != nil {
+				return boOutcome{}, err
+			}
+			continue
+		}
+		noClock.reset()
 		now := *r.plan.Plan.Now
 		switch {
 		case !have:
@@ -302,7 +320,8 @@ func (b *boRun) resume() (boOutcome, error) {
 			if cerr := b.ctx.Err(); cerr != nil {
 				return boOutcome{}, cerr
 			}
-			rep = ResumeReport{Err: err.Error()}
+			// Keep what the app reported beside the error: a 5xx's status tells the causes apart in Reports.
+			rep.Err = err.Error()
 		}
 		switch {
 		case err != nil || !rep.Guarded:
@@ -313,6 +332,11 @@ func (b *boRun) resume() (boOutcome, error) {
 		case rep.Status == http.StatusNotFound, rep.Status == http.StatusConflict && rep.Detail == "incarnation_moved":
 			dr, derr := resolveIncarnationMoved(b.ctx, b.clk, b.base, b.id, b.rec)
 			if !boIsDropped(derr) {
+				// The one read is not poll's: a transport error is returned as it is, and a refusal names this step.
+				var u *ErrDrainUnsupported
+				if errors.As(derr, &u) && u.Phase == "" {
+					u.Phase = "resume"
+				}
 				return boOutcome{}, derr
 			}
 			return boOutcome{dropped: true, drop: dr}, nil
