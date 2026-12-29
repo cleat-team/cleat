@@ -182,6 +182,13 @@ number finds and that a reader could mistake for the fix:
   (READ). No subject-naming commit (MEASURED), and the issue's own 1-in-4 reproduction is not
   re-run here. The race itself is undiagnosed in the issue; the 30 s fallback that makes the
   symptom possible is unchanged.
+  **UPDATE 2026-12-29: closed.** Fixed by `460e91416` (PR #5308, "cleat#3782: a parent awaiting
+  an already-finished child wakes at once"; issue closed 2026-12-28; READ, `gh issue view 3782
+  --json state,closedAt`). The 30 s fallback is still there (`engine/executor.go:580`) and is
+  not the fix: the await now carries `ChildWake: newChildWake([]string{runID}, false)`
+  (`engine/children.go:362`), and the parent's finalize share-locks the awaited children, reads
+  whether they are settled, and sets `next_wake_at` to now when they are (`engine/child_wake.go`
+  header comment; READ). The paragraph above is the state at 2026-12-12 and is kept as written.
 - **#3792** — first-run messages that point away from the cause, or alarm on a healthy run.
   `0380a800` names #3792 in its subject and answers items 1, 2, 3, 5 (message only), 6 and 9
   (MEASURED; diff read). Still open: item 4, `docs/tutorials/quick-start.md` carries no W003
@@ -190,6 +197,17 @@ number finds and that a reader could mistake for the fix:
   `=== CLEAT API KEY (auto-generated — no keys were configured) ===` banner, which the comment
   records as an owner question; item 8, `cmd/cleat/main.go:1380` still prints
   `Deployed workflow %q version %d ...` with no "replaced" wording (READ).
+  **UPDATE 2026-12-29: closed, with item 7 not changed.** `096a8def8` (PR #5281, "cleat deploy
+  says when a redeploy replaced the existing bytes; quick-start explains the expected W003";
+  issue closed 2026-12-27) answers items 4 and 8: `docs/tutorials/quick-start.md:205` now says
+  `cleat build` prints a `W003` warning for the scaffold's `Hello` function, and
+  `cmd/cleat/deploy_target.go:701` prints `  Replaced the existing definition: version %d held
+  different bytes.` after the `Deployed workflow` line, **on a PostgreSQL direct deploy only**
+  (the HTTP, MySQL and SQL Server paths cannot report it; READ, the commit message). Item 7 is
+  still as described: `cmd/cleat-worker/apikeyfile.go:185` prints the `=== CLEAT API KEY
+  (auto-generated — no keys were configured) ===` banner (READ), which the issue's comment
+  records as an owner decision and not a change. The paragraph above is the state at
+  2026-12-12 and is kept as written.
 - **#3806** — `WaitForEvent` grows a waiting run's history without bound. The backoff half
   shipped: `engine/wait_for_event.go:60-61` sets `eventRecheckMs = 6000` and
   `eventRecheckMaxMs = 300_000`, and `9c9118b7`, `78e4ea72` and `3e2e5e0b` name #3806 in their

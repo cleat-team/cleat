@@ -89,11 +89,14 @@ head. The queries below measure them.
 
 Three things that table is meant to make impossible to miss:
 
-**SQL Server had no `BLOCK` predicates until cleat#2205 (migration
-`103_a_filtered_write_is_a_blocked_write.sql`, 2026-09-24).** Before it, a
+**SQL Server had no `BLOCK` predicates until cleat#2205 (a migration numbered
+103, 2026-09-24; cleat#2434 folded that file into the generated baseline on
+2026-09-27 and it no longer exists, so the predicates now live in
+`migrations/mssql/003_procedures.sql`, with later tables' in `005`, `026`, `029`
+and `046`).** Before it, a
 `FILTER` predicate removed other tenants' rows from reads but did **not** stop
 a write from placing a row outside the caller's tenant, or from moving one out
-of it — so the backstop was read-side only. 103 adds `BLOCK` predicates,
+of it — so the backstop was read-side only. That change added `BLOCK` predicates,
 reusing the same `dbo.fn_tenant_filter` predicate function FILTER already
 uses, to every FILTER-bound table (READ from `migrations/mssql/`: 20 since migration 046 added `workflow_state_sort`, 19 at 2026-12-06; re-derive with `grep -ohE 'ADD BLOCK PREDICATE dbo\.fn_tenant_filter\(tenant_id\) ON dbo\.\w+' migrations/mssql/*.sql | sort -u | wc -l`, which printed 20 on 2026-12-27): `AFTER INSERT` and
 `AFTER UPDATE` refuse a write whose new row fails the predicate, `BEFORE
