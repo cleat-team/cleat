@@ -113,7 +113,7 @@
 - MSSQL `uniqueidentifier` type differs from PG `UUID` — scan carefully.
 - MySQL test schema historically lagged production schema (cleat-215 fixed
   this, but the pattern could recur).
-- The engine package is large (~174 files per CLAUDE.md's repo structure;
+- The engine package is large (276 top-level non-test `.go` files on 2026-12-29, `find engine -maxdepth 1 -name '*.go' ! -name '*_test.go' | wc -l`;
   `engine/engine.go` itself is 507 lines as of 2026-08-09, `wc -l
   engine/engine.go` — logic that used to live in one file is now spread
   across many) — surgery requires careful review of the whole package, not
