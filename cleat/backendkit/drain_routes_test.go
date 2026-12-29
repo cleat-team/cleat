@@ -544,3 +544,22 @@ func TestDrainWire_Gate403(t *testing.T) {
 		}
 	}
 }
+
+// sendSuspendDrained sends with the client it is given, not a Provisioner's: two clients with different keys, and the
+// request must carry the key of the one passed (the same-key rule for a gate 403).
+func TestDrainWire_SendSuspendDrainedUsesTheGivenClient(t *testing.T) {
+	ws, provisionClient := newWireServer(t, func(w http.ResponseWriter, r wireReq, n int) {
+		wireJSON(w, 200, `{"guarded":true,"tenant_id":"t-1","suspended":true,"incarnation":3}`)
+	})
+	other := New(ws.srv.URL, WithAPIKey("other-key"))
+	if _, err := sendSuspendDrained(context.Background(), provisionClient, "t-1", wireAuth(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sendSuspendDrained(context.Background(), other, "t-1", wireAuth(nil)); err != nil {
+		t.Fatal(err)
+	}
+	reqs := ws.requests()
+	if len(reqs) != 2 || reqs[0].Header.Get("Authorization") != "Bearer op-key" || reqs[1].Header.Get("Authorization") != "Bearer other-key" {
+		t.Fatalf("keys sent: %+v", reqs)
+	}
+}

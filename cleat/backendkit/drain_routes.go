@@ -324,9 +324,20 @@ func drainedBody(a Authorization) []byte {
 // DrainedReply.Detail (DetailErr) for fence_moved, request_expired, incarnation_moved, fence_required and
 // unsettled_runs (with Unsettled). The caller checkpoints the Authorization first; this call never does.
 //
+// The guarded drain's own steps call sendSuspendDrained with the provision-scoped `base`, so the plan read and the
+// send use one key (the same-key rule for a gate 403). This method sends with the Provisioner's client, so a caller
+// outside the drain must build the Provisioner on that same client: NewProvisioner(base).
+//
 // The guarded drain is available on no deployment until D-I's coverage mechanism is enabled (cleat#3552).
 func (p *Provisioner) SuspendTenantDrained(ctx context.Context, id string, a Authorization) (DrainedReply, error) {
-	raw, err := p.c.drainSend(ctx, http.MethodPost, "/api/admin/tenants/"+url.PathEscape(id)+"/suspend-drained", nil, drainedBody(a))
+	return sendSuspendDrained(ctx, p.c, id, a)
+}
+
+// sendSuspendDrained sends POST …/suspend-drained with pc, the provision-scoped client, as sendDropDrained does for
+// drop-drained. The drain's steps call it with `base` rather than through a Provisioner, so no drained send can leave
+// the key the plan read used.
+func sendSuspendDrained(ctx context.Context, pc *Client, id string, a Authorization) (DrainedReply, error) {
+	raw, err := pc.drainSend(ctx, http.MethodPost, "/api/admin/tenants/"+url.PathEscape(id)+"/suspend-drained", nil, drainedBody(a))
 	if err != nil {
 		return DrainedReply{}, fmt.Errorf("suspend tenant drained: %w", err)
 	}
