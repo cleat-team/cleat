@@ -28,26 +28,26 @@ makes no host calls. The callback must make no host calls because each host call
 
 | Code | Description | Severity |
 |------|-------------|----------|
-| [E001](#e001--goroutines) | Goroutines | Error |
-| [E002](#e002--channel-operations) | Channel send/receive | Error |
-| [E003](#e003--timenow) | `time.Now()` | Error |
-| [E004](#e004--timesleep) | `time.Sleep()` | Error |
-| [E005](#e005--nethttp-calls) | `net/http` calls | Error |
-| [E006](#e006--databasesql) | `database/sql` | Error |
-| [E007](#e007--mathrand) | `math/rand` | Error |
-| [E008](#e008--interface-dispatch) | Interface dispatch | Warning |
-| [E009](#e009--function-value-calls) | Function-value calls | Error |
-| [E010](#e010--os-package) | `os` package usage | Error |
-| [E011](#e011--reflect-package) | `reflect` package | Error |
-| [E012](#e012--close-on-channels) | `close()` on channels | Error |
-| [E013](#e013--sync-operations) | `sync` package | Error |
-| [E014](#e014--timeafter-and-timers) | `time.After` / timers | Error |
-| [E015](#e015--fmtlog-output) | `fmt`/`log` output | Warning |
-| [E016](#e016--osenv-and-osexit) | `os.Getenv` / `os.Exit` | Error |
-| [E017](#e017--cryptorand) | `crypto/rand` | Error |
-| [E018](#e018--mathrandv2) | `math/rand/v2` | Error |
-| [E020](#e020--durable-calls-in-init) | Durable calls in `init()` | Error |
-| [E021](#e021--non-deterministic-map-iteration) | Map iteration | Error |
+| [E001](#e001----goroutines) | Goroutines | Error |
+| [E002](#e002----channel-operations) | Channel send/receive | Error |
+| [E003](#e003----timenow) | `time.Now()` | Error |
+| [E004](#e004----timesleep) | `time.Sleep()` | Error |
+| [E005](#e005----nethttp-calls) | `net/http` calls | Error |
+| [E006](#e006----databasesql) | `database/sql` | Error |
+| [E007](#e007----mathrand) | `math/rand` | Error |
+| [E008](#e008----interface-dispatch) | Interface dispatch | Warning |
+| [E009](#e009----function-value-calls) | Function-value calls | Error |
+| [E010](#e010----os-package) | `os` package usage | Error |
+| [E011](#e011----reflect-package) | `reflect` package | Error |
+| [E012](#e012----close-on-channels) | `close()` on channels | Error |
+| [E013](#e013----sync-operations) | `sync` package | Error |
+| [E014](#e014----timeafter-and-timers) | `time.After` / timers | Error |
+| [E015](#e015----fmtlog-output) | `fmt`/`log` output | Warning |
+| [E016](#e016----osgetenv-and-osexit) | `os.Getenv` / `os.Exit` | Error |
+| [E017](#e017----cryptorand) | `crypto/rand` | Error |
+| [E018](#e018----mathrandv2) | `math/rand/v2` | Error |
+| [E020](#e020----durable-calls-in-init) | Durable calls in `init()` | Error |
+| [E021](#e021----non-deterministic-map-iteration) | Map iteration | Error |
 
 > **Note:** E019 is not currently assigned. E014 covers `time.After`,
 > `time.NewTicker`, and `time.NewTimer`.

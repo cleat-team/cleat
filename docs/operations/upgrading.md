@@ -395,7 +395,7 @@ migrations/
 ```
 
 Migrations are applied in numeric order. Down migrations are used only during
-rollback (see [Rolling back a schema migration](#rolling-back-a-schema-migration)).
+rollback (see [Rolling back a schema migration](#rolling-back-a-schema-migration--there-is-no-down-path)).
 
 ### Safety checks
 

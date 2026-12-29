@@ -429,5 +429,5 @@ Before going live:
 - [ ] Namespaces are configured for environment isolation
 - [ ] Worker `--concurrency` is tuned for the workload
 - [ ] Alerting is configured for stale heartbeats and failed workflows
-- [ ] Indexes are in place (see [schema documentation](../README.md#indexes))
+- [ ] Indexes are in place (see [schema documentation](../reference/database-backends.md#82-index-strategy))
 - [ ] Event history growth is monitored (plan for archival strategy)

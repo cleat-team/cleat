@@ -1,7 +1,7 @@
 # Plugin Security Guide for Operators
 
 This guide covers the operational security procedures for running plugins in a
-cleat deployment. It builds on the [plugin security model](../plans/plugin-security-model.md)
+cleat deployment. It builds on the [plugin security model](../../explanation/security-model.md)
 design document and provides day-to-day operational guidance.
 
 > **Scope (2026-12-13, cleat#4940).** Cleat ships in-tree Go drivers compiled
@@ -1004,7 +1004,7 @@ according to your data breach policy. Provide:
    ALTER ROLE cleat_tenant_<uuid> CONNECTION LIMIT 3;
    ```
 
-3. Identify the problematic plugin from worker metrics (see [Monitoring](#9)).
+3. Identify the problematic plugin from worker metrics (see [Monitoring](#9-monitoring)).
 
 4. Deprecate the problematic version or reduce its capabilities.
 
