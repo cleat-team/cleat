@@ -330,11 +330,11 @@ release instead. The `.deb` also installs a systemd unit -- see
 ### Container image
 
 ```bash
-docker pull ghcr.io/cleat-team/cleat-worker:v0.6.0   # one release
-docker pull ghcr.io/cleat-team/cleat-worker:0.6      # the newest 0.6.x
+docker pull ghcr.io/cleat-team/cleat-worker:v0.8.0   # one release
+docker pull ghcr.io/cleat-team/cleat-worker:0.8      # the newest 0.8.x
 ```
 
-The `v` is part of a release tag (`:0.6.0` is not a tag). [Container images](docs/operations/container-images.md)
+The `v` is part of a release tag (`:0.8.0` is not a tag). [Container images](docs/operations/container-images.md)
 lists every tag and what each promises.
 
 ### From source (Go and a C toolchain)

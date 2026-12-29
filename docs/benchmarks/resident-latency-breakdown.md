@@ -249,9 +249,9 @@ The knob set and the row semantics are in `tests/chaos/README.md`, "The per-wait
 
 The two UNMEASURED columns are cheap to make measurable without touching what the engine does:
 
-1. Move the existing `t0..t3` `TIMING-WASMTIME` print above the `if lang == "go"` branch (`engine/backend_wasmtime.go:1017`, print at
-   `:1288`) so instantiation is measured for every core-module guest, and bracket `componentInstantiate` for the component path.
-2. **Built in cleat#5172, as `elapsed_ms` on the `loaded history events` line (`setup.go:4683`) under `CLEAT_DEBUG_TIMING`, not a histogram.** The cell stays
+1. Move the existing `t0..t3` `TIMING-WASMTIME` print above the `if lang == "go"` branch (`engine/backend_wasmtime.go:1047` and the `if DebugTiming` print at
+   `:1316-1318` on `0e0f4fe9f`, 2026-12-29; the `:1017` and `:1288` this item cited had moved by 30 lines) so instantiation is measured for every core-module guest, and bracket `componentInstantiate` for the component path.
+2. **Built in cleat#5172, as `elapsed_ms` on the `loaded history events` line (`logHistoryLoaded`, `cmd/cleat-worker/history_load_timing.go:42-43`, called from `setup.go:4756`; the `setup.go:4683` this item cited had moved) under `CLEAT_DEBUG_TIMING`, not a histogram.** The cell stays
    UNMEASURED until a campaign runs with the flag; the instrument measures the worker-path history load where it happens, rather than proxied.
 3. The `CLEAT_DEBUG_TIMING`-gated `TIMING:` lines the engine already writes per durable call are not a substitute for either: they are off
    in every published row because enabling them writes into the same process the rows are measured from.

@@ -195,6 +195,20 @@ cleat build --version 2 -o ./out ./path/to/workflow/
 cleat deploy --db "$CLEAT_DATABASE_URL" --name place_order ./out/place_order.wasm
 ```
 
+A real deploy prints a `Deployed workflow` line. When a **direct PostgreSQL**
+deploy redeploys different bytes under the same name and version (allowed
+because no run is open on it, or because `--force` was passed), it prints one
+more line after that one (cleat#3792; READ, `cmd/cleat/deploy_target.go:701`):
+
+```text
+Deployed workflow "place_order" version 1 (2457600 bytes) to queue "default"
+  Replaced the existing definition: version 1 held different bytes.
+```
+
+A first deploy, a redeploy of identical bytes and a no-op print no such line.
+Direct MySQL, direct SQL Server and `--worker-url` deploys never print it: those
+paths do not report whether the deploy replaced the definition.
+
 ### Listing versions
 
 Use direct PostgreSQL or a worker target.

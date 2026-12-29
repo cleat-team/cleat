@@ -76,10 +76,14 @@ registered request type. The table resolves the field inventory called out in
 
 ## 4. Behaviour beyond the request fields
 
-- **READ.** Until cleat#5318 the decoder accepted unknown JSON keys
-  (`cmd/cleat-worker/server.go:80-82,620`); the deploy route now refuses one with a 400. The CLI must reject unsupported
-  options locally. In particular, the worker has no upload equivalent of
-  `--force` (`cmd/cleat-worker/server.go:3508-3523`).
+- **READ.** Until cleat#5318 the decoder accepted unknown JSON keys; the deploy
+  route now refuses one with a 400 (`handleCreateDefinition` calls
+  `decodeStrictJSONBody`, `cmd/cleat-worker/server.go`; the line numbers this
+  paragraph cited at `a68d0c19` had moved and are dropped, 2026-12-29). The CLI
+  must reject unsupported options locally. In particular, the worker has no
+  upload equivalent of `--force`: the comment in `classifyDeployError`
+  (`cmd/cleat-worker/server.go`) says "There is no force field on this API on
+  purpose".
 - **DERIVED.** An HTTP upsert can clear a definition's deprecation state.
   Existing PostgreSQL direct redeploys preserve it. Keep the HTTP store policy
   as a separate store decision. Section 7 gives direct deployment one policy
