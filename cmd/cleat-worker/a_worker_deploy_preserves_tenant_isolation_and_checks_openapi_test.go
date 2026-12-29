@@ -160,7 +160,7 @@ func workerS6Artifact(t *testing.T, tenant uuid.UUID, queue string, revision int
 	deps := map[string]string{"s6_unregistered": fmt.Sprintf("%d.0.0", revision)}
 	data, err := wasm.WriteMetadata([]byte("\x00asm\x01\x00\x00\x00"), &wasm.Metadata{
 		WorkflowName: workerS6Name, WorkflowVersion: workerS6Version, ABIVersion: 5 + revision, MinCompatibleVersion: 1 + revision,
-		PluginDeps: deps, Exposure: "auth",
+		EntryPoints: []string{"run"}, PluginDeps: deps, Exposure: "auth",
 	})
 	if err != nil {
 		t.Fatal(err)

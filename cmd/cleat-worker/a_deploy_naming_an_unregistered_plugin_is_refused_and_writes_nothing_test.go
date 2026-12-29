@@ -91,7 +91,7 @@ func TestADeployNamingAnUnregisteredPluginIsRefusedAndWritesNothing(t *testing.T
 			binary := func(t *testing.T, name string, deps map[string]string) []byte {
 				t.Helper()
 				out, err := wasm.WriteMetadata([]byte("\x00asm\x01\x00\x00\x00"),
-					&wasm.Metadata{WorkflowName: name, WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, PluginDeps: deps})
+					&wasm.Metadata{EntryPoints: []string{"run"}, WorkflowName: name, WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, PluginDeps: deps})
 				if err != nil {
 					t.Fatalf("WriteMetadata: %v", err)
 				}
@@ -276,7 +276,7 @@ func TestADeployWithNoPluginRegistryRefusesWhatDeclaresDependenciesAndWritesNoth
 	mux := http.NewServeMux()
 	registerRoutes(mux, api)
 	bin, err := wasm.WriteMetadata([]byte("\x00asm\x01\x00\x00\x00"),
-		&wasm.Metadata{WorkflowName: "w", WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, PluginDeps: map[string]string{"x": ""}})
+		&wasm.Metadata{EntryPoints: []string{"run"}, WorkflowName: "w", WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, PluginDeps: map[string]string{"x": ""}})
 	if err != nil {
 		t.Fatal(err)
 	}

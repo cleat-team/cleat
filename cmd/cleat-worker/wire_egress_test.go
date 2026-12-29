@@ -118,7 +118,7 @@ func TestRefusalsServeMissingPluginKeys(t *testing.T) {
 	}
 	srv.pluginReg = &recordingPluginSource{}
 	bin, err := wasm.WriteMetadata([]byte("\x00asm\x01\x00\x00\x00"), &wasm.Metadata{
-		WorkflowName: "w", WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1,
+		WorkflowName: "w", WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, EntryPoints: []string{"run"},
 		PluginDeps: map[string]string{"wire-fixture": ""},
 	})
 	if err != nil {

@@ -53,7 +53,7 @@ func TestDefinitionUploadMemoryLimitConstrainsFreshExecutions(t *testing.T) {
 	      (then (drop (call $complete (i32.const 0) (i32.const 32) (i32.const 5))))
 	      (else (drop (call $complete (i32.const 0) (i32.const 16) (i32.const 4)))))))`)
 	module, err = wasm.WriteMetadata(module, &wasm.Metadata{
-		WorkflowName: name, WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, Language: "go",
+		WorkflowName: name, WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, Language: "go", EntryPoints: []string{"run"},
 	})
 	if err != nil {
 		t.Fatal(err)

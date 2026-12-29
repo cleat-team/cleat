@@ -146,6 +146,7 @@ Upload a compiled WASM workflow to a worker or directly to a database.
 | `--max-history-length <n>` | `0` | Per-definition history threshold before compaction. Use 0 for the global threshold or a positive integer up to 2147483647. Worker uploads validate this range |
 | `--allow-missing-plugins` | off | Deploy even if a required plugin has never been registered |
 | `--allow-missing-capabilities` | off | Worker only. Admit a definition with missing worker capabilities. The worker logs and records the override |
+| `--allow-no-entry-point` | off | Worker only. Deploy a module whose metadata declares no entry point and which exports no `handle_*` function. The worker logs the override and does not record it |
 | `--force` | off | Direct database only. Permit replacing a version's WASM while it has open runs |
 | `--dry-run` | off | Preview the deploy without connecting to the database or worker |
 

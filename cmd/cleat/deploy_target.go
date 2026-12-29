@@ -44,6 +44,7 @@ type deployRequest struct {
 	Force                    bool
 	AllowMissingPlugins      bool
 	AllowMissingCapabilities bool
+	AllowNoEntryPoint        bool
 	// TenantFlag is the raw global --tenant value, before the environment and the default fill
 	// in: MySQL's single-tenant rule is decided by what the operator typed.
 	TenantFlag string
@@ -390,6 +391,9 @@ func buildDeployRequest(fs *flag.FlagSet, name, wasmPath string, wasmBytes []byt
 		return deployRequest{}, err
 	}
 	if req.AllowMissingCapabilities, err = boolean("allow-missing-capabilities"); err != nil {
+		return deployRequest{}, err
+	}
+	if req.AllowNoEntryPoint, err = boolean("allow-no-entry-point"); err != nil {
 		return deployRequest{}, err
 	}
 	fs.Visit(func(f *flag.Flag) {

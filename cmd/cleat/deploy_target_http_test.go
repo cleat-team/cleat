@@ -30,7 +30,7 @@ const deployTestKey = "synthetic-deploy-key"
 var deployMinimalFields = []string{"name", "wasm_bytes_base64"}
 var deployFullFields = []string{
 	"name", "wasm_bytes_base64", "version", "plugin_deps", "task_queue", "max_history_length", "max_memory_mb",
-	"entry_point_schemas", "allow_missing_plugins", "allow_missing_capabilities",
+	"entry_point_schemas", "allow_missing_plugins", "allow_missing_capabilities", "allow_no_entry_point",
 }
 
 func deploySchemaFixture(t *testing.T, fields []string, omit string) string {
@@ -146,7 +146,7 @@ func TestDeployWorkerThroughTheBinary(t *testing.T) {
 			want := map[string]any{
 				"name": "wf", "wasm_bytes_base64": wasmBytes, "version": 4,
 				"plugin_deps": map[string]string{"mailer": "1.0.0"}, "task_queue": "gpu", "max_history_length": 73, "max_memory_mb": 64,
-				"entry_point_schemas": json.RawMessage(`{"run":{"params":{"type":"object"},"result":null}}`), "allow_missing_plugins": true, "allow_missing_capabilities": true,
+				"entry_point_schemas": json.RawMessage(`{"run":{"params":{"type":"object"},"result":null}}`), "allow_missing_plugins": true, "allow_missing_capabilities": true, "allow_no_entry_point": true,
 			}
 			if r.Header.Get("Content-Type") != "application/json" || len(got) != len(want) {
 				t.Errorf("unexpected payload keys or content type: %d keys, %s", len(got), r.Header.Get("Content-Type"))
@@ -169,7 +169,7 @@ func TestDeployWorkerThroughTheBinary(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	base := srv.URL + "/proxy%2Ftenant"
-	options := []string{"--task-queue", "gpu", "--max-history-length", "73", "--max-memory-mb", "64", "--allow-missing-plugins", "--allow-missing-capabilities", path}
+	options := []string{"--task-queue", "gpu", "--max-history-length", "73", "--max-memory-mb", "64", "--allow-missing-plugins", "--allow-missing-capabilities", "--allow-no-entry-point", path}
 	for _, c := range []struct {
 		name      string
 		args, env []string
@@ -224,7 +224,7 @@ func TestDeployWorkerThroughTheBinary(t *testing.T) {
 	for _, want := range []string{
 		base + " (selected by --worker-url)", fmt.Sprintf("workflow \"wf\" (%d bytes)", len(wasmBytes)),
 		"Version: 4", "Plugin deps: mailer", "Task queue: \"gpu\"", "Max history length: 73", "Max memory: 64 MiB",
-		"Entry point schemas present: true", "Override: --allow-missing-plugins", "Override: --allow-missing-capabilities",
+		"Entry point schemas present: true", "Override: --allow-missing-plugins", "Override: --allow-missing-capabilities", "Override: --allow-no-entry-point",
 		"Dry run: no changes were made.",
 	} {
 		if !strings.Contains(so, want) {
@@ -296,6 +296,10 @@ func TestDeployWorkerRefusesLocally(t *testing.T) {
 	if code != 1 || !strings.Contains(se, "--allow-missing-capabilities requires a worker target") {
 		t.Errorf("database-only options: exit %d stderr %q", code, se)
 	}
+	_, se, code = runCleatEnv(t, dir, []string{"CLEAT_API=" + srv.URL}, "deploy", "--db", "", "--allow-no-entry-point", "absent.wasm")
+	if code != 1 || !strings.Contains(se, "--allow-no-entry-point requires a worker target") {
+		t.Errorf("--allow-no-entry-point with a database target: exit %d stderr %q", code, se)
+	}
 	if hits.Load() != 0 {
 		t.Errorf("local refusals made %d requests", hits.Load())
 	}
@@ -306,7 +310,7 @@ func TestDeployWorkerRefusesLocally(t *testing.T) {
 func TestDeployChecksEveryEmittedFieldBeforePost(t *testing.T) {
 	req := deployRequest{Name: "wf", WASMPath: filepath.Join(t.TempDir(), "wf.wasm"), WASMBytes: []byte("wasm"),
 		Meta:      &wasm.Metadata{WorkflowVersion: 4, PluginDeps: map[string]string{"mailer": "1"}},
-		TaskQueue: "gpu", TaskQueueSet: true, MaxHistory: 73, MaxMemoryMB: 64, AllowMissingPlugins: true, AllowMissingCapabilities: true}
+		TaskQueue: "gpu", TaskQueueSet: true, MaxHistory: 73, MaxMemoryMB: 64, AllowMissingPlugins: true, AllowMissingCapabilities: true, AllowNoEntryPoint: true}
 	if err := os.WriteFile(req.WASMPath+".schema.json", []byte(`{"run":{"params":{"type":"object"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

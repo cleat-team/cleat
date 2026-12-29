@@ -63,7 +63,7 @@ func TestAnUploadTakesItsVersionFromTheBinarysStamp(t *testing.T) {
 			binary := func(t *testing.T, name string, stamp int) []byte {
 				t.Helper()
 				out, err := wasm.WriteMetadata([]byte("\x00asm\x01\x00\x00\x00"),
-					&wasm.Metadata{WorkflowName: name, WorkflowVersion: stamp, ABIVersion: 1, MinCompatibleVersion: 1})
+					&wasm.Metadata{EntryPoints: []string{"run"}, WorkflowName: name, WorkflowVersion: stamp, ABIVersion: 1, MinCompatibleVersion: 1})
 				if err != nil {
 					t.Fatalf("WriteMetadata: %v", err)
 				}
