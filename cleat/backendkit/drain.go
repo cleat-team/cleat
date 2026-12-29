@@ -13,7 +13,6 @@ package backendkit
 import (
 	"context"
 	"errors"
-	"math"
 	"net/http"
 	"time"
 )
@@ -50,7 +49,10 @@ var errDtSkip = errors.New("backendkit: drain round's sends stop here")
 //
 // ks and base are the app's key store and the provision-scoped client; the tenant client is derived from base and the
 // stored key. A call is bounded by opt.AttemptTimeout. It never sends the plain /suspend, /cancel or schedule routes, and
-// never drops or deletes. Its errors: ErrDrainBlocked and ErrDrainUnsupported (the stall rule), DrainKeyLostError,
+// never starts a drop or a delete. One narrow exception: a re-run on a DrainID whose record already holds a LastDrop (a
+// DropTenantDrained attempt that never finished) can, on a 404 or a replaced incarnation, resend that recorded
+// drop-drained once through droppedResult; the resend carries the recorded authorization, and writes nothing to a tenant
+// that has no row. Its errors: ErrDrainBlocked and ErrDrainUnsupported (the stall rule), DrainKeyLostError,
 // ErrTenantReplaced, ErrTenantNotFound, ErrIncarnationConflict, ErrDrainForbidden, ErrDrainAbandoned, ErrNotSuspended
 // and the context's.
 //
@@ -62,6 +64,9 @@ func (p *Provisioner) DrainTenant(ctx context.Context, tenantID string, ks KeySt
 	opt = opt.withDefaults()
 	if base == nil && p != nil {
 		base = p.c
+	}
+	if base == nil {
+		return errors.New("backendkit: DrainTenant needs a provision-scoped client (base, or a Provisioner that has one)")
 	}
 	ctx, cancel := context.WithTimeout(ctx, opt.AttemptTimeout)
 	defer cancel()
@@ -172,22 +177,14 @@ func (r *dtRun) blockedBase() ErrDrainBlocked {
 	return b
 }
 
-// phaseName is the stall phase a state polls in.
-func (r *dtRun) phaseName() string {
-	if r.state == dtSuspended {
-		return "suspended"
-	}
-	return "live"
-}
-
 // keepClock advances the stall timer through a round that read no count (a 501, a 5xx, a transport error): the minimum
 // stays where it was, so a drop-plan that never answers still ends the wait instead of looping to the call's deadline.
+// It is only called once a count has been read: before that there is no minimum to keep, and poll returns the error
+// instead, so ErrDrainBlocked never reports an Unsettled nobody read.
 func (r *dtRun) keepClock() {
 	if r.stall.started {
 		r.fired = r.stall.observe(r.stall.phase, r.stall.min) || r.fired
-		return
 	}
-	r.fired = r.stall.observe(r.phaseName(), math.MaxInt64) || r.fired
 }
 
 // droppedErr is droppedResult's answer as DrainTenant returns it: the helper's own error, and a nil (LastDrop resent)
@@ -253,10 +250,6 @@ func (r *dtRun) checkpoint(ctx context.Context, add []ScheduleRef, settle []Sche
 	return rec, nil
 }
 
-// ctxOr returns the context's error when it has ended, else nil: a transport error during a dead context is the
-// context's.
-func ctxOr(ctx context.Context) error { return ctx.Err() }
-
 func (r *dtRun) work(ctx context.Context) error {
 	switch r.state {
 	case dtSchedules:
@@ -291,7 +284,7 @@ func (r *dtRun) listSchedules(ctx context.Context, kind string) (ScheduleListing
 		}
 		return l, nil
 	}
-	if e := ctxOr(ctx); e != nil {
+	if e := ctx.Err(); e != nil {
 		return l, e
 	}
 	var us *UpstreamStatusError
@@ -344,7 +337,7 @@ func (r *dtRun) schedules(ctx context.Context) error {
 		}
 	}
 	for _, ref := range pending { // part 4
-		if containsRef(listed, ref) {
+		if dtContainsRef(listed, ref) {
 			continue
 		}
 		rec, err := r.checkpoint(ctx, nil, nil, nil)
@@ -364,7 +357,7 @@ func (r *dtRun) schedules(ctx context.Context) error {
 	return nil
 }
 
-func containsRef(refs []ScheduleRef, ref ScheduleRef) bool {
+func dtContainsRef(refs []ScheduleRef, ref ScheduleRef) bool {
 	for _, x := range refs {
 		if x == ref {
 			return true
@@ -377,7 +370,7 @@ func containsRef(refs []ScheduleRef, ref ScheduleRef) bool {
 func (r *dtRun) disable(ctx context.Context, ref ScheduleRef, gen int64) error {
 	reply, err := r.client.SetScheduleEnabledGuarded(ctx, ref, false, r.inc)
 	if err != nil {
-		if e := ctxOr(ctx); e != nil {
+		if e := ctx.Err(); e != nil {
 			return e
 		}
 		return nil // transport: pending, re-sent next round
@@ -406,7 +399,7 @@ func (r *dtRun) listRuns(ctx context.Context) error {
 	for _, st := range dtUnsettledStatuses {
 		page, err := r.client.ListRunsByStatus(ctx, st)
 		if err != nil {
-			if e := ctxOr(ctx); e != nil {
+			if e := ctx.Err(); e != nil {
 				return e
 			}
 			if upstreamStatus(err) == http.StatusUnauthorized {
@@ -450,7 +443,7 @@ func (r *dtRun) cancels(ctx context.Context) error {
 		}
 		reply, err := r.client.CancelGuarded(ctx, run.ID, CancelGuardedOptions{Preemptive: true, Incarnation: r.inc})
 		if err != nil {
-			if e := ctxOr(ctx); e != nil {
+			if e := ctx.Err(); e != nil {
 				return e
 			}
 			continue // transport: no change assumed, resent next round
@@ -479,11 +472,16 @@ func (r *dtRun) cancels(ctx context.Context) error {
 func (r *dtRun) poll(ctx context.Context) (drainPlan, bool, error) {
 	pl, err := readDrainPlan(ctx, r.base, r.id)
 	if err != nil {
-		if e := ctxOr(ctx); e != nil {
+		if e := ctx.Err(); e != nil {
 			return pl, false, e
 		}
 		var us *UpstreamStatusError
 		if errors.As(err, &us) && us.Status < 500 {
+			return pl, false, err
+		}
+		if !r.stall.started {
+			// No drop-plan read has ever answered with a count (the unbound preview): there is nothing to wait on and no
+			// run is known to be stuck. The error is the answer (plan D4); nothing was sent, so a re-run is safe.
 			return pl, false, err
 		}
 		r.latestCurrent = false
@@ -593,7 +591,7 @@ func (r *dtRun) phaseB(ctx context.Context, pl drainPlan) (bool, error) {
 	}
 	reply, err := sendSuspendDrained(ctx, r.base, r.id, auth)
 	if err != nil {
-		if e := ctxOr(ctx); e != nil {
+		if e := ctx.Err(); e != nil {
 			return false, e
 		}
 		return r.afterSuspend(ctx) // ambiguous: one poll

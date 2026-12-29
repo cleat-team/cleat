@@ -9,18 +9,18 @@ import (
 
 // (d): after the suspend, drop-plan counts a visible terminating run that never settles.
 func TestDrainTenant_S5d_SuspendedVisibleTerminatingBlocked(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.Clock.SetBound(10 * time.Minute) // a stall rule that never fires reads errFakeClockBound, not a hang
 	// Hold the read that follows the suspend (the 4th: preview, round 2, round 3's poll, then this) and add a run to it.
 	g := e.fw.Gate(fwMatch{Route: "drop-plan", Nth: 4})
-	wait := dtGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
+	wait := dtTestGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
 	e.fw.WaitArrived(g)
 	if !e.fw.Tenant(e.tid).Suspended {
 		t.Fatal("the gated read is not the one after the suspend")
 	}
 	e.fw.InsertRun(e.tid, fwRunSpec{Status: "terminating", OwesDefers: true})
 	g.Release()
-	b := dtAsBlocked(t, wait())
+	b := dtTestAsBlocked(t, wait())
 	if b.Phase != "suspended" || b.Unsettled != 1 || b.Visible != 1 || b.Incarnation != e.inc {
 		t.Fatalf("blocked = %+v, want suspended, unsettled 1, visible 1, incarnation %d", b, e.inc)
 	}
@@ -37,7 +37,7 @@ func TestDrainTenant_S5d_SuspendedVisibleTerminatingBlocked(t *testing.T) {
 // (p): the suspend never lands while a run is unsettled: a second attempt's suspend is refused while this one's cancel
 // is held.
 func TestDrainTenant_S5p_SuspendRefusedWhileCancelHeld(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	run := e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	g := e.fw.Gate(fwMatch{Route: "cancel-guarded", Nth: 1})
 	e.onTick(func(int) {
@@ -45,7 +45,7 @@ func TestDrainTenant_S5p_SuspendRefusedWhileCancelHeld(t *testing.T) {
 			t.Errorf("suspended while the run is %s", s.Status)
 		}
 	})
-	wait := dtGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
+	wait := dtTestGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
 	e.fw.WaitArrived(g)
 	plan := e.fw.plan(e.tid)
 	fence, _ := plan.Obj["fence"].(float64)
@@ -66,8 +66,8 @@ func TestDrainTenant_S5p_SuspendRefusedWhileCancelHeld(t *testing.T) {
 
 // (q): the default authorizes only with a fence.
 func TestDrainTenant_S5q_DefaultFailsClosed(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{PreS5d: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	e := dtTestNewEnv(t, fwOptions{PreS5d: true})
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.NoFence < 1 {
 		t.Fatalf("unsupported = %+v, want NoFence > 0", u)
 	}
@@ -81,7 +81,7 @@ func TestDrainTenant_S5q_DefaultFailsClosed(t *testing.T) {
 }
 
 func TestDrainTenant_S5q_ClockOnlyAuthorizesUnfenced(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{PreS5d: true})
+	e := dtTestNewEnv(t, fwOptions{PreS5d: true})
 	e.opt.ClockOnly = true
 	if err := e.runDefault(); err != nil {
 		t.Fatalf("err = %v, want nil", err)
@@ -98,7 +98,7 @@ func TestDrainTenant_S5q_ClockOnlyAuthorizesUnfenced(t *testing.T) {
 
 // A fenced plan is sent with its fence even under ClockOnly.
 func TestDrainTenant_S5q_FencedPlanSendsFenceUnderClockOnly(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.opt.ClockOnly = true
 	if err := e.runDefault(); err != nil {
 		t.Fatalf("err = %v, want nil", err)
@@ -112,8 +112,8 @@ func TestDrainTenant_S5q_FencedPlanSendsFenceUnderClockOnly(t *testing.T) {
 
 // (f2): an older worker's allow-list refuses the drained route.
 func TestDrainTenant_S5f2_GateRefusalOnSuspendDrained(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{Gate403: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	e := dtTestNewEnv(t, fwOptions{Gate403: true})
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.GateRefusals < 1 {
 		t.Fatalf("unsupported = %+v, want GateRefusals > 0", u)
 	}
@@ -127,7 +127,7 @@ func TestDrainTenant_S5f2_GateRefusalOnSuspendDrained(t *testing.T) {
 }
 
 func TestDrainTenant_S5f2_Other403BodyIsForbidden(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.Script(fwMatch{Route: "suspend-drained"}, fwReply{Status: 403, Body: map[string]any{"error": "no"}, Times: -1})
 	if err := e.runDefault(); !errors.Is(err, ErrDrainForbidden) {
 		t.Fatalf("err = %v, want ErrDrainForbidden", err)
@@ -139,7 +139,7 @@ func TestDrainTenant_S5f2_Other403BodyIsForbidden(t *testing.T) {
 }
 
 func TestDrainTenant_S5f2_DropPlan403IsForbidden(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{DropPlan403: true})
+	e := dtTestNewEnv(t, fwOptions{DropPlan403: true})
 	if err := e.runDefault(); !errors.Is(err, ErrDrainForbidden) {
 		t.Fatalf("err = %v, want ErrDrainForbidden", err)
 	}
@@ -151,8 +151,8 @@ func TestDrainTenant_S5f2_DropPlan403IsForbidden(t *testing.T) {
 
 // A provisioner-gate 501 on the preview ends the call at once; one mid-drain is counted and the drain goes on.
 func TestDrainTenant_S5f2_PreviewDropPlan501Stops(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{NoProvisioner: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	e := dtTestNewEnv(t, fwOptions{NoProvisioner: true})
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.GateRefusals != 1 {
 		t.Fatalf("GateRefusals = %d, want 1", u.GateRefusals)
 	}
@@ -163,7 +163,7 @@ func TestDrainTenant_S5f2_PreviewDropPlan501Stops(t *testing.T) {
 }
 
 func TestDrainTenant_S5f2_MidDrainDropPlan501IsCounted(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.FailNth(fwMatch{Route: "drop-plan", Nth: 3}, 501, map[string]any{"error": "not available"})
 	if err := e.runDefault(); err != nil {
 		t.Fatalf("a single mid-drain 501 ended the drain: %v", err)
@@ -174,7 +174,7 @@ func TestDrainTenant_S5f2_MidDrainDropPlan501IsCounted(t *testing.T) {
 // A persistent mid-drain 501 reaches a verdict (the stall timer runs through a round that read no count) and sends
 // nothing after the first one.
 func TestDrainTenant_S5f2_PersistentMidDrain501ReachesAVerdict(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.Clock.SetBound(10 * time.Minute)
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true, SettleAfter: fwNever})
 	e.onTick(func(n int) {
@@ -182,7 +182,7 @@ func TestDrainTenant_S5f2_PersistentMidDrain501ReachesAVerdict(t *testing.T) {
 			e.fw.Set(func(o *fwOptions) { o.NoProvisioner = true })
 		}
 	})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.GateRefusals < 1 {
 		t.Fatalf("unsupported = %+v, want GateRefusals > 0", u)
 	}
@@ -208,11 +208,11 @@ func TestDrainTenant_S5f2_PersistentMidDrain501ReachesAVerdict(t *testing.T) {
 func TestDrainTenant_S5s1_BadIncarnationIsLegacy(t *testing.T) {
 	for name, inc := range map[string]any{"zero": 0, "negative": -1, "string": "x"} {
 		t.Run(name, func(t *testing.T) {
-			e := dtNewEnv(t, fwOptions{})
+			e := dtTestNewEnv(t, fwOptions{})
 			body := e.planBody(0, 0)
 			body["incarnation"] = inc
 			e.fw.Script(fwMatch{Route: "drop-plan"}, fwReply{Status: 200, Body: body, Times: -1})
-			u := dtAsUnsupported(t, e.runDefault())
+			u := dtTestAsUnsupported(t, e.runDefault())
 			if u.LegacyPlans < 1 || u.Incarnation != 0 {
 				t.Fatalf("unsupported = %+v, want LegacyPlans > 0 and nothing bound", u)
 			}

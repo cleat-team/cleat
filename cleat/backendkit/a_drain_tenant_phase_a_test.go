@@ -2,6 +2,7 @@ package backendkit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -9,7 +10,7 @@ import (
 
 // S5 (a): phase A cancels each visible run once, never one already terminating, and suspends only after a poll reads 0.
 func TestDrainTenant_S5a_PhaseACancelsOnceThenSuspends(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	r1 := e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	r2 := e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	if err := e.runDefault(); err != nil {
@@ -45,10 +46,10 @@ func TestDrainTenant_S5a_PhaseACancelsOnceThenSuspends(t *testing.T) {
 }
 
 func TestDrainTenant_S5a_LockUnavailableStops(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{LockUnavailable: true})
+	e := dtTestNewEnv(t, fwOptions{LockUnavailable: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{})
 	e.fw.InsertRun(e.tid, fwRunSpec{})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.LockUnavailable != 1 {
 		t.Fatalf("LockUnavailable = %d, want 1", u.LockUnavailable)
 	}
@@ -64,7 +65,7 @@ func TestDrainTenant_S5a_LockUnavailableStops(t *testing.T) {
 
 // (b): a run listed `running` enters its defer phase before the cancel arrives.
 func TestDrainTenant_S5b_ListThenMoveRace(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	run := e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true, SettleAfter: 6})
 	g := e.fw.Gate(fwMatch{Route: "cancel-guarded", Nth: 1})
 	var markerLost []string
@@ -74,7 +75,7 @@ func TestDrainTenant_S5b_ListThenMoveRace(t *testing.T) {
 			markerLost = append(markerLost, s.Status)
 		}
 	})
-	wait := dtGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
+	wait := dtTestGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
 	e.fw.WaitArrived(g)
 	e.fw.OpEnterDeferPhase(run)
 	g.Release()
@@ -96,7 +97,7 @@ func TestDrainTenant_S5b_ListThenMoveRace(t *testing.T) {
 
 // (c): the cancel applied and its reply was lost.
 func TestDrainTenant_S5c_AmbiguousCancelReply(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	run := e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	e.fw.DropReply(fwMatch{Route: "cancel-guarded", Nth: 1})
 	claimed := false
@@ -129,10 +130,10 @@ func TestDrainTenant_S5c_AmbiguousCancelReply(t *testing.T) {
 
 // (e): an internal run that owes defers: no listing shows it, drop-plan counts it.
 func TestDrainTenant_S5e_InternalRunBlocked(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	run := e.fw.InsertRun(e.tid, fwRunSpec{Internal: true, OwesDefers: true})
 	err := e.runDefault()
-	b := dtAsBlocked(t, err)
+	b := dtTestAsBlocked(t, err)
 	if b.Phase != "live" || b.Visible != 0 || b.Internal != 1 || b.Unsettled != 1 {
 		t.Fatalf("blocked = %+v, want live, visible 0, internal 1, unsettled 1", b)
 	}
@@ -154,7 +155,7 @@ func TestDrainTenant_S5e_InternalRunBlocked(t *testing.T) {
 }
 
 func TestDrainTenant_S5e_InternalSettlesEarly(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	run := e.fw.InsertRun(e.tid, fwRunSpec{Internal: true, OwesDefers: true})
 	e.onTick(func(n int) {
 		if n == 4 {
@@ -169,9 +170,9 @@ func TestDrainTenant_S5e_InternalSettlesEarly(t *testing.T) {
 
 // (e) under a worker without S5d: the internal run's wait is a fleet that cannot fence, not a stuck run.
 func TestDrainTenant_S5e_PreS5dStallIsNoFence(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{PreS5d: true})
+	e := dtTestNewEnv(t, fwOptions{PreS5d: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{Internal: true, OwesDefers: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.NoFence < 1 || u.Unguarded != 0 {
 		t.Fatalf("unsupported = %+v, want NoFence >= 1 only", u)
 	}
@@ -180,9 +181,9 @@ func TestDrainTenant_S5e_PreS5dStallIsNoFence(t *testing.T) {
 
 // (f): every worker is an old worker: every cancel comes back unguarded and changes nothing.
 func TestDrainTenant_S5f_OldWorkerUnsupported(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{OldWorker: true})
+	e := dtTestNewEnv(t, fwOptions{OldWorker: true})
 	run := e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.Unguarded < 1 {
 		t.Fatalf("Unguarded = %d, want >= 1", u.Unguarded)
 	}
@@ -194,10 +195,10 @@ func TestDrainTenant_S5f_OldWorkerUnsupported(t *testing.T) {
 
 // (f)'s (e) variant: no cancel was sent in the last round, so the verdict is Blocked, never Unsupported.
 func TestDrainTenant_S5f_EVariantIsBlocked(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{OldWorker: true})
+	e := dtTestNewEnv(t, fwOptions{OldWorker: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{Internal: true, OwesDefers: true})
 	err := e.runDefault()
-	dtAsBlocked(t, err)
+	dtTestAsBlocked(t, err)
 	var u *ErrDrainUnsupported
 	if errors.As(err, &u) {
 		t.Fatalf("err = %v, an unsupported verdict where no cancel was sent", err)
@@ -210,7 +211,7 @@ func TestDrainTenant_S5f_EVariantIsBlocked(t *testing.T) {
 
 // (j): old and new workers alternate: old replies change nothing, the helper resends, every run settles with defers.
 func TestDrainTenant_S5j_MixedWorkers(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{Mixed: true})
+	e := dtTestNewEnv(t, fwOptions{Mixed: true})
 	var runs []string
 	for i := 0; i < 4; i++ {
 		runs = append(runs, e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true}))
@@ -231,9 +232,9 @@ func TestDrainTenant_S5j_MixedWorkers(t *testing.T) {
 
 // (k): an unknown source starts a run every round.
 func TestDrainTenant_S5k_UnknownSourceNewRuns(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.StartRunEveryRound(e.tid)
-	b := dtAsBlocked(t, e.runDefault())
+	b := dtTestAsBlocked(t, e.runDefault())
 	if b.Phase != "live" || b.NewRuns < 1 {
 		t.Fatalf("blocked = %+v, want live with NewRuns > 0", b)
 	}
@@ -245,11 +246,11 @@ func TestDrainTenant_S5k_UnknownSourceNewRuns(t *testing.T) {
 
 // (l): 250 runs at a page cap of 100.
 func TestDrainTenant_S5l_Paging250AtCap100(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{PageCap: 100})
+	e := dtTestNewEnv(t, fwOptions{PageCap: 100})
 	for i := 0; i < 250; i++ {
 		e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true, SettleAfter: fwNever})
 	}
-	b := dtAsBlocked(t, e.runDefault())
+	b := dtTestAsBlocked(t, e.runDefault())
 	if b.Visible != 250 || len(b.Runs) != 100 {
 		t.Fatalf("Visible = %d, len(Runs) = %d, want 250 and 100", b.Visible, len(b.Runs))
 	}
@@ -268,15 +269,15 @@ func TestDrainTenant_S5l_Paging250AtCap100(t *testing.T) {
 
 // (p2): the tenant is suspended outside the drain while a cancel is held.
 func TestDrainTenant_S5p2_OutOfDrainSuspendThenTenantSuspended(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	g := e.fw.Gate(fwMatch{Route: "cancel-guarded", Nth: 1})
-	wait := dtGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
+	wait := dtTestGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
 	e.fw.WaitArrived(g)
 	e.fw.OpSuspend(e.tid)
 	g.Release()
-	b := dtAsBlocked(t, wait())
+	b := dtTestAsBlocked(t, wait())
 	if b.Phase != "suspended" {
 		t.Fatalf("blocked = %+v, want phase suspended", b)
 	}
@@ -293,11 +294,11 @@ func TestDrainTenant_S5p2_OutOfDrainSuspendThenTenantSuspended(t *testing.T) {
 
 // (p3): another attempt's held suspend commits, then a run starts; this attempt's cancel meets the suspended tenant.
 func TestDrainTenant_S5p3_LateSuspendThenNewRun(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	r1 := e.fw.InsertRun(e.tid, fwRunSpec{})
 	r1b := e.fw.InsertRun(e.tid, fwRunSpec{})
 	g := e.fw.Gate(fwMatch{Route: "cancel-guarded", Nth: 1})
-	wait := dtGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
+	wait := dtTestGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
 	e.fw.WaitArrived(g)
 	// Attempt B: its count reads 0 (the run settled another way), and its suspend commits before A's cancel applies.
 	e.fw.OpForceFail(r1)
@@ -313,7 +314,7 @@ func TestDrainTenant_S5p3_LateSuspendThenNewRun(t *testing.T) {
 	}
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	g.Release()
-	b := dtAsBlocked(t, wait())
+	b := dtTestAsBlocked(t, wait())
 	if b.Phase != "suspended" || b.Unsettled != 1 {
 		t.Fatalf("blocked = %+v, want suspended with 1 unsettled", b)
 	}
@@ -330,7 +331,7 @@ func TestDrainTenant_S5p3_LateSuspendThenNewRun(t *testing.T) {
 }
 
 // dtThreeRunsGuardedMoved sets three runs and a guarded 409 incarnation_moved on the first cancel.
-func dtThreeRuns(e *dtTestEnv) {
+func dtTestThreeRuns(e *dtTestEnv) {
 	for i := 0; i < 3; i++ {
 		e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	}
@@ -338,8 +339,8 @@ func dtThreeRuns(e *dtTestEnv) {
 
 // (p4): the refusal names another incarnation: the batch stops, one drop-plan read decides.
 func TestDrainTenant_S5p4_CancelRefusedIncarnationMoved(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
-	dtThreeRuns(e)
+	e := dtTestNewEnv(t, fwOptions{})
+	dtTestThreeRuns(e)
 	e.scriptGuarded("cancel-guarded", 1, 409, "incarnation_moved")
 	// The resolver's read is the third drop-plan read: the preview, round 2's poll, then it.
 	e.fw.Script(fwMatch{Route: "drop-plan", Nth: 3}, fwReply{Status: 200, Body: e.planBody(e.inc+1, 3)})
@@ -350,6 +351,12 @@ func TestDrainTenant_S5p4_CancelRefusedIncarnationMoved(t *testing.T) {
 	if n := e.count("cancel-guarded"); n != 1 {
 		t.Fatalf("%d cancels, want 1 (the batch stops)", n)
 	}
+	var body struct {
+		Incarnation int64 `json:"incarnation"`
+	}
+	if err := json.Unmarshal(e.arrivals("cancel-guarded")[0].Body, &body); err != nil || body.Incarnation != e.inc {
+		t.Fatalf("cancel-guarded body %q (%v), want \"incarnation\": %d", e.arrivals("cancel-guarded")[0].Body, err, e.inc)
+	}
 	if n := e.count("drop-plan"); n != 3 {
 		t.Fatalf("%d drop-plan reads, want 3 (one extra)", n)
 	}
@@ -357,8 +364,8 @@ func TestDrainTenant_S5p4_CancelRefusedIncarnationMoved(t *testing.T) {
 }
 
 func TestDrainTenant_S5p4_Variant404(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
-	dtThreeRuns(e)
+	e := dtTestNewEnv(t, fwOptions{})
+	dtTestThreeRuns(e)
 	e.scriptGuarded("cancel-guarded", 1, 409, "incarnation_moved")
 	e.fw.Script(fwMatch{Route: "drop-plan", Nth: 3}, fwReply{Status: 404, Body: map[string]any{"error": "not found"}})
 	if err := e.runDefault(); !errors.Is(err, ErrTenantNotFound) {
@@ -368,8 +375,8 @@ func TestDrainTenant_S5p4_Variant404(t *testing.T) {
 }
 
 func TestDrainTenant_S5p4_VariantSameIncarnation(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
-	dtThreeRuns(e)
+	e := dtTestNewEnv(t, fwOptions{})
+	dtTestThreeRuns(e)
 	e.scriptGuarded("cancel-guarded", 1, 409, "incarnation_moved")
 	if err := e.runDefault(); !errors.Is(err, ErrIncarnationConflict) {
 		t.Fatalf("err = %v, want ErrIncarnationConflict", err)
@@ -381,10 +388,10 @@ func TestDrainTenant_S5p4_VariantSameIncarnation(t *testing.T) {
 }
 
 func TestDrainTenant_S5p4_VariantUnauthenticated(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
-	dtThreeRuns(e)
+	e := dtTestNewEnv(t, fwOptions{})
+	dtTestThreeRuns(e)
 	e.scriptGuarded("cancel-guarded", 1, 403, "incarnation_unauthenticated")
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.LegacyPlans != 1 {
 		t.Fatalf("LegacyPlans = %d, want 1", u.LegacyPlans)
 	}

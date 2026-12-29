@@ -16,9 +16,9 @@ import (
 
 var _ drainClock = (*fakeClock)(nil)
 
-// dtCall is one Checkpoint call: the drain id it carried, how many requests the fake had seen when it was made (FwSeq,
+// dtTestCall is one Checkpoint call: the drain id it carried, how many requests the fake had seen when it was made (FwSeq,
 // comparable with a request's Seq), and the in-memory record's own memCall.
-type dtCall struct {
+type dtTestCall struct {
 	DrainID string
 	FwSeq   int
 	memCall
@@ -30,7 +30,7 @@ type dtTestRecord struct {
 	fw   *fakeWorker
 	mu   sync.Mutex
 	recs map[string]*memDrainRecord
-	log  []dtCall
+	log  []dtTestCall
 	hook func(n int, inc int64, add []ScheduleRef, settle []ScheduleAck, auth *Authorization) error
 }
 
@@ -63,21 +63,21 @@ func (r *dtTestRecord) Checkpoint(ctx context.Context, drainID string, inc int64
 		rec, err = r.mem(drainID).Checkpoint(ctx, drainID, inc, add, settle, auth)
 	}
 	r.mu.Lock()
-	r.log = append(r.log, dtCall{DrainID: drainID, FwSeq: seq, memCall: memCall{Inc: inc, Add: slices.Clone(add), Settle: slices.Clone(settle), Auth: memCopyAuth(auth), Rec: rec, Err: err}})
+	r.log = append(r.log, dtTestCall{DrainID: drainID, FwSeq: seq, memCall: memCall{Inc: inc, Add: slices.Clone(add), Settle: slices.Clone(settle), Auth: memCopyAuth(auth), Rec: rec, Err: err}})
 	r.mu.Unlock()
 	return rec, err
 }
 
 // calls is the call log.
-func (r *dtTestRecord) calls() []dtCall {
+func (r *dtTestRecord) calls() []dtTestCall {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.log)
 }
 
 // writes are the calls that add, settle or authorize (not the read form, not the bind).
-func (r *dtTestRecord) writes() []dtCall {
-	var out []dtCall
+func (r *dtTestRecord) writes() []dtTestCall {
+	var out []dtTestCall
 	for _, c := range r.calls() {
 		if len(c.Add) > 0 || len(c.Settle) > 0 || c.Auth != nil {
 			out = append(out, c)
@@ -99,9 +99,9 @@ type dtTestEnv struct {
 	opt   DrainOptions
 }
 
-// dtNewEnv builds the environment. Every listing answers the authoritative header by default (the fake sends it only
+// dtTestNewEnv builds the environment. Every listing answers the authoritative header by default (the fake sends it only
 // when scripted); a leg that tests the header overrides Script.
-func dtNewEnv(t *testing.T, fo fwOptions) *dtTestEnv {
+func dtTestNewEnv(t *testing.T, fo fwOptions) *dtTestEnv {
 	t.Helper()
 	always := func(int) bool { return true }
 	if fo.Script.CoreGuarded == nil {
@@ -198,7 +198,7 @@ func (e *dtTestEnv) mutating() []fwRequest {
 }
 
 // asBlocked unwraps the verdict as an *ErrDrainBlocked (the plain type, never the unsupported one).
-func dtAsBlocked(t *testing.T, err error) *ErrDrainBlocked {
+func dtTestAsBlocked(t *testing.T, err error) *ErrDrainBlocked {
 	t.Helper()
 	var b *ErrDrainBlocked
 	if !errors.As(err, &b) {
@@ -207,7 +207,7 @@ func dtAsBlocked(t *testing.T, err error) *ErrDrainBlocked {
 	return b
 }
 
-func dtAsUnsupported(t *testing.T, err error) *ErrDrainUnsupported {
+func dtTestAsUnsupported(t *testing.T, err error) *ErrDrainUnsupported {
 	t.Helper()
 	var u *ErrDrainUnsupported
 	if !errors.As(err, &u) {
@@ -216,11 +216,11 @@ func dtAsUnsupported(t *testing.T, err error) *ErrDrainUnsupported {
 	return u
 }
 
-func dtContains(s, sub string) bool { return strings.Contains(s, sub) }
+func dtTestContains(s, sub string) bool { return strings.Contains(s, sub) }
 
-// dtGo runs f on its own goroutine with its own context and, at cleanup, cancels and joins it, so nothing reports
+// dtTestGo runs f on its own goroutine with its own context and, at cleanup, cancels and joins it, so nothing reports
 // after the test has ended.
-func dtGo(t *testing.T, f func(ctx context.Context) error) (wait func() error) {
+func dtTestGo(t *testing.T, f func(ctx context.Context) error) (wait func() error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	done := make(chan error, 1)

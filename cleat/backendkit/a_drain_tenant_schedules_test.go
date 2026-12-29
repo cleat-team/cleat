@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-func dtCoreRef(name string) ScheduleRef  { return ScheduleRef{Kind: ScheduleKindCore, ID: name} }
-func dtPluginRef(id string) ScheduleRef  { return ScheduleRef{Kind: ScheduleKindPlugin, ID: id} }
-func (e *dtTestEnv) record() DrainRecord { return e.rec.mem(e.opt.DrainID).snapshot() }
+func dtTestCoreRef(name string) ScheduleRef { return ScheduleRef{Kind: ScheduleKindCore, ID: name} }
+func dtTestPluginRef(id string) ScheduleRef { return ScheduleRef{Kind: ScheduleKindPlugin, ID: id} }
+func (e *dtTestEnv) record() DrainRecord    { return e.rec.mem(e.opt.DrainID).snapshot() }
 
 func (e *dtTestEnv) scheduleEnabled(name string) bool {
 	for _, s := range e.fw.Schedules() {
@@ -28,7 +28,7 @@ func (e *dtTestEnv) disables() []fwRequest {
 
 // (i): a schedule that starts a run every round is passed to Checkpoint before it is disabled.
 func TestDrainTenant_S5i_CoreScheduleStartingRuns(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	name := e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "every-minute", Enabled: true})
 	if err := e.runDefault(); err != nil {
 		t.Fatalf("err = %v, want nil", err)
@@ -37,9 +37,9 @@ func TestDrainTenant_S5i_CoreScheduleStartingRuns(t *testing.T) {
 	if len(d) == 0 || e.scheduleEnabled(name) {
 		t.Fatalf("disables %d, enabled %v", len(d), e.scheduleEnabled(name))
 	}
-	var add *dtCall
+	var add *dtTestCall
 	for _, c := range e.rec.writes() {
-		if len(c.Add) == 1 && c.Add[0] == dtCoreRef(name) {
+		if len(c.Add) == 1 && c.Add[0] == dtTestCoreRef(name) {
 			c := c
 			add = &c
 			break
@@ -48,7 +48,7 @@ func TestDrainTenant_S5i_CoreScheduleStartingRuns(t *testing.T) {
 	if add == nil || add.FwSeq >= d[0].Seq {
 		t.Fatalf("add %+v, first disable Seq %d: the add must come first", add, d[0].Seq)
 	}
-	if got := e.record().Saved; len(got) != 1 || got[0] != dtCoreRef(name) {
+	if got := e.record().Saved; len(got) != 1 || got[0] != dtTestCoreRef(name) {
 		t.Fatalf("Saved = %v", got)
 	}
 	if !e.fw.Tenant(e.tid).Suspended {
@@ -58,7 +58,7 @@ func TestDrainTenant_S5i_CoreScheduleStartingRuns(t *testing.T) {
 }
 
 func TestDrainTenant_S5i_PluginScheduleStartingRuns(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	id := e.fw.AddSchedule(e.tid, fwSchedSpec{Plugin: true, Enabled: true})
 	if err := e.runDefault(); err != nil {
 		t.Fatalf("err = %v, want nil", err)
@@ -66,14 +66,14 @@ func TestDrainTenant_S5i_PluginScheduleStartingRuns(t *testing.T) {
 	if e.scheduleEnabled(id) || len(e.arrivals("plugin-set-enabled-guarded")) == 0 {
 		t.Fatal("the plugin schedule was not disabled through the guarded route")
 	}
-	if got := e.record().Saved; len(got) != 1 || got[0] != dtPluginRef(id) {
+	if got := e.record().Saved; len(got) != 1 || got[0] != dtTestPluginRef(id) {
 		t.Fatalf("Saved = %v", got)
 	}
 	e.noUnguarded()
 }
 
 func TestDrainTenant_S5i_CheckpointErrorStopsBeforeDisable(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "s", Enabled: true})
 	boom := errors.New("the app's store is down")
 	e.rec.hook = func(n int, inc int64, add []ScheduleRef, _ []ScheduleAck, _ *Authorization) error {
@@ -94,10 +94,10 @@ func TestDrainTenant_S5i_CheckpointErrorStopsBeforeDisable(t *testing.T) {
 // (i): a worker without the scheduler plugin answers a JSON 404: core schedules are handled, and no listing is
 // authoritative, so the drain refuses to cancel (rule 2).
 func TestDrainTenant_S5i_PluginAbsent404(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{PluginAbsent: true})
+	e := dtTestNewEnv(t, fwOptions{PluginAbsent: true})
 	name := e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "core-one", Enabled: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.UnguardedListings < 1 {
 		t.Fatalf("unsupported = %+v, want UnguardedListings > 0", u)
 	}
@@ -111,7 +111,7 @@ func TestDrainTenant_S5i_PluginAbsent404(t *testing.T) {
 }
 
 func TestDrainTenant_S5i_PluginHTML200Stops(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{PluginHTML200: true})
+	e := dtTestNewEnv(t, fwOptions{PluginHTML200: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{})
 	if err := e.runDefault(); !errors.Is(err, errListingNotJSON) {
 		t.Fatalf("err = %v, want errListingNotJSON", err)
@@ -123,7 +123,7 @@ func TestDrainTenant_S5i_PluginHTML200Stops(t *testing.T) {
 }
 
 func TestDrainTenant_Sched_DisableIncarnationMoved(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "a", Enabled: true})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "b", Enabled: true})
 	e.scriptGuarded("core-set-enabled-guarded", 1, 409, "incarnation_moved")
@@ -148,10 +148,10 @@ func TestDrainTenant_Sched_DisableIncarnationMoved(t *testing.T) {
 }
 
 func TestDrainTenant_Sched_DisableUnauthenticated(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "a", Enabled: true})
 	e.scriptGuarded("core-set-enabled-guarded", 1, 403, "incarnation_unauthenticated")
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.LegacyPlans != 1 {
 		t.Fatalf("LegacyPlans = %d, want 1", u.LegacyPlans)
 	}
@@ -162,10 +162,10 @@ func TestDrainTenant_Sched_DisableUnauthenticated(t *testing.T) {
 }
 
 func TestDrainTenant_Sched_CoreLockUnavailable(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{LockUnavailable: true})
+	e := dtTestNewEnv(t, fwOptions{LockUnavailable: true})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "a", Enabled: true})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "b", Enabled: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.LockUnavailable != 1 {
 		t.Fatalf("LockUnavailable = %d, want 1", u.LockUnavailable)
 	}
@@ -177,9 +177,9 @@ func TestDrainTenant_Sched_CoreLockUnavailable(t *testing.T) {
 }
 
 func TestDrainTenant_Sched_PluginLockUnavailable(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{PluginLockUnavailable: true})
+	e := dtTestNewEnv(t, fwOptions{PluginLockUnavailable: true})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Plugin: true, Enabled: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.LockUnavailable != 1 {
 		t.Fatalf("LockUnavailable = %d, want 1", u.LockUnavailable)
 	}
@@ -192,7 +192,7 @@ func TestDrainTenant_Sched_PluginLockUnavailable(t *testing.T) {
 
 // Lost disable reply: the fake commits the disable and drops the reply.
 func TestDrainTenant_Sched_LostDisableReply(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	name := e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "lost", Enabled: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	e.fw.DropReply(fwMatch{Route: "core-set-enabled-guarded", Nth: 1})
@@ -215,7 +215,7 @@ func TestDrainTenant_Sched_LostDisableReply(t *testing.T) {
 	if len(g) != 1 || g[0].Gen != 1 || g[0].SettledGen != 1 {
 		t.Fatalf("Gens = %v, want Gen 1 settled at 1", g)
 	}
-	if got := e.record().Saved; len(got) != 1 || got[0] != dtCoreRef(name) {
+	if got := e.record().Saved; len(got) != 1 || got[0] != dtTestCoreRef(name) {
 		t.Fatalf("Saved = %v", got)
 	}
 	e.noUnguarded()
@@ -231,7 +231,7 @@ func (e *dtTestEnv) settleFwSeq() int {
 }
 
 func TestDrainTenant_Sched_LostDisableReply_TwiceDropped(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "lost", Enabled: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	e.fw.DropReply(fwMatch{Route: "core-set-enabled-guarded", Nth: 1})
@@ -257,7 +257,7 @@ func TestDrainTenant_Sched_LostDisableReply_TwiceDropped(t *testing.T) {
 // Restart: a fresh helper reads the record (pending at Gen 1), the listing does not show it, so it re-sends without an
 // add, settles Gen 1, then cancels.
 func TestDrainTenant_Sched_LostDisableReply_Restart(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "lost", Enabled: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	e.fw.DropReply(fwMatch{Route: "core-set-enabled-guarded", Nth: 1})
@@ -298,11 +298,11 @@ func TestDrainTenant_Sched_LostDisableReply_Restart(t *testing.T) {
 // Rediscovery before the earlier acknowledgment, restart variant: the record holds Gen 2, SettledGen 0, and a new
 // enabled S is listed. The add makes Gen 3, and the disable's settle is for Gen 3.
 func TestDrainTenant_Sched_RediscoveryBeforeEarlierAck_Restart(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	ctx := context.Background()
 	m := e.rec.mem(e.opt.DrainID)
-	ref := dtCoreRef("s")
+	ref := dtTestCoreRef("s")
 	if _, err := m.Checkpoint(ctx, e.opt.DrainID, e.inc, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -331,10 +331,10 @@ func TestDrainTenant_Sched_RediscoveryBeforeEarlierAck_Restart(t *testing.T) {
 
 // Rediscovery and a stale acknowledgment, on the record: a late Gen 1 acknowledgment leaves SettledGen at 1.
 func TestDrainTenant_Sched_RediscoveryStaleAck(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	ctx := context.Background()
 	m := e.rec.mem(e.opt.DrainID)
-	ref := dtCoreRef("s")
+	ref := dtTestCoreRef("s")
 	if _, err := m.Checkpoint(ctx, "d", e.inc, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -360,10 +360,10 @@ func TestDrainTenant_Sched_RediscoveryStaleAck(t *testing.T) {
 // Paused observer, plugin-less worker: no listing of the plugin leg is authoritative, a plugin schedule P is enabled
 // elsewhere, and nothing is cancelled.
 func TestDrainTenant_Sched_PausedObserverPluginless(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{PluginAbsent: true})
+	e := dtTestNewEnv(t, fwOptions{PluginAbsent: true})
 	p := e.fw.AddSchedule(e.tid, fwSchedSpec{Plugin: true, Enabled: true, DB: 2})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.UnguardedListings < 1 {
 		t.Fatalf("unsupported = %+v, want UnguardedListings > 0", u)
 	}
@@ -374,7 +374,7 @@ func TestDrainTenant_Sched_PausedObserverPluginless(t *testing.T) {
 }
 
 func TestDrainTenant_Sched_PausedObserverPluginless_YResumes(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{PluginAbsent: true})
+	e := dtTestNewEnv(t, fwOptions{PluginAbsent: true})
 	p := e.fw.AddSchedule(e.tid, fwSchedSpec{Plugin: true, Enabled: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	e.onTick(func(n int) {
@@ -397,9 +397,9 @@ func TestDrainTenant_Sched_PausedObserverPluginless_YResumes(t *testing.T) {
 
 // Unmarked core listing: the core listing is a 200 without the header, the plugin leg authoritative.
 func TestDrainTenant_Sched_UnmarkedCoreListing(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{Script: fwScript{CoreGuarded: func(int) bool { return false }}})
+	e := dtTestNewEnv(t, fwOptions{Script: fwScript{CoreGuarded: func(int) bool { return false }}})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.UnguardedListings != 1 {
 		t.Fatalf("unsupported = %+v, want UnguardedListings 1 (the core leg)", u)
 	}
@@ -410,12 +410,12 @@ func TestDrainTenant_Sched_UnmarkedCoreListing(t *testing.T) {
 }
 
 // A listing without the header: both legs 200 with no header, the core listing empty and an enabled P in D2.
-func dtNoHeader() fwOptions {
+func dtTestNoHeader() fwOptions {
 	no := func(int) bool { return false }
 	return fwOptions{Script: fwScript{CoreGuarded: no, PluginGuarded: no}}
 }
 
-func dtNoCancelNoSuspend(t *testing.T, e *dtTestEnv) {
+func dtTestNoCancelNoSuspend(t *testing.T, e *dtTestEnv) {
 	t.Helper()
 	for _, route := range []string{"cancel-guarded", "suspend-drained", "drop-drained"} {
 		if n := e.count(route); n != 0 {
@@ -426,55 +426,55 @@ func dtNoCancelNoSuspend(t *testing.T, e *dtTestEnv) {
 }
 
 func TestDrainTenant_Sched_ListingWithoutHeader(t *testing.T) {
-	e := dtNewEnv(t, dtNoHeader())
+	e := dtTestNewEnv(t, dtTestNoHeader())
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Plugin: true, Enabled: true, DB: 2})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.UnguardedListings < 1 {
 		t.Fatalf("unsupported = %+v", u)
 	}
-	dtNoCancelNoSuspend(t, e)
+	dtTestNoCancelNoSuspend(t, e)
 }
 
 func TestDrainTenant_Sched_ListingWithoutHeader_Plugin500(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{Plugin500: true})
+	e := dtTestNewEnv(t, fwOptions{Plugin500: true})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Plugin: true, Enabled: true, DB: 2})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.UnguardedListings < 1 {
 		t.Fatalf("unsupported = %+v", u)
 	}
-	dtNoCancelNoSuspend(t, e)
+	dtTestNoCancelNoSuspend(t, e)
 }
 
 // An inspected worker beside an unverified peer: W1 answers both listings 200 [] without the header while W2 holds an
 // enabled P in D2 that no listing shows.
 func TestDrainTenant_Sched_ListingWithoutHeader_InspectedWorker(t *testing.T) {
-	e := dtNewEnv(t, dtNoHeader())
+	e := dtTestNewEnv(t, dtTestNoHeader())
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Plugin: true, Enabled: true, DB: 2})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.UnguardedListings < 2 {
 		t.Fatalf("unsupported = %+v, want both legs counted", u)
 	}
-	dtNoCancelNoSuspend(t, e)
+	dtTestNoCancelNoSuspend(t, e)
 }
 
 func TestDrainTenant_Sched_ListingWithoutHeader_LegacyRestart(t *testing.T) {
-	e := dtNewEnv(t, dtNoHeader())
+	e := dtTestNewEnv(t, dtTestNoHeader())
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Plugin: true, Enabled: false, DB: 2})
 	e.onTick(func(n int) {
 		if n == 2 {
 			e.fw.AddSchedule(e.tid, fwSchedSpec{Plugin: true, Enabled: true, DB: 2})
 		}
 	})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.UnguardedListings < 1 {
 		t.Fatalf("unsupported = %+v", u)
 	}
-	dtNoCancelNoSuspend(t, e)
+	dtTestNoCancelNoSuspend(t, e)
 }
 
 // The positive control: both listings carry the header and are empty, so a cancel is sent.
 func TestDrainTenant_Sched_ListingWithoutHeader_PositiveControl(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	if err := e.runDefault(); err != nil {
 		t.Fatalf("err = %v", err)
@@ -487,7 +487,7 @@ func TestDrainTenant_Sched_ListingWithoutHeader_PositiveControl(t *testing.T) {
 
 // Add between the read and the listing, (i): the schedule was added and disabled before X lists: X may admit.
 func TestDrainTenant_Sched_AddBetweenReadAndListing_i(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	e.rec.hook = func(n int, inc int64, add []ScheduleRef, _ []ScheduleAck, _ *Authorization) error {
 		if n == 3 { // part 1's read of round 2
@@ -506,7 +506,7 @@ func TestDrainTenant_Sched_AddBetweenReadAndListing_i(t *testing.T) {
 
 // (ii): the schedule is enabled when X lists: the listing shows it and that round sends no cancel.
 func TestDrainTenant_Sched_AddBetweenReadAndListing_ii(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	e.rec.hook = func(n int, inc int64, add []ScheduleRef, _ []ScheduleAck, _ *Authorization) error {
 		if n == 3 {
@@ -526,7 +526,7 @@ func TestDrainTenant_Sched_AddBetweenReadAndListing_ii(t *testing.T) {
 
 // Flip before a re-send: S is pending because its reply was lost, and back-out's Flip commits.
 func TestDrainTenant_Sched_FlipBeforeResend(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "s", Enabled: true})
 	e.fw.DropReply(fwMatch{Route: "core-set-enabled-guarded", Nth: 1})
 	flipSeq := 0
@@ -547,11 +547,11 @@ func TestDrainTenant_Sched_FlipBeforeResend(t *testing.T) {
 
 // The flip lands between part 2 and part 4: part 4's authorizing Checkpoint returns ErrDrainAbandoned.
 func TestDrainTenant_Sched_FlipBeforeResend_BetweenParts2And4(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "s", Enabled: true})
 	e.fw.DropReply(fwMatch{Route: "core-set-enabled-guarded", Nth: 1})
 	g := e.fw.Gate(fwMatch{Route: "core-schedules", Nth: 2}) // round 3's listing: part 1 has already returned pending
-	wait := dtGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
+	wait := dtTestGo(t, func(ctx context.Context) error { return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt) })
 	e.fw.WaitArrived(g)
 	flipSeq := len(e.fw.Log())
 	e.rec.mem(e.opt.DrainID).Flip(context.Background(), e.opt.DrainID)
@@ -567,11 +567,11 @@ func TestDrainTenant_Sched_FlipBeforeResend_BetweenParts2And4(t *testing.T) {
 
 // (o10) step 1 only: an older worker's schedule routes answer the unguarded 404 every round.
 func TestDrainTenant_S5o10_Step1Only(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{OldWorkerSchedules: true})
+	e := dtTestNewEnv(t, fwOptions{OldWorkerSchedules: true})
 	c := e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "core-s", Enabled: true})
 	p := e.fw.AddSchedule(e.tid, fwSchedSpec{Plugin: true, Enabled: true})
 	err := e.runDefault()
-	u := dtAsUnsupported(t, err)
+	u := dtTestAsUnsupported(t, err)
 	if u.Unguarded != 2 || u.NoFence != 0 || u.LegacyPlans != 0 || u.GateRefusals != 0 || u.Phase != "live" || u.Incarnation != e.inc {
 		t.Fatalf("unsupported = %+v, want exactly Unguarded 2, live, incarnation %d", u, e.inc)
 	}
@@ -594,7 +594,7 @@ func TestDrainTenant_S5o10_Step1Only(t *testing.T) {
 
 // (o10) mixed round: one schedule answers guarded 200 and the other an unguarded 404: a guarded reply was seen.
 func TestDrainTenant_S5o10_MixedRound(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "core-s", Enabled: true})
 	e.fw.AddSchedule(e.tid, fwSchedSpec{Plugin: true, Enabled: true})
 	e.fw.Script(fwMatch{Route: "core-set-enabled-guarded"}, fwReply{Status: 200, Guarded: true, Body: map[string]any{"status": "disabled"}, Times: -1})
@@ -604,7 +604,7 @@ func TestDrainTenant_S5o10_MixedRound(t *testing.T) {
 	if errors.As(err, &u) {
 		t.Fatalf("err = %v, want *ErrDrainBlocked: a guarded reply was seen", err)
 	}
-	dtAsBlocked(t, err)
+	dtTestAsBlocked(t, err)
 	e.noUnguarded()
 }
 

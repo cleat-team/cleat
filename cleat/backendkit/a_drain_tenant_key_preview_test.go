@@ -9,7 +9,7 @@ import (
 )
 
 func TestDrainTenant_Options_EmptyDrainIDOrNilCheckpoint(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	p := NewProvisioner(e.base)
 	for name, opt := range map[string]DrainOptions{
 		"empty drain id": {Checkpoint: e.rec.Checkpoint},
@@ -29,7 +29,7 @@ func TestDrainTenant_Options_EmptyDrainIDOrNilCheckpoint(t *testing.T) {
 
 // (m): the key is lost: the same version comes back after a 401.
 func TestDrainTenant_S5m_KeyLostSameVersion(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.fwRevokeTenantKey(e.keyID)
 	err := e.runDefault()
 	var lost *DrainKeyLostError
@@ -43,7 +43,7 @@ func TestDrainTenant_S5m_KeyLostSameVersion(t *testing.T) {
 }
 
 func TestDrainTenant_S5m_NoKeyRecord(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.ks = &memoryKeyStore{}
 	err := e.runDefault()
 	var lost *DrainKeyLostError
@@ -57,7 +57,7 @@ func TestDrainTenant_S5m_NoKeyRecord(t *testing.T) {
 }
 
 func TestDrainTenant_S5m_RecoveryIsZeroRequests(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	rec, _ := e.ks.Load(context.Background(), e.tid)
 	rec.Current = &StoredKey{KeyID: "rk", Secret: "recovery-secret", Recovery: true}
 	if ok, err := e.ks.CompareAndSwap(context.Background(), e.tid, rec.Version, rec); err != nil || !ok {
@@ -71,8 +71,8 @@ func TestDrainTenant_S5m_RecoveryIsZeroRequests(t *testing.T) {
 	}
 }
 
-// dtRekeyAt runs f once, at the n-th tick (the end of round n).
-func dtRekeyAt(e *dtTestEnv, n int, f func()) {
+// dtTestRekeyAt runs f once, at the n-th tick (the end of round n).
+func dtTestRekeyAt(e *dtTestEnv, n int, f func()) {
 	ticks := 0
 	e.fw.Clock.OnTick(func(time.Time) {
 		ticks++
@@ -86,10 +86,10 @@ func authorizationOf(r fwRequest) string { return r.Header.Get("Authorization") 
 
 // A key rotated mid-drain: a 401, a reload that finds a key resolving to I, and the drain finishes with the new key.
 func TestDrainTenant_Rekey_RotatedKeyResolvesToI(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	rec, _ := e.ks.Load(context.Background(), e.tid)
 	oldSecret := rec.Current.Secret
-	dtRekeyAt(e, 1, func() {
+	dtTestRekeyAt(e, 1, func() {
 		e.fw.MintTenantKey(e.tid, e.ks)
 		e.fw.fwRevokeTenantKey(e.keyID)
 	})
@@ -116,8 +116,8 @@ func TestDrainTenant_Rekey_RotatedKeyResolvesToI(t *testing.T) {
 }
 
 func TestDrainTenant_Rekey_SameVersionReloadKeyLost(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
-	dtRekeyAt(e, 1, func() { e.fw.fwRevokeTenantKey(e.keyID) })
+	e := dtTestNewEnv(t, fwOptions{})
+	dtTestRekeyAt(e, 1, func() { e.fw.fwRevokeTenantKey(e.keyID) })
 	err := e.runDefault()
 	var lost *DrainKeyLostError
 	if !errors.As(err, &lost) || lost.Incarnation != e.inc {
@@ -150,14 +150,14 @@ func TestDrainTenant_Rekey_SameVersionReloadKeyLost(t *testing.T) {
 }
 
 func TestDrainTenant_Rekey_LegacyProbe(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
-	dtRekeyAt(e, 1, func() {
+	e := dtTestNewEnv(t, fwOptions{})
+	dtTestRekeyAt(e, 1, func() {
 		e.fw.MintTenantKey(e.tid, e.ks)
 		e.fw.fwRevokeTenantKey(e.keyID)
 		e.fw.Set(func(o *fwOptions) { o.KeysLegacyNoHeader = true })
 	})
 	err := e.runDefault()
-	u := dtAsUnsupported(t, err)
+	u := dtTestAsUnsupported(t, err)
 	if u.LegacyPlans != 1 {
 		t.Fatalf("LegacyPlans = %d, want 1", u.LegacyPlans)
 	}
@@ -167,18 +167,18 @@ func TestDrainTenant_Rekey_LegacyProbe(t *testing.T) {
 	e.noUnguarded()
 }
 
-// dtSuspendedWithRun makes the tenant suspended with one unsettled run that never settles.
-func dtSuspendedWithRun(e *dtTestEnv) string {
+// dtTestSuspendedWithRun makes the tenant suspended with one unsettled run that never settles.
+func dtTestSuspendedWithRun(e *dtTestEnv) string {
 	id := e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	e.fw.OpSuspend(e.tid)
 	return id
 }
 
 func TestDrainTenant_S5h_AlreadySuspendedBlocked(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
-	dtSuspendedWithRun(e)
+	e := dtTestNewEnv(t, fwOptions{})
+	dtTestSuspendedWithRun(e)
 	err := e.runDefault()
-	b := dtAsBlocked(t, err)
+	b := dtTestAsBlocked(t, err)
 	if b.Phase != "suspended" || b.Incarnation != e.inc || b.Unsettled != 1 || b.Visible != 1 {
 		t.Fatalf("blocked = %+v, want suspended, unsettled 1, visible 1, incarnation %d", b, e.inc)
 	}
@@ -209,9 +209,9 @@ func TestDrainTenant_S5h_AlreadySuspendedBlocked(t *testing.T) {
 }
 
 func TestDrainTenant_S5h_ResumedUnderDrainNotSuspended(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
-	dtSuspendedWithRun(e)
-	dtRekeyAt(e, 1, func() {
+	e := dtTestNewEnv(t, fwOptions{})
+	dtTestSuspendedWithRun(e)
+	dtTestRekeyAt(e, 1, func() {
 		if st, body := e.fw.OpResumeDrained(e.tid, e.inc); st != 200 {
 			t.Errorf("resume-drained = %d %s", st, body)
 		}
@@ -228,12 +228,12 @@ func TestDrainTenant_S5h_ResumedUnderDrainNotSuspended(t *testing.T) {
 
 // (o11): a preview that says suspended binds, sends nothing, and the drain is ready.
 func TestDrainTenant_S5o11_SuspendedAtPreviewReturnsReady(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	e.fw.OpSuspend(e.tid)
 	if err := e.runDefault(); err != nil {
 		t.Fatalf("err = %v, want nil", err)
 	}
-	var first *dtCall
+	var first *dtTestCall
 	for _, c := range e.rec.calls() {
 		if c.Inc != 0 {
 			c := c
@@ -252,9 +252,9 @@ func TestDrainTenant_S5o11_SuspendedAtPreviewReturnsReady(t *testing.T) {
 
 // (o11)(d): the id was dropped and recreated between the key check and the preview.
 func TestDrainTenant_S5o11d_ReuseBetweenKeyCheckAndPreview(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{})
+	e := dtTestNewEnv(t, fwOptions{})
 	g := e.fw.Gate(fwMatch{Route: "drop-plan", Nth: 1})
-	wait := dtGo(t, func(ctx context.Context) error {
+	wait := dtTestGo(t, func(ctx context.Context) error {
 		return dtDrain(ctx, e.fw.Clock, e.tid, e.ks, e.base, e.opt)
 	})
 	e.fw.WaitArrived(g)
@@ -292,8 +292,8 @@ func TestDrainTenant_S5o11d_ReuseBetweenKeyCheckAndPreview(t *testing.T) {
 }
 
 func TestDrainTenant_S5o11d_ProbeWithoutHeaderIsLegacy(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{KeysLegacyNoHeader: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	e := dtTestNewEnv(t, fwOptions{KeysLegacyNoHeader: true})
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.LegacyPlans < 1 || u.Incarnation != 0 {
 		t.Fatalf("unsupported = %+v, want LegacyPlans >= 1, Incarnation 0", u)
 	}
@@ -305,10 +305,10 @@ func TestDrainTenant_S5o11d_ProbeWithoutHeaderIsLegacy(t *testing.T) {
 
 // (s1): a legacy preview binds nothing and sends nothing.
 func TestDrainTenant_S5s1_LegacyPreview(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{LegacyDropPlan: true})
+	e := dtTestNewEnv(t, fwOptions{LegacyDropPlan: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{})
 	sched := e.fw.AddSchedule(e.tid, fwSchedSpec{Name: "s", Enabled: true})
-	u := dtAsUnsupported(t, e.runDefault())
+	u := dtTestAsUnsupported(t, e.runDefault())
 	if u.LegacyPlans < 1 || u.Incarnation != 0 {
 		t.Fatalf("unsupported = %+v, want LegacyPlans > 0, Incarnation 0", u)
 	}
@@ -325,7 +325,7 @@ func TestDrainTenant_S5s1_LegacyPreview(t *testing.T) {
 
 // (s1): a reply that flips legacy and current sends only after a current read with no legacy read between.
 func TestDrainTenant_S5s1_AlternatingLegacyAndCurrent(t *testing.T) {
-	e := dtNewEnv(t, fwOptions{LegacyDropPlan: true})
+	e := dtTestNewEnv(t, fwOptions{LegacyDropPlan: true})
 	e.fw.InsertRun(e.tid, fwRunSpec{OwesDefers: true})
 	e.opt.StallAfter = 10 * time.Minute
 	type flip struct {
