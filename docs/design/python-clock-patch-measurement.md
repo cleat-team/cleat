@@ -18,7 +18,7 @@ clocks (`monotonic`, `monotonic_ns`, `perf_counter`, `perf_counter_ns`, `process
 `process_time_ns`) with the model's clock and `time.sleep(s)` with `host.sleep_ms(int(s*1000))`.
 `time.time` is left alone (PY005 owns it). The host's own waiting needs a re-entrancy carve-out,
 which `install_patch` has: `LocalHostCalls.sleep_ms` calls the *module attribute* `time.sleep`
-(`python-sdk/cleat_sdk/local_host.py:559`), so an uncarved patch recurses. A real patch needs it too.
+(`python-sdk/cleat_sdk/local_host.py:571`), so an uncarved patch recurses. A real patch needs it too.
 
 Four clock models, so that the failures this task is measured against are reproduced as
 known-positives rather than assumed:
@@ -46,7 +46,7 @@ across the component boundary, the instance timeout, and parking. No wasm-compon
   `:174`). The model simulates neither: every fresh-sleep row says so.
 - So **"0 events recorded" on `EngineClockHost` is a property of the model**, not a result, and is
   kept out of the verdict. `LocalHostCalls`, whose `now()` records one event per read
-  (`local_host.py:381-385`), is measured as the opposite case.
+  (`local_host.py:381-387`), is measured as the opposite case.
 
 ## (a) Code that polls the patched clock while really waiting: **fails**
 
@@ -133,7 +133,7 @@ On 3.12.15 the plain replay wall is 0.43-0.57 s for M0 and 1.20-2.66 s for M1, a
 | c1 | record, M1, `time.sleep(0.5)`: wall 0.500 s, `_now_ms` = `start_ms` + 500, patched `monotonic` delta 0.5 exactly |
 | c2 | replay on a new host given c1's `start_ms`: wall 0.0 s, `would_wait_ms` 0, delta 0.5, **absolute values equal c1's** |
 | c2k | known-positive for c2: replay with `start_ms` = real now gives `would_wait_ms` 383 and absolute values that differ, so c2's zero is not a blind probe |
-| c3 | on `LocalHostCalls`, record the sleep alone and replay with reads around it: delta **0.0** (the replay host's `_now_ms` does not advance), absolute = the replay host's construction time. A record with a read either side then fails replay with `Replay mismatch at cursor 0: expected 'sleep_ms', got 'now'`: `LocalHostCalls` records `now` but never consumes it. Reported, not fixed; filed as **cleat#5341** against `python-sdk/cleat_sdk/local_host.py` |
+| c3 | on `LocalHostCalls`, record the sleep alone and replay with reads around it: delta **0.0** (the replay host's `_now_ms` does not advance), absolute = the replay host's construction time. A record with a read either side then fails replay with `Replay mismatch at cursor 0: expected 'sleep_ms', got 'now'`: `LocalHostCalls` records `now` but never consumes it. Reported, not fixed; filed as **cleat#5341** against `python-sdk/cleat_sdk/local_host.py`. Fixed 2026-12-29 (cleat#5341): replay now consumes the recorded reads, so that record replays; a read absent from the log now raises a mismatch instead of returning the replay host's clock, so this row's first half (and `measure.py`'s c3 cell, which replays a `sleep_ms`-only log with reads around it) now records an exception row, and its c3b `replay2` reads `ok` where it read a `RuntimeError`; the published c3 numbers describe the behaviour before the fix |
 | c4 | `time.sleep(0.0005)` becomes `sleep_ms(0)`: no wait (3 µs). `perf_counter()` deltas under 1 ms read 0, and `1000 / (perf_counter() - t0)` raises `ZeroDivisionError` |
 | c5 | on a host whose fresh sleep suspends: a dependency's `for _ in range(3): try: time.sleep(1) ... except Exception: pass` swallowed `SuspendSentinel` **3 times** (it subclasses `Exception`, `host_calls.py:327`). Inside asyncio: awaited, the sentinel propagates; fire-and-forget, it is lost to the loop's exception handler |
 
