@@ -14,6 +14,7 @@ package backendkit
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -32,6 +33,38 @@ type rsRule struct {
 type rsHooks struct {
 	mu    sync.Mutex
 	rules []*rsRule
+	fails []*rsFail
+}
+
+// rsFail makes the nth request whose path ends in suffix fail with a transport error, before it reaches the fake.
+type rsFail struct {
+	suffix string
+	nth    int
+	seen   int
+}
+
+// failTransport registers a transport error for the nth request whose path ends in suffix.
+func (h *rsHooks) failTransport(suffix string, nth int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.fails = append(h.fails, &rsFail{suffix: suffix, nth: nth})
+}
+
+// shouldFail reports whether this request is one a failTransport rule selects, counting it.
+func (h *rsHooks) shouldFail(path string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	hit := false
+	for _, f := range h.fails {
+		if !strings.HasSuffix(path, f.suffix) {
+			continue
+		}
+		f.seen++
+		if f.seen == f.nth {
+			hit = true
+		}
+	}
+	return hit
 }
 
 // after registers fn to run once, after the nth reply to a request whose path ends in suffix.
@@ -66,6 +99,9 @@ type rsTransport struct {
 }
 
 func (t rsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.hooks.shouldFail(req.URL.Path) {
+		return nil, errors.New("rs: injected transport error")
+	}
 	resp, err := t.inner.RoundTrip(req)
 	if err == nil {
 		t.hooks.fire(req.URL.Path)
