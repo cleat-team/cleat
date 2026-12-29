@@ -162,6 +162,7 @@ retryable (1 timeout, 2 unavailable). `getError()` is still the message.
 - `CleatResult<FetchResult> cleatFetch(String method, String url, String headers, String body)` -- durable HTTP fetch
 - `CleatResult<Void> cleatSend(String service, String operation, String request)` -- fire-and-forget
 - `CleatResult<Void> scheduleInvokeMs(String service, String operation, String request, long delayMs)` -- delayed one-shot invoke
+- `void deferPhase(boolean on)` -- tells the host that the code running next is, or is no longer, a defer drain: the low-level bracket `Defer.runDeferred()` already makes around every deferred function, exposed for a program that brackets a drain itself. A supported call, not a test hook, but a low-level one that workflow code should not need. Returns nothing, records no event and takes no step. Pair `deferPhase(true)` with `deferPhase(false)` and call nothing that can suspend between them. Does not touch the SDK's own `Defer.inDeferPhase()` guard. It delegates to `setDeferPhase`, which swallows the call on the JVM with no WASM host, and on a worker that does not export `cleat_defer_phase` ([ABI §2.10a](../../ABI.md#210a-cleat_defer_phase))
 
 The `service` passed to `cleatCall` is a name the worker resolves, from a `--service-endpoints` entry or a declared
 service in a `--services-file` ([schema](../../docs/reference/worker-config.md#--services-file),
