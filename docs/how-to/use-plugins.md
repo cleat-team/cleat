@@ -886,8 +886,15 @@ bytes you received), refuse a timestamp outside a freshness window (±300 second
 refuse a V2 value you have already accepted inside that window, keeping seen values for at least the
 window. A retry or a redelivery is a new attempt with its own timestamp and its own V2 over the same
 body, so it passes this check; to treat it as the same event, dedupe on `X-Webhook-Delivery`, which
-neither signature covers. The shell equivalent is
+neither signature covers. Do not key the replay cache on `X-Webhook-Delivery` instead: it is not
+signed, so a replayer can change it and bypass the cache. The shell equivalent of the V2 check is
 `printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET"`.
+
+One limit of the V2 replay cache: V2 covers the timestamp (whole seconds) and the body, and nothing
+that tells two deliveries apart. Two different deliveries with byte-identical bodies attempted in the
+same second carry the same `X-Webhook-Timestamp` and the same V2, so a V2-keyed cache treats the second
+as a replay and drops it. A sender that needs such events kept apart makes the bodies differ, for
+example with an event id or a nonce in the payload.
 
 ## Installing community plugins
 
