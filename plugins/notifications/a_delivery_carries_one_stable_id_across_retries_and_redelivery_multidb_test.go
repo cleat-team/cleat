@@ -38,6 +38,11 @@ import (
 // value on every one of those requests, must equal the id the list route returns, and must be
 // different for a different delivery. The signature must still be the HMAC of the body alone: the
 // header is not signed, and signing it would break every verifier.
+//
+// clew#1356 F-4: every one of those requests also carries X-Webhook-Timestamp, the time of that
+// attempt, and X-Webhook-Signature-V2 over "<timestamp>.<body>". The sweeps run under a clock that
+// reads a different value for each, so a retry that carried the first attempt's timestamp would
+// fail here: the three sends of delivery A have one body and three different V2 values.
 func TestADeliveryCarriesOneStableIdAcrossRetriesAndRedelivery(t *testing.T) {
 	for _, be := range testutil.NewPluginTestBackends(t) {
 		be := be
@@ -76,17 +81,24 @@ func TestADeliveryCarriesOneStableIdAcrossRetriesAndRedelivery(t *testing.T) {
 			var mu sync.Mutex
 			var status = http.StatusInternalServerError
 			var ids, sigs, bodies []string
+			var headers []http.Header
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				b, _ := io.ReadAll(req.Body)
 				mu.Lock()
 				ids = append(ids, req.Header.Get("X-Webhook-Delivery"))
 				sigs = append(sigs, req.Header.Get("X-Webhook-Signature"))
 				bodies = append(bodies, string(b))
+				headers = append(headers, req.Header.Clone())
 				code := status
 				mu.Unlock()
 				w.WriteHeader(code)
 			}))
 			defer srv.Close()
+			// One clock value per sweep, set before the sweep runs.
+			sweepNo := 0
+			const t0 = int64(1_800_000_000)
+			sweepTime := func(n int) int64 { return t0 + 60*int64(n) }
+			setWebhookAttemptNow(t, func() time.Time { return time.Unix(sweepTime(sweepNo), 0) })
 			setStatus := func(s int) { mu.Lock(); status = s; mu.Unlock() }
 			seen := func() (i, s, b []string) {
 				mu.Lock()
@@ -128,6 +140,7 @@ func TestADeliveryCarriesOneStableIdAcrossRetriesAndRedelivery(t *testing.T) {
 			}
 			sweep := func() {
 				t.Helper()
+				sweepNo++
 				if _, _, _, err := p.processDeliveries(sweepCtx, ctx); err != nil {
 					t.Fatalf("processDeliveries: %v", err)
 				}
@@ -203,6 +216,28 @@ func TestADeliveryCarriesOneStableIdAcrossRetriesAndRedelivery(t *testing.T) {
 			}
 			if a == b {
 				t.Fatalf("UNMEASURED: the two deliveries share an id")
+			}
+
+			// Every request: V1 and V2 verify, and the timestamp is the value its sweep's clock read.
+			// Sweeps 1-3 are delivery A's three sends, 4 is B's first send, 5 is the redelivery.
+			mu.Lock()
+			allHeaders := append([]http.Header(nil), headers...)
+			mu.Unlock()
+			for i := range allHeaders {
+				got := assertSignedAttempt(t, fmt.Sprintf("request %d", i+1), secret, allHeaders[i], []byte(allBodies[i]))
+				if want := sweepTime(i + 1); got != want {
+					t.Errorf("request %d carried X-Webhook-Timestamp=%d, want %d, the time of its own attempt", i+1, got, want)
+				}
+			}
+			for i := 1; i < 3; i++ {
+				if allBodies[i] != allBodies[0] {
+					t.Fatalf("UNMEASURED: delivery A's body changed between attempts: %q vs %q", allBodies[0], allBodies[i])
+				}
+			}
+			v2 := func(i int) string { return allHeaders[i].Get("X-Webhook-Signature-V2") }
+			if v2(0) == v2(1) || v2(1) == v2(2) || v2(0) == v2(2) {
+				t.Errorf("delivery A's three attempts carried V2 signatures %q, %q, %q: a retry must carry a fresh timestamp and a matching V2",
+					v2(0), v2(1), v2(2))
 			}
 
 			// The header is not signed: every signature is still the HMAC of that request's body

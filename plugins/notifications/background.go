@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/cleat-team/cleat/plugin"
@@ -25,6 +26,13 @@ import (
 // test at all -- and it is the one line whose absence breaks the worker
 // outright rather than degrading it. cleat#1512.
 var deliveryInterval = 30 * time.Second
+
+// webhookAttemptNow is the clock deliver reads for X-Webhook-Timestamp. A var so a test can give
+// each sweep a distinct, known value: with the real clock every attempt in one test lands in the
+// same second, and "a retry carries a fresh timestamp" could not be told from "computed once". It
+// is the worker's wall clock on purpose (see deliver). Tests that replace it restore it with
+// t.Cleanup and must not run in parallel with another test that sends a delivery.
+var webhookAttemptNow = time.Now
 
 // deliveryHTTPTimeout bounds one outbound delivery POST, response body included
 // (http.Client.Timeout covers reading it). It is the client's timeout in Init and
@@ -372,6 +380,20 @@ func (p *Plugin) deliver(ctx, baseCtx context.Context, d deliveryRow) (string, e
 	mac.Write(payloadBytes)
 	signature := hex.EncodeToString(mac.Sum(nil))
 
+	// V2 also signs the time of THIS attempt (clew#1356 F-4), so a receiver can
+	// refuse a captured delivery replayed later. deliver runs once per HTTP
+	// attempt -- the first send, every retry and every redelivery -- so reading
+	// the clock here gives each attempt its own timestamp over the same body.
+	// The worker's wall clock on purpose, not the database clock: the receiver
+	// compares the header with its own wall clock, and the request leaves from
+	// this process.
+	ts := strconv.FormatInt(webhookAttemptNow().Unix(), 10)
+	macV2 := hmac.New(sha256.New, []byte(secret))
+	macV2.Write([]byte(ts))
+	macV2.Write([]byte("."))
+	macV2.Write(payloadBytes)
+	signatureV2 := hex.EncodeToString(macV2.Sum(nil))
+
 	req, err := http.NewRequestWithContext(ctx, "POST", cfg.URL, bytes.NewReader(payloadBytes))
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
@@ -380,10 +402,16 @@ func (p *Plugin) deliver(ctx, baseCtx context.Context, d deliveryRow) (string, e
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Webhook-Event", d.EventType)
 	req.Header.Set("X-Webhook-Signature", "sha256="+signature)
+	// Additive: V1 above is unchanged, so a receiver that verifies it keeps working. V2 is the HMAC
+	// of "<X-Webhook-Timestamp>.<body>" and is what a receiver verifies, with a freshness window, to
+	// refuse a replay.
+	req.Header.Set("X-Webhook-Timestamp", ts)
+	req.Header.Set("X-Webhook-Signature-V2", "sha256="+signatureV2)
 	// The delivery's own id, the webhook_delivery.id the list route returns: the same value on the
 	// first send, on every retry and after a redelivery (cleat#3612), because all of them are this
 	// row. A receiver dedupes on it and an operator matches a receiver's log line to a delivery.
-	// Not covered by the signature, which stays the HMAC of the body alone (cleat#3621).
+	// Not covered by either signature: V1 is the HMAC of the body alone (cleat#3621), V2 of the
+	// timestamp and the body.
 	req.Header.Set("X-Webhook-Delivery", d.ID.String())
 
 	// Execute the HTTP request.
