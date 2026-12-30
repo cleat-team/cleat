@@ -94,7 +94,7 @@ type provisionTenantResponse struct {
 func (s *apiServer) requireProvisionOperator(w http.ResponseWriter, r *http.Request) (creator string, ok bool) {
 	op, isOperator := auth.OperatorFromContext(r.Context())
 	if !isOperator {
-		s.writeError(w, http.StatusForbidden, "this route requires an operator credential")
+		s.writeError(w, http.StatusForbidden, operatorRefusal)
 		return "", false
 	}
 	if op.Principal != "" {

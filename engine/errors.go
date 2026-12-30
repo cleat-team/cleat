@@ -253,3 +253,15 @@ func NewAmbiguousError(op, workflowID string, err error) *CleatError {
 func NewRetriesExhaustedError(op, workflowID string, err error) *CleatError {
 	return &CleatError{Code: ErrRetriesExhausted, Op: op, WorkflowID: workflowID, Err: err}
 }
+
+// ErrDeferPhaseInProgress is what a GUARDED cancel returns for a run whose pending_terminal_status is set: a `terminating` run, or a defer segment a worker has claimed (`running`
+// with the marker still set). Both are mid-way through a terminal transition that the cancel would race, so the guarded form refuses and writes nothing (cleat#3552 S5c-1). The
+// unguarded verbs do not read the marker and never return it.
+//
+// It does NOT wrap ErrAdminStateConflict, on purpose: the worker maps that one to 409 `state_conflict`, and a caller that has to tell "the run is already settled" from "the run is
+// finishing its cleanup" must not be handed the same detail for both. It is not a deadlock or lock-wait class either, so no store retries it.
+var ErrDeferPhaseInProgress = errors.New("workflow is in its defer phase")
+
+// ErrTenantSuspended is what a GUARDED cancel returns when the caller's tenant is suspended or dropped, read under the tenant row's own lock (cleat#3552 S5c-1). Like
+// ErrDeferPhaseInProgress it wraps nothing, so it can never be reported as `state_conflict`, and no store retries it.
+var ErrTenantSuspended = errors.New("tenant is suspended")

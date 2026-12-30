@@ -276,10 +276,10 @@ const waitForEventMinTimeoutMs = 2 * waitForEventFirstSliceMs
 // AFTER substituteHandles, so its argument values are the ids the guest was handed.
 //
 // pending says, per substituted child id, whether that child is still running: await_all_children's reason names the FIRST PENDING child
-// (engine/children.go:791-803), not the first one listed, and a case that seeds c1 completed and c2 running suspends on c2. An id the map does
+// (engine/children.go:792-812), not the first one listed, and a case that seeds c1 completed and c2 running suspends on c2. An id the map does
 // not mention is treated as pending, which is what an unknown child (a lookup error) is to the engine.
 //
-// The two list-taking ops format the whole JSON list, and the engine echoes the GUEST's own bytes (engine/children.go:639, engine/signaller.go:248),
+// The two list-taking ops format the whole JSON list, and the engine echoes the GUEST's own bytes (engine/children.go:640, engine/signaller.go:248),
 // so the list is rendered in the SDK's serialization: Go's compact `["c1","c2"]` (wasm/adapter_component.go buildJSONStringArray) versus
 // Python's `["c1", "c2"]` (json.dumps, python-sdk/cleat_sdk/host_calls.py).
 func ReasonOf(sdk, op string, x guard.Step, pending map[string]bool) (string, error) {
@@ -464,8 +464,10 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 //	        await_all_children or await_any_child, whose bodies call none.
 //	java:   cleatSleepMs, awaitChild, awaitPromiseMs and awaitSignalsMs (`dispatchUpdates();` in crates/cleat-java/src/main/java/cleat/HostCalls.java).
 //	        NOT awaitAllChildren or awaitAnyChild, whose bodies call none.
-//	csharp: SleepMs, AwaitSignalsMs, AwaitChild and AwaitPromiseMs (packages/cleat-csharp/src/Bindings: HostCalls.cs, HostCalls.Signals.cs,
-//	        HostCalls.Children.cs, HostCalls.Promises.cs, each calling DispatchUpdates() on its first line). NOT AwaitAllChildren or AwaitAnyChild.
+//	csharp: SleepMs, AwaitSignalsMs, AwaitChild, AwaitPromiseMs and WaitForEventMs (packages/cleat-csharp/src/Bindings: HostCalls.cs,
+//	        HostCalls.Signals.cs, HostCalls.Children.cs, HostCalls.Promises.cs, HostCalls.Wait.cs, each calling DispatchUpdates() on its first
+//	        line, or after validating a refused argument). NOT AwaitAllChildren or AwaitAnyChild. WaitForEventMs has no op row (its cases are
+//	        pending, cleat#5181/#5183), so pollingOps gains no C# op for it.
 //	rust:   cleat_sleep_ms, await_child, await_signals_ms and await_promise_ms (crates/cleat-sdk/src/host_calls.rs:689,929,969,1297, each a
 //	        `self.dispatch_updates();` line). NOT await_all_children or await_any_child, whose bodies call none. (:1090 is wait_for_event_ms, no tuples.)
 //	typescript: sleep, waitForSignal, awaitPromise (packages/cleat-ts/index.ts) and awaitAll, awaitAny (packages/cleat-ts/groups/children.ts), each wrapping
@@ -564,7 +566,7 @@ func scaffoldX(mode guard.Mode, steps []guard.Step) (guard.Step, error) {
 }
 
 // childPending says, per substituted child id, whether that child is still running. await_all_children's reason names the first PENDING child
-// (engine/children.go:791-803), so a case seeding c1 completed and c2 running suspends on c2 and the terminal token must say so.
+// (engine/children.go:792-812), so a case seeding c1 completed and c2 running suspends on c2 and the terminal token must say so.
 func childPending(c guard.Case) (map[string]bool, error) {
 	seeds, err := ParseSeeds(c.Host.SeedValues)
 	if err != nil {

@@ -98,6 +98,25 @@ func TestPythonBuildRefusesNondeterminism(t *testing.T) {
 		}
 	})
 
+	// ARM 1b -- PY016 is an error since cleat#5310: a monotonic-clock read
+	// refuses the build as a determinism finding. It was a warning, which let
+	// the build through, so "the build was refused" is the whole assertion.
+	t.Run("a monotonic-clock read is refused as PY016", func(t *testing.T) {
+		out := build(t, "py016_monotonic")
+
+		if !strings.Contains(out, "PY016") {
+			t.Errorf("the build did not report PY016.\n\noutput:\n%s", out)
+		}
+		if !strings.Contains(out, "no artifact was emitted") {
+			t.Errorf("a monotonic-clock read did not stop the build (PY016 as a "+
+				"warning would let it through).\n\noutput:\n%s", out)
+		}
+		if strings.Contains(out, "failure of the CHECK") {
+			t.Errorf("a determinism finding was reported as a failure of the "+
+				"check itself.\n\noutput:\n%s", out)
+		}
+	})
+
 	// ARM 2 -- UNMEASURED refuses too, and says something DIFFERENT.
 	//
 	// Both a finding and an unrunnable check refuse the build, because emitting

@@ -80,7 +80,7 @@ Written 2026-12-03, code read on `develop` at `702cd32f`. The code tasks this fe
 
 | fact | label, where |
 |---|---|
-| `plugin.CallContext` holds `TenantID`, `WorkflowID`, `RunID`, `Step`, `DB` and `TraceID`; no caller | READ, `plugin/host_helpers.go` |
+| `plugin.CallContext` holds `TenantID`, `WorkflowID`, `RunID`, `Step` and `TraceID`; no caller. (This row listed a `DB` field until 2026-12-29; `9e775bc2b`, cleat#4879 / #4989, removed it from the struct.) | READ, `plugin/host_helpers.go` (`type CallContext`) |
 | `pluginCallContext(ctx, step)` is built from the step alone; the plugin receives the input JSON unread by the engine, except for fields a function declares in `FuncOptions.SecretOnlyFields`, which `checkSecretOnlyFields` reads before dispatch | READ, `engine/plugin_call_context.go`, `engine/plugins.go`, `plugin/plugin.go` |
 | `record_event` sets the audit row's `user_id` to the workflow id | READ, `docs/reference/audit-log.md` attribution table; `plugins/auditlog/host_functions.go` |
 | `execSession` holds the run's decoded `history []EventRecord`, and `recordEvent` appends to it unconditionally, so a fresh `update_received` is in `s.history` before any plugin call the handler makes | READ, `engine/types.go`, `engine/lifecycle.go` `recordEvent`; DERIVED for the ordering, from the record-before-handler comment in 2.1 |

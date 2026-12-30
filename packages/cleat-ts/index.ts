@@ -242,7 +242,14 @@ export interface Ctx extends UpdatesCtx, SignalsCtx, ChildrenCtx, DetachedCtx, L
   /** Start a child workflow and wait for its result. */
   child<T = unknown>(name: string, input?: unknown): Promise<T>;
   now(): number;
-  random(): string;
+  /**
+   * A durable random 64-bit integer, as the host answers it: a SIGNED i64, so a `bigint` (cleat#5219). It was a decimal `string`
+   * until then; Go returns a number and Python an int. It is a `bigint` where `now()`, `version()` and `minVersion()` are
+   * `number`s because this value spans the whole i64 range (most draws are far above 2^53, where a `number` rounds), while
+   * epoch milliseconds and version numbers stay below it. `JSON.stringify` refuses a bigint: put it in a result as
+   * `String(x)`. `Math.random()` is unchanged.
+   */
+  random(): bigint;
   uuid(seed?: string): string;
   /** Like `call`, but the request is already JSON TEXT (e.g. from `canonical`): sent as is, not stringified again. */
   callRaw(service: string, operation: string, requestJson: string): Promise<unknown>;
@@ -251,6 +258,13 @@ export interface Ctx extends UpdatesCtx, SignalsCtx, ChildrenCtx, DetachedCtx, L
   /** The host's canonical form of a JSON text (ABI 6.3): sorted keys, Go encoding/json byte form. Throws if the host refuses it. */
   canonical(jsonText: string): string;
   sideEffect<T>(compute: () => T): Promise<T>;
+  /**
+   * Dispatch ONLY the side-effect write (cleat#5243), as Go's `SideEffectWrite` and Python's `host_side_effect` do: no lookup
+   * first. `text` is recorded as given (it is not JSON-encoded), and the promise resolves with the text the host recorded. On
+   * a replay that is the RECORDED text, not `text`. Pairing a lookup with a write is the caller's job here; prefer `sideEffect`,
+   * which does it (cleat#4113).
+   */
+  sideEffectWrite(text: string): Promise<string>;
   setQueryState(key: string, value: string): void;
   /** The run's workflow definition version (Go's Version()). */
   version(): number;
@@ -271,6 +285,11 @@ export interface Ctx extends UpdatesCtx, SignalsCtx, ChildrenCtx, DetachedCtx, L
    * RESOLUTION IS NOT "I HOLD THE SCOPE". When another run holds the key, the host records the refusal and STOPS THE RUN
    * AT THE END OF THE SEGMENT, but the call itself answers success (cleat#3916) — so code between this call and the end
    * of the segment runs without the key. Await it, and do not treat it as a lock acquisition.
+   *
+   * A type or key the host refuses (over its string limit, or with a character outside ASCII letters, digits, `.`, `_`
+   * and `-`, so a `:` too) rejects with a `CleatError`, and the previous scope still holds (cleat#5250). An empty name is
+   * NOT refused: only both empty clears the scope, and one empty beside a non-empty one is accepted as a scope of its own
+   * (`engine/wasmtime_memory.go`, `wasmtimeReadOptionalServiceName`).
    */
   setScope(objectType: string, instanceKey: string): Promise<PreviousScope>;
   /**
@@ -337,7 +356,7 @@ const ctx: Ctx = {
   child: <T>(name: string, input?: unknown) =>
     settle<string>(__cleat_child_workflow(name, encode(input ?? null))).then((runId) => dispatchThen(() => settle<string>(__cleat_await_child(runId))).then((r) => parseJSON(r) as T)),
   now: () => __cleat_now(),
-  random: () => __cleat_random(),
+  random: () => BigInt(__cleat_random()),
   uuid: (seed = "") => __cleat_uuid(seed),
   callRaw: (service, operation, requestJson) => settle(__cleat_call(service, operation, requestJson)).then(parseJSON) as Promise<never>,
   log: (message) => __cleat_log(message),
@@ -354,6 +373,7 @@ const ctx: Ctx = {
     if (looked.ok !== null && looked.ok !== undefined) return Promise.resolve(parseJSON((looked.ok as { recorded: string }).recorded) as T);
     return settle<string>(__cleat_side_effect(encode(compute()))).then((v) => parseJSON(v) as T);
   },
+  sideEffectWrite: (text) => settle<string>(__cleat_side_effect(text)),
   setQueryState: (key, value) => __cleat_set_query_state(key, value),
   version: () => __cleat_version(),
   minVersion: () => __cleat_min_version(),

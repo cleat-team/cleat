@@ -14,7 +14,7 @@ public static class GroupDispatch
     private static string S(JsonElement input, string name) => input.GetProperty(name).GetString() ?? "";
 
     /// <summary>
-    /// Registers an <c>echo</c> update handler, enters the wait named by <c>wait</c> (<c>signals</c>, <c>promise</c> or <c>child</c>) with
+    /// Registers an <c>echo</c> update handler, enters the wait named by <c>wait</c> (<c>signals</c>, <c>promise</c>, <c>child</c> or <c>event</c>) with
     /// nothing that could satisfy it, then makes one service call. The Go test queues an update first: it is served only if the wait is
     /// a dispatch point, and the run then suspends AT the wait, so <c>svc/after_wait</c> is never made.
     /// </summary>
@@ -27,6 +27,8 @@ public static class GroupDispatch
             case "signals": h.AwaitSignalsMs(new[] { "never" }, 60_000); break;
             case "promise": h.AwaitPromiseMs("never", 60_000); break;
             case "child": h.AwaitChild("never"); break;
+            // The fourth wait (cleat#5202): the plugin function claimplug/claim the test registers, claim-shaped and answering "found: false".
+            case "event": h.WaitForEventMs("claimplug", "claim", "{}", new[] { "never" }, 60_000); break;
             default: throw new System.ArgumentException("unknown wait: " + S(input, "wait"));
         }
         h.Call("svc", "after_wait", "{}");

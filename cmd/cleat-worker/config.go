@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/cleat-team/cleat/engine"
 
+	"github.com/cleat-team/cleat/internal/schedulecoverage"
 	"github.com/cleat-team/cleat/migration"
 )
 
@@ -91,7 +93,7 @@ var (
 	heartbeatInterval = flag.Duration("heartbeat", 5*time.Second, "How often a worker proves it is alive. This ALSO sets two expiry windows unless --reclaim-timeout overrides the first: a run is reclaimable after heartbeat + a 30s tolerated-stall margin + 2x the database-call deadline + a fixed SQL Server reconnect allowance + the retry interval + 1s of slack (about 47s at the default -- raised from ~14.5s, cleat#3258, to actually cover a real multi-second database-network stall rather than only one up to one heartbeat interval long), and a worker's membership lease expires on a related shape. Raising --heartbeat to survive a longer database outage therefore also delays how quickly a genuinely dead worker's runs are picked up -- use --reclaim-timeout to separate those. It must stay below 150s: past that a stalled worker can be invisible to a secret writer and not know it (cleat#2167), so the worker refuses to start.")
 	reclaimTimeout    = flag.Duration("reclaim-timeout", 0, "How long a run may go without a heartbeat before another worker may claim it. 0 (the default) derives it from --heartbeat (about 47s at the 5s default; see --heartbeat's own help for the formula), which is the historical behaviour and changes nothing. Set it to decouple the two: the heartbeat is how often a live worker checks in, this is how long a DEAD one's work stays stranded, and a database outage stops the heartbeat without the worker being dead. Sizing it to a failover window (tens of seconds for streaming replication, longer for managed Multi-AZ) buys outage tolerance at the cost of that much extra delay before a crashed worker's runs are recovered. Refused if below the derived default for the current --heartbeat, which would reap runs whose workers are heartbeating normally. Does NOT move the worker-membership lease, which is a different question -- which workers exist, for shard distribution -- and still follows --heartbeat.")
 	pollInterval      = flag.Duration("poll", 500*time.Millisecond, "Poll interval when no work. Also how often a run held through a store-driven wait (a signal or a promise; --resident-max-runs) checks the store, which is what bounds how long a signal, or a promise settlement, can wait on a held run")
-	idlePassPeriod    = flag.Duration("idle-pass-period", 30*time.Second, "How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for (its own tenant included, and a deployment with one tenant too). A pass that is not finished goes straight on to the next --claim-tenants-per-tick tenants with no sleep. The first five completed empty passes sleep 1x..5x --poll; from the sixth on the sleep is this period. 0 restores the per-tick backoff (up to 6x --poll). A negative value stops the worker at startup. A period at or below --poll makes an idle worker sweep every tenant almost continuously. --idle-pass-period applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. The cost: on SQL Server, and on PostgreSQL when its NOTIFY listener is down or disabled, a new run in an idle tenant waits up to one period (cleat#3552)")
+	idlePassPeriod    = flag.Duration("idle-pass-period", 30*time.Second, "How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for (its own tenant included, and a deployment with one tenant too). A pass that is not finished goes straight on to the next --claim-tenants-per-tick tenants with no sleep unless --idle-pass-chunk-gap is set. The first five completed empty passes sleep 1x..5x --poll; from the sixth on the sleep is this period. 0 restores the per-tick backoff (up to 6x --poll). A negative value stops the worker at startup. A period at or below --poll makes an idle worker sweep every tenant almost continuously. --idle-pass-period applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. The cost: on SQL Server, and on PostgreSQL when its NOTIFY listener is down or disabled, a new run in an idle tenant waits up to one period (cleat#3552)")
 	notifyChannel     = flag.String("notify-channel", "cleat_dispatch", "PostgreSQL NOTIFY channel for dispatch wake-up (empty disables)")
 	apiAddr           = flag.String("api-addr", "", "HTTP API listen address (e.g., :8080)")
 	// Off by default (empty) -- cleat#2345. A browser-based caller holding a
@@ -415,11 +417,11 @@ var (
 	wasmOutputBufferSize             = flag.Int("wasm-output-buffer-size", engine.DefaultOutBufSize, "WASM output buffer size in bytes: the size of the input area and of the output area for a core-module guest's direct export call (default 1 MiB, from the engine). Python and C# components do not use it")
 	wasmMaxStringLen                 = flag.Int("wasm-max-string-len", engine.DefaultMaxWasmStringLen, "Maximum WASM string parameter length in bytes, for every guest language (default 2 MiB)")
 	wasmMaxResponseBytes             = flag.Int("wasm-max-response-bytes", engine.DefaultMaxHostCallResponseBytes, "Maximum size in bytes of one host call's response for component guests, i.e. Python and C# (default 2 MiB). Over it the call fails with output-truncated. The Go and Rust SDKs size their own buffers and are compiled with the same 2 MiB ceiling. Not --wasm-output-buffer-size, which sizes the entry-point input and result.")
-	componentPrecompile              = flag.Bool("component-precompile", true, "ON by default since 0.6.0; --component-precompile=false turns it off. Compile a Component Model component (a Python or C# workflow) in a short-lived child process of this binary and load the serialized result, instead of compiling in the worker. Lowers the worker's resident memory after a compile (the compile's ~490 MiB Python scratch goes back to the OS when the child exits, where compiling in the worker keeps for good 198 to 308 MiB for each of the first four further distinct Python components and 44 to 76 for each of the next three (mean 175)); it does NOT lower the compile peak, because the child shares this container's memory limit. A worker compiles ONE component at a time, in the child or in-process. A child killed by the out-of-memory killer is refused, not retried in-process; any other child failure falls back to compiling in-process (counted on cleat_component_precompile_fallbacks_total), and an in-process compile is refused when the container has less than --component-compile-min-headroom-mb left.")
-	componentPrecompileTimeout       = flag.Duration("component-precompile-timeout", engine.DefaultComponentPrecompileTimeout, "Bound on one --component-precompile child; a child over it is killed and the worker compiles in-process")
-	componentPrecompileRefusalWindow = flag.Duration("component-precompile-refusal-window", engine.DefaultComponentPrecompileRefusalWindow, "How long, after a --component-precompile child is OOM-killed compiling a component, this worker refuses to start another child for THAT component. A run refused in the window is released for the rest of it and may be served by a worker with more memory; it is not failed, and the worker does not compile the component itself, which would need more memory than the child did")
-	componentCompileMinHeadroomMB    = flag.Int("component-compile-min-headroom-mb", compileHeadroomFlagDefaultMB, "The most memory, in MB, a container must have left for this worker to compile a Component Model component IN ITS OWN PROCESS (the need of a Python-sized component; a smaller component needs proportionally less, down to 256 MB for a small C# one): the fallback after a --component-precompile child failed, and every compile when --component-precompile=false. Below it the run is released, not failed (retried after --component-precompile-refusal-window, possibly on another worker), components already compiled keep running, and the worker logs an ERROR and counts cleat_workflow_releases_total{check=\"component_compile_refused\",reason=\"low_headroom\"}. The default, 800, is about 500 MiB of scratch plus about 300 MiB a Python compile keeps (measured 2026-11-23); the memory a compile keeps does not come back without a restart, so a refusal usually lasts until a restart or a larger limit. 0 turns the check off. With no cgroup v2 limit it reads the host's available memory and says so.")
-	componentPrecompileParallel      = flag.String("component-precompile-parallel", "auto", "wasmtime parallel_compilation in the --component-precompile CHILD: auto, true or false. auto (default) is parallel unless this worker's memory limit is under 1 GiB, where it is off: off roughly halves the child's memory high-water for several times its compile time. It does not change what the worker can load")
+	componentPrecompile              = flag.Bool("component-precompile", true, "ON by default since 0.6.0; --component-precompile=false turns it off. Compile a Component Model component (a Python or C# workflow) OR A CORE MODULE (a Go, Rust, Java or TypeScript workflow) in a short-lived child process of this binary and load the serialized result, instead of compiling in the worker. A core module used to compile in the worker with no time or memory bound; it is now bounded the same way (cleat#5298). Lowers the worker's resident memory after a compile (the compile's ~490 MiB Python scratch goes back to the OS when the child exits, where compiling in the worker keeps for good 198 to 308 MiB for each of the first four further distinct Python components and 44 to 76 for each of the next three (mean 175)); it does NOT lower the compile peak, because the child shares this container's memory limit. A worker compiles ONE component or core module at a time, in the child or in-process. A child killed by the out-of-memory killer is refused, not retried in-process; any other child failure falls back to compiling in-process (counted on cleat_component_precompile_fallbacks_total), and an in-process compile is refused when the container has less than --component-compile-min-headroom-mb left. A child that runs past --component-precompile-timeout is a fallback for a component and a REFUSAL for a core module, because an in-process compile cannot be stopped. A core module the child cannot compile is that module's own compile error, not a fallback. --component-precompile=false: no child for either kind; a core module then compiles in this process with NO time bound, one at a time and behind the headroom check (unless --component-compile-min-headroom-mb is 0, when it compiles with no check and no queue, as before).")
+	componentPrecompileTimeout       = flag.Duration("component-precompile-timeout", engine.DefaultComponentPrecompileTimeout, "Bound on one --component-precompile child, for a Component Model component or a core module; a child over it is killed. A component is then compiled in-process; a core module is refused for --component-precompile-refusal-window and the run is released, because an in-process compile cannot be stopped")
+	componentPrecompileRefusalWindow = flag.Duration("component-precompile-refusal-window", engine.DefaultComponentPrecompileRefusalWindow, "How long, after a --component-precompile child is OOM-killed compiling a component, this worker refuses to start another child for THAT component or core module (a core module whose child ran past --component-precompile-timeout is refused the same way). A run refused in the window is released for the rest of it and may be served by a worker with more memory; it is not failed, and the worker does not compile the component or module itself, which would need more memory than the child did, or cannot be stopped")
+	componentCompileMinHeadroomMB    = flag.Int("component-compile-min-headroom-mb", compileHeadroomFlagDefaultMB, "The most memory, in MB, a container must have left for this worker to compile a Component Model component or a core module IN ITS OWN PROCESS (the need of a Python-sized component; a smaller component, and any core module of ordinary size, needs proportionally less, down to 256 MB): the fallback after a --component-precompile child failed, and every compile when --component-precompile=false. Below it the run is released, not failed (retried after --component-precompile-refusal-window, possibly on another worker), components already compiled keep running, and the worker logs an ERROR and counts cleat_workflow_releases_total{check=\"component_compile_refused\",reason=\"low_headroom\"}. The default, 800, is about 500 MiB of scratch plus about 300 MiB a Python compile keeps (measured 2026-11-23); the memory a compile keeps does not come back without a restart, so a refusal usually lasts until a restart or a larger limit. 0 turns the check off. With no cgroup v2 limit it reads the host's available memory and says so.")
+	componentPrecompileParallel      = flag.String("component-precompile-parallel", "auto", "wasmtime parallel_compilation in the --component-precompile CHILD (components and core modules): auto, true or false. auto (default) is parallel unless this worker's memory limit is under 1 GiB, where it is off: off roughly halves the child's memory high-water for several times its compile time. It does not change what the worker can load")
 	wasmCacheDir                     = flag.String("wasm-cache-dir", "", "Directory for disk-backed compiled WASM module cache (empty disables)")
 	wasmDiskCacheMaxFiles            = flag.Int("wasm-disk-cache-max-files", 100, "Max files in the disk-backed compiled WASM module cache (LRU eviction)")
 	redactPatternsFile               = flag.String("redact-patterns-file", "", "Path to file with custom redaction patterns (one per line)")
@@ -679,6 +681,10 @@ var (
 	maxPluginConnections    = flag.Int("max-plugin-connections", 10, "Maximum database connections across all plugins (0 = no separate pool)")
 	pluginDBURL             = flag.String("plugin-db", "", "Plugin runtime database as a postgres:// or postgresql:// URL with a database name. Must be distinct on the same cluster as --db or the admin shard, and requires --max-plugin-connections > 0. Empty uses the engine/admin database. Startup checks require EXECUTE on pg_catalog.pg_control_system() in each target database. Credentials can appear in process listings. No environment fallback. Not releasable yet (cleat#4879). --migrate-only initialises it. The login must be cleat_app itself; --schema must be a lowercase name.")
 	pluginMigrateDBURL      = flag.String("plugin-migrate-db", "", "Migration owner's postgres:// or postgresql:// URL with the same database name as --plugin-db. Use an owner distinct from the runtime role, which lacks DDL rights. Empty defaults to the runtime connection; requires --plugin-db when set. Startup probes the override using its own credentials. Initialisation and every later plugin migration, including each --migrate-on-start boot, need an owner distinct from cleat_app that can SET ROLE cleat_sweep; without this flag such a boot refuses. Credentials can appear in process listings. No environment fallback.")
+	coverageControllerURL   = flag.String("coverage-controller-url", "", "Registry-aware mode (cleat#5142): the base URL of the schedule coverage admission controller. Empty (the default; env CLEAT_COVERAGE_CONTROLLER_URL when the flag is empty) leaves the worker unchanged. When set, the worker verifies the coverage evidence schema and that no core migration is pending on every shard, then enrolls its resolved shard set (and plugin target) and stays closed until the controller reports every mark committed. Needs CLEAT_COVERAGE_ENROLLMENT_TOKEN (and, for a co-located worker, CLEAT_COVERAGE_ADMISSION_TOKEN with --coverage-engine-alias). Plain http is accepted only to a loopback host. PostgreSQL and SQL Server only.")
+	coverageEngineAlias     = flag.String("coverage-engine-alias", "", "The controller's alias for this worker's engine database. Required with --plugin-db on an unsharded worker; on an unsharded worker without --plugin-db it is the admission alias and needs CLEAT_COVERAGE_ADMISSION_TOKEN (nothing is enrolled); a sharded worker's aliases are its shards-file names. Requires --coverage-controller-url.")
+	coveragePluginAlias     = flag.String("coverage-plugin-alias", "", "The controller's alias for this worker's plugin target. Required with --plugin-db when --coverage-controller-url is set; refused without --plugin-db.")
+	coverageEnrollTimeout   = flag.Duration("coverage-enrollment-timeout", 5*time.Minute, "How long the worker keeps retrying ONE enrollment request before exiting with status 1; a sharded and split boot sends two requests (shards, then plugin), so it can wait up to twice this. Each restart is a new enrollment. Only used with --coverage-controller-url.")
 	heartbeatMaxConnections = flag.Int("heartbeat-max-connections", 3, "Maximum database connections reserved for heartbeat writes, isolated from the execution pool so a burst of long-held connections cannot queue a heartbeat behind them (0 = no separate pool, share the execution pool as before). cleat#2009 investigation. On a sharded deployment (--shards-file), this is a PER-SHARD ceiling: each shard gets its own reserved heartbeat pool of this size (cleat#2195).")
 	otelEndpoint            = flag.String("otel-endpoint", "", "OTLP HTTP endpoint for trace export (e.g., localhost:4318)")
 	otelDisabled            = flag.Bool("otel-disabled", false, "Disable OpenTelemetry trace export")
@@ -717,9 +723,16 @@ var (
 		"A pool with no traffic drains to nothing: every one is built with a 5-minute "+
 		"ConnMaxLifetime, so this is a ceiling for a tenant EXECUTING work, not a resting cost.")
 	logLevel       = flag.String("log-level", "info", "Log level: debug, info, warn, error")
-	enableAdminAPI = flag.Bool("enable-admin-api", false, "Enable the /api/admin/* routes: drain, retention sweep, force-complete, force-fail, re-replay and step resolve. Off by default, and while off every one answers 404. force-complete, force-fail, re-replay and resolve act on the CALLER's tenant only, or on the tenant named in the /api/admin/tenants/<id>/instances/... form, which requires an operator credential. drain and the retention sweep act on the WORKER, and while this flag is on ANY authenticated API key of ANY tenant can call them: they are not tenant-scoped, so an operator credential confers nothing on them and none is required (cleat#2169). See docs/operations/admin-api.md.")
+	enableAdminAPI = flag.Bool("enable-admin-api", false, "Enable the /api/admin/* routes: drain, retention sweep, force-complete, force-fail, re-replay and step resolve. Off by default, and while off every one answers 404. force-complete, force-fail, re-replay and resolve act on the CALLER's tenant only, or on the tenant named in the /api/admin/tenants/<id>/instances/... form, which requires an operator credential. drain, the retention sweep and the capability advertisement act on the WORKER and require an operator credential: a tenant key is refused with 403, and reads only the five public facts from /api/admin/health (cleat#5297). With --require-auth=false there is no credential to check and they are open. See docs/operations/admin-api.md.")
 	verifyBackend  = flag.Bool("verify-backend", false, "Report whether this binary has the wasmtime backend and exit (0 = yes, 1 = no). Intended as a build-time gate: see the Dockerfile.")
 	listPlugins    = flag.Bool("list-plugins", false, "Print the plugins linked into this binary and exit. A plugin registers via init(), so this reports the import block in main.go -- see IMPROVEMENT-PLAN.md 3.315.")
+)
+
+// The flags that shape an idle worker's pass over the tenants (cleat#4712). A block of their own, beside the
+// one above, so adding them does not realign its columns.
+var (
+	idlePassChunkGap        = flag.Duration("idle-pass-chunk-gap", 0, "The least time an idle worker waits between two chunks of one pass over the tenants it claims for, when the pass is not finished (--claim-tenants-per-tick tenants a chunk). 0 (the default) goes straight on, so a pass over N tenants is about N/--claim-tenants-per-tick back-to-back chunks (63 at N=1,000 and 626 at N=10,000 with the default 16), which measured 1.3-1.9 s and 19-53 s of continuous queries on an idle database. A positive value spaces them out. The cost is the pass length: a pass takes (chunks-1) x this longer, which is how late a run in a tenant late in the rotation is first reached (625 x 20ms = 12.5 s at N=10,000), on every dialect, a wake or none. A NOTIFY, timer, signal or reclaim wake ends only the gap it lands in: it names no tenant, so the pass carries on from where it was and takes its remaining gaps. A pass of one chunk never waits. Must be below --idle-pass-period, which must be positive; a negative value stops the worker at startup. It applies to PostgreSQL and SQL Server and has no effect on MySQL, which is single-tenant and claims only its own tenant (cleat#4712)")
+	idlePassPeriodPerTenant = flag.Duration("idle-pass-period-per-tenant", 0, "Makes the sleep after a completed empty pass grow with the tenant count: from the sixth such pass the worker sleeps the longer of --idle-pass-period and this duration x the number of tenants it saw in its last pass. 0 (the default) is the flat --idle-pass-period. 189ms is the shape 1s/5.3 per tenant: 189 s at N=1,000 and 1,890 s at N=10,000. It holds the per-tenant claims an idle worker issues each second flat as tenants are added (per-tick calls to list the tenants and claim sticky runs are not scaled, so total statements fall more slowly). The cost is the same number as the revisit interval: on a dialect with no wake a new run in an idle tenant can wait up to the whole sleep (up to this duration x N), and a suspended timer due more than 15 minutes out is claimed up to that late. Needs a positive --idle-pass-period; a negative value stops the worker at startup. It applies to PostgreSQL and SQL Server and has no effect on MySQL, which is single-tenant and claims only its own tenant (cleat#4712)")
 )
 
 func applyChildBindingOverrideEnv() {
@@ -781,6 +794,101 @@ func parseWriteAheadIntentOps(v *string) []string {
 func validateIdlePassPeriod(d time.Duration) error {
 	if d < 0 {
 		return fmt.Errorf("--idle-pass-period %v is negative; use 0 for the per-tick idle backoff or a positive duration", d)
+	}
+	return nil
+}
+
+// validateIdlePassChunkGap refuses a --idle-pass-chunk-gap no store could act on (cleat#4712): a negative
+// gap; a positive gap with --idle-pass-period 0, which turns the by-pass backoff off for every store; and a
+// gap at or above a positive period. That last one keeps the dispatch health interval, computed from the
+// period (dispatchHealthInterval), covering a gap wait. A store that cannot rotate (MySQL) is accepted:
+// the flag then does nothing, as --idle-pass-period does not either.
+func validateIdlePassChunkGap(gap, period time.Duration) error {
+	switch {
+	case gap < 0:
+		return fmt.Errorf("--idle-pass-chunk-gap %v is negative; use 0 for no gap or a positive duration below --idle-pass-period", gap)
+	case gap > 0 && period == 0:
+		return fmt.Errorf("--idle-pass-chunk-gap %v needs a positive --idle-pass-period: with --idle-pass-period 0 the worker keeps the per-tick idle backoff and never continues a pass", gap)
+	case period > 0 && gap >= period:
+		return fmt.Errorf("--idle-pass-chunk-gap %v is not below --idle-pass-period %v; a gap that long makes the dispatch loop look stale, use a shorter gap", gap, period)
+	}
+	return nil
+}
+
+// validateIdlePassPeriodPerTenant refuses a negative --idle-pass-period-per-tenant, and a positive one with
+// --idle-pass-period 0 (the per-tick backoff has no period to scale). Zero is the flat period (cleat#4712).
+func validateIdlePassPeriodPerTenant(perTenant, period time.Duration) error {
+	switch {
+	case perTenant < 0:
+		return fmt.Errorf("--idle-pass-period-per-tenant %v is negative; use 0 for the flat --idle-pass-period or a positive duration", perTenant)
+	case perTenant > 0 && period == 0:
+		return fmt.Errorf("--idle-pass-period-per-tenant %v needs a positive --idle-pass-period: with --idle-pass-period 0 the worker keeps the per-tick idle backoff", perTenant)
+	}
+	return nil
+}
+
+// resolveCoverageControllerURL fills --coverage-controller-url from its environment
+// variable when the flag is empty, as resolveDBURL does for the database URL.
+func resolveCoverageControllerURL() {
+	if *coverageControllerURL == "" {
+		*coverageControllerURL = os.Getenv("CLEAT_COVERAGE_CONTROLLER_URL")
+	}
+}
+
+// coverageEnrollmentTokenEnv names the bearer the worker presents to the controller. It
+// is environment only, so it never appears in a process listing, and it is not
+// CLEAT_INTERNAL_AUTH_KEY, which is the hold-veto secret.
+const coverageEnrollmentTokenEnv = "CLEAT_COVERAGE_ENROLLMENT_TOKEN" //nolint:gosec // G101: the NAME of an environment variable, not a credential; the token is read from the environment at run time and is never held in source.
+
+// coverageAdmissionTokenEnv names the per-lineage credential a co-located worker presents to
+// the controller's admission routes (cleat#5142 D-I task 5). It is environment only, like the
+// enrollment token, and is a different credential from it: the controller refuses to start
+// when the two are equal, and so does this worker.
+const coverageAdmissionTokenEnv = "CLEAT_COVERAGE_ADMISSION_TOKEN" //nolint:gosec // G101: the NAME of an environment variable, not a credential; the token is read from the environment at run time and is never held in source.
+
+// validateCoverageConfig refuses an inconsistent registry-aware configuration at boot.
+// An empty url is off: it accepts every combination except an alias that names a mode
+// that is not on. The timeout is not checked while the url is empty: it carries a
+// non-zero default, so "was it set" is not observable (see the PR's Deviations). It
+// never echoes the url or the token.
+func validateCoverageConfig(driver, shardsFile, pluginDSN, url, token, admissionToken, engineAlias, pluginAlias string, timeout time.Duration) error {
+	if url == "" {
+		switch {
+		case engineAlias != "":
+			return errors.New("--coverage-engine-alias requires --coverage-controller-url")
+		case pluginAlias != "":
+			return errors.New("--coverage-plugin-alias requires --coverage-controller-url")
+		}
+		return nil
+	}
+	if timeout <= 0 {
+		return errors.New("--coverage-enrollment-timeout must be positive")
+	}
+	if driver == "mysql" {
+		return errors.New("--coverage-controller-url is not supported with --driver=mysql: there is no coverage evidence schema for MySQL")
+	}
+	if _, err := schedulecoverage.NewClient(url, token); err != nil {
+		if token == "" {
+			return fmt.Errorf("--coverage-controller-url requires %s", coverageEnrollmentTokenEnv)
+		}
+		return fmt.Errorf("--coverage-controller-url: %w", err)
+	}
+	split := pluginDSN != ""
+	switch {
+	case split && pluginAlias == "":
+		return errors.New("--plugin-db with --coverage-controller-url requires --coverage-plugin-alias")
+	case !split && pluginAlias != "":
+		return errors.New("--coverage-plugin-alias requires --plugin-db")
+	case split && shardsFile == "" && engineAlias == "":
+		return errors.New("an unsharded --plugin-db worker with --coverage-controller-url requires --coverage-engine-alias")
+	case shardsFile != "" && engineAlias != "":
+		return errors.New("--coverage-engine-alias is for an unsharded worker: a sharded worker's aliases are its shards-file names")
+	case admissionToken != "" && (split || shardsFile != ""):
+		return fmt.Errorf("%s is for a co-located worker (unsharded, no --plugin-db): a sharded or split worker can never hold positive coverage", coverageAdmissionTokenEnv)
+	case admissionToken != "" && admissionToken == token:
+		return fmt.Errorf("%s must differ from %s", coverageAdmissionTokenEnv, coverageEnrollmentTokenEnv)
+	case !split && shardsFile == "" && (engineAlias != "") != (admissionToken != ""):
+		return fmt.Errorf("a co-located worker names its lineage with --coverage-engine-alias and proves it with %s: set both or neither", coverageAdmissionTokenEnv)
 	}
 	return nil
 }

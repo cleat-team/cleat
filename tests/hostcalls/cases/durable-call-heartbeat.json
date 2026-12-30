@@ -10,10 +10,11 @@
     "F.code4",
     "V.heartbeat-interval-ms",
     "L.payload.at",
-    "L.payload.over"
+    "L.payload.over",
+    "L.response.over",
+    "F.code7"
   ],
   "na": {
-    "L.response.over": "UNMEASURED, not inapplicable: this call returns a host.service answer, so a case can size it. It is not written here because one 2 MiB host answer adds about 8.4 MB to the Python leg's result artifact (measured on durable-call's call/response-over, code 7 after the effect on both ABIs); a case at the 64 KiB core floor (limit bytes 65536, an answer one byte over) should answer code 7 on both ABIs and cost about 1/32 of that, which is derived from wasm/adapter_component.go:214-216 and not measured. Whether this call reaches code 7 the same way is not measured",
     "N.no-store": "n/a: the service caller is a constructor argument of the engine, so there is no \"no caller\" message a case could assert",
     "V.service": "n/a: any string is a valid service name; the host passes it to the caller and never refuses it",
     "V.operation": "n/a: any string is a valid operation name; the host passes it to the caller and never refuses it",
@@ -27,10 +28,10 @@
     "3": {},
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); this call has no policy"
     },
     "7": {
-      "na": "UNMEASURED, not inapplicable: see L.response.over. A host.service answer over the ceiling reaches code 7 for durable-call; whether this call answers the same way is not measured. On the core the first call is cut at the Go adapter's 64 KiB output-buffer floor (wasm/adapter_component.go:214-216), not only above the 2 MiB ceiling"
+      "produced_at": "engine/memory.go:354"
     },
     "8": {
       "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a call that supplies a buffer and a response that fits does not reach it"
@@ -106,7 +107,7 @@
     },
     {
       "id": "heartbeat/service-fails",
-      "why": "a failed heartbeated call is recorded as the failure it was and replayed as that failure, with code 2 (engine/durablecalls.go:373-395)",
+      "why": "a failed heartbeated call is recorded as the failure it was and replayed as that failure, with code 2 (engine/durablecalls.go:380-402)",
       "host": {
         "service": {
           "svc/fail": {
@@ -498,6 +499,78 @@
         "expect": "recorded",
         "effects": {
           "service": []
+        }
+      }
+    },
+    {
+      "id": "heartbeat/response-over",
+      "why": "a service answer one byte over the response ceiling (engine.MaxHostCallResponseBytes, 2 MiB, on the component; on the core the guest SDK's own output buffer) is NOT silently cut on this call either: it fails with code 7 (OutputTruncated) after the effect, so the service WAS asked and the guest sees a raise, the same answer durable-call gives (call/response-over). The limit sets the ceiling to its default (2 MiB), the size the required legs run; a 64 KiB variant is not written (a core SDK's output buffer is its own, so it is unmeasured there)",
+      "steps": [
+        {
+          "op": "call_heartbeat",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}",
+            "heartbeat_interval_ms": 1000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.response.over",
+          "step": "0"
+        },
+        {
+          "outcome": "F.code7",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 7
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call_heartbeat",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      },
+      "limit": {
+        "of": "response",
+        "bytes": 2097152
+      },
+      "host": {
+        "service": {
+          "svc/x": {
+            "$fill": "over"
+          }
         }
       }
     }

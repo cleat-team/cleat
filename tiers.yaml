@@ -189,6 +189,9 @@ tier1:
     - "^TestRustAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline$"
     - "^TestRustAWaitForEventHostFailureReadsAsItDidBefore$"
     - "^TestRustAWaitWhoseUpdatesAreDispatchedElsewhereKeepsTheOldBehaviour$"
+    # tier 2 -- rust. cleat#5273: what a Rust guest reports when the host answers interrupt_requested true. Builds examples/rust-workflow (its interrupt_probe entry) like the
+    # entries above, and would skip in the tier-1 gate (no cargo there), where a skip is a failure.
+    - "^TestRustInterruptRequestedTrue$"
     # tier 2 -- rust. cleat#4183: a Rust guest's own defer drain stops at a suspending body (ABI.md 2.10c). Builds examples/rust-workflow like the entries
     # above, and would skip in the tier-1 gate (no cargo there), where a skip is a failure. The guard requires an entry for any test that reaches buildRustWasm.
     - "^TestRustDeferSuspensionRule(Termination)?$"
@@ -446,7 +449,14 @@ tier1:
   #     cross-SDK promotion bar is advisory: `hostcalls aggregate` prints a `promotion:`
   #     line to stdout and it is not a finding (see `writePromotion`'s doc comment in
   #     tests/hostcalls/cmd/hostcalls-aggregate/aggregate.go). For TypeScript it reads BLOCKED, and the owner accepts the rows
-  #     it blocks on for 0.8.0 as a recorded waiver, each with its open issue:
+  #     it blocks on for 0.8.0 as a recorded waiver, each with its open issue.
+  #     UPDATED 2026-12-26 (cleat#5219 and cleat#5243 closed, cleat#5200, #5201 and #5239 decided): seven of the nine
+  #     rows below, and all six `expected_unsupported` entries, left the waiver. `cleat_random` and `cleat_side_effect` are `covered`
+  #     (ctx.random() answers a bigint; ctx.sideEffectWrite dispatches the write alone), and the five identities of #5200, #5201
+  #     and #5239 are `permanent:` records, each naming the intended path (ctx.child, dispatchUpdates, drainDefers), so a
+  #     public single-half member is not owed. What remains of the waiver is clause 1's two rows,
+  #     core:cleat_wait_for_event (cleat#5181) and core:cleat_wait_for_event_resumable (cleat#5183). The text below is the
+  #     2026-12-24 record as measured, kept as history; the command at the end of this block re-derives the current rows:
   #       - clause 1, nine pending K1-K4 identities (tests/hostcalls/inventory.json,
   #         sdks.typescript.identities, status `listed`, reason `pending:`):
   #         core:cleat_await_child and core:cleat_child_workflow (cleat#5200);
@@ -876,10 +886,10 @@ tier2:
         function in python-sdk/wit/cleat.wit is either bound by the SDK or listed in
         tests/csharp/unbound.d/ (tests/csharp/unbound_drift_test.go fails if a function is
         neither bound nor listed). What is unbound is what tests/csharp/unbound.d/ lists:
-        durable-register-query-handler, which no SDK has and which stays in e.txt on purpose, and
-        durable-wait-for-event with durable-wait-for-event-resumable, which cleat#4539 added for
-        Python and which the C# SDK has not wired -- wait.txt. Read those files for the set; a
-        count here is a census of a growing population;
+        durable-register-query-handler, which no SDK has and which stays in e.txt on purpose.
+        durable-wait-for-event and durable-wait-for-event-resumable, which cleat#4539 added for
+        Python, were listed in wait.txt until cleat#5202 bound them (HostCalls.Wait.cs) and deleted
+        that file. Read the files for the set; a count here is a census of a growing population;
         each binding group is driven through the real engine and wasmtime backend by a
         conformance component (packages/cleat-csharp/conformance/), and the Go-side tests are
         every function named TestCSharp* in tests/csharp/ (`grep -h '^func TestCSharp'

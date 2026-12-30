@@ -706,16 +706,23 @@ So the contract is:
   `result = CAST(p_result AS JSON)`, and a cast re-degrades the value *before*
   it reaches the column, LONGTEXT or not.
 
-  **Plugin tables have the same fix, and three columns deliberately do not.**
+  **Plugin tables have the same fix, and two columns deliberately do not.**
   Plugin schemas are a separate migration system and were out of scope above;
-  cleat#1622 converted nine of their JSON columns the same way. What stayed
-  `JSON` on MySQL, and why:
+  cleat#1622 converted nine of their JSON columns the same way, and cleat#3884
+  converted `audit_events.metadata` after them. What stayed `JSON` on MySQL, and
+  why:
 
   | column | why it was left |
   |---|---|
   | `blob_index.tags` | queried with `JSON_CONTAINS`, so it cannot be text without rewriting the read — degraded, like `workflow_instances.query_state` |
   | `webhook_config.events`, `webhook_events.headers` | `[]string` and `map[string]string`; they cannot carry a number |
-  | `audit_events.metadata` | **Not only `{}`:** this row said so until cleat#3873, but `record_event` (a workflow's `details`) and `auth.NoteAuditMetadata` both fill it. It is still `JSON` on MySQL, so a number outside MySQL's exact range in a workflow's details is rewritten; the chain still verifies, because it hashes the stored value (cleat#3884) |
+
+  `audit_events.metadata` was in this table until cleat#3884, on the reasoning
+  that it held only `{}`; `record_event` (a workflow's `details`) and
+  `auth.NoteAuditMetadata` both fill it. The audit-log plugin's migration 5
+  converted it to `LONGTEXT` with a `JSON_VALID` check, so a number outside
+  MySQL's exact range is stored as written. Chains written while it was `JSON`
+  still verify, because the chain hashes the stored value.
 
   One column was beyond a migration's reach until cleat#1641: `ingested_events.event_data`
   arrived through `map[string]any`, and Go's decoder turns a JSON number into a

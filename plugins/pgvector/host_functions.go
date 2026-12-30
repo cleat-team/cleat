@@ -1,11 +1,13 @@
 package pgvector
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/cleat-team/cleat/plugin"
 	"github.com/google/uuid"
@@ -51,11 +53,23 @@ func (p *Plugin) RegisterHostFunctions(scope plugin.FuncRegistry) error {
 // ---- Input/output types ----
 
 type searchInput struct {
-	Collection  string         `json:"collection"`
-	QueryVector []float64      `json:"query_vector,omitempty"`
-	TopK        int            `json:"top_k,omitempty"`
-	Filter      map[string]any `json:"filter,omitempty"`
-	IncludeMeta bool           `json:"include_meta,omitempty"`
+	Collection  string    `json:"collection"`
+	QueryVector []float64 `json:"query_vector,omitempty"`
+	TopK        int       `json:"top_k,omitempty"`
+	// Filter is a JSON object of metadata keys to match, applied as JSONB
+	// containment (`metadata @> filter`, cleat#3889): a row is returned only if
+	// every top-level key is present in its metadata with a contained value.
+	// Scalars compare by JSON equality (1 matches 1.0), arrays by element
+	// containment and nested objects by containment. An absent, null or empty
+	// filter applies nothing. Anything that is not a JSON object is refused with
+	// a readable error; it used to fail the whole input's decode with a Go type
+	// error. A non-empty OBJECT is what used to be ignored.
+	//
+	// RAW, not a map: a map[string]any would decode 12345678901234567890 to a
+	// float64 and re-marshal it as 12345678901234567000, a filter for a
+	// different number than the caller wrote (the cleat#1622 class).
+	Filter      json.RawMessage `json:"filter,omitempty"`
+	IncludeMeta bool            `json:"include_meta,omitempty"`
 }
 
 type searchOutput struct {
@@ -71,11 +85,15 @@ type searchResult struct {
 }
 
 type upsertInput struct {
-	Collection string         `json:"collection"`
-	ExternalID string         `json:"external_id,omitempty"`
-	Content    string         `json:"content,omitempty"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
-	Embedding  []float64      `json:"embedding,omitempty"`
+	Collection string `json:"collection"`
+	ExternalID string `json:"external_id,omitempty"`
+	Content    string `json:"content,omitempty"`
+	// Metadata is raw for the same reason searchInput.Filter is: a search with
+	// the filter {"n":12345678901234567890} must be able to find a row this
+	// plugin wrote with that metadata, and a map would have stored the
+	// respelled number.
+	Metadata  json.RawMessage `json:"metadata,omitempty"`
+	Embedding []float64       `json:"embedding,omitempty"`
 }
 
 type upsertOutput struct {
@@ -92,11 +110,55 @@ type deleteOutput struct {
 	Deleted int `json:"deleted"`
 }
 
+// metadataObject validates a raw JSON metadata value and returns its original
+// text. present is false for an absent or null value. A JSON object (decoded
+// with UseNumber, nothing trailing) is present and its text is returned
+// UNCHANGED, so digits a float64 cannot hold survive to the database. Anything
+// else is an error. The caller names the field in its own message.
+func metadataObject(raw json.RawMessage) (text string, present bool, err error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", false, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return "", false, errNotAnObject
+	}
+	if _, err := dec.Token(); err == nil || !errors.Is(err, io.EOF) {
+		return "", false, errNotAnObject
+	}
+	return string(trimmed), true, nil
+}
+
+var errNotAnObject = errors.New("not a JSON object")
+
+// metadataFilterText returns the text of the filter to apply, or "" for none.
+// An object with no keys applies nothing, so it takes the same path as an
+// absent filter and the statement is byte-identical to the unfiltered one.
+func metadataFilterText(raw json.RawMessage) (string, error) {
+	text, present, err := metadataObject(raw)
+	if err != nil {
+		return "", fmt.Errorf("pgvector: filter must be a JSON object of metadata keys to match")
+	}
+	if !present {
+		return "", nil
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(text), &obj) == nil && len(obj) == 0 {
+		return "", nil
+	}
+	return text, nil
+}
+
 // ---- Host functions ----
 
 // search performs a vector similarity search on the given collection. It finds
-// the top-k nearest neighbor vectors by cosine distance. This function is
-// idempotent and safe to re-invoke during replay.
+// the top-k nearest neighbor vectors by cosine distance, restricted to rows
+// whose metadata contains the filter when one is given (cleat#3889). It is
+// registered Idempotent but NOT SameValueOnReplay: it reads a mutable index, so
+// a replay serves the recorded result and does not search again.
 func (p *Plugin) search(ctx context.Context, inputJSON string) (string, error) {
 	cc := plugin.CallContextFromContext(ctx)
 	if cc == nil || cc.TenantID == "" {
@@ -113,11 +175,16 @@ func (p *Plugin) search(ctx context.Context, inputJSON string) (string, error) {
 	if input.TopK <= 0 {
 		input.TopK = 10
 	}
+	// Validated before the collection lookup, so a refused filter runs no query.
+	filterText, err := metadataFilterText(input.Filter)
+	if err != nil {
+		return "", err
+	}
 
 	// Look up collection.
 	var collectionID uuid.UUID
 	var dimensions int
-	err := plugin.ScanRow(p.db.QueryRow(ctx, `
+	err = plugin.ScanRow(p.db.QueryRow(ctx, `
 		SELECT id, dimensions
 		FROM pgvector_collections
 		WHERE name = $1
@@ -129,7 +196,17 @@ func (p *Plugin) search(ctx context.Context, inputJSON string) (string, error) {
 		return "", fmt.Errorf("pgvector: lookup collection: %w", err)
 	}
 
-	// Build a query with optional filter on metadata.
+	// The metadata predicate is built once and shared by both branches, so they
+	// cannot drift. $4 is appended after the three arguments both branches
+	// already use; with no filter the statement and its arguments are exactly
+	// what they were before cleat#3889.
+	filterClause := ""
+	args := []any{cc.TenantID, collectionID, input.TopK}
+	if filterText != "" {
+		filterClause = " AND e.metadata @> $4::jsonb"
+		args = append(args, filterText)
+	}
+
 	var rows plugin.Rows
 	if len(input.QueryVector) > 0 {
 		vectorLit := vectorLiteral(input.QueryVector)
@@ -137,20 +214,20 @@ func (p *Plugin) search(ctx context.Context, inputJSON string) (string, error) {
 			SELECT e.id, e.external_id, e.content, e.metadata,
 			       1 - (e.embedding <=> '%s'::vector) AS score
 			FROM pgvector_embeddings e
-			WHERE e.tenant_id = $1 AND e.collection_id = $2
+			WHERE e.tenant_id = $1 AND e.collection_id = $2%s
 			ORDER BY e.embedding <=> '%s'::vector
 			LIMIT $3
-		`, vectorLit, vectorLit)
-		rows, err = p.db.Query(ctx, query, cc.TenantID, collectionID, input.TopK)
+		`, vectorLit, filterClause, vectorLit)
+		rows, err = p.db.Query(ctx, query, args...)
 	} else {
 		// No query vector: return most recently added embeddings.
 		rows, err = p.db.Query(ctx, `
 			SELECT e.id, e.external_id, e.content, e.metadata, 0.0 AS score
 			FROM pgvector_embeddings e
-			WHERE e.tenant_id = $1 AND e.collection_id = $2
+			WHERE e.tenant_id = $1 AND e.collection_id = $2`+filterClause+`
 			ORDER BY e.created_at DESC
 			LIMIT $3
-		`, cc.TenantID, collectionID, input.TopK)
+		`, args...)
 	}
 	if err != nil {
 		return "", fmt.Errorf("pgvector: search: %w", err)
@@ -219,10 +296,20 @@ func (p *Plugin) upsert(ctx context.Context, inputJSON string) (string, error) {
 	if input.Collection == "" {
 		return "", fmt.Errorf("pgvector: collection is required")
 	}
+	// The metadata keeps the spelling the caller wrote (see upsertInput.Metadata)
+	// and is checked before the collection lookup, so a refused value runs no query.
+	metaText, hasMeta, err := metadataObject(input.Metadata)
+	if err != nil {
+		return "", fmt.Errorf("pgvector: metadata must be a JSON object")
+	}
+	metaJSON := []byte("{}")
+	if hasMeta {
+		metaJSON = []byte(metaText)
+	}
 
 	// Look up collection.
 	var collectionID uuid.UUID
-	err := plugin.ScanRow(p.db.QueryRow(ctx, `
+	err = plugin.ScanRow(p.db.QueryRow(ctx, `
 		SELECT id FROM pgvector_collections WHERE name = $1
 	`, input.Collection), &collectionID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -230,17 +317,6 @@ func (p *Plugin) upsert(ctx context.Context, inputJSON string) (string, error) {
 	}
 	if err != nil {
 		return "", fmt.Errorf("pgvector: lookup collection: %w", err)
-	}
-
-	// Marshal metadata.
-	var metaJSON []byte
-	if input.Metadata != nil {
-		metaJSON, err = json.Marshal(input.Metadata)
-		if err != nil {
-			return "", fmt.Errorf("pgvector: marshal metadata: %w", err)
-		}
-	} else {
-		metaJSON = []byte("{}")
 	}
 
 	// Convert embedding vector to pgvector literal.
@@ -302,7 +378,8 @@ func (p *Plugin) upsert(ctx context.Context, inputJSON string) (string, error) {
 }
 
 // delete removes embedding vectors from a collection by row ID or external_id.
-// This function is idempotent and safe to re-invoke during replay.
+// It is NOT registered Idempotent (see RegisterHostFunctions), so a replay
+// serves the recorded result and does not delete again.
 func (p *Plugin) delete(ctx context.Context, inputJSON string) (string, error) {
 	cc := plugin.CallContextFromContext(ctx)
 	if cc == nil || cc.TenantID == "" {

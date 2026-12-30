@@ -1819,9 +1819,13 @@ func (*rowsErrDrv) Open(_ string) (driver.Conn, error) { return nil, fmt.Errorf(
 type listQueryDB struct {
 	plugin.PluginDB
 	rows plugin.Rows
+	err  error // returned by Query when set: the listing's query-error arm
 }
 
 func (db listQueryDB) Query(context.Context, string, ...any) (plugin.Rows, error) {
+	if db.err != nil {
+		return nil, db.err
+	}
 	return db.rows, nil
 }
 
@@ -1853,7 +1857,10 @@ func assertScheduleListError(t *testing.T, rows plugin.Rows) {
 	t.Helper()
 	p := &Plugin{}
 	ctx := context.Background()
-	if err := p.Init(ctx, &plugin.Environment{DB: listQueryDB{rows: rows}}); err != nil {
+	// An eligible gate under a wired route: only the failed enumeration withholds the header.
+	cov := &coverageDouble{eligible: true, recheck: true}
+	if err := p.Init(ctx, &plugin.Environment{DB: listQueryDB{rows: rows}, GuardedWriteLockColocated: true,
+		AcquireScheduleCoverage: cov.acquire}); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
@@ -1869,6 +1876,30 @@ func assertScheduleListError(t *testing.T, rows plugin.Rows) {
 		json.Unmarshal(rec.Body.Bytes(), &body) != nil ||
 		len(body) != 1 || body["error"] != "failed to list schedules" {
 		t.Fatalf("want 500 with a schedule listing error, got %d %s", rec.Code, rec.Body)
+	}
+	if got := rec.Result().Header.Values(plugin.SchedulesGuardedHeader); len(got) != 0 {
+		t.Fatalf("a failed enumeration carries %s: %q", plugin.SchedulesGuardedHeader, got)
+	}
+	if cov.acquires != 1 || cov.releases != 1 {
+		t.Fatalf("a failed enumeration took %d and released %d coverages, want 1 and 1", cov.acquires, cov.releases)
+	}
+}
+
+// TestScheduleList_CompleteEnumerationMarks is the known-positive of the two errors above: the same wiring, the same
+// eligible gate, a complete enumeration of zero rows, and the header is there. Without it the two 500s could be unmarked
+// because nothing ever marks.
+func TestScheduleList_CompleteEnumerationMarks(t *testing.T) {
+	cov := &coverageDouble{eligible: true, recheck: true}
+	rec := serveScheduleList(t, &plugin.Environment{DB: listQueryDB{rows: &listErrorRows{}}, GuardedWriteLockColocated: true,
+		AcquireScheduleCoverage: cov.acquire})
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("want 200 [], got %d %s", rec.Code, rec.Body)
+	}
+	if got := rec.Result().Header.Values(plugin.SchedulesGuardedHeader); len(got) != 1 || got[0] != "true" {
+		t.Fatalf("a complete enumeration under an eligible gate must carry the header, got %q", got)
+	}
+	if cov.acquires != 1 || cov.rechecks != 1 || cov.releases != 1 {
+		t.Fatalf("acquire/recheck/release = %d/%d/%d, want 1/1/1", cov.acquires, cov.rechecks, cov.releases)
 	}
 }
 

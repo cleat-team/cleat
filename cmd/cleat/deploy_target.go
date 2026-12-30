@@ -44,6 +44,7 @@ type deployRequest struct {
 	Force                    bool
 	AllowMissingPlugins      bool
 	AllowMissingCapabilities bool
+	AllowNoEntryPoint        bool
 	// TenantFlag is the raw global --tenant value, before the environment and the default fill
 	// in: MySQL's single-tenant rule is decided by what the operator typed.
 	TenantFlag string
@@ -84,6 +85,10 @@ type deployResult struct {
 	// NoOp is set only with deployUnchanged from a direct target.
 	NoOp   *engine.WorkflowDefUnchangedError
 	Worker *deployWorkerReceipt
+	// Replaced is set only with deployUpdated from the PostgreSQL direct target: the row existed
+	// holding different bytes and this deploy overwrote them (cleat#3792). Outcome stays
+	// deployUpdated, because a metadata-only update shares it.
+	Replaced bool
 }
 
 // Error classes (design §6).
@@ -388,6 +393,9 @@ func buildDeployRequest(fs *flag.FlagSet, name, wasmPath string, wasmBytes []byt
 	if req.AllowMissingCapabilities, err = boolean("allow-missing-capabilities"); err != nil {
 		return deployRequest{}, err
 	}
+	if req.AllowNoEntryPoint, err = boolean("allow-no-entry-point"); err != nil {
+		return deployRequest{}, err
+	}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "task-queue" {
 			req.TaskQueueSet = true
@@ -569,7 +577,8 @@ func (t *postgresTarget) Deploy(ctx context.Context, req deployRequest) (deployR
 
 	// The same rule PostgresStore.DeployWorkflowDef applies, from the same function,
 	// so `cleat deploy` and every store-backed deploy path refuse the same thing.
-	if cerr := engine.CheckWorkflowDefReplacementPostgres(ctx, tx, req.Tenant, req.Name, version, req.WASMBytes, req.Force); cerr != nil {
+	replaced, cerr := engine.CheckWorkflowDefReplacementPostgres(ctx, tx, req.Tenant, req.Name, version, req.WASMBytes, req.Force)
+	if cerr != nil {
 		_ = tx.Rollback()
 		var unchanged *engine.WorkflowDefUnchangedError
 		if errors.As(cerr, &unchanged) {
@@ -597,6 +606,9 @@ func (t *postgresTarget) Deploy(ctx context.Context, req deployRequest) (deployR
 		return deployResult{}, &deployError{Class: classifyDBError(err, errTargetServerFault), Stage: stageInsert, Cause: err}
 	}
 	res := deployResult{Version: version}
+	// Read from the check's own byte comparison under the row lock, before the write, so it has
+	// the same basis as existed above.
+	res.Replaced = existed && replaced
 	// Without --task-queue the row keeps its queue, so say which one it is. Read in this
 	// transaction after the write, before the commit: the upsert holds the row's lock until
 	// then, so the value read is the one this commit makes durable. With --task-queue both arms
@@ -685,6 +697,9 @@ func renderDeploy(stdout, stderr io.Writer, req deployRequest, res deployResult,
 		return 0
 	}
 	fmt.Fprintf(stdout, "Deployed workflow %q version %d (%d bytes)%s%s\n", req.Name, res.Version, len(req.WASMBytes), queueClause(req, res), dialectSuffix(res.Dialect))
+	if res.Replaced {
+		fmt.Fprintf(stdout, "  Replaced the existing definition: version %d held different bytes.\n", res.Version)
+	}
 	if meta := req.Meta; meta != nil {
 		fmt.Fprintf(stdout, "  Metadata: %s v%d (ABI: %d, min ver: %d, plugins: %s)\n",
 			meta.WorkflowName, meta.WorkflowVersion,

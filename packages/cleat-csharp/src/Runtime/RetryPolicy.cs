@@ -27,7 +27,8 @@ public sealed record RetryPolicy
     /// <summary>The <see cref="CleatCallException.Code"/> of a refused policy (<c>callErrorRetryPolicyTooLong</c>, engine/memory.go).</summary>
     public const uint RetryPolicyTooLongCode = 6;
 
-    /// <summary>The most attempts, the original call included. At least 1.</summary>
+    /// <summary>The most attempts, the original call included. It should be at least 1: a value below 1 is sent as 0 and the host refuses the
+    /// policy with a <see cref="CleatCallException"/> of code 4 (cleat#5205).</summary>
     public int MaxAttempts { get; init; } = 3;
 
     /// <summary>The wait after the first failure.</summary>
@@ -47,19 +48,31 @@ public sealed record RetryPolicy
     public IReadOnlyList<string> NonRetryableErrors { get; init; } = Array.Empty<string>();
 
     /// <summary>The five wire values of <c>durable-call-retry</c>, after validating the policy.</summary>
-    /// <exception cref="ArgumentOutOfRangeException">The policy cannot mean anything to the host: no attempts, a negative or non-finite number.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The policy holds a number the wire cannot carry: a negative interval, or a negative or non-finite coefficient.
+    /// A <see cref="MaxAttempts"/> below 1 is not one: it is sent as 0 and the HOST refuses it.</exception>
     internal (ulong MaxAttempts, ulong InitialIntervalMs, ulong BackoffCoefficient100x, ulong MaxIntervalMs, string NonRetryableErrorsJson) ToWire()
     {
-        if (MaxAttempts < 1)
-            throw new ArgumentOutOfRangeException(nameof(MaxAttempts), MaxAttempts, "a retry policy needs at least one attempt (the original call)");
+        // The checks below stay SDK-side because no u64 means "negative" to the host. MaxAttempts below 1 is different: 0 is a faithful u64 and
+        // the host refuses it (engine/durablecalls.go), so it is sent and the host's code 4 reaches the caller (cleat#5205).
         if (!double.IsFinite(BackoffCoefficient) || BackoffCoefficient < 0 || BackoffCoefficient * 100 >= 9.2e18)
             throw new ArgumentOutOfRangeException(nameof(BackoffCoefficient), BackoffCoefficient, "the backoff coefficient must be finite and not negative");
-        return ((ulong)MaxAttempts,
+        return (MaxAttempts < 1 ? 0UL : (ulong)MaxAttempts,
                 Milliseconds(InitialInterval, nameof(InitialInterval)),
                 // Round-half-to-even, as Python's round() does for the same conversion.
                 (ulong)Math.Round(BackoffCoefficient * 100, MidpointRounding.ToEven),
                 Milliseconds(MaxInterval, nameof(MaxInterval)),
                 EncodeNonRetryable(NonRetryableErrors));
+    }
+
+    /// <summary>
+    /// The wire value of <see cref="HostCalls.CallWithHeartbeat"/>'s interval: milliseconds, round-half-to-even. Below one millisecond, a
+    /// negative interval included, is 0, which the host refuses (engine/heartbeats.go): no u64 means "negative", and 0 is the faithful value
+    /// for "not positive" (cleat#5205). Nothing is thrown here, so the host's code 4 is what the caller sees.
+    /// </summary>
+    internal static ulong HeartbeatWire(TimeSpan interval)
+    {
+        var ms = Math.Round(interval.TotalMilliseconds, MidpointRounding.ToEven);
+        return ms < 1 ? 0UL : (ulong)ms;
     }
 
     private static ulong Milliseconds(TimeSpan t, string name)

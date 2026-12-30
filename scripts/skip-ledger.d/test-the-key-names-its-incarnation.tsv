@@ -1,0 +1,1 @@
+test-go/support	1	^TestTheKeyNamesItsIncarnation/mssql$	cleat#3552 S5e-1: auth/a_key_names_its_incarnation_test.go runs one subtest per dialect through newCheckedDropDB and skips the SQL Server arm without CLEAT_TEST_MSSQL, which this job (CLEAT_TEST_DB only) does not set. The PostgreSQL arm runs here. Measured by name 2026-12-28, with only CLEAT_TEST_DB set: 1 skip.

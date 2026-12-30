@@ -90,6 +90,15 @@ type DropRequest struct {
 	// Schema is the schema holding this deployment's cleat tables, the worker's --schema. PostgreSQL only,
 	// and required there: admin.drop_tenant refuses an empty one rather than resolve through search_path.
 	Schema string
+
+	// NotAfter, when non-nil, makes this a DRAINED drop (cleat#3552 S5c-2b): the checks of checkDrained run
+	// under the lock, in order, before the suspended check, and Incarnation must be positive. Nil is every
+	// other drop, whose path is unchanged.
+	NotAfter *time.Time
+
+	// Fence is the drain fence the caller read. Only a drained drop (NotAfter set) carries one, and it
+	// REQUIRES one: absent is ErrFenceRequired. See Tombstone.DrainFence for the repeat.
+	Fence *int64
 }
 
 // Tombstone is the record a drop leaves.
@@ -103,6 +112,10 @@ type Tombstone struct {
 
 	// Incarnation is absent for tombstones written before S5k.
 	Incarnation *int64
+
+	// DrainFence is the dropped tenant's drain fence at the drop, absent for a tombstone written before S5d.
+	// A repeat of a drained drop is answered only for the fence that made this tombstone.
+	DrainFence *int64
 
 	// AuditChainSeq and AuditChainHash are where the dropped tenant's ACCESS audit chain ended. Nil when
 	// the tenant had no chain in that stream: the audit plugin was not installed, or never recorded a row
@@ -140,7 +153,7 @@ type DropResult struct {
 
 // dropStmts are one dialect's statements.
 type dropStmts struct {
-	lockTenant      string // name, org_id, created_by, suspended
+	lockTenant      string // name, org_id, created_by, suspended, incarnation, drain_fence
 	readTombstone   string
 	insertTombstone string
 	unsettled       string
@@ -150,19 +163,19 @@ func dropStatements(dialect string) (dropStmts, error) {
 	switch dialect {
 	case DialectPostgres:
 		return dropStmts{
-			lockTenant:    `SELECT name, org_id::text, COALESCE(created_by, ''), suspended, incarnation FROM admin.tenants WHERE tenant_id = $1 FOR UPDATE`,
-			readTombstone: `SELECT name, org_id::text, COALESCE(created_by, ''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation FROM admin.tenant_tombstones WHERE dropped_tenant_id = $1`,
-			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation)
-				VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9, $10) RETURNING dropped_at`,
+			lockTenant:    `SELECT name, org_id::text, COALESCE(created_by, ''), suspended, incarnation, drain_fence FROM admin.tenants WHERE tenant_id = $1 FOR UPDATE`,
+			readTombstone: `SELECT name, org_id::text, COALESCE(created_by, ''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation, drain_fence FROM admin.tenant_tombstones WHERE dropped_tenant_id = $1`,
+			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation, drain_fence)
+				VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9, $10, $11) RETURNING dropped_at`,
 			unsettled: tenantdrop.UnsettledPostgres,
 		}, nil
 	case DialectMSSQL:
 		return dropStmts{
-			lockTenant:    `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), suspended, incarnation FROM admin.tenants WITH (UPDLOCK, ROWLOCK) WHERE tenant_id = @p1`,
-			readTombstone: `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation FROM admin.tenant_tombstones WHERE dropped_tenant_id = @p1`,
-			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation)
+			lockTenant:    `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), suspended, incarnation, drain_fence FROM admin.tenants WITH (UPDLOCK, ROWLOCK) WHERE tenant_id = @p1`,
+			readTombstone: `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation, drain_fence FROM admin.tenant_tombstones WHERE dropped_tenant_id = @p1`,
+			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation, drain_fence)
 				OUTPUT INSERTED.dropped_at
-				VALUES (@p1, @p2, @p3, NULLIF(@p4, N''), @p5, @p6, @p7, @p8, @p9, @p10)`,
+				VALUES (@p1, @p2, @p3, NULLIF(@p4, N''), @p5, @p6, @p7, @p8, @p9, @p10, @p11)`,
 			unsettled: tenantdrop.UnsettledMSSQL,
 		}, nil
 	default:
@@ -176,6 +189,12 @@ func dropStatements(dialect string) (dropStmts, error) {
 // Repeating a drop that succeeded answers AlreadyDropped with the tombstone and changes nothing, so a
 // caller whose response was lost can repeat the request. Who may see that is decided as for the tenant
 // itself: with OnlyCreator set, the tombstone's recorded creator must match, or it is ErrTenantNotFound.
+//
+// A DRAINED drop (req.NotAfter set; see tenant_drained.go) adds, under the lock and before the suspended
+// check, checkDrained's four guards in their fixed order, and answers a repeat only for the fence that made
+// the tombstone: no fence is ErrFenceRequired and any other is ErrFenceMoved, never AlreadyDropped. The
+// deadline is NOT consulted for a repeat, because a lost reply is repeated after the drop committed. Every
+// other request takes the path it always did.
 func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResult, error) {
 	st, err := dropStatements(s.dialect)
 	if err != nil {
@@ -194,6 +213,13 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 	if (req.Incarnation == nil && req.AuditExpectation != nil) || (req.Incarnation != nil && *req.Incarnation <= 0) {
 		return DropResult{}, errors.New("auth: a checked drop needs a positive incarnation")
 	}
+	drained := req.NotAfter != nil
+	if drained && req.Incarnation == nil {
+		return DropResult{}, errors.New("auth: a drained drop needs a positive incarnation")
+	}
+	if !drained && req.Fence != nil {
+		return DropResult{}, errors.New("auth: a fence belongs to a drained drop, which needs a not_after")
+	}
 	tx, done, err := s.beginDropTx(ctx, req.TenantID)
 	if err != nil {
 		return DropResult{}, err
@@ -204,8 +230,8 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 	// 1. Lock the tenant.
 	var name, orgID, createdBy string
 	var suspended bool
-	var incarnation int64
-	switch err := tx.QueryRowContext(ctx, st.lockTenant, req.TenantID.String()).Scan(&name, &orgID, &createdBy, &suspended, &incarnation); {
+	var incarnation, drainFence int64
+	switch err := tx.QueryRowContext(ctx, st.lockTenant, req.TenantID.String()).Scan(&name, &orgID, &createdBy, &suspended, &incarnation, &drainFence); {
 	case errors.Is(err, sql.ErrNoRows):
 		// No tenant. If a tombstone says it was dropped, this is a repeat.
 		tomb, found, terr := readTombstone(ctx, tx, st, req.TenantID)
@@ -218,6 +244,19 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 		if err := compareDropIncarnation(req.Incarnation, tomb.Incarnation); err != nil {
 			return DropResult{}, err
 		}
+		if drained {
+			// A repeat is answered for the fence that made THIS tombstone and no other. The deadline is not
+			// consulted: a lost reply is repeated after the drop committed, and the request's time has
+			// nothing to say about a drop that is already done. An absent fence is refused rather than
+			// matched, because a request without one cannot have been the drop that wrote a fenced
+			// tombstone, and a tombstone without one (written before S5d) is not provably this request's.
+			if req.Fence == nil {
+				return DropResult{}, ErrFenceRequired
+			}
+			if tomb.DrainFence == nil || *tomb.DrainFence != *req.Fence {
+				return DropResult{}, ErrFenceMoved
+			}
+		}
 		return DropResult{Tombstone: tomb, AlreadyDropped: true}, nil
 	case err != nil:
 		return DropResult{}, err
@@ -226,7 +265,19 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 		return DropResult{}, ErrTenantNotFound
 	}
 
-	if err := compareDropIncarnation(req.Incarnation, &incarnation); err != nil {
+	if drained {
+		if s.afterDrainedLock != nil {
+			s.afterDrainedLock()
+		}
+		now, err := readDBClock(ctx, tx, s.dialect)
+		if err != nil {
+			return DropResult{}, err
+		}
+		if err := checkDrained(drainedRow{Incarnation: incarnation, DrainFence: drainFence},
+			drainedRequest{NotAfter: *req.NotAfter, Fence: req.Fence, Incarnation: *req.Incarnation}, now, true); err != nil {
+			return DropResult{}, err
+		}
+	} else if err := compareDropIncarnation(req.Incarnation, &incarnation); err != nil {
 		return DropResult{}, err
 	}
 	// 2. Preconditions.
@@ -273,7 +324,7 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 	}
 	var droppedAt time.Time
 	if err := tx.QueryRowContext(ctx, st.insertTombstone,
-		req.TenantID.String(), name, oid.String(), createdBy, req.DroppedBy, tomb.AuditChainSeq, tomb.AuditChainHash, tomb.AuditDomainChainSeq, tomb.AuditDomainChainHash, incarnation).Scan(&droppedAt); err != nil {
+		req.TenantID.String(), name, oid.String(), createdBy, req.DroppedBy, tomb.AuditChainSeq, tomb.AuditChainHash, tomb.AuditDomainChainSeq, tomb.AuditDomainChainHash, incarnation, drainFence).Scan(&droppedAt); err != nil {
 		return DropResult{}, fmt.Errorf("auth: write the tombstone: %w", err)
 	}
 
@@ -460,9 +511,16 @@ func (s *TenantStore) readChainHead(ctx context.Context, tx *sql.Tx, tenantID uu
 
 // readTombstone reads a tenant's tombstone inside the drop's transaction.
 func readTombstone(ctx context.Context, tx *sql.Tx, st dropStmts, tenantID uuid.UUID) (Tombstone, bool, error) {
-	t, found, err := scanTombstone(tx.QueryRowContext(ctx, st.readTombstone, tenantID.String()).Scan, tenantID)
+	// The read selects one column more than the delete that shares scanTombstone: the tombstone's drain
+	// fence. The wrapper appends its destination, so scanTombstone and the delete are unchanged.
+	var fence sql.NullInt64
+	row := tx.QueryRowContext(ctx, st.readTombstone, tenantID.String())
+	t, found, err := scanTombstone(func(dest ...any) error { return row.Scan(append(dest, &fence)...) }, tenantID)
 	if err != nil {
 		return Tombstone{}, false, fmt.Errorf("auth: read the tombstone: %w", err)
+	}
+	if fence.Valid {
+		t.DrainFence = &fence.Int64
 	}
 	return t, found, nil
 }

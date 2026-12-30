@@ -435,6 +435,12 @@ func historyHasDefer(t *testing.T, ctx context.Context, store engine.WorkflowSto
 // produces a deployed module.
 func buildDeferFixture(t *testing.T) []byte {
 	t.Helper()
+	return buildFixtureDir(t, "deferfunc")
+}
+
+// buildFixtureDir compiles testdata/<dir> as buildDeferFixture compiles testdata/deferfunc.
+func buildFixtureDir(t *testing.T, dir string) []byte {
+	t.Helper()
 	// No testing.Short() guard of its own: every caller has already been
 	// through testutil.TestDB, which skips in short mode. A second skip here
 	// would be one more conditional skip in the baseline that can never fire.
@@ -449,7 +455,7 @@ func buildDeferFixture(t *testing.T) []byte {
 
 	tmpDir := t.TempDir()
 	cmd := exec.Command("go", "run", filepath.Join(projectRoot, "cmd", "cleat"),
-		"build", "--target", "go", "-o", tmpDir, filepath.Join(projectRoot, "testdata", "deferfunc"))
+		"build", "--target", "go", "-o", tmpDir, filepath.Join(projectRoot, "testdata", dir))
 	cmd.Dir = projectRoot
 	cmd.Env = os.Environ()
 	if out, err := cmd.CombinedOutput(); err != nil {

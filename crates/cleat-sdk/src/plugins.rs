@@ -289,11 +289,11 @@ impl<'a> Plugins<'a> {
         if !ttl.is_empty() {
             m.insert("ttl".into(), ttl.into());
         }
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "blobstore",
             "put",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<BlobPutResult>(resp, err, || BlobPutResult {
             key: String::new(),
             sha256: String::new(),
@@ -305,11 +305,11 @@ impl<'a> Plugins<'a> {
     pub fn blobstore_get(&self, key: &str) -> (BlobGetResult, Option<String>) {
         let mut m = serde_json::Map::new();
         m.insert("key".into(), key.into());
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "blobstore",
             "get",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<BlobGetResult>(resp, err, || BlobGetResult {
             key: String::new(),
             sha256: String::new(),
@@ -332,11 +332,11 @@ impl<'a> Plugins<'a> {
         let mut m = serde_json::Map::new();
         m.insert("event_type".into(), event_type.into());
         m.insert("timeout_ms".into(), timeout_ms.into());
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "event-triggers",
             "await_event",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<AwaitEventResult>(resp, err, || AwaitEventResult {
             found: false,
             event_id: String::new(),
@@ -362,11 +362,11 @@ impl<'a> Plugins<'a> {
         if let Some(ctx) = context {
             m.insert("context".into(), ctx.clone());
         }
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "feature-flags",
             "evaluate_flag",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<EvaluateFlagResult>(resp, err, || EvaluateFlagResult {
             enabled: false,
             key: String::new(),
@@ -398,11 +398,11 @@ impl<'a> Plugins<'a> {
                 serde_json::to_value(h).unwrap_or_default(),
             );
         }
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "kafka-connect",
             "produce",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<ProduceResult>(resp, err, || ProduceResult {
             success: false,
             error: String::new(),
@@ -426,11 +426,11 @@ impl<'a> Plugins<'a> {
         if let Some(p) = payload {
             m.insert("payload".into(), p.clone());
         }
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "notifications",
             "send_webhook",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<SendWebhookResult>(resp, err, || SendWebhookResult {
             delivery_id: String::new(),
         })
@@ -457,11 +457,11 @@ impl<'a> Plugins<'a> {
         if let Some(d) = details {
             m.insert("details".into(), d.into());
         }
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "pagerduty-alert",
             "trigger_incident",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<TriggerIncidentResult>(resp, err, || TriggerIncidentResult {
             incident_key: String::new(),
             status: String::new(),
@@ -477,11 +477,11 @@ impl<'a> Plugins<'a> {
         let mut m = serde_json::Map::new();
         m.insert("config_id".into(), config_id.into());
         m.insert("incident_key".into(), incident_key.into());
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "pagerduty-alert",
             "resolve_incident",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<ResolveIncidentResult>(resp, err, || ResolveIncidentResult {
             status: String::new(),
         })
@@ -508,11 +508,11 @@ impl<'a> Plugins<'a> {
         if let Some(b) = blocks {
             m.insert("blocks".into(), b.clone());
         }
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "slack-notify",
             "send_message",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<SendMessageResult>(resp, err, || SendMessageResult {
             success: false,
             ts: String::new(),
@@ -532,11 +532,11 @@ impl<'a> Plugins<'a> {
         let mut m = serde_json::Map::new();
         m.insert("source_id".into(), source_id.into());
         m.insert("event_type".into(), event_type.into());
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "webhook-ingest",
             "await_webhook",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<AwaitWebhookResult>(resp, err, || AwaitWebhookResult {
             found: false,
             id: String::new(),
@@ -570,9 +570,11 @@ impl<'a> Plugins<'a> {
                 serde_json::to_value(tools).unwrap_or_default(),
             );
         }
-        let (resp, err) =
-            self.host
-                .plugin_call("llm", "chat", &serde_json::Value::Object(m).to_string());
+        let (resp, err) = into_pair(self.host.plugin_call(
+            "llm",
+            "chat",
+            &serde_json::Value::Object(m).to_string(),
+        ));
         default_on_error::<LlmChatResult>(resp, err, || LlmChatResult {
             response: String::new(),
             tool_calls: Vec::new(),
@@ -590,9 +592,11 @@ impl<'a> Plugins<'a> {
             "texts".into(),
             serde_json::to_value(texts).unwrap_or_default(),
         );
-        let (resp, err) =
-            self.host
-                .plugin_call("llm", "embed", &serde_json::Value::Object(m).to_string());
+        let (resp, err) = into_pair(self.host.plugin_call(
+            "llm",
+            "embed",
+            &serde_json::Value::Object(m).to_string(),
+        ));
         if let Some(e) = err {
             return (Vec::new(), Some(e));
         }
@@ -614,9 +618,11 @@ impl<'a> Plugins<'a> {
     pub fn kvstore_get(&self, key: &str) -> (KvstoreGetResult, Option<String>) {
         let mut m = serde_json::Map::new();
         m.insert("key".into(), key.into());
-        let (resp, err) =
-            self.host
-                .plugin_call("kvstore", "get", &serde_json::Value::Object(m).to_string());
+        let (resp, err) = into_pair(self.host.plugin_call(
+            "kvstore",
+            "get",
+            &serde_json::Value::Object(m).to_string(),
+        ));
         default_on_error::<KvstoreGetResult>(resp, err, KvstoreGetResult::default)
     }
 
@@ -644,9 +650,11 @@ impl<'a> Plugins<'a> {
         if !after.is_empty() {
             m.insert("after".into(), after.into());
         }
-        let (resp, err) =
-            self.host
-                .plugin_call("kvstore", "list", &serde_json::Value::Object(m).to_string());
+        let (resp, err) = into_pair(self.host.plugin_call(
+            "kvstore",
+            "list",
+            &serde_json::Value::Object(m).to_string(),
+        ));
         default_on_error::<KvstoreListResult>(resp, err, KvstoreListResult::default)
     }
 
@@ -673,9 +681,11 @@ impl<'a> Plugins<'a> {
         if let Some(v) = expected_version {
             m.insert("expected_version".into(), v.into());
         }
-        let (resp, err) =
-            self.host
-                .plugin_call("kvstore", "put", &serde_json::Value::Object(m).to_string());
+        let (resp, err) = into_pair(self.host.plugin_call(
+            "kvstore",
+            "put",
+            &serde_json::Value::Object(m).to_string(),
+        ));
         default_on_error::<KvstorePutResult>(resp, err, KvstorePutResult::default)
     }
 
@@ -688,11 +698,11 @@ impl<'a> Plugins<'a> {
     pub fn kvstore_delete(&self, key: &str) -> (KvstoreDeleteResult, Option<String>) {
         let mut m = serde_json::Map::new();
         m.insert("key".into(), key.into());
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "kvstore",
             "delete",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<KvstoreDeleteResult>(resp, err, KvstoreDeleteResult::default)
     }
 
@@ -725,11 +735,11 @@ impl<'a> Plugins<'a> {
         if max_bytes > 0 {
             m.insert("max_bytes".into(), max_bytes.into());
         }
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "eventstore",
             "read",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<EventstoreReadResult>(resp, err, EventstoreReadResult::default)
     }
 
@@ -754,11 +764,11 @@ impl<'a> Plugins<'a> {
         let mut m = serde_json::Map::new();
         m.insert("stream_id".into(), stream_id.into());
         m.insert("event".into(), event.clone());
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "eventstore",
             "append",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<EventstoreAppendResult>(resp, err, EventstoreAppendResult::default)
     }
 
@@ -780,12 +790,22 @@ impl<'a> Plugins<'a> {
         if let Some(v) = event_id.filter(|v| !v.is_empty()) {
             m.insert("event_id".into(), v.into());
         }
-        let (resp, err) = self.host.plugin_call(
+        let (resp, err) = into_pair(self.host.plugin_call(
             "audit-log",
             "record_event",
             &serde_json::Value::Object(m).to_string(),
-        );
+        ));
         default_on_error::<AuditRecordEventResult>(resp, err, AuditRecordEventResult::default)
+    }
+}
+
+/// The `(response, error text)` pair this module's wrappers return, from the `Result` a plugin call gives (cleat#5197). The
+/// text is `CallError`'s `Display`: the host's message for a failure that carries one, `workflow suspended` for a stop, and a
+/// fixed sentence for code 7 and code 6.
+fn into_pair(r: Result<String, crate::CallError>) -> (String, Option<String>) {
+    match r {
+        Ok(v) => (v, None),
+        Err(e) => (String::new(), Some(e.to_string())),
     }
 }
 

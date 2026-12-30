@@ -77,6 +77,15 @@ export function calculateCost(model: string, usage: TokenUsage): number {
  * Returns null if the event is not an LLM call or lacks parseable data.
  */
 export function tryParseLlmEvent(ev: EventRecord): LlmCallInfo | null {
+  if (ev.type === 'plugin_call') return parsePluginLlmCall(ev);
+  return parseLegacyLlmCall(ev);
+}
+
+/**
+ * The call shape older runs recorded: type 'call', service 'llm', the answer in
+ * `response` with the token counts at the top level and `cost` in micro-dollars.
+ */
+function parseLegacyLlmCall(ev: EventRecord): LlmCallInfo | null {
   if (ev.type !== 'call') return null;
   if (ev.service !== 'llm') return null;
   if (!ev.response) return null;
@@ -135,6 +144,82 @@ export function tryParseLlmEvent(ev: EventRecord): LlmCallInfo | null {
   }
 
   return { step: ev.step, model, provider, function_name: funcName, usage, cost };
+}
+
+/**
+ * The shape a call through plugins/llm is recorded in (cleat#3892): type
+ * 'plugin_call', plugin_name 'llm', the provider's answer in `plugin_output`.
+ * It differs from the legacy shape in two ways that matter for cost:
+ *
+ *   - the token counts are nested under `usage`, not top-level;
+ *   - `cost` is float DOLLARS (plugins/llm/providers/pricing.go CostFor), not
+ *     micro-dollars, so dividing it by 1e6 would show $0.0123 as $0.00000001.
+ *
+ * Only chat and embed are priced. chat_stream rows carry no usage, and every
+ * plugin_call_stream_chunk is a different event type, so neither is counted.
+ */
+function parsePluginLlmCall(ev: EventRecord): LlmCallInfo | null {
+  if (ev.plugin_name !== 'llm') return null;
+  const funcName = ev.plugin_func;
+  if (funcName !== 'chat' && funcName !== 'embed') return null;
+  if (!ev.plugin_output) return null;
+
+  // `any`: the plugin's answer is an untrusted JSON document whose shape differs
+  // per provider; every field read below is guarded by a typeof check.
+  let out: any;
+  try {
+    out = JSON.parse(ev.plugin_output);
+  } catch {
+    return null;
+  }
+  if (!out || typeof out !== 'object' || !out.usage || typeof out.usage !== 'object') return null;
+
+  const promptTokens = safeNum(out.usage, 'prompt_tokens');
+  const completionTokens = safeNum(out.usage, 'completion_tokens');
+  const totalTokens = safeNum(out.usage, 'total_tokens') || promptTokens + completionTokens;
+  if (!totalTokens) return null;
+  const usage: TokenUsage = {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: totalTokens,
+  };
+
+  // The input the workflow sent names the provider it asked for, and an embed's
+  // output has no model, so it is read from there too.
+  let model = typeof out.model === 'string' ? out.model : '';
+  let sentProvider = '';
+  if (ev.plugin_input) {
+    try {
+      const sent = JSON.parse(ev.plugin_input);
+      if (sent && typeof sent === 'object') {
+        if (typeof sent.provider === 'string') sentProvider = sent.provider;
+        if (!model && funcName === 'embed' && typeof sent.model === 'string') model = sent.model;
+      }
+    } catch {
+      // keep model '' and no provider
+    }
+  }
+
+  // A recorded cost of 0 is the plugin's own answer (a local Ollama call is
+  // free), so it is kept. Only a cost the plugin did not record at all is priced
+  // from this file's table, and that price is a guess, so it is marked estimated.
+  const recorded = typeof out.cost === 'number' && Number.isFinite(out.cost) && out.cost >= 0 ? out.cost : null;
+  let cost = recorded ?? 0;
+  let priced = false;
+  if (recorded === null && funcName === 'chat') {
+    cost = calculateCost(model, usage);
+    priced = true;
+  }
+
+  return {
+    step: ev.step,
+    model,
+    provider: sentProvider || detectProvider(model),
+    function_name: funcName,
+    usage,
+    cost,
+    estimated: out.estimated_cost === true || priced,
+  };
 }
 
 // ── Cost breakdown from events ─────────────────

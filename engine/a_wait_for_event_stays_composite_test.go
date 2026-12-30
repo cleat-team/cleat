@@ -31,7 +31,9 @@ var waitForEventSessionUses = map[string]bool{
 	"waitForEventCarried": true,
 	// cleat#5050: the carried deadline the claim in progress took, which freshPluginCall writes onto that claim. A plain field the loop sets around its one
 	// PluginCall; it is not a record and not a replay decision.
-	"claimStampMs":          true,
+	"claimStampMs": true,
+	// cleat#5108: a plain flag the loop sets around its one PluginCall and its one await, so they count toward the event cap. Not a record and not a replay decision.
+	"waitForEventCall":      true,
 	"writeResult":           true, // the failure message into the caller's buffer
 	"stopBeforeNewWork":     true, // the one guard before fresh work
 	"waitForEventInterrupt": true, // a step on the dispatcher (waitForEventResumableStep), as PluginCall and DurableAwaitSignals are (cleat#4539)

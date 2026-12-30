@@ -30,6 +30,9 @@ import (
 
 const precompileFaultEnv = "CLEAT_PRECOMPILE_TEST_FAULT"
 
+// precompileHangPIDFileEnv names the file the "hang" fault writes its pid to.
+const precompileHangPIDFileEnv = "CLEAT_PRECOMPILE_TEST_HANG_PIDFILE"
+
 func init() {
 	if len(os.Args) > 1 && os.Args[1] == SerializeComponentArg {
 		os.Exit(runPrecompileTestChild(os.Args[2:]))
@@ -57,6 +60,15 @@ func runPrecompileTestChild(args []string) int {
 		time.Sleep(150 * time.Millisecond)
 	}
 	fault := os.Getenv(precompileFaultEnv)
+	if fault == "hang" {
+		// A child that never finishes, for the parent's timeout to kill. It does NOT run the real child first: a compile that was merely slow is not what the timeout tests are about, and a
+		// hang must not depend on how fast this machine compiles. Its pid goes to the file the test named, so a test whose timeout failed to fire can find and kill it.
+		if f := os.Getenv(precompileHangPIDFileEnv); f != "" {
+			_ = os.WriteFile(f, []byte(strconv.Itoa(os.Getpid())), 0o600)
+		}
+		time.Sleep(10 * time.Minute)
+		return 12
+	}
 	if fault == "" {
 		return RunSerializeComponentChild(args, os.Stdout, os.Stderr)
 	}
@@ -548,5 +560,25 @@ func TestAComponentWhoseChildWasKilledIsNotTriedAgainInsideTheRefusalWindow(t *t
 	p.mu.Unlock()
 	if stillRefused {
 		t.Error("the expired refusal was not forgotten")
+	}
+}
+
+// cleat#5298. A COMPONENT whose child runs past the timeout still falls back to compiling in the worker, as it always did: only a core module is refused for a timeout. This pins the other side
+// of that difference, so a change that made the two kinds agree would fail here.
+func TestAComponentWhoseChildTimedOutStillFallsBackInProcess(t *testing.T) {
+	b, logs := newPrecompileBackend(t)
+	b.precompiler.timeout = time.Second
+	b.precompiler.childEnv = []string{precompileFaultEnv + "=hang"}
+	var reasons []string
+	b.precompiler.onFallback = func(r string) { reasons = append(reasons, r) }
+
+	runComponent(t, b, distinctComponent(t, 0))
+
+	if compilesOf(b) != 1 || b.precompiler.fallbacks.Load() != 1 || b.precompiler.refusals.Load() != 0 {
+		t.Errorf("compiles=%d fallbacks=%d refusals=%d, want 1, 1, 0: a component that timed out is compiled by the worker, not refused\n%s",
+			compilesOf(b), b.precompiler.fallbacks.Load(), b.precompiler.refusals.Load(), logs.String())
+	}
+	if len(reasons) != 1 || reasons[0] != "timeout" {
+		t.Errorf("the fallback hook was told %v, want [timeout]", reasons)
 	}
 }

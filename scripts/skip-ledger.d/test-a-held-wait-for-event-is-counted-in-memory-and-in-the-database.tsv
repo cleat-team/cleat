@@ -1,0 +1,3 @@
+test-go/engine	2	^TestAHeldWaitForEventIsCountedInMemoryAndInTheDatabase/(mysql|mssql)$	The unconfigured dialects skip in this PostgreSQL-only job.
+multi-db/mysql	2	^TestAHeldWaitForEventIsCountedInMemoryAndInTheDatabase/(postgres|mssql)$	The unconfigured dialects skip in this MySQL-only job.
+multi-db/mssql	2	^TestAHeldWaitForEventIsCountedInMemoryAndInTheDatabase/(postgres|mysql)$	The unconfigured dialects skip in this SQL Server-only job.

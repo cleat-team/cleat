@@ -425,8 +425,9 @@ jobs:
           echo "image_tag=$VERSION" >> "$GITHUB_OUTPUT"
 
       # A bare `helm install` with no --set should deploy the cleat-worker
-      # this chart was versioned and tested against, not whatever "latest"
-      # happens to mean when the cluster next reconciles the image. Edited
+      # this chart was versioned and tested against. A checkout's values.yaml
+      # leaves image.tag empty, which renders v<appVersion> (cleat#3762); the
+      # published chart keeps the tag explicit in its values, as before. Edited
       # only in this ephemeral checkout, the same way goreleaser bakes a
       # version into a binary without touching tracked source -- nothing
       # here commits back to the repo.
@@ -435,12 +436,12 @@ jobs:
           IMAGE_TAG: ${{ steps.chart.outputs.image_tag }}
         run: |
           set -euo pipefail
-          before="$(grep -c '^  tag: latest$' charts/cleat/values.yaml || true)"
+          before="$(grep -c '^  tag: ""' charts/cleat/values.yaml || true)"
           if [ "$before" -ne 1 ]; then
-            echo "::error::expected exactly one '  tag: latest' line in charts/cleat/values.yaml, found $before -- values.yaml's shape changed, update this step"
+            echo "::error::expected exactly one '  tag: \"\"' line in charts/cleat/values.yaml, found $before -- values.yaml's shape changed, update this step"
             exit 1
           fi
-          sed -i "s/^  tag: latest\$/  tag: ${IMAGE_TAG}/" charts/cleat/values.yaml
+          sed -i "s/^  tag: \"\".*\$/  tag: ${IMAGE_TAG}/" charts/cleat/values.yaml
           grep -n '^  tag:' charts/cleat/values.yaml
 
       - name: helm lint

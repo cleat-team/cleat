@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// cleat#4838: past DefaultMaxCompactedEvents a state's CompactedStep is less
+// cleat#4838 (a state truncated by a build before cleat#5059): past DefaultMaxCompactedEvents a state's CompactedStep is less
 // than the first retained step (TruncatedCount carries the difference). MySQL's
 // loader replaced CompactedStep with the compaction_step column, which held
 // the first retained step, so firstRetainedStep() read past the first row and
@@ -45,9 +45,9 @@ func TestARunCompactedPastTheEventCapVerifiesAndCompactsAgainOnEveryStore(t *tes
 			appendRange(0, n)
 			appended := time.Since(started)
 
-			if err := CompactWorkflowHistory(ctx, store, id, threshold, nil); err != nil {
-				t.Fatalf("first compaction: %v", err)
-			}
+			// The first pass is written as a build before cleat#5059 wrote it: CompactWorkflowHistory no longer truncates a state, and a run compacted by an earlier
+			// build still holds one. The second pass is the real one, over that state (it still compacts).
+			writeTruncatedStateAsBeforeCleat5059(ctx, t, store, id, recorded[:n], n-threshold/2)
 			rows, err := store.LoadEventHistory(ctx, id)
 			if err != nil {
 				t.Fatalf("load event history after compaction 1: %v", err)

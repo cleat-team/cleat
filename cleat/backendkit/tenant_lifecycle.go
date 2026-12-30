@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 )
 
 // ErrNoAuditDisposition indicates that the caller must choose an audit disposition before dropping a tenant.
@@ -36,11 +37,15 @@ type SuspendTenantReply struct {
 // TenantDropPlan reports the rows a drop would remove, the tables it would retain,
 // and the total and internal counts of unsettled runs.
 type TenantDropPlan struct {
-	Incarnation   *int64 `json:"incarnation,omitempty"`
-	TenantID      string `json:"tenant_id"`
-	Name          string `json:"name"`
-	Suspended     bool   `json:"suspended"`
-	UnsettledRuns int64  `json:"unsettled_runs"`
+	Incarnation *int64 `json:"incarnation,omitempty"`
+	TenantID    string `json:"tenant_id"`
+	Name        string `json:"name"`
+	Suspended   bool   `json:"suspended"`
+	// Fence is the tenant's drain fence and Now the database's clock when the plan was read. Older workers
+	// omit both, which decodes as nil rather than as a zero fence or a zero time.
+	Fence         *int64     `json:"fence"`
+	Now           *time.Time `json:"now"`
+	UnsettledRuns int64      `json:"unsettled_runs"`
 	// UnsettledInternalRuns counts unsettled runs whose exact definition version has internal exposure.
 	// Older workers omit this field.
 	UnsettledInternalRuns *int64                    `json:"unsettled_internal_runs,omitempty"`

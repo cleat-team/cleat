@@ -177,6 +177,8 @@ cmd/cleat-worker	newSignalAuthStore	1
 cmd/cleat-worker	newUpdateStateEnv	1
 cmd/cleat-worker	privateMSSQLWorkerRig	1
 cmd/cleat-worker	privateMySQLWorkerDB	1
+cmd/cleat-worker	requireCoverageDB	2
+cmd/cleat-worker	requireGuardedScheduleDialect	3
 cmd/cleat-worker	requireShutdownTestDB	1
 cmd/cleatctl	TestAPythonFixtureWorkflowDeploysWithASchema	2
 cmd/cleatctl	TestAuditVerifyExitStatusesAreDistinct	1
@@ -386,6 +388,7 @@ engine	buildStaleComponent	1
 engine	eachRealStore	1
 engine	emptyScratchDB	1
 engine	forEachBackend	1
+engine	forEachEnrollDialect	1
 engine	mssqlDropTenantDB	2
 engine	mssqlFeedRequire	1
 engine	mssqlTenantTestPool	2
@@ -401,6 +404,7 @@ engine	pythonEntryEngine	1
 engine	pythonExecuteFixture	1
 engine	pythonUwfeSetup	1
 engine	requireDialectDSN	1
+engine	requireGuardedDialect	3
 engine	runConsumeSignalUnknownOutcome	2
 engine	runReclaimRaceMSSQL	1
 engine	runStaleCronComponent	2
@@ -462,6 +466,7 @@ plugins/auditlog	TestCompareDeletedAgainstRealExport	1
 plugins/auditlog	TestTheAuditInsertWorksOnMySQLsIDColumn	1
 plugins/auditlog	TestV1IndexesAreIdempotentOnMySQL	1
 plugins/auditlog	TestV3MigrationIsIdempotentOnMySQL	1
+plugins/auditlog	TestV5KeepsAJSONEraChainVerifiableOnMySQL	1
 plugins/auditlog	buildChainEnvWith	1
 plugins/blobstore	TestSweepStaleWorkflowRefsMSSQL_DeterministicInterleave	1
 plugins/blobstore	TestSweepStaleWorkflowRefsMSSQL_RealConcurrencyKeepsANewWorkflowsRef	1

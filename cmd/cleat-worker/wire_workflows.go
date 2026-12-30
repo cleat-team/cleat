@@ -176,6 +176,30 @@ type SettleReplyWire struct {
 	ForwardedFrom string `json:"forwarded_from,omitempty"`
 }
 
+// GuardedSettleReplyWire is the 200 body of POST /api/workflows/{id}/cancel-guarded: SettleReplyWire, plus `guarded`, which is always true. The field is how a caller tells a reply of
+// the guarded route from one of a worker that has no such route (cleat#3552 S5c-1); every reply the route writes carries it, errors included.
+type GuardedSettleReplyWire struct {
+	Status        string `json:"status"`
+	WorkflowID    string `json:"workflow_id,omitempty"`
+	ForwardedFrom string `json:"forwarded_from,omitempty"`
+	Guarded       bool   `json:"guarded"`
+}
+
+// GuardedErrorWire is the error body of POST /api/workflows/{id}/cancel-guarded: {"error"} as every error body, `detail` where the refusal has a machine-readable name
+// (`state_conflict`, `defer_phase_in_progress`, `tenant_suspended`, `incarnation_moved`, `incarnation_unauthenticated`, `incarnation_lock_unavailable`), and `guarded`, which is always true. A 404 for a foreign run and one for an internal run are the same bytes.
+type GuardedErrorWire struct {
+	Error   string `json:"error"`
+	Detail  string `json:"detail,omitempty"`
+	Guarded bool   `json:"guarded"`
+}
+
+// GuardedScheduleReplyWire is the 200 body of POST /api/schedules/{name}/set-enabled-guarded: `status` is `enabled` or `disabled`, and `guarded` is always true, as on every reply of the route
+// (cleat#3552 S5e).
+type GuardedScheduleReplyWire struct {
+	Status  string `json:"status"`
+	Guarded bool   `json:"guarded"`
+}
+
 // RetryReplyWire is the 200 body of POST /api/workflows/{id}/retry.
 type RetryReplyWire struct {
 	ID     string `json:"id"`
@@ -247,6 +271,15 @@ type SignalRequest struct {
 type CancelRequest struct {
 	Reason     string `json:"reason"`
 	Preemptive bool   `json:"preemptive"`
+}
+
+// CancelGuardedRequest is the body of POST /api/workflows/{id}/cancel-guarded (cleat#3552 S5e-3): CancelRequest's two optional fields and the incarnation the caller believes the run's
+// tenant has, which is REQUIRED. A value field, so the published schema says `integer` and not a nullable one; ABSENT, `null` and a value below 1 are each a 400, detected by key
+// presence in decodeCancelGuarded. Unknown fields are a 400 as well, which /cancel's body does not enforce.
+type CancelGuardedRequest struct {
+	Reason      string `json:"reason"`
+	Preemptive  bool   `json:"preemptive"`
+	Incarnation int64  `json:"incarnation" cleat:"required"`
 }
 
 // PromiseResolveRequest is the body of POST
@@ -359,6 +392,9 @@ func init() {
 	registerComponent("RoutingRuleWire", RoutingRuleWire{})
 	registerComponent("RoutingWriteReplyWire", RoutingWriteReplyWire{})
 	registerComponent("SettleReplyWire", SettleReplyWire{})
+	registerComponent("GuardedSettleReplyWire", GuardedSettleReplyWire{})
+	registerComponent("GuardedErrorWire", GuardedErrorWire{})
+	registerComponent("GuardedScheduleReplyWire", GuardedScheduleReplyWire{})
 	registerComponent("RetryReplyWire", RetryReplyWire{})
 	registerComponent("UpdateReplyWire", UpdateReplyWire{})
 	registerComponent("QueryStateKeyWire", QueryStateKeyWire{})
@@ -371,6 +407,7 @@ func init() {
 	// omitempty, which is exactly the wrong answer for every one of these.
 	registerRequest("SignalRequest", SignalRequest{})
 	registerRequest("CancelRequest", CancelRequest{})
+	registerRequest("CancelGuardedRequest", CancelGuardedRequest{})
 	registerRequest("PromiseResolveRequest", PromiseResolveRequest{})
 	registerRequest("PromiseRejectRequest", PromiseRejectRequest{})
 	registerRequest("RoutingRuleRequest", RoutingRuleRequest{})

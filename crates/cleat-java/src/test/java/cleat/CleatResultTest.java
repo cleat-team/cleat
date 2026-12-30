@@ -79,4 +79,59 @@ class CleatResultTest {
         assertEquals("Ok(value)", CleatResult.ok("value").toString());
         assertEquals("Err(error)", CleatResult.err("error").toString());
     }
+
+    // ---- host call-error code (cleat#5208) ----
+
+    @Test
+    void testErrorCodeRoundTrips() {
+        CleatResult<String> r = CleatResult.err("boom", 2);
+        assertTrue(r.isErr());
+        assertEquals(Integer.valueOf(2), r.getErrorCode());
+        assertEquals("boom", r.getError());
+        assertEquals("Err(boom)", r.toString());
+    }
+
+    @Test
+    void testTextOnlyErrHasNullCode() {
+        assertNull(CleatResult.err("x").getErrorCode());
+        assertNull(CleatResult.ok("x").getErrorCode());
+        assertFalse(CleatResult.err("x").isRetryable());
+        assertFalse(CleatResult.ok("x").isRetryable());
+    }
+
+    @Test
+    void testCodeZeroIsACodeNotNone() {
+        CleatResult<String> r = CleatResult.err("cancelled before dispatch", 0);
+        assertEquals(Integer.valueOf(0), r.getErrorCode());
+        assertFalse(r.isRetryable());
+    }
+
+    /**
+     * Copied from the engine's table, engine/callerrors.go guestCallErrorCodes
+     * (Unknown 0 .. OutputWriteFailed 8): only Timeout (1) and Unavailable (2)
+     * are retryable. There is no cross-language guard on this copy.
+     */
+    @Test
+    void testIsRetryableMatchesTheEngineTable() {
+        boolean[] retryable = {false, true, true, false, false, false, false, false, false};
+        for (int code = 0; code < retryable.length; code++) {
+            assertEquals(retryable[code], CleatResult.err("e", code).isRetryable(), "code " + code);
+        }
+    }
+
+    @Test
+    void testEqualsAndHashCodeIncludeTheCode() {
+        assertNotEquals(CleatResult.err("e", 1), CleatResult.err("e", 3));
+        assertNotEquals(CleatResult.err("e", 1), CleatResult.err("e"));
+        assertEquals(CleatResult.err("e", 3), CleatResult.err("e", 3));
+        assertEquals(CleatResult.err("e", 3).hashCode(), CleatResult.err("e", 3).hashCode());
+    }
+
+    @Test
+    void testErrFromKeepsTextAndCode() {
+        CleatResult<String> src = CleatResult.err("boom", 4);
+        CleatResult<Integer> out = CleatResult.errFrom(src);
+        assertEquals("boom", out.getError());
+        assertEquals(Integer.valueOf(4), out.getErrorCode());
+    }
 }

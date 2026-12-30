@@ -282,7 +282,7 @@ later, that is a new decision.
   migration Job exists, with the commands above in the message. It fires only when the live
   worker image is identifiably 0.5.x (a `0.5`, `0.5.N` or `v0.5.N` tag) and has replicas above 0,
   and the image being deployed is not 0.5.x. **Limits:** it does not fire for the tag `latest`
-  (the chart's default, cleat#3762) or for a digest with no tag, because they carry no version;
+  (the chart's default before cleat#3762) or for a digest with no tag, because they carry no version;
   it reads replicas, not pods, so a Deployment scaled to 0 whose pods are still draining passes,
   which is why the `kubectl wait` step is there; and `lookup` returns nothing under `helm
   template`, `helm upgrade --dry-run` and renderers that do not talk to the cluster (Argo CD,
@@ -395,7 +395,7 @@ migrations/
 ```
 
 Migrations are applied in numeric order. Down migrations are used only during
-rollback (see [Rolling back a schema migration](#rolling-back-a-schema-migration)).
+rollback (see [Rolling back a schema migration](#rolling-back-a-schema-migration--there-is-no-down-path)).
 
 ### Safety checks
 
@@ -908,9 +908,9 @@ your database size (system catalog upgrade is I/O intensive).
 Drain the worker pool before taking the database offline:
 
 ```bash
-# Set all workers to drain mode via the admin API (needs --enable-admin-api and an API key:
-# see admin-api.md)
-curl -X POST -H "Authorization: Bearer $CLEAT_API_KEY" http://localhost:8080/api/admin/drain
+# Set all workers to drain mode via the admin API (needs --enable-admin-api and an admin-scoped
+# operator key; a tenant key gets 403: see admin-api.md)
+curl -X POST -H "Authorization: Bearer $CLEAT_OPERATOR_KEY" http://localhost:8080/api/admin/drain
 
 # Or send SIGTERM to each worker. It waits up to --shutdown-grace for runs to finish, then exits.
 pkill -TERM cleat-worker

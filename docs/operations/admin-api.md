@@ -7,27 +7,44 @@ gated route from one that does not exist.
 ## Read this before you turn it on
 
 cleat has an operator credential — a `cleat_op_…` key, distinct from a tenant key, which resolves to no tenant and
-is confined to `/api/admin/*` (cleat#2169, delivered in two parts). It changes what the **tenant-scoped** instance
-routes can reach, and nothing at all about the worker-level ones. **The routes that act on the worker do not check
-whose key it is**: they are not tenant-scoped, so an operator credential confers nothing on them and any
-authenticated key reaches them just as it always did. So while the flag is on:
+is confined to `/api/admin/*` (cleat#2169, delivered in two parts). **The routes that act on the worker require
+it.** Decided 2026-12-27 (cleat#5297, closing the question cleat#2267 left open): a drain, a retention sweep
+and the capability advertisement are about the whole worker, not about one tenant, and with per-organisation
+tenant keys a leaked key of one organisation must not be able to stop the shared worker. So while the flag is on:
 
-- **any authenticated API key of any tenant can drain the worker** (`POST /api/admin/drain`), which takes it
-  out of rotation (`/readyz` answers 503 `draining`); it stops claiming and keeps running until SIGTERM;
-- **any authenticated key can read this worker's detailed health** (`GET /api/admin/health`): stale loops,
-  the last database error, and other plugins' health messages;
-- **any authenticated key can trigger a retention sweep** (`POST /api/admin/retention/sweep`), which runs the
-  worker's own retention with a cutoff the caller chooses (`older_than`). It does not enable a retention arm
-  that is switched off, but for an arm that is on, a short `older_than` deletes completed history older than
-  that. **Whose history depends on the worker's database login.** Through the application login, where
-  row-level security applies, it reaches the worker's own tenant only: measured on PostgreSQL as that role
-  (cleat#3572, `TestTheAdminRetentionSweepReachesTheWorkersOwnTenantOnly`), not measured on SQL Server. The
-  retention predicates carry no tenant filter of their own, so through a login that bypasses row-level security
-  it would reach every tenant's; that is read from the code, not measured.
+- **`POST /api/admin/drain` needs an operator credential.** A tenant key gets `403
+  {"error":"this route requires an operator credential"}` (the same refusal the tenant provisioning routes give)
+  and the worker is not touched. A drain takes the worker out of rotation (`/readyz` answers 503 `draining`);
+  it stops claiming and keeps running until SIGTERM;
+- **`POST /api/admin/retention/sweep` needs an operator credential.** A tenant key gets the same `403` before
+  the body is read, and nothing is deleted. A sweep runs the worker's own retention with a cutoff the caller
+  chooses (`older_than`). It does not enable a retention arm that is switched off, but for an arm that is on, a
+  short `older_than` deletes completed history older than that. **Whose history depends on the worker's database
+  login.** Through the application login, where row-level security applies, it reaches the worker's own tenant
+  only: measured on PostgreSQL as that role (cleat#3572, `TestTheAdminRetentionSweepReachesTheWorkersOwnTenantOnly`),
+  not measured on SQL Server. The retention predicates carry no tenant filter of their own, so through a login
+  that bypasses row-level security it would reach every tenant's; that is read from the code, not measured;
+- **`GET /api/admin/capabilities` needs an operator credential.** A tenant key gets the same `403`. Every field
+  of that body describes the worker (deployment tier, what it serves and why not, the flags and database
+  settings behind that, process limits) and none belongs to a tenant, so there is no reduced body of a tenant's
+  own that would still be true;
+- **`GET /api/admin/health` answers a tenant key with five facts only:** `live`, `ready`, `not_ready`,
+  `degraded` and `draining`, which `/livez` and `/readyz` already publish without a credential. It leaves out
+  `stale_loops`, `loops_blocked_on_database`, `plugins`, `memory_pressure`, `database` (error text and probe
+  timings) and `schema` (migration names), which an operator credential still gets, unchanged. Both answers are
+  `200`.
 
-With `--require-auth=false` the same routes are open to everyone who can reach the port. The worker logs a
-warning at startup that says so. Enable the flag on a deployment whose keys you trust to this degree, keep
-the port off the public network, and leave it off otherwise.
+**Only an admin-scoped operator key reaches these routes.** A provision-scoped operator key is refused by the
+operator layer before the handler runs (also `403`). Mint one with `cleatctl --db "$DSN" operator-key create --description "what it is for"` (`admin` is the default scope; `--description` is required, and `--db` is a global flag that goes before the command name).
+
+With `--require-auth=false` there is no credential to present, so the routes are open to everyone who can reach
+the port, as they always were. The worker logs a warning at startup that says so. Enable the flag on a deployment
+whose operator keys you trust to this degree, keep the port off the public network, and leave it off otherwise.
+
+**Upgrading.** Automation that drained a worker, ran a sweep, or ran `cleat validate --worker-url` /
+`cleat capability-check --worker-url` with a tenant key now gets `403`. Switch it to an admin-scoped operator
+key. The Helm `preStop` hook swallows a failed drain (`|| true`), so a chart still holding a tenant key there
+stops draining silently rather than failing; see [the Helm section](#the-helm-chart).
 
 ## Which routes are worker-level and which are tenant-scoped
 
@@ -39,15 +56,17 @@ carry `x-cleat-admin-api: true` even when the flag is off. See below for
 credential scope, concrete status codes, refusal reasons, and `X-Confirm`
 requirements.
 
-Scope was audited on 2026-09-24 from `cmd/cleat-worker/app.go`. The registrations
-now live in the inventory in `routes.go` and `routes_core.go`.
+Scope was first audited on 2026-09-24 from `cmd/cleat-worker/app.go`. The registrations
+now live in the inventory in `routes.go` and `routes_core.go`. The guarded-route rows at the end of the table were
+summarised on 2026-12-29 from their sections below, and checked against `routes_workflows.go`, `routes_core.go`,
+`plugins/scheduler/routes.go` and `auth/operator_scope.go`.
 
 | Operation or family | Scope and operational constraints |
 |---|---|
-| Drain | **Worker-level.** Any admitted key from any tenant. See [the drain lifecycle](#get-apiadmindrain-is-read-only-and-post-is-a-cordon). |
-| Admin health | **Worker-level.** Any admitted key from any tenant can read database error text and plugin health messages. During a database outage, key lookup prevents access. |
-| Admin capabilities | **Worker-level.** Any admitted key from any tenant. On an unsharded PostgreSQL worker, failure to read the change-feed switch returns `501`. The worker reads the switch per request, so changes take effect without a restart. |
-| Retention sweep | **Worker-level.** Any admitted key from any tenant. With the application login the sweep operates on the worker's own tenant data. |
+| Drain | **Worker-level, operator credential only.** `POST` refuses a tenant key with `403`; `GET` (read-only status) is still open to any admitted key. See [the drain lifecycle](#get-apiadmindrain-is-read-only-and-post-is-a-cordon). |
+| Admin health | **Worker-level.** An operator credential gets the full detail. A tenant key gets only `live`, `ready`, `not_ready`, `degraded` and `draining`. During a database outage, key lookup prevents access. |
+| Admin capabilities | **Worker-level, operator credential only.** A tenant key gets `403`. On an unsharded PostgreSQL worker, failure to read the change-feed switch returns `501`. The worker reads the switch per request, so changes take effect without a restart. |
+| Retention sweep | **Worker-level, operator credential only.** A tenant key gets `403`. With the application login the sweep operates on the worker's own tenant data. |
 | Id-only instance actions | **Tenant-scoped.** The caller's tenant must own the instance. |
 | Tenant-named instance actions | **Tenant-scoped.** An operator can act across tenants as described [below](#acting-on-another-tenant). |
 | Tenant creation | **Operator credential only.** A tenant key gets `403`. Creation returns `409` on a worker whose connection is exempt from row-level security. See [the startup check](../explanation/postgresql-schema.md#the-startup-check). |
@@ -55,6 +74,10 @@ now live in the inventory in `routes.go` and `routes_core.go`.
 | Read tenant quota (`GET`) | **Admin** for any tenant. **Provision** for a tenant its principal created. Tenant keys get `403`. |
 | Create or replace tenant quota (`PUT`) | **Admin** for any tenant. **Provision** for a tenant its principal created. Tenant keys get `403`. |
 | Recovery key | **Admin-scoped operator key only.** A provision-scoped key or tenant key gets `403`. The tenant must have no live key. |
+| Guarded cancel (`cancel-guarded`) | **Tenant-scoped, tenant key.** Refused unless the tenant that holds the run is the incarnation the key authenticated as. A credential whose key resolves to no incarnation gets `403 incarnation_unauthenticated`. An operator key never reaches the route: it is confined to `/api/admin/*` and gets a plain `403` on this path. `501` on MySQL and on a sharded worker. See [guarded cancel](#guarded-cancel-cancel-guarded). |
+| Guarded schedule writes (`set-enabled-guarded`, core and `scheduler` plugin) | **Tenant-scoped, tenant key**, with the same incarnation rule and the same `403 incarnation_unauthenticated` for a key with no incarnation. An operator key is refused before the handler (a plain `403` on the core route, `401` on the plugin route). `501` on MySQL, and where the worker cannot take the tenant lock. See [guarded schedule writes](#guarded-schedule-writes-set-enabled-guarded). |
+| Drained suspend and drop (`suspend-drained`, `drop-drained`) | **Operator credential only.** **Admin** for any tenant. **Provision** for a tenant its principal created; any other tenant, or one that does not exist, gets `404`. A tenant key gets `403`. PostgreSQL and SQL Server only: `501` on MySQL and on a sharded worker. See [the drained routes](#guarded-suspend-drop-and-resume-the-drained-routes). |
+| Drained resume (`resume-drained`) | **Admin-scoped operator key only.** A provision-scoped key gets `403` at the scope gate, as does a tenant key. Same `501` on MySQL and on a sharded worker. See [the drained routes](#guarded-suspend-drop-and-resume-the-drained-routes). |
 
 The id-only tenant-scoped routes are checked by `callerOwnsTarget` before anything runs, and answer 404 (never
 403) for another tenant's workflow, so they do not confirm it exists. They sit behind the flag because they are
@@ -206,6 +229,157 @@ against a mistake, not against a determined caller: `?force=true` removes the la
 operator can restore access: `POST /api/admin/tenants/{tenant}/recovery-key` (below), or `cleat-worker
 --generate-api-key` offline.
 
+### The incarnation a key resolves to
+
+A key authenticates a tenant, and a tenant id can be reused: a tenant that is dropped and recreated under the same
+id is a second **incarnation** of it. On PostgreSQL and SQL Server `GET /api/keys` answers with
+
+    X-Cleat-Tenant-Incarnation: <decimal>
+
+the incarnation of the tenant row the authenticating key resolved to. The key's own resolution statement reads it
+beside the key row, so it is the incarnation the request **authenticated as**, and it stays that for the life of the
+request: a request held while the tenant is dropped and recreated still answers with the first incarnation, and
+the key of the second incarnation answers with the second. It is never a later read of the tenant row. A guarded
+write (the routes that take an `incarnation` in their body) compares it with the body's and with the locked row's.
+
+The header is **absent**, on a `200` as on any reply, when the worker cannot say:
+
+- on **MySQL**, which has no tenant table to read it from (the guarded routes answer `501` there);
+- on a **worker that predates it**;
+- when the key's resolver is one of the engine's own stores (`PostgresStore`, `MSSQLStore`, `MySQLStore`,
+  `ShardedStore`) and not `auth.TenantStore`, which reports none by design;
+- for an operator credential, which has no tenant.
+
+A route that needs an incarnation refuses a request that has none. A client must treat a missing header as "unknown",
+never as zero.
+
+The statement joins the tenant row with a `LEFT JOIN`, so which keys authenticate is unchanged. The cost of the join
+is **UNMEASURED** (one more primary-key lookup per authenticated request). On SQL Server the key table is read
+`WITH (REPEATABLEREAD)`, which holds the key row's shared lock to the end of the statement, so a concurrent
+`UPDATE` of that same key row (revoking or expiring it) waits for the resolution to finish. With read-committed
+snapshot off, that lock and the row lock a tenant drop takes on the tenant row are taken in opposite orders by the
+resolver and the drop, so the two can deadlock and SQL Server picks the victim. If the resolver is chosen the caller
+gets a `401` for a tenant that is being dropped; if the drop is chosen it fails with error 1205 and can be
+repeated. **UNMEASURED.**
+
+### `admin.lock_tenant_incarnation()`
+
+A guarded write locks the tenant's row before it compares incarnations. The migration that adds the routine
+(PostgreSQL `036_a_lock_tenant_incarnation.sql`, SQL Server `051_a_lock_tenant_incarnation.sql`) takes **no tenant
+argument**: it locks the row of the tenant the session's context already names, with the lock a tenant drop takes
+(`FOR UPDATE` / `UPDLOCK, ROWLOCK`), and returns that row's incarnation, or NULL when there is no such row. With no
+tenant in the session it raises. Callers open a transaction first, because the lock lasts to the end of it; on SQL
+Server a call outside a transaction is refused.
+
+| | PostgreSQL | SQL Server |
+|---|---|---|
+| Shape | `admin.lock_tenant_incarnation() RETURNS bigint`, `pg_proc.pronargs = 0` | procedure with one `@incarnation BIGINT OUTPUT` parameter |
+| Runs as | `SECURITY DEFINER`, `search_path = pg_catalog, admin` | the caller, under ownership chaining |
+| `EXECUTE` | revoked from `PUBLIC`, granted to `cleat_app` | revoked from `PUBLIC`, granted to `cleat_app_role` |
+
+With `--plugin-db` the plugin pool's role was not granted it, so the guarded plugin route answers `501` there
+rather than locking a row in a database it cannot reach: the next section says how a worker decides that.
+
+## Guarded schedule writes (`set-enabled-guarded`)
+
+Two routes enable or disable a schedule **only if the tenant that holds the id is still the one the request's key
+authenticated as**. A tenant that is dropped and recreated under the same id is a different tenant with the same
+name, and `/enable` and `/disable` write to whichever holds the id when they run.
+
+| | Method and path | Table |
+|---|---|---|
+| core | `POST /api/schedules/{name}/set-enabled-guarded` | `workflow_schedules` |
+| plugin (`scheduler`) | `POST /schedules/{id}/set-enabled-guarded` | the plugin's `schedules` |
+
+Both take a tenant key and a strict body, `{"enabled": <bool>, "incarnation": <integer>}`. `incarnation` is the
+value `X-Cleat-Tenant-Incarnation` carried on the caller's last `GET /api/keys` (or on any earlier guarded reply).
+Both fields are required: a missing or `null` field, an unknown field, data after the object, or an `incarnation`
+below 1 is a `400` and nothing is written.
+
+**Every reply the routes write carries `"guarded": true`**, the errors as much as the `200`, and
+`X-Cleat-Tenant-Incarnation` when the key resolved to an incarnation. A reply with no `guarded` came from a worker
+or a proxy that does not have the route, or was written before the route was matched: the authentication
+middleware's `401`, and the core family's failure to open the tenant's store (`401`, `500`, `503`). Those carry no
+`guarded` and no `detail`, and a caller reads them as "nothing was attempted".
+
+| Status | `detail` | When |
+|---|---|---|
+| `200` | | written; `{"status": "enabled"}` or `{"status": "disabled"}` |
+| `400` | | the body does not decode as above, a plugin id that is not a UUID, or enabling a plugin schedule whose cron has no future match |
+| `401` | | plugin route only: no tenant on the request (`{"error": "tenant required"}`) |
+| `403` | `incarnation_unauthenticated` | the key's resolution reported no incarnation (an operator credential, an engine store as the key resolver, an older resolver). Nothing was read or written |
+| `404` | `schedule_not_found` (core) | no such schedule for this tenant |
+| `409` | `incarnation_moved` | the key and the body name different incarnations (refused before any transaction), or the locked tenant row is not the key's incarnation, or there is no tenant row |
+| `413` | | the body is over the route's bound (core: 4 KiB, fixed; plugin: `--plugin-max-body-size`) |
+| `500` | | anything else; the text carries no driver error |
+| `501` | none | MySQL: there is no tenant row to lock |
+| `501` | `incarnation_lock_unavailable` | this worker cannot take the tenant lock where the schedules are written, or the function is not in that database (`42883`, `42P01`, SQL Server `2812`, `208`) |
+| `404`, no `guarded` | | an **older worker**, which has neither route; nothing was written |
+
+The order is fixed, and a refusal stops it: MySQL `501`, then the co-location verdict (`501`), then the tenant, the
+id and the body (`401`, `400`, `413`), then the key's incarnation (`403`, or `409` when it differs from the body's),
+then **one transaction** that takes `admin.lock_tenant_incarnation()`, compares the locked row's incarnation with
+the **key's** (the body's value is compared only in the step before), reads the schedule (`404`) and writes. It never
+falls back to `/enable` or `/disable`.
+
+**Where each route is served** is decided once at startup, per route, by database **identity** (the cluster and the
+database, `pg_control_system()` and the database OID on PostgreSQL; the server name and `DB_ID()` on SQL Server),
+never by comparing connection handles and never by finding the function:
+
+- **core**: served unless the worker is sharded (`--shards-file`: a tenant's row is on one shard and its schedules on
+  another), is MySQL, or runs a store that cannot guard. Otherwise `501 incarnation_lock_unavailable`, before the
+  body is read.
+- **plugin**: served when the plugin runtime pool is the engine database. With no `--plugin-db` the plugin pool is a
+  separate pool on the same database, and the route is served. With `--plugin-db` on another database it answers
+  `501 incarnation_lock_unavailable` even where that database holds the function and a matching tenant row. A
+  sharded worker with no `--plugin-db` keeps its plugin pool on shard 0, so the plugin route is served there while
+  the core route is not. A host that embeds the plugin and does not set `Environment.GuardedWriteLockColocated`
+  gets `501`.
+- A probe that fails (a role that may not call `pg_control_system()`, a connection error) is `false`, logged at
+  WARN with the error code only, and the route answers `501` until the worker restarts and probes again.
+
+**Not done in this change:** the routes are served on the co-location verdict alone. Admitting a guarded write
+through the schedule-coverage gate's generation (`docs/design/schedule-coverage-guard.md`) is a later change.
+
+### The schedule listings' `X-Cleat-Schedules-Guarded` header
+
+`GET /api/schedules` (core) and `GET /schedules` (the scheduler plugin) carry `X-Cleat-Schedules-Guarded: true` when,
+for **that reply**, all three of these hold. The header is the whole claim: no other input (not the dialect, a flag,
+or the repository's history) decides it.
+
+1. **The route is served.** The worker serves that backend's `set-enabled-guarded` route (the co-location verdict
+   above). It is never set on MySQL, on a sharded worker, or for the plugin listing under `--plugin-db` on another
+   database.
+2. **The enumeration is complete.** The reply is a `200` for the whole listing. A scan error or an error from the row
+   iterator is the `500` it always was (`{"error": "failed to list schedules"}`), and an error reply never carries the
+   header.
+3. **Coverage is established.** The fleet-wide admission gate (`docs/design/schedule-coverage-guard.md`, `--coverage-controller-url`,
+   `--coverage-engine-alias` and `CLEAT_COVERAGE_ADMISSION_TOKEN`) admitted the request **before the read** and
+   confirmed it **after the read completes and before the status is written**. A generation that changes while the
+   read runs is therefore withheld.
+
+**Absent means "not established", never "not covered".** A worker with no coverage controller, a sharded or
+`--plugin-db` worker (whose gate never admits), a controller that is unreachable, busy or refusing, an engine database that does not
+hold the generation's permit, and a reply that is not a complete `200` all send no header, and a caller reads the
+absence as "do not rely on this listing for a guard". A `200` with no header is still a correct listing.
+
+**What it does not promise.** It is an observation at reply time that this listing was read while the gate admitted it.
+It is **not** proof that the caller's schedules are co-located with the tenant row for a deletion (D-H in the
+design), it says nothing about the next reply, and a reply can reach the caller after the generation it observed has
+ended. A caller that drains a tenant still takes the guarded routes' own lock and compares incarnations; it does not
+substitute this header for them. Admitting a guarded *write* through the gate's generation is not part of this
+change.
+
+**What it costs.** A marked-capable listing (a worker with a gate, on a served route) makes up to three controller
+calls (admit, redeem, release) and two serializable reads of the engine database's coverage state per request. Each
+controller call is bounded at 3 s and each read at 2 s, so a hung controller costs at most 13 s and the listing still
+answers `200`, unmarked. A lineage holds at most 1024 admissions at once; past that the controller answers `503 busy`
+and the listing is unmarked, never an error. While a listing is in flight it holds its admission, so it can lengthen a
+generation revoke's drain by at most that one request's duration. A worker that cannot mark makes no controller call.
+The per-request cost is **UNMEASURED**.
+
+The core listing declares the header in the OpenAPI document (`GET /api/schedules`, an optional string on the 2xx response). The plugin's route is not in that document and is described here.
+
 ## A tenant's own audit read-logging and retention policy (`/api/tenant/policy`)
 
 **READ** (`cmd/cleat-worker/app.go`, `api_tenant_policy.go`, `auth/operator_middleware.go`):
@@ -321,14 +495,24 @@ The `recovery-key` route requires an **admin-scoped operator key**. A provision-
 recovery path on 2026-12-17 (D-B). When the tenant has no live confirmed key, its creator can
 replay the matching create request to get a fresh provisional key.
 
+The rows are in the order the worker checks them, and a request that fails two checks gets the earlier row. The `400` and `413` share one row because the body-size check falls between the `400` checks on the id and the `400` checks on the body. The `404` and the three `409`s are decided inside the mint, under the tenant's row lock, in the order of their rows.
+
 | Result | When |
 |---|---|
-| `201` with `key_id`, **`secret` (shown once)**, `provisional: true`, `expires_at`, `valid_for_seconds: 900`, `Cache-Control: no-store` | the tenant has **no live key** and is not suspended |
-| `409 tenant_has_live_keys` with `live_keys` | the tenant can still act for itself. Nothing is minted. This includes a recovery key minted a moment ago that has not lapsed, so **at most one is outstanding** |
-| `409 tenant_suspended` | an operator suspended the tenant: resume it first |
+| `403` | not an admin-scoped operator key: a provision-scoped key at the route's scope gate, a tenant key in the handler |
+| `501` | no tenant provisioner on this worker: MySQL, or a sharded worker (the same `501` as the tenant lifecycle routes) |
+| `400`, `413` | in this order: the id is not a UUID or is the default tenant; `X-Confirm` is not the same id, typed back; a body over 4 KiB is `413`; the body is not exactly `{"reason": …}` with, optionally, a positive `incarnation`; the reason is unacceptable (below); or `incarnation` is not positive |
 | `404` | no such tenant, a dropped tenant (its row went with it) |
-| `400` | the id is not a UUID or is the default tenant; `X-Confirm` is not the same id, typed back; the body is not exactly `{"reason": …}`; or the reason is unacceptable (below). A body over 4 KiB is `413` |
-| `403` | not an admin-scoped operator key |
+| `409 incarnation_moved` | the body carried an `incarnation` and the tenant that holds this id now is another incarnation of it (it was dropped and recreated). Nothing is minted, and the refusal is logged and **not** written to the tenant's audit chain: that tenant is not the one the operator meant |
+| `409 tenant_suspended` | an operator suspended the tenant: resume it first |
+| `409 tenant_has_live_keys` with `live_keys` | the tenant can still act for itself. Nothing is minted. This includes a recovery key minted a moment ago that has not lapsed, so **at most one is outstanding** |
+| `201` with `key_id`, **`secret` (shown once)**, `provisional: true`, `expires_at`, `valid_for_seconds: 900`, `Cache-Control: no-store` | the tenant has **no live key** and is not suspended |
+
+**`incarnation` is optional and binds the mint to one incarnation of the tenant.** It is compared with the tenant's
+row under the same lock as the "no live key" guard, so a drop and recreate cannot slip in between the compare and the
+insert: a key minted for the old incarnation goes with its drop. Absent, the mint is bound by the id alone, as before.
+A worker that predates the field refuses the body (`400`, nothing minted), so a caller that sends it is never silently
+unbound.
 
 **The guard is one fact, decided in the transaction that mints, under the tenant's row lock:** the tenant has no
 live key. It is the same lock `POST /api/keys` takes, so a tenant minting or revoking at the same moment and this
@@ -418,7 +602,9 @@ tenant data for [complete tenant deletion](#dropping-a-tenant).
 `POST /api/admin/tenants/{tenant}/suspend` and `POST /api/admin/tenants/{tenant}/resume` set and clear a tenant's
 `suspended` flag. A suspended tenant may not start new workflows; `cleatctl suspend-tenant` documents exactly what
 else it does and does not stop (runs already executing are not stopped). Suspending deletes nothing, and resume
-undoes it. Both answer `200 {"tenant_id": "...", "suspended": true|false}` and are idempotent. They exist because
+undoes it. Both answer `200 {"tenant_id": "...", "suspended": true|false}`. Suspend is idempotent. Resume is idempotent
+for the flag only: every resume also moves the tenant's `fence` (see [Planning a drop](#planning-a-drop)), including a
+repeated resume and a resume of a tenant that was never suspended. They exist because
 dropping a tenant (a later step) requires the tenant to be suspended first, and a service that creates tenants must
 be able to take that step for the ones it made without holding a key that can suspend anyone's.
 
@@ -454,7 +640,8 @@ will require, without removing anything (cleat#3552). It is `cleatctl drop-tenan
 service that provisioned the tenant. It answers `200` with counts only, never a row:
 
 ```json
-{"tenant_id": "...", "name": "acme", "suspended": true, "unsettled_runs": 0, "unsettled_internal_runs": 0,
+{"tenant_id": "...", "name": "acme", "suspended": true, "fence": 4, "now": "2026-12-27T10:00:00.123456Z",
+ "unsettled_runs": 0, "unsettled_internal_runs": 0,
  "tables": [{"table": "workflow_instances", "rows": 12}, ...], "total_rows": 140,
  "plugin_tables": [{"table": "public.my_plugin_rows", "rows": 3}],
  "uncounted_plugin_tables": [], "skipped_plugin_tables": [],
@@ -462,6 +649,12 @@ service that provisioned the tenant. It answers `200` with counts only, never a 
               {"table": "admin.plugin_dep_overrides", "reason": "append-only audit record of an operator using ..."}]}
 ```
 
+- `now` is the database's clock at the moment the plan's header was read (`clock_timestamp()` on PostgreSQL,
+  `SYSUTCDATETIME()` on SQL Server), in UTC. Compare a deadline against it, never against the caller's own clock.
+- `fence` is the tenant's drain fence: a value of one global sequence that every resume moves, to the next value of the
+  sequence, and no suspend moves. A resume of a tenant that was never suspended moves it too. The plain routes do not
+  compare it; the [drained routes](#guarded-suspend-drop-and-resume-the-drained-routes) do, so that a caller can detect
+  that a resume happened between its read and its write.
 - `unsettled_runs` is the number of the tenant's runs that have not reached a terminal status (not `done`, `failed`,
   `dead_lettered`, `terminated` or `cancelled`). A drop will require it to be `0` and `suspended` to be `true`. Note that
   suspending a tenant does not make runs that were already started finish; it stops new ones.
@@ -643,6 +836,184 @@ A repeat is **`404`**, not `200`: deleting a tombstone is a one-off operator act
 the id has been reused it may belong to a live tenant. An id that was never dropped is the same `404`. PostgreSQL and SQL
 Server only, and not on a sharded worker.
 
+## Guarded suspend, drop and resume: the drained routes
+
+`suspend-drained`, `drop-drained` and `resume-drained` are the guarded forms of suspend, the drop and resume
+(cleat#3552, S5c-2b). A plain suspend or drop acts on whatever the tenant is when the request arrives. These act on **one
+incarnation of the tenant as the caller read it**, and refuse with a `409` if the tenant is no longer that: the caller's
+deadline has passed, the tenant was resumed since its fence was read, or the id now names another tenant. All three are
+PostgreSQL and SQL Server only, and answer `501` on MySQL and on a sharded worker.
+
+    POST /api/admin/tenants/{tenant}/suspend-drained     {"not_after": "2026-12-27T12:00:00Z", "fence": 41, "incarnation": 7}
+    POST /api/admin/tenants/{tenant}/drop-drained        {"not_after": "2026-12-27T12:00:00Z", "fence": 41, "incarnation": 7}
+    POST /api/admin/tenants/{tenant}/resume-drained      {"incarnation": 7}
+
+`fence` and `incarnation` are the values `GET …/drop-plan` reports. The bodies are strict: an unknown field, a second
+JSON value, a `not_after` that is not RFC 3339, or an absent or non-positive `incarnation` is a `400` and nothing is
+written. A `fence` or `not_after` field on `resume-drained`, which takes neither, is a `400`. The
+plain `/resume` takes **no body** and is unchanged.
+
+**The checks, in this order, after the tenant row's lock is held** (for a tenant that exists; the order is the contract: a request that is wrong
+in two ways answers the first):
+
+| # | Check | Refusal |
+|---|---|---|
+| 3 | `not_after` against the **database's** clock, read after the lock, so time spent waiting for the lock counts. At or past it | `409 request_expired` |
+| 4 | the request carries a `fence` (suspend-drained and drop-drained) | `409 fence_required` |
+| 5 | the `fence` is the tenant's current one | `409 fence_moved` |
+| 6 | the `incarnation` is the tenant's | `409 incarnation_moved` |
+| 7 | the write; for a drop, then `not_suspended`, `unsettled_runs` and the audit comparison, as the checked drop | the write, or `409` with that `detail` |
+
+That is the order for a tenant that exists. `suspend-drained` has no `not_suspended` step (it suspends, and a tenant that
+is already suspended is not refused for it) and its step 7 is `unsettled_runs` and then the write; `resume-drained` has
+only the incarnation compare. **A `drop-drained` of a tenant that is already gone has its own, shorter order**, because
+there is no live row to compare and the tombstone answers instead: the tombstone's `incarnation` first
+(`409 incarnation_moved`), then the fence (`409 fence_required`, then `409 fence_moved`, against the fence that made the
+tombstone), and no deadline check at all. A repeat that is wrong in two ways therefore answers `incarnation_moved` where
+the live-row order would have answered `fence_moved`. A tenant that is gone and has no tombstone, or one the caller may not
+see, is `404`.
+
+`resume-drained` takes no deadline and no fence: it is a back-out, and a back-out that expires is not one. It compares
+the incarnation on the locked row, resumes, and moves the fence like every resume.
+
+**Every reply of the three carries `"guarded": true`**, the `4xx` and `5xx` ones as much as the `200`. A reply without it
+came from a worker that does not have the route: the tenant tail answers an unknown tail `404 {"error":"not found"}`,
+and a provision-scoped key is refused by the scope gate with a `403`, both written before any handler. **Treat a reply
+without `guarded` as "nothing was attempted", never as a refusal of the guarded act.** The `409` body is
+`{"error", "detail", "guarded"}`, plus `"unsettled": N` for `unsettled_runs`.
+
+| Caller | `suspend-drained` | `drop-drained` | `resume-drained` |
+|---|---|---|---|
+| admin operator key | any tenant | any tenant | any tenant |
+| provision operator key | only a tenant its principal created; any other, and one that does not exist, `404` | the same | `403` at the gate: **never** |
+| tenant key | `403` | `403` | `403` |
+
+`suspend-drained` suspends only if the tenant has **no unsettled run**, counted under the same row lock the guarded cancel
+(`POST /api/workflows/{id}/cancel-guarded`) and the drop take, in the transaction that sets the flag. A cancel that races
+the count waits for the lock and then finds the tenant suspended (`409 tenant_suspended`). A tenant that is already
+suspended and drained succeeds; it is counted all the same. The `200` is
+`{"tenant_id", "suspended", "fence", "incarnation", "guarded"}`: the `fence` and `incarnation` to carry into the next guarded request.
+
+`drop-drained` is the checked drop with its binding in the body. It needs `X-Confirm` (the tenant id, typed back) and
+exactly one audit disposition, `X-Audit-Expect` or `X-Audit-Loss: accepted`, as the checked drop; it refuses
+`X-Tenant-Incarnation` (`400`), because the incarnation is in the body. A repeat of a drop that committed answers
+`200 already_dropped` with the first reply's tombstone, **even past `not_after`**, and only to the principal that may
+see the tombstone and only for **the fence that made it**: another fence, or a tombstone written with none, is `409
+fence_moved`; no fence is `409 fence_required`; another incarnation is `409 incarnation_moved`, never `already_dropped`.
+The tenant's drain fence at the drop is recorded on the tombstone.
+
+**What the table cannot tell you.** `request_expired` is judged by the database's clock and not the caller's, so a
+caller whose own clock runs ahead cannot make the worker accept a request past `not_after`; it can make it refuse one
+early. And none of the three stops a run that is already executing: `suspend-drained` refuses while one is unsettled,
+and the caller settles or cancels first.
+
+## Guarded cancel (`cancel-guarded`)
+
+`POST /api/workflows/{id}/cancel-guarded` is `/cancel` with the refusals a caller that is about to drop a tenant needs, and
+**only if the tenant that holds the run's id is still the one the request's key authenticated as**. A tenant that is dropped
+and recreated under the same id is a different tenant with the same name, and `/cancel` cancels whichever holds the id when it
+runs. `/cancel` is unchanged.
+
+The body is strict: `{"reason": <string>, "preemptive": <bool>, "incarnation": <integer>}`. `reason` and `preemptive` are
+optional, as on `/cancel`. **`incarnation` is required** and is the value `X-Cleat-Tenant-Incarnation` carried on the caller's
+last `GET /api/keys` (or on any earlier guarded reply). A missing or `null` `incarnation`, an unknown field, data after the
+object, or an `incarnation` below 1 is a `400` and nothing was read or written. A body that named no `incarnation` was served
+by the previous version of this route; it is a `400` now.
+
+**Every reply the route writes carries `"guarded": true`**, the errors as much as the `200`, and `X-Cleat-Tenant-Incarnation`
+when the key resolved to an incarnation. A reply with no `guarded` came from a worker or a proxy that does not have the route,
+or was written before the route was matched (the authentication middleware's `401`, the family's failure to open the tenant's
+store); a caller reads it as "nothing was attempted".
+
+| Status | `detail` | When |
+|---|---|---|
+| `200` | | cancelled or requested, exactly as `/cancel` does it: `{"status": "cancelled"}` or `{"status": "cancellation_requested"}`, with `workflow_id` and `forwarded_from` when the verb went to the end of a continued run |
+| `400` | | the body does not decode as above |
+| `403` | `incarnation_unauthenticated` | the key's resolution reported no incarnation: an operator credential, an engine store as the key resolver, an older resolver, **and a worker started without `--require-auth`, which has no key**. Nothing was read or written |
+| `404` | | no such run, a run of another tenant's, or an internal run: one body for all three |
+| `409` | `incarnation_moved` | the key and the body name different incarnations (refused before any run is read), or the locked tenant row is not the key's incarnation, or there is no tenant row |
+| `409` | `tenant_suspended` | the tenant is suspended or dropped, read under the tenant row's lock |
+| `409` | `defer_phase_in_progress` | the run is `terminating`, or a claimed defer segment is running |
+| `409` | `state_conflict` | the run is already settled |
+| `413` | | the body is over the signal bound (not moved by `--max-body-size`) |
+| `500` | | anything else; the text carries no driver error |
+| `501` | none | MySQL: there is no tenant row to lock |
+| `501` | `incarnation_lock_unavailable` | this worker cannot take the tenant lock where the run is (a **sharded** worker), or the function is not in that database (`42883`, `42P01`, SQL Server `2812`, `208`) |
+| `404`, no `guarded` | | an **older worker**, which has no such route; nothing was written |
+
+The order is fixed, and a refusal stops it: MySQL `501`, then the co-location verdict (`501`), then the body (`400`, `413`),
+then the key's incarnation (`403`, or `409` when it differs from the body's), then `/cancel`'s own prelude (the `404` of a
+foreign, an internal and an absent run), then **one transaction** whose first statement is `admin.lock_tenant_incarnation()`:
+it compares the locked row's incarnation with the **key's** (the body's value is compared only in the step before), refuses a
+suspended or dropped tenant, and then locks the run and cancels. Every step before the prelude reads only configuration, the
+body and the request's context, so a request refused there is refused alike for a run the tenant owns, a foreign one, an
+internal one and one that does not exist, and resolves no store. The lock order is the tenant row, then the run rows, which is
+a drop's order.
+
+**A sharded worker now answers `501 incarnation_lock_unavailable`**, where the previous version served it: the shard that holds a
+run can hold its own `admin.tenants`, and that row is not provably the one a tenant drop locks. A worker started without
+`--require-auth` now answers `403 incarnation_unauthenticated`, where the previous version served it.
+
+## The guarded drain helpers: where they can run
+
+`backendkit` carries the helpers that drive the routes above (cleat#3552): `DrainTenant` disables a tenant's schedules,
+cancels every unsettled run with `cancel-guarded` and suspends the tenant with `suspend-drained`; `DropTenantDrained` sends
+the fenced `drop-drained`; `BackOutDrain` and `RestoreSchedules` undo a drain, or find that its drop already happened. They
+send only the guarded routes, and never the plain `/cancel`, `/suspend`, `/resume`, schedule enable or disable, or `DELETE`.
+
+**The guarded drain is available on no deployment until D-I's coverage mechanism is enabled.** A drain may cancel runs and
+suspend a tenant only when it knows no schedule can start another run behind it, and it knows that only from a schedule
+listing that says so: `X-Cleat-Schedules-Guarded: true` on a complete `200`. Today a worker can set that header only if it is
+
+- unsharded, with no `--plugin-db` (a sharded or split worker holds a withheld gate and never marks a listing), and on
+  PostgreSQL or SQL Server (the MySQL worker refuses `--coverage-controller-url`);
+- started with `--coverage-controller-url` and `CLEAT_COVERAGE_ENROLLMENT_TOKEN`. This worker enrolls nothing (only a sharded
+  or split worker does); the token is required because the worker refuses to start with the controller URL and no token, and
+  its schedule gate comes from the admission alias below; and
+- started with `--coverage-engine-alias` and `CLEAT_COVERAGE_ADMISSION_TOKEN` (a different credential from the enrollment
+  token), which together name its lineage and prove it to the controller's admission routes. Setting only one of the two is a
+  refusal to start.
+
+Against any other deployment `DrainTenant` cancels nothing, and what it returns says which refusal it met:
+
+- a MySQL worker attaches no incarnation to its key replies (it has no `admin.tenants` to read one from), so the first
+  step, the `GET /api/keys` probe, ends the drain at once with `ErrDrainUnsupported` and `LegacyPlans` set. Nothing is
+  cancelled, disabled or suspended, and it does not wait. Only when the tenant has no usable key (none stored, or one the
+  worker refuses with `401`) does that step take the lost-key read instead. That read is a `drop-plan`, which MySQL answers
+  `501`, and then the drain ends with `GateRefusals` set;
+- a sharded PostgreSQL or SQL Server worker has no tenant provisioner, but its key replies carry the incarnation, so the
+  probe passes. The first `drop-plan` read answers `501`, and the drain ends at once with `ErrDrainUnsupported` and
+  `GateRefusals` set; it does not wait;
+- an unsharded worker that is not configured as above serves `drop-plan` but marks no listing guarded: after its stall wait
+  the drain ends `ErrDrainUnsupported` with `UnguardedListings` set;
+- a fleet in which some workers lack the guarded schedule routes answers the older ones with an unguarded `404`: the drain
+  ends `ErrDrainUnsupported` with `Unguarded` set when every reply to a guarded-route send in the last round was unguarded,
+  and `ErrDrainBlocked` when a round mixes a guarded reply with an unguarded one;
+- `LockUnavailable` is only the guarded `501 incarnation_lock_unavailable` reply, from a worker that serves the routes and
+  cannot take the incarnation lock.
+
+A restore that meets a guarded `501` leaves the drain record `restoring`: a `501` settles nothing.
+
+**The audit loss is accepted by the helper.** Every `drop-drained` the helpers send carries `X-Audit-Loss: accepted`: the
+helper's signature has no audit disposition, so it records, between the operator's audit export and the drop, the caller's
+acceptance of the loss of the tenant's audit rows with the tenant. The export therefore **precedes** `DropTenantDrained`;
+nothing in the helper can check that it happened.
+
+**Where the guarded drain is not available, and the deployment is unsharded and meets the co-location precondition below,
+use the plain two-step drop** through `SuspendTenant` and `DropTenant` (with `AcceptAuditLoss()`), after the operator's audit
+export. Stop the application's own starts and cancels first, and let the tenant's runs settle: the plain `DELETE` acts on
+whatever the tenant is when it arrives.
+
+**The co-location precondition**, for the plain `DELETE` and for every verb that drops: no worker that serves or has served
+the engine database ran with `--plugin-db`, or with a shards file listing it beside another database; or every such other
+database holds no row of the tenant. It is established from evidence that covers past workers and every shards file ever
+deployed, as well as the current ones: the configuration history, or a read of each such database. **Where that history is
+missing, the precondition is not established, and the `DELETE` is an engine-only delete:** it deletes the tenant from the
+engine database and nothing else, and whatever the tenant has in the plugin database or in the other shard stays behind.
+
+**A sharded worker serves no tenant drop** (`501`: it has no tenant provisioner). That does not cover a `DELETE` served by an **unsharded** worker on a database that is or was a shard: that worker serves
+the route, and the precondition above is what makes it safe.
+
 ## Acting on another tenant
 
 `/api/admin/tenants/{tenant}/instances/{id}/…` is the same four operations addressed at an explicit tenant.
@@ -678,18 +1049,20 @@ ordinary tenant API and are not affected by this flag.
 ```bash
 cleat-worker --db "$DATABASE_URL" --enable-admin-api ...
 
-curl -X POST -H "Authorization: Bearer $CLEAT_API_KEY" http://worker:8080/api/admin/drain
+# CLEAT_OPERATOR_KEY is an admin-scoped operator key (minted with `cleatctl --db "$DSN" operator-key create --description "..."`, whose default scope is admin);
+# a tenant key is refused with 403.
+curl -X POST -H "Authorization: Bearer $CLEAT_OPERATOR_KEY" http://worker:8080/api/admin/drain
 ```
 
 ## The Helm chart
 
 `adminApi.enabled` (default `false`) is what passes `--enable-admin-api`. It is a separate value on purpose:
-a drain key being configured does not turn on a route that lets any tenant drain workers.
+a drain key being configured does not turn on a route that lets an operator key drain workers.
 
 | `adminApi.enabled` | the pod's `preStop` hook |
 |---|---|
 | `false` (default) | `sleep` for `worker.preStopSleepSeconds` (5), so the pod leaves Service endpoints before SIGTERM arrives |
-| `true`, with `auth.adminApiKey` or `auth.existingSecret` | `POST /api/admin/drain` with that key |
+| `true`, with `auth.adminApiKey` or `auth.existingSecret` | `POST /api/admin/drain` with that key, which must be an **admin-scoped operator key**: a tenant key gets `403`, and the hook's `\|\| true` swallows it, so the pod terminates without draining |
 | `true`, no key | the same `sleep`: the drain call cannot authenticate |
 
 The kubelet sends SIGTERM as soon as the `preStop` command returns, and the drain hook returns when the POST is
@@ -699,8 +1072,10 @@ pod's `terminationGracePeriodSeconds` (chart: `worker.terminationGracePeriodSeco
 `preStop` command plus that drain, and a template test fails if it does not. See
 [zero-downtime-deploy.md](zero-downtime-deploy.md#what-sigterm-does) for what happens to a run that outlasts the grace.
 
-Set `adminApi.enabled` only where every API key you have issued is trusted to drain workers and to run the
-retention sweep.
+Set `adminApi.enabled` only where the operator keys you have issued are trusted to drain workers and to run the
+retention sweep, and put an admin-scoped operator key in `auth.adminApiKey` (or the Secret `auth.existingSecret`
+names). **Whether a given chart's key is an operator key is not something the chart can check**: a tenant key there
+fails silently.
 
 ## `GET /api/admin/drain` is read-only, and `POST` is a cordon
 

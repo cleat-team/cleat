@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -444,28 +443,55 @@ func TestTheInputSchemaIsPassedThroughUnaltered(t *testing.T) {
 	t.Fatal("plain was not listed")
 }
 
-// TestAnUnrepresentableWorkflowNameIsSanitisedNotDropped: the spec restricts
-// tool names to [A-Za-z0-9_.-]. Dropping a workflow whose name breaks that
-// would be a workflow that exists and cannot be called.
-func TestAnUnrepresentableWorkflowNameIsSanitisedNotDropped(t *testing.T) {
-	f := newFakeCleat()
-	f.doc = map[string]any{"paths": map[string]any{
-		"/api/workflows/odd name/start": map[string]any{"post": map[string]any{
+// TestAWorkflowNameAToolCallCannotCarryIsNotListed: the spec restricts tool
+// names to [A-Za-z0-9_.-], and a tools/call carries only the tool name. A name
+// that would have to be rewritten (a/b, whose worker path key is a%2Fb, or one
+// with a space or a brace) would be called as a different workflow -- a_b -- or
+// none, and could collide with a real a_b in the list (cleat#5032). It is not
+// listed, and a legal name beside it is.
+func TestAWorkflowNameAToolCallCannotCarryIsNotListed(t *testing.T) {
+	start := func() map[string]any {
+		return map[string]any{"post": map[string]any{
 			"requestBody": map[string]any{"content": map[string]any{"application/json": map[string]any{
 				"schema": map[string]any{"type": "object"},
 			}}},
-		}},
+		}}
+	}
+	f := newFakeCleat()
+	f.doc = map[string]any{"paths": map[string]any{
+		"/api/workflows/odd%20name/start": start(),
+		"/api/workflows/a%2Fb/start":      start(),
+		"/api/workflows/a%7Bb%7D/start":   start(),
+		"/api/workflows/a_b/start":        start(),
+		"/api/workflows/{x}/start":        start(),
 	}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	p := &proxy{api: srv.URL, http: srv.Client()}
 
 	got := toolNames(t, call(t, p, "tools/list", map[string]any{}, nil))
-	if len(got) != 1 {
-		t.Fatalf("tools = %v, want exactly one (sanitised)", got)
+	if len(got) != 1 || got[0] != "a_b" {
+		t.Fatalf("tools = %v, want exactly [a_b]: a rewritten name must not be listed, and a_b must not appear twice", got)
 	}
-	if !regexp.MustCompile(`^[A-Za-z0-9_.-]+$`).MatchString(got[0]) {
-		t.Fatalf("tool name %q is not legal for MCP", got[0])
+}
+
+func TestWorkflowNameFromStartPathUnescapesTheSegment(t *testing.T) {
+	for _, c := range []struct {
+		path string
+		want string
+		ok   bool
+	}{
+		{"/api/workflows/plain/start", "plain", true},
+		{"/api/workflows/a%2Fb/start", "a/b", true},
+		{"/api/workflows/a%7Bb%7D/start", "a{b}", true},
+		{"/api/workflows/{x}/start", "", false},
+		{"/api/workflows/a/b/start", "", false},
+		{"/api/workflows/%zz/start", "", false},
+	} {
+		got, ok := workflowNameFromStartPath(c.path)
+		if got != c.want || ok != c.ok {
+			t.Errorf("workflowNameFromStartPath(%q) = %q, %v; want %q, %v", c.path, got, ok, c.want, c.ok)
+		}
 	}
 }
 

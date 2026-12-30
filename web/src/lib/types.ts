@@ -31,6 +31,13 @@ export interface EventRecord {
   child_input?: string;
   run_id?: string;
   new_input?: string;
+  // A call through a plugin (type 'plugin_call'): engine.EventRecord's plugin_* fields. The input and
+  // output are the plugin's own JSON, as strings. The API has already redacted them.
+  plugin_name?: string;
+  plugin_func?: string;
+  plugin_input?: string;
+  plugin_output?: string;
+  plugin_error?: string;
   created_at?: string;
 }
 
@@ -85,6 +92,8 @@ export interface LlmCallInfo {
   function_name: string;
   usage: TokenUsage;
   cost: number;
+  /** The plugin priced this call from a stand-in rate because its model is not in the price table (cleat#2572). */
+  estimated?: boolean;
 }
 
 export interface CostBreakdown {

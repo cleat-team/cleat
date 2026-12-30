@@ -71,7 +71,15 @@ type scriptedFetcher struct {
 	seen []string
 }
 
+// Fetch is wrapped whole in the replay tape (cleat#5322): a recorded fetch is answered from the recording, so a hit
+// never reaches the script and leaves no row in requestList. A run with no tape calls straight through.
 func (f *scriptedFetcher) Fetch(_ context.Context, method, url, headersJSON, body string) (string, error) {
+	return activeTape.do("Fetch", fetchKey(method, url, headersJSON, body), func() (string, error) {
+		return f.fetch(method, url)
+	})
+}
+
+func (f *scriptedFetcher) fetch(method, url string) (string, error) {
 	key := method + " " + url
 	f.mu.Lock()
 	f.seen = append(f.seen, key)

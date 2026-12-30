@@ -28,6 +28,9 @@ func TestAScopedOperatorKeyReachesOnlyTheRoutesItsScopeNames(t *testing.T) {
 	checked := bare + "/drop-checked"
 	tombstone := bare + "/tombstone"
 	recovery := bare + "/recovery-key"
+	suspendDrained := bare + "/suspend-drained"
+	dropDrained := bare + "/drop-drained"
+	resumeDrained := bare + "/resume-drained"
 
 	type row struct {
 		name   string
@@ -49,6 +52,27 @@ func TestAScopedOperatorKeyReachesOnlyTheRoutesItsScopeNames(t *testing.T) {
 		{"provision, confirm", ScopeProvision, http.MethodPost, confirm, 200},
 		// ...and the step a drop needs first (B3a): suspend, one tenant, canonical form, POST.
 		{"provision, suspend", ScopeProvision, http.MethodPost, suspend, 200},
+		// ...and the drained pair (S5c-2b), beside suspend's. resume-drained is NOT among them: it is the back-out
+		// of a suspend and resume is admin-only for the reason the flag records no author. Its rows are 403 for a
+		// provision key in every method, with the admin key as the control that the route exists.
+		{"provision, suspend-drained", ScopeProvision, http.MethodPost, suspendDrained, 200},
+		{"admin, suspend-drained", ScopeAdmin, http.MethodPost, suspendDrained, 200},
+		{"provision, suspend-drained with GET", ScopeProvision, http.MethodGet, suspendDrained, 403},
+		{"provision, suspend-drained with DELETE", ScopeProvision, http.MethodDelete, suspendDrained, 403},
+		{"provision, suspend-drained with a trailing slash", ScopeProvision, http.MethodPost, suspendDrained + "/", 403},
+		{"provision, suspend-drained with a tail", ScopeProvision, http.MethodPost, suspendDrained + "/x", 403},
+		{"provision, suspend-drained of upper-case id", ScopeProvision, http.MethodPost, "/api/admin/tenants/8D264F39-9C52-4623-AA1D-258C7BCC34D7/suspend-drained", 403},
+		{"provision, drop-drained", ScopeProvision, http.MethodPost, dropDrained, 200},
+		{"admin, drop-drained", ScopeAdmin, http.MethodPost, dropDrained, 200},
+		{"provision, drop-drained with GET", ScopeProvision, http.MethodGet, dropDrained, 403},
+		{"provision, drop-drained with DELETE", ScopeProvision, http.MethodDelete, dropDrained, 403},
+		{"provision, drop-drained with a trailing slash", ScopeProvision, http.MethodPost, dropDrained + "/", 403},
+		{"provision, drop-drained with a tail", ScopeProvision, http.MethodPost, dropDrained + "/x", 403},
+		{"provision, drop-drained of upper-case id", ScopeProvision, http.MethodPost, "/api/admin/tenants/8D264F39-9C52-4623-AA1D-258C7BCC34D7/drop-drained", 403},
+		{"admin, resume-drained", ScopeAdmin, http.MethodPost, resumeDrained, 200},
+		{"provision, resume-drained", ScopeProvision, http.MethodPost, resumeDrained, 403},
+		{"provision, resume-drained with GET", ScopeProvision, http.MethodGet, resumeDrained, 403},
+		{"provision, resume-drained with DELETE", ScopeProvision, http.MethodDelete, resumeDrained, 403},
 		// ...and the read-only plan of what the drop would remove (B3b-1b): GET, one tenant, canonical form.
 		{"provision, drop-plan", ScopeProvision, http.MethodGet, dropPlan, 200},
 		{"provision, drop-checked", ScopeProvision, http.MethodPost, checked, 200},

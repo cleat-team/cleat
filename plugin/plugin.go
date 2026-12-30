@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -231,6 +232,19 @@ type Environment struct {
 	// it, and cleattest, the embedded runner and a plugin's own unit tests do not.
 	EventsLost func(pluginName, reason string, n int64)
 
+	// CountOperation is how a plugin reports an operation it performed that an operator wants a count
+	// of, so the host can expose it where an operator looks (cleat#3874): the worker registers it as
+	// cleat_plugin_operations_total{plugin,tenant_id,operation}. pluginName is the plugin's own name,
+	// tenantID the tenant the operation was for ("" when it has none), operation a short fixed word
+	// (event-triggers uses event_retry_dispatched, event_dead_lettered and awaiter_reconciled) and n how
+	// many. It is called once per occurrence and must not block. operation is never error text, a path or
+	// anything unbounded: the series count is tenants x plugin operations, and tenant is a label on
+	// purpose so that tenants never share a series (cleat#1097).
+	//
+	// NIL MEANS "NOBODY IS COUNTING": the worker sets it, and cleattest, the embedded runner and a
+	// plugin's own unit tests do not, so a plugin must tolerate nil.
+	CountOperation func(pluginName, tenantID, operation string, n int64)
+
 	// HTTPTransport is the egress-guarded RoundTripper a plugin must use for
 	// every outbound HTTP request. cleat#1565.
 	//
@@ -330,6 +344,32 @@ type Environment struct {
 	// the operator didn't ask for enforcement."
 	HostResolver     DomainResolver
 	RequireHostMatch bool
+
+	// GuardedWriteLockColocated says whether the database this plugin's DB reaches is the database that holds
+	// admin.tenants and admin.lock_tenant_incarnation(), so a guarded write can take the tenant's row lock in the
+	// same transaction as its own write (cleat#3552 S5e). The scheduler's `POST /schedules/{id}/set-enabled-guarded`
+	// is the one reader today.
+	//
+	// THE ZERO VALUE IS FALSE, AND FALSE MEANS "ANSWER 501 incarnation_lock_unavailable". A host that does not set
+	// it (an embedding, cleattest, a plugin's own unit test) therefore serves no guarded write, which is the safe
+	// direction: a guarded write on a database that cannot take the lock would be an unguarded one with a
+	// guarantee's name on it.
+	//
+	// SET IT ONLY AFTER PROVING CO-LOCATION BY DATABASE IDENTITY (cluster plus database), never by comparing
+	// connection handles and never by finding the function in the plugin database: a --plugin-db pool can hold a
+	// copy of the function and a matching tenant row and still be a different database from the one the tenant
+	// drop locks.
+	GuardedWriteLockColocated bool
+
+	// AcquireScheduleCoverage starts one request's observation of schedule coverage: the host's fleet-wide
+	// admission gate (cleat#5142), seen through ScheduleCoverage so this package never names an internal type. The
+	// scheduler's `GET /schedules` calls it before it reads and releases what it returns when the reply is written
+	// (see ScheduleListingCoverage for the order).
+	//
+	// NIL NEVER MARKS. A host that does not set it (an embedding, cleattest, a plugin's own unit test, and a worker
+	// with no coverage controller) sends no X-Cleat-Schedules-Guarded header. The host sets it only from the gate;
+	// it is an OBSERVATION of coverage, never derived from the dialect, a flag or the repository's history.
+	AcquireScheduleCoverage func(ctx context.Context) ScheduleCoverage
 
 	// MintOAuthAPIKey records an API key that a plugin minted on an OAuth
 	// login, bound to the identity that logged in and to an expiry, and
@@ -983,4 +1023,56 @@ type HasDeploymentSecretPrefix interface {
 type HasDeploymentSecretRemedyHint interface {
 	Plugin
 	DeploymentSecretRemedyHint() string
+}
+
+// SchedulesGuardedHeader is the response header a schedule listing carries when the worker can say, for this reply, that
+// its guarded `set-enabled-guarded` route is served and the fleet-wide gate observed coverage (cleat#3552 S5e-4). The
+// core `GET /api/schedules` and the scheduler's `GET /schedules` both write it, through ScheduleListingCoverage.
+const SchedulesGuardedHeader = "X-Cleat-Schedules-Guarded"
+
+// ScheduleCoverage is one request's standing with the host's coverage gate. The host's *schedulecoverage.Eligibility
+// satisfies it as it is, so this package names no internal type.
+type ScheduleCoverage interface {
+	// Eligible reports the standing as of the last Acquire or Recheck. It does not look again.
+	Eligible() bool
+	// Recheck looks again, after the read. False is final.
+	Recheck(ctx context.Context) bool
+	// Release ends the request's admission. It is idempotent.
+	Release(ctx context.Context)
+}
+
+// ScheduleListingCoverage is what a schedule listing holds for one request. The zero value holds nothing and never marks.
+//
+// THE ORDER IS THE CONTRACT. Acquire BEFORE the read, MarkIfCovered AFTER the read completes and BEFORE the status is
+// written, Release on every path once the reply is written. Acquiring first and rechecking after is the generation
+// interlock: a generation that changes while the read runs is withheld, never marked.
+type ScheduleListingCoverage struct {
+	cov ScheduleCoverage
+}
+
+// AcquireScheduleListingCoverage asks acquire for a coverage only when wired (the worker serves this backend's guarded
+// route) and acquire is set. A false wired, or a nil acquire, makes no call at all and holds nothing, so a worker that
+// cannot serve the route makes no controller request on its listings.
+func AcquireScheduleListingCoverage(ctx context.Context, wired bool, acquire func(ctx context.Context) ScheduleCoverage) ScheduleListingCoverage {
+	if !wired || acquire == nil {
+		return ScheduleListingCoverage{}
+	}
+	return ScheduleListingCoverage{cov: acquire(ctx)}
+}
+
+// MarkIfCovered sets SchedulesGuardedHeader to "true" iff a coverage is held, it was Eligible when acquired, and Recheck
+// still holds. Call it only for a complete 200, after the read, before the status is written. The header is an observation
+// at reply time, never proof of co-location for a deletion.
+func (c ScheduleListingCoverage) MarkIfCovered(ctx context.Context, h http.Header) {
+	if c.cov == nil || !c.cov.Eligible() || !c.cov.Recheck(ctx) {
+		return
+	}
+	h.Set(SchedulesGuardedHeader, "true")
+}
+
+// Release ends the held coverage's admission, if any. It is safe on the zero value and safe to call twice.
+func (c ScheduleListingCoverage) Release(ctx context.Context) {
+	if c.cov != nil {
+		c.cov.Release(ctx)
+	}
 }

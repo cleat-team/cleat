@@ -565,6 +565,10 @@ type SuspendError struct {
 	Until      time.Time // if non-zero, the workflow should wake at this time
 	NewInput   string    // for continue_as_new: the new input payload
 	NewVersion int       // for continue_as_new with version: the new workflow version
+
+	// ChildWake names the children an await_child, await_any_child or await_all_children suspension is waiting on, so the finalize can wake the parent at
+	// once when one already settled (cleat#3782). Empty for every other suspension.
+	ChildWake ChildWake
 }
 
 func (e *SuspendError) Error() string {
@@ -595,6 +599,9 @@ type SuspendResult struct {
 	// EventWriteFailure is the first non-quota failure to persist a recorded event in this segment (cleat#4160), as text; empty when
 	// there was none. The worker counts it across suspensions (cleat#4167) and does not parse Reason to learn it.
 	EventWriteFailure string
+
+	// ChildWake is SuspendError.ChildWake, carried to the worker's finalize (cleat#3782). Empty for every suspension that is not a child await.
+	ChildWake ChildWake
 }
 
 // ExecutionResult holds the complete outcome of a workflow run.
@@ -761,6 +768,10 @@ type execSession struct {
 	visCount        int
 	// claimStampMs is the carried deadline the WaitForEvent claim in progress took; freshPluginCall writes it onto that claim's record (cleat#5050).
 	claimStampMs int64
+	// waitForEventCall is set by waitForEventLoop around the claim and the await slice it makes, and cleared after each (cleat#5108). A held WaitForEvent
+	// writes plugin_call, await_signals and signal_received rows that no other call counts, so with the flag set freshPluginCall, the timed await and the
+	// delivery count them toward --max-quota-events (see atEventCap). A plain plugin_call or timed await never sees it set, so neither changes.
+	waitForEventCall bool
 
 	// cancelObserved is set once this execution has answered a cancel poll TRUE: fresh, when it recorded the cancellation_observed, or in replay, when it
 	// consumed one. Later polls answer from it and record nothing (cleat#4691). cancelPollAt is the stepCount at which cancelPollOrdinal was last reset, and

@@ -48,6 +48,7 @@ class AllHostCallsCompileTest {
         h.cleatCallHeartbeat("svc", "op", "{}", 1000L);
         h.cleatCallTyped("svc", "op", "{}", String.class);
         h.cleatCallWithRetry("svc", "op", "{}", String.class, new HostCalls.RetryPolicy(3, 100L, 2.0, 5000L, new String[0]));
+        h.cleatCallWithRetry("svc", "op", "{}", new HostCalls.RetryPolicy(3, 100L, 2.0, 5000L, new String[0]));
         h.cleatSend("svc", "op", "{}");
         h.scheduleInvoke("svc", "op", "{}", 1L);
         h.scheduleInvokeMs("svc", "op", "{}", 1000L);
@@ -77,9 +78,13 @@ class AllHostCallsCompileTest {
         h.continueAsNew("{}");
         h.continueAsNewVersioned("{}", 2);
         h.sideEffect("computed");
+        h.deferPhase(true);
+        h.deferPhase(false);
 
         // ---- signals ----
         h.pollCancellation();
+        h.pollCancellationWithReason();
+        h.interruptRequested();
         h.pollSignal("s");
         h.awaitSignals(names, 1L);
         h.awaitSignalsMs(names, 1000L);

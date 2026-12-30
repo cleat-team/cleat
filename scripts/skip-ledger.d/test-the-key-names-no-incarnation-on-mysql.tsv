@@ -1,0 +1,1 @@
+test-go/support	1	^TestTheKeyNamesNoIncarnationOnMySQL$	cleat#3552 S5e-1: auth/a_key_names_no_incarnation_on_mysql_test.go is MySQL-only and skips without CLEAT_TEST_MYSQL, which this job (CLEAT_TEST_DB only) does not set. It runs in the multi-database job that has a MySQL service. Measured by name 2026-12-28, with only CLEAT_TEST_DB set: 1 skip.

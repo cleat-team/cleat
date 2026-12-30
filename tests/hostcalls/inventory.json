@@ -10,13 +10,11 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
-        "wit:durable-defer-phase": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206",
-        "wit:side-effect": "pending: C# binds the direct write publicly as HostCalls.SideEffect(string), but its conformance guest has no side_effect arm #5243"
+        "wit:durable-defer-phase": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206"
       },
       "identities": {
         "wit:continue-as-new-versioned": {
-          "status": "listed",
-          "reason": "pending: HostCalls.ContinueAsNew(input, newVersion) never returns (it throws the suspension), so the can/suspends trace ends at the call where Go and Python continue to the next step #5203"
+          "status": "covered"
         },
         "wit:durable-acquire-lock": {
           "status": "covered"
@@ -43,12 +41,10 @@
           "status": "covered"
         },
         "wit:durable-call-heartbeat": {
-          "status": "listed",
-          "reason": "pending: HostCalls.CallWithHeartbeat refuses an interval under one millisecond before the host call, so the host's code-4 refusal (heartbeat/invalid-interval) is unreachable #5205"
+          "status": "covered"
         },
         "wit:durable-call-retry": {
-          "status": "listed",
-          "reason": "pending: HostCalls.CallWithRetry refuses a policy with no attempts before the host call, so the host's code-4 refusal (retry/max-attempts-refused) is unreachable #5205"
+          "status": "covered"
         },
         "wit:durable-child-workflow": {
           "status": "covered"
@@ -60,15 +56,13 @@
           "status": "covered"
         },
         "wit:durable-continue-as-new": {
-          "status": "listed",
-          "reason": "pending: HostCalls.ContinueAsNew never returns (it throws the suspension), so the can/suspends trace ends at the call where Go and Python continue to the next step #5203"
+          "status": "covered"
         },
         "wit:durable-create-promise": {
           "status": "covered"
         },
         "wit:durable-defer": {
-          "status": "listed",
-          "reason": "pending: HostCalls.Defer returns void, so the id the host minted for the registration (S.value, defer-0) is not observable #5204"
+          "status": "covered"
         },
         "wit:durable-defer-phase": {
           "status": "listed",
@@ -146,11 +140,11 @@
         },
         "wit:durable-wait-for-event": {
           "status": "listed",
-          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event without a C# binding #5202"
+          "reason": "pending: the call row has no cases (no public binding on Go or Python dispatches core:cleat_wait_for_event), and C#'s WaitForEvent (HostCalls.Wait.cs, cleat#5202) has none yet #5181"
         },
         "wit:durable-wait-for-event-resumable": {
           "status": "listed",
-          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event-resumable without a C# binding #5202"
+          "reason": "pending: the row declares D3.answers but its export refuses first (inline gate), and no code-9 re-entry is reachable through the runner; C#'s WaitForEventMs (HostCalls.Wait.cs, cleat#5202) has none yet #5183"
         },
         "wit:durable-workflow-id": {
           "status": "covered"
@@ -174,8 +168,7 @@
           "status": "covered"
         },
         "wit:side-effect": {
-          "status": "listed",
-          "reason": "pending: C# binds the direct write publicly as HostCalls.SideEffect(string), but its conformance guest has no side_effect arm #5243"
+          "status": "covered"
         },
         "wit:side-effect-recorded": {
           "status": "covered"
@@ -427,17 +420,12 @@
       "abi": "core",
       "leg": "required",
       "failure_surface": [
+        "code",
+        "retryable",
         "text"
       ],
-      "failure_gaps": {
-        "code": "pending: crates/cleat-java CleatResult carries only the error message string, so a call failure has no code #5208",
-        "retryable": "pending: crates/cleat-java CleatResult carries only the error message string, so a call failure has no retryable flag #5208"
-      },
-      "expected_unsupported": {
-        "core:cleat_defer_phase": "pending: Java binds it only as the static HostCalls.setDeferPhase, the SDK's own drain bracket, which Defer.runDeferred calls around each drain and a workflow does not call; the guest deliberately has no arm #5242",
-        "core:cleat_interrupt_requested": "pending: the Java SDK has no binding for cleat_interrupt_requested #5210",
-        "core:cleat_side_effect": "pending: Java's HostCalls.sideEffect(String) is the direct write, but its script guest has no side_effect arm yet #5243"
-      },
+      "failure_gaps": {},
+      "expected_unsupported": {},
       "identities": {
         "core:cleat_acquire_lock": {
           "status": "covered"
@@ -458,16 +446,13 @@
           "status": "covered"
         },
         "core:cleat_call": {
-          "status": "listed",
-          "reason": "pending: a failed call reaches the workflow as message text only, so a case that states the failure code departs at outcome@0.code #5208"
+          "status": "covered"
         },
         "core:cleat_call_heartbeat": {
-          "status": "listed",
-          "reason": "pending: a failed call reaches the workflow as message text only, so a case that states the failure code departs at outcome@0.code #5208"
+          "status": "covered"
         },
         "core:cleat_call_retry": {
-          "status": "listed",
-          "reason": "pending: a failed call reaches the workflow as message text only, so a case that states the failure code departs at outcome@0.code (and the retry payload rows, also #5232) #5208"
+          "status": "covered"
         },
         "core:cleat_child_workflow": {
           "status": "covered"
@@ -495,8 +480,7 @@
           "status": "covered"
         },
         "core:cleat_defer_phase": {
-          "status": "listed",
-          "reason": "pending: Java binds it only as the static HostCalls.setDeferPhase, the SDK's own drain bracket, which Defer.runDeferred calls around each drain and a workflow does not call; the guest deliberately has no arm #5242"
+          "status": "covered"
         },
         "core:cleat_delete_cron": {
           "status": "covered"
@@ -508,8 +492,7 @@
           "status": "covered"
         },
         "core:cleat_interrupt_requested": {
-          "status": "listed",
-          "reason": "pending: the Java SDK has no binding for cleat_interrupt_requested #5210"
+          "status": "covered"
         },
         "core:cleat_json_parse": {
           "status": "covered"
@@ -530,8 +513,7 @@
           "status": "covered"
         },
         "core:cleat_poll_cancellation": {
-          "status": "listed",
-          "reason": "pending: pollCancellation drops the cancellation reason, so the cancelled case departs at outcome@0.value #5209"
+          "status": "covered"
         },
         "core:cleat_poll_child": {
           "status": "covered"
@@ -584,8 +566,7 @@
           "status": "covered"
         },
         "core:cleat_side_effect": {
-          "status": "listed",
-          "reason": "pending: Java's HostCalls.sideEffect(String) is the direct write, but its script guest has no side_effect arm yet #5243"
+          "status": "covered"
         },
         "core:cleat_side_effect_recorded": {
           "status": "covered"
@@ -627,7 +608,7 @@
         }
       },
       "method_surface": {
-        "count": 76,
+        "count": 78,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
       },
@@ -844,16 +825,10 @@
       "leg": "required",
       "failure_surface": [
         "code",
+        "retryable",
         "text"
       ],
-      "failure_gaps": {
-        "retryable": "pending: no Rust binding exposes a retryable flag; a failed call reaches the workflow as text, or as RetryPolicyTooLong/OutputTruncated with a code only #5197"
-      },
-      "expected_unsupported": {
-        "core:cleat_defer_phase": "pending: Rust binds it only as the module function set_defer_phase, the SDK's own drain bracket, which the defer drain calls around each drain and a workflow does not call; the guest deliberately has no arm #5242",
-        "core:cleat_interrupt_requested": "pending: the Rust SDK declares no cleat_interrupt_requested import, so the op has no binding #5199",
-        "core:cleat_side_effect": "pending: Rust's HostCalls::side_effect(&str) is the direct write, but its script guest has no side_effect arm yet #5243"
-      },
+      "expected_unsupported": {},
       "identities": {
         "core:cleat_acquire_lock": {
           "status": "covered"
@@ -874,16 +849,13 @@
           "status": "covered"
         },
         "core:cleat_call": {
-          "status": "listed",
-          "reason": "pending: the Rust binding drops the call-error code and returns the failure as message text, so a case that states the failure code departs at outcome@0.code #5197"
+          "status": "covered"
         },
         "core:cleat_call_heartbeat": {
-          "status": "listed",
-          "reason": "pending: the Rust binding drops the call-error code and returns the failure as message text, so a case that states the failure code departs at outcome@0.code #5197"
+          "status": "covered"
         },
         "core:cleat_call_retry": {
-          "status": "listed",
-          "reason": "pending: only RetryPolicyTooLong carries a code, so a case that states another failure code departs at outcome@0.code #5197, and a retry call refused in a defer segment runs on past the stop (close 1 where the template has drain host) #5198"
+          "status": "covered"
         },
         "core:cleat_child_workflow": {
           "status": "covered"
@@ -911,8 +883,7 @@
           "status": "covered"
         },
         "core:cleat_defer_phase": {
-          "status": "listed",
-          "reason": "pending: Rust binds it only as the module function set_defer_phase, the SDK's own drain bracket, which the defer drain calls around each drain and a workflow does not call; the guest deliberately has no arm #5242"
+          "status": "covered"
         },
         "core:cleat_delete_cron": {
           "status": "covered"
@@ -924,8 +895,7 @@
           "status": "covered"
         },
         "core:cleat_interrupt_requested": {
-          "status": "listed",
-          "reason": "pending: the Rust SDK declares no cleat_interrupt_requested import, so the op has no binding #5199"
+          "status": "covered"
         },
         "core:cleat_json_parse": {
           "status": "covered"
@@ -999,8 +969,7 @@
           "status": "covered"
         },
         "core:cleat_side_effect": {
-          "status": "listed",
-          "reason": "pending: Rust's HostCalls::side_effect(&str) is the direct write, but its script guest has no side_effect arm yet #5243"
+          "status": "covered"
         },
         "core:cleat_side_effect_recorded": {
           "status": "covered"
@@ -1042,13 +1011,13 @@
         }
       },
       "method_surface": {
-        "count": 77,
+        "count": 80,
         "source": "scripts/sdk-host-call-coverage.py",
         "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
       },
       "ambient": {
         "outside": {
-          "core:cleat_defer_phase": "the entry wrapper runs run_deferred() before it reports, and run_deferred tells the host the drain has begun and ended with cleat_defer_phase(1) then (0) (crates/cleat-sdk/src/defer.rs:170-174, host_calls.rs:581-584), after the script's return bracket and outside every step",
+          "core:cleat_defer_phase": "the entry wrapper runs run_deferred() before it reports, and run_deferred tells the host the drain has begun and ended with cleat_defer_phase(1) then (0) (crates/cleat-sdk/src/defer.rs:170-174, host_calls.rs:582-587), after the script's return bracket and outside every step",
           "core:cleat_json_stringify": "the #[cleat_entry] wrapper normalises the workflow's result through the host's json_stringify before it writes it (crates/cleat-macro/src/entry.rs:263), after the guest's return bracket and the defer drain, outside every step"
         },
         "in_step": {
@@ -1071,14 +1040,12 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
-        "core:cleat_await_child": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200",
-        "core:cleat_child_workflow": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200",
-        "core:cleat_complete_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201",
-        "core:cleat_defer_phase": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, the SDK's own drain bracket, so no Ctx member an arm can call dispatches it; the guest deliberately has no arm #5239",
+        "core:cleat_await_child": "permanent: TypeScript awaits a child by run id through awaitAll and awaitAny (covered identities) and through ctx.child, which starts and awaits in one call, and that is the intended path; no public member dispatches only core:cleat_await_child, and one would duplicate them",
+        "core:cleat_child_workflow": "permanent: TypeScript starts a child through ctx.child (packages/cleat-ts/index.ts), which starts it and awaits it in one call, and that is the intended path; the single-purpose members are startChildWithOptions (core:cleat_child_workflow_with_options) and awaitAll/awaitAny, which are covered identities, so a public start-alone member would only duplicate them",
+        "core:cleat_complete_update": "permanent: an update is completed by the SDK's own dispatch (dispatchUpdates in groups/updates.ts completes what it polled), and that is the intended path; a public complete-by-request-id member would let user code answer a request the SDK still owns, so no member dispatches core:cleat_complete_update alone",
+        "core:cleat_defer_phase": "permanent: core:cleat_defer_phase is the SDK's own drain bracket, set by drainDefers in the entry wrapper (packages/cleat-ts/index.ts) and mirrored by the guest's inDeferPhase flag, and that is the intended path; a public toggle would let the host's flag and the guest's disagree, so no Ctx member dispatches it",
         "core:cleat_interrupt_requested": "permanent: polled by the plugin's own QuickJS interrupt handler (crates/cleat-js-plugin/src/lib.rs), never through a __cleat_* global (packages/cleat-ts/host-calls.json)",
-        "core:cleat_poll_update": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201",
-        "core:cleat_random": "pending: ctx.random() returns the i64 as a decimal string where Go and Python return a number, which the u64 shape refuses since cleat#5255; the guest has no arm until the SDK's type is decided #5219",
-        "core:cleat_side_effect": "pending: ctx.sideEffect asks __cleat_side_effect_recorded first, and no public member dispatches only the write #5243"
+        "core:cleat_poll_update": "permanent: an update is delivered by the SDK's own dispatch (dispatchUpdates in groups/updates.ts polls, runs the handler and completes in one pass), and that is the intended path; a public poll would take a delivery dispatchUpdates owns, so no member dispatches core:cleat_poll_update alone"
       },
       "ambient": {
         "outside": {
@@ -1109,7 +1076,7 @@
         },
         "core:cleat_await_child": {
           "status": "listed",
-          "reason": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200"
+          "reason": "permanent: TypeScript awaits a child by run id through awaitAll and awaitAny (covered identities) and through ctx.child, which starts and awaits in one call, and that is the intended path; no public member dispatches only core:cleat_await_child, and one would duplicate them"
         },
         "core:cleat_await_promise": {
           "status": "covered"
@@ -1128,7 +1095,7 @@
         },
         "core:cleat_child_workflow": {
           "status": "listed",
-          "reason": "pending: no public member only starts a child or only awaits one by run id; ctx.child (index.ts) does both #5200"
+          "reason": "permanent: TypeScript starts a child through ctx.child (packages/cleat-ts/index.ts), which starts it and awaits it in one call, and that is the intended path; the single-purpose members are startChildWithOptions (core:cleat_child_workflow_with_options) and awaitAll/awaitAny, which are covered identities, so a public start-alone member would only duplicate them"
         },
         "core:cleat_child_workflow_with_options": {
           "status": "covered"
@@ -1139,7 +1106,7 @@
         },
         "core:cleat_complete_update": {
           "status": "listed",
-          "reason": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201"
+          "reason": "permanent: an update is completed by the SDK's own dispatch (dispatchUpdates in groups/updates.ts completes what it polled), and that is the intended path; a public complete-by-request-id member would let user code answer a request the SDK still owns, so no member dispatches core:cleat_complete_update alone"
         },
         "core:cleat_continue_as_new": {
           "status": "covered"
@@ -1155,7 +1122,7 @@
         },
         "core:cleat_defer_phase": {
           "status": "listed",
-          "reason": "pending: TypeScript calls it only from drainDefers inside the entry wrapper, so no Ctx member an arm can call dispatches it; the guest deliberately has no arm #5239"
+          "reason": "permanent: core:cleat_defer_phase is the SDK's own drain bracket, set by drainDefers in the entry wrapper (packages/cleat-ts/index.ts) and mirrored by the guest's inDeferPhase flag, and that is the intended path; a public toggle would let the host's flag and the guest's disagree, so no Ctx member dispatches it"
         },
         "core:cleat_delete_cron": {
           "status": "covered"
@@ -1199,15 +1166,14 @@
         },
         "core:cleat_poll_update": {
           "status": "listed",
-          "reason": "pending: no public member returns the poll answer or completes by request id; dispatchUpdates and registerUpdateHandler (groups/updates.ts) do both internally #5201"
+          "reason": "permanent: an update is delivered by the SDK's own dispatch (dispatchUpdates in groups/updates.ts polls, runs the handler and completes in one pass), and that is the intended path; a public poll would take a delivery dispatchUpdates owns, so no member dispatches core:cleat_poll_update alone"
         },
         "core:cleat_poll_work": {
           "status": "listed",
           "reason": "pending: legacy worker polling handshake has no workflow guest entry #4193"
         },
         "core:cleat_random": {
-          "status": "listed",
-          "reason": "pending: ctx.random() returns the i64 as a decimal string where Go and Python return a number, which the u64 shape refuses since cleat#5255; the guest has no arm until the SDK's type is decided #5219"
+          "status": "covered"
         },
         "core:cleat_register_query_handler": {
           "status": "listed",
@@ -1244,8 +1210,7 @@
           "status": "covered"
         },
         "core:cleat_side_effect": {
-          "status": "listed",
-          "reason": "pending: ctx.sideEffect asks __cleat_side_effect_recorded first, and no public member dispatches only the write #5243"
+          "status": "covered"
         },
         "core:cleat_side_effect_recorded": {
           "status": "covered"

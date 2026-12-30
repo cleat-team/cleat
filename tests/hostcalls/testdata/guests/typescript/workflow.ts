@@ -15,12 +15,14 @@
 // op table in tests/hostcalls/runner/optable.go records the same names and a test reads this file against it.
 //
 // There is deliberately NO arm for an op when no public member dispatches that op's own identity with the case's arguments:
-// child_workflow, await_child, poll_update, complete_update and interrupt_requested. `ctx.child` starts a child AND awaits it,
-// `dispatchUpdates` polls AND completes, and the plugin's interrupt handler polls the interrupt flag without any `__cleat_*` global,
-// so an arm through one of them would dispatch more than the identity under test: a fabricated `ok`, not a conformance result. The
-// step reports `unsupported`, which the leg accepts only for an identity the inventory declares in `expected_unsupported`.
-// There is also no `random` arm. `ctx.random()` dispatches the identity but answers a decimal string by design, so the arm was removed when
-// cleat#5255 made the `u64` shape refuse a quoted number; it is declared pending cleat#5219.
+// child_workflow, await_child, poll_update, complete_update, interrupt_requested and defer_phase. `ctx.child` starts a child AND awaits it,
+// `dispatchUpdates` polls AND completes, the plugin's interrupt handler polls the interrupt flag without any `__cleat_*` global, and the
+// defer-phase flag is the SDK's own drain bracket, so an arm through one of them would dispatch more than the identity under test: a
+// fabricated `ok`, not a conformance result. The step reports `unsupported`, which the leg accepts only for an identity the inventory
+// declares in `expected_unsupported`, each now a `permanent:` record naming the intended path (cleat#5200, #5201, #5239).
+// `random` has an arm since cleat#5219: `ctx.random()` answers a `bigint`, and a bigint cannot cross `JSON.stringify`, so the arm emits it
+// as a number. The result passes through the host's canonical JSON, so the leg sees a number whatever the SDK's type; the exactness of the
+// bigint is pinned by tests/typescript/typescript_random_test.go. A string would be emitted quoted, and the `u64` shape refuses it.
 //
 // ARGUMENTS. A member that takes text gets the case's text unchanged (`callRaw`, `canonical`, `jsonParse`). A member that takes an
 // `unknown` the SDK would encode and accepts a `rawText` gets `rawText(text)`: the case's text unchanged, as Go sends it (cleat#5241,
@@ -191,7 +193,9 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       // host's text (`valueText`), which Go and Python return; `value` is the SDK's decoded form of it (cleat#5211).
       const snap = await ctx.pollChild(str(st, step, "run_id", ""));
       if (snap.status === "pending") return ok({ status: "running" });
-      if (snap.status === "rejected") return ok({ status: "failed" });
+      // cleat#5227: a failed child is an answer with the child's error beside the status, as every guest states it; `reason` is the SDK's own
+      // CleatError, built from the host's message.
+      if (snap.status === "rejected") return ok(document({ status: "failed", error: snap.reason.message }));
       return ok(document({ status: "completed", result: snap.valueText }));
     }
     case "side_effect_recorded": {
@@ -199,6 +203,15 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       const v = str(st, step, "value", "v");
       const got = await ctx.sideEffect(() => v);
       return { kind: "ok", value: got, empty: got === "" };
+    }
+    case "side_effect":
+      // The op under test is the direct write (cleat#5243): no lookup, so on a replay the write is dispatched inside this step's brackets and
+      // the host answers the recorded text whatever is passed. `ctx.sideEffectWrite` is the public member that dispatches only that.
+      return okText(await ctx.sideEffectWrite(str(st, step, "value", "v")));
+    case "random": {
+      const r = ctx.random();
+      // A bigint is emitted as a number. A non-bigint (a string, from a regression) is emitted as it is: quoted, which the `u64` shape refuses.
+      return typeof r === "bigint" ? num(Number(r)) : ok(r);
     }
     case "call":
     case "service":
@@ -295,8 +308,16 @@ async function dispatch(ctx: Ctx, st: State, step: Step, path: string): Promise<
       );
     }
     case "await_any_child": {
-      const won = await ctx.awaitAny(strings(st, step, "run_ids"));
-      return ok(document({ run_id: won.runId, result: won.valueText }));
+      try {
+        const won = await ctx.awaitAny(strings(st, step, "run_ids"));
+        return ok(document({ run_id: won.runId, result: won.valueText }));
+      } catch (e) {
+        // cleat#5227: a failed WINNER is an answer, not a host error. The SDK rejects it with the child's own error tagged with the child it
+        // came from (`childRunId`, groups/children.ts `tag`); a host error is untagged and stays a raise.
+        const runId = (e as { childRunId?: unknown }).childRunId;
+        if (e instanceof Error && typeof runId === "string") return ok(document({ run_id: runId, error: e.message }));
+        throw e;
+      }
     }
     case "await_promise": {
       const got = await ctx.awaitPromise(str(st, step, "promise_id", ""), timeout(st, step, "timeout_ms", 0));

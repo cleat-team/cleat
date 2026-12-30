@@ -1,0 +1,1 @@
+test-go/commands	1	^TestAGuardedScheduleRoutesAnswer501OnMySQLAndWriteNothing$	cleat#3552 S5e-2: cmd/cleat-worker/a_guarded_schedule_route_is_served_only_on_its_tenant_database_test.go's MySQL leg skips as a whole without CLEAT_TEST_MYSQL, which this job (CLEAT_TEST_DB only) does not set. Measured by name 2026-12-28 with only CLEAT_TEST_POSTGRES set: 1 skip.

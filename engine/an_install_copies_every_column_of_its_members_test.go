@@ -632,6 +632,8 @@ func runAnInstallCopiesEveryColumn(t *testing.T, rig *libInstallRig) {
 		}
 	})
 
+	runAnInstallChecksCapabilityAdmission(t, rig, newLibrary, bundle, defRows, installRow, assertNothingWritten)
+
 	t.Run("a bad name or bundle version is refused before any statement", func(t *testing.T) {
 		for _, bad := range [][2]string{{"", "1.0.0"}, {"a/b", "1.0.0"}, {"lib", ""}, {"lib", "1 0"}, {strings.Repeat("a", 129), "1.0.0"}} {
 			if _, err := rig.store(tenantA).InstallLibraryBundle(ctx, InstallLibraryRequest{Library: bad[0], BundleVersion: bad[1]}); err == nil {

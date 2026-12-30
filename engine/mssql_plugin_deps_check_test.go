@@ -8,7 +8,7 @@ import (
 	"github.com/cleat-team/cleat/engine/testutil"
 )
 
-// TestPluginDepsRejectsNonJSON pins migration 036.
+// TestPluginDepsRejectsNonJSON pins the SQL Server plugin_deps ISJSON check (the retired 036_plugin_deps_isjson.sql).
 //
 // plugin_deps was the one JSON column SQL Server did not validate. PostgreSQL
 // (JSONB) and MySQL (JSON) both reject invalid JSON outright, and SQL Server's

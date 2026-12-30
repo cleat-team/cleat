@@ -177,6 +177,8 @@ func TestDeployOutputIsPinned(t *testing.T) {
 			"Deployed workflow \"wf\" version 2 (5 bytes) to queue \"gpu\"\n  Metadata: wf v2 (ABI: 1, min ver: 1, plugins: " + formatPluginDeps(metaDigest) + ")\n  Source digest: d1\n", ""},
 		{"success with metadata, no digest", req(meta), deployResult{Version: 2, Outcome: deployUpdated}, nil, 0,
 			"Deployed workflow \"wf\" version 2 (5 bytes) to queue \"gpu\"\n  Metadata: wf v2 (ABI: 1, min ver: 1, plugins: " + formatPluginDeps(meta) + ")\n", ""},
+		{"success replaced", req(meta), deployResult{Version: 2, Outcome: deployUpdated, Replaced: true}, nil, 0,
+			"Deployed workflow \"wf\" version 2 (5 bytes) to queue \"gpu\"\n  Replaced the existing definition: version 2 held different bytes.\n  Metadata: wf v2 (ABI: 1, min ver: 1, plugins: " + formatPluginDeps(meta) + ")\n", ""},
 		{"success without metadata", req(nil), deployResult{Version: 1, Outcome: deployCreated}, nil, 0,
 			"Deployed workflow \"wf\" version 1 (5 bytes) to queue \"gpu\"\n", ""},
 		{"unchanged", req(meta), deployResult{Version: 2, Outcome: deployUnchanged, NoOp: unchanged}, nil, 0,
@@ -298,6 +300,7 @@ func deployTestFlagSet() *flag.FlagSet {
 	fs.Bool("dry-run", false, "")
 	fs.Bool("allow-missing-plugins", false, "")
 	fs.Bool("allow-missing-capabilities", false, "")
+	fs.Bool("allow-no-entry-point", false, "")
 	fs.String("worker-url", "", "")
 	fs.Bool("force", false, "")
 	return fs
@@ -336,6 +339,10 @@ func TestADeployRequestCarriesEachFlagInItsField(t *testing.T) {
 	r = build(t, []string{"--allow-missing-plugins"}, "", nil, none, nil)
 	if r.Force || !r.AllowMissingPlugins {
 		t.Errorf("--allow-missing-plugins: %+v", r)
+	}
+	r = build(t, []string{"--allow-no-entry-point"}, "", nil, none, nil)
+	if r.Force || r.AllowMissingPlugins || !r.AllowNoEntryPoint {
+		t.Errorf("--allow-no-entry-point: %+v", r)
 	}
 	if r = build(t, []string{"--max-history-length", "7"}, "", nil, none, nil); r.MaxHistory != 7 {
 		t.Errorf("--max-history-length 7: %+v", r)

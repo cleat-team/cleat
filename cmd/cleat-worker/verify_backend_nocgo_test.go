@@ -43,7 +43,7 @@ func TestAWorkerWithoutWasmtimeRefusesAndSaysWhatToDo(t *testing.T) {
 		"no C compiler",
 		"build-essential",
 		"gcc alone is not enough",
-		"GOTOOLCHAIN=go1.27.3",
+		"GOTOOLCHAIN=go1.27.5",
 		"releases",
 	} {
 		if !strings.Contains(out.String(), want) {

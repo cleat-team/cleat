@@ -129,8 +129,8 @@ replay; so is a sleep taken with `h.DurableSleep()` (`h.sleep()` in Python).
 
 **Which path a guest takes follows its artifact, not its language**: `isComponentWasm` in `engine/backend_wasmtime.go` sends a Component Model binary down
 the component path and anything else down the core-module path. Python and C# ship components; Go ships a core module; Rust's guest is a
-`wasm32-unknown-unknown` core module (`tests/cross-language`), where what `Instant::now` does was **not looked at**; Java and JavaScript were **not
-checked**. So the heading's claim is as wide as the two rows above it, and no wider.
+`wasm32-unknown-unknown` core module (`tests/cross-language`), where what `Instant::now` does was **not looked at**; JavaScript (the TypeScript guest) was looked at once, 2026-12-09 (cleat#4430): there is no
+`performance` in the guest, and `Date.now()` returns the recorded value on a run and on its replay; a Java guest cannot read one at all (`System.nanoTime` fails to load, measured with TeaVM 0.10.2, cleat#4429; see J021 below). So the heading's claim is as wide as the two rows above it, and no wider.
 
 **Why the component path is not simply pinned.** A shadow of that interface replaces all of it, and the interface also exports `subscribe-instant` and
 `subscribe-duration`, which return `pollable` resources the host cannot supply from outside the WASI implementation it links. Measured: a guest
@@ -140,21 +140,21 @@ implementation was not found in the linker`. So the clock stays real and the too
 **What to write instead.** Take two `h.Now()` readings and subtract them for an elapsed time, sleep with the durable sleep, and do not loop on a
 monotonic deadline.
 
-**What `cleat vet` says**, per language (what it refuses and what it does not):
+**What the tooling refuses**, per language (`cleat vet`, and `cleat build`, which refuses on the same findings; TypeScript is gated by a different checker, in its row):
 
 | language | refused or flagged |
 |---|---|
-| Python | `time.sleep` (PY004, error, through an alias too); `time.time` (PY005, error); **`time.monotonic`, `monotonic_ns`, `perf_counter`, `perf_counter_ns`, `process_time`, `process_time_ns` (PY016, warning)**; **`select.select` and a blocking `queue.Queue.get` (PY017, warning)** |
-| C# | `Stopwatch` (CV006), `Environment.TickCount` and `TickCount64` (CV007), `Thread.Sleep` (CV005) |
+| Python | `time.sleep` (PY004, error, through an alias too); `time.time` (PY005, error); **`time.monotonic`, `monotonic_ns`, `perf_counter`, `perf_counter_ns`, `process_time`, `process_time_ns` (PY016, error)**; **`select.select` and a blocking `queue.Queue.get` (PY017, warning)** |
+| C# | `Stopwatch` (CV006), `Environment.TickCount` and `TickCount64` (CV007), `Thread.Sleep` (CV005), `Task.Delay` (CV002) |
 | Go | `time.Now` (E003), `time.Sleep` (E004), `time.After`, `NewTicker`, `NewTimer` (E014) |
-| Rust | `std::time::Instant::now` (R005) |
-| Java | `System.currentTimeMillis` (J001), `Thread.sleep` (J003), and `System.nanoTime` (J021, error: the host does not provide it, so the module fails to load) |
-| TypeScript | no vet exists |
+| Rust | `std::time::Instant::now` and `std::time::SystemTime::now` (R005), and anything under `std::thread` (R006, including `std::thread::sleep`) |
+| Java | `System.currentTimeMillis` (J001), `Thread.sleep` (J003), and `System.nanoTime` (J021, error: the host does not provide it, so the module fails to load), `java.time.Clock` and `java.time.Instant` (J007), `java.util.Timer` (J012) |
+| TypeScript | `cleat vet --lang ts` has no rule: it exits 2 with a statement of why (`cmd/cleat/vet_ts.go`). The gate is `cleat build --target ts`, which runs `cleat-ts-check` (`packages/cleat-ts/build.sh`) and refuses the timers `setTimeout`, `setInterval`, `setImmediate`, `clearTimeout`, `clearInterval` (TS001), `WeakRef` and `FinalizationRegistry` (TS002), `performance` and `crypto` (TS003), `SharedArrayBuffer` and `Atomics` (TS004), `fetch`, `XMLHttpRequest`, `WebSocket`, `process` and `require` (TS005), and `Intl` (TS006) (`cmd/cleat-ts-check/scan.go`). Not refused but shimmed: `Date.now()` and `new Date()` read the host's recorded clock, and `Math.random()` the host's recorded random value (`crates/cleat-js-plugin/src/shims.js`) |
 
-PY016 is a warning, not an error, so it never refuses a build that runs today. It looks at what the workflow executes. A module-level
+PY016 is an error (cleat#5310): **a Python workflow that reads the monotonic or process-time clock no longer builds**. It was a warning until 0.8.1 (cleat#4396), and a workflow that built then is now refused until it uses `h.now()`. It looks at what the workflow executes. A module-level
 `T0 = time.monotonic()` is **not** flagged: componentize-py runs module code while it builds, so both runs read the same value (measured, `2.607878167`
 twice). A module-level *reference*, `clock = time.perf_counter`, is flagged where it is called, because that reads the real clock at run time (measured,
-`0.0199` then `0.0109`). `time.process_time()` is not a monotonic clock but is flagged for the same reason: two runs read `-2.0412` and `-2.0397` seconds, negative on both. **Not measured:** the monotonic clock in Rust and TypeScript guests. A Java guest cannot read one at all: `System.nanoTime` compiles to an import the host does not define, so the module fails to load (measured with TeaVM 0.10.2, cleat#4429).
+`0.0199` then `0.0109`). `time.process_time()` is not a monotonic clock but is flagged for the same reason: two runs read `-2.0412` and `-2.0397` seconds, negative on both. **Not measured:** the monotonic clock in a Rust guest. In a TypeScript guest it was measured 2026-12-09 (cleat#4430, `cmd/cleat/vet_ts.go`): `performance` is undefined, and `Date.now()` returns the recorded value on a run and on its replay. A Java guest cannot read one at all: `System.nanoTime` compiles to an import the host does not define, so the module fails to load (measured with TeaVM 0.10.2, cleat#4429).
 
 **Python's `time.sleep` is not bounded by the instance timeout.** The sleep is a host-side wait on a WASI pollable, and epoch interruption fires only while guest code is executing, so the timeout cannot stop it. Measured once for cleat#4396 and recorded in cleat#4403: a 0.5 s `time.sleep` under a 150 ms instance timeout ran its full 524 ms, and the run failed only after the sleep returned. A `time.sleep(3600)` would therefore hold its execution slot for an hour, whatever `--wasm-instance-timeout` says. `cleat vet` refuses it (PY004, an error, through an alias too). `h.sleep()` is the durable sleep: it is recorded, so replay does not wait again.
 

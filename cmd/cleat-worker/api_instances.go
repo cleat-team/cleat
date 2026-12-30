@@ -3,7 +3,6 @@ package main
 import (
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/cleat-team/cleat/engine"
 )
@@ -13,12 +12,16 @@ import (
 // An empty remainder is a 400 here, not a list: this family has no collection,
 // and that answer is preserved rather than folded into the walk's 404.
 func (s *apiServer) handleInstancesRoutes(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, instancesSubtreeRoute.pattern)
-	if path == "" || path == "/" {
+	parts, ok := routeSegments(r, instancesSubtreeRoute.pattern)
+	if !ok {
+		s.writeError(w, 404, "not found")
+		return
+	}
+	if len(parts) == 0 {
 		s.writeError(w, 400, "bad request")
 		return
 	}
-	s.walkFamily(instancesSubtreeRoute, w, r, path, nil)
+	s.walkFamily(instancesSubtreeRoute, w, r, parts, nil)
 }
 
 // handleGetInstanceEvents returns paginated event history for a workflow instance.

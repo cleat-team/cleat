@@ -719,7 +719,7 @@ after `goreleaser` on every `v*` tag push:
    which overrides `Chart.yaml` at package time — the tracked file's
    `0.1.0` is never edited for a release.
 2. Rewrites `charts/cleat/values.yaml`'s `image.tag` (also only in this
-   ephemeral checkout, never committed) from `latest` to the release tag —
+   ephemeral checkout, never committed) from `""` (which renders `v<appVersion>`) to the release tag —
    `vX.Y.Z`, matching the tag the `cleat-worker` image was just pushed
    under in the `goreleaser` job. A bare `helm install` then deploys the
    worker this chart was tested against, not whatever `latest` resolves to
@@ -1063,12 +1063,12 @@ Once CI completes:
    cached copy cannot make a broken release look installable:
 
 ```bash
-GOMODCACHE=$(mktemp -d) GOFLAGS=-mod=mod GOWORK=off GOTOOLCHAIN=go1.27.3 \
+GOMODCACHE=$(mktemp -d) GOFLAGS=-mod=mod GOWORK=off GOTOOLCHAIN=go1.27.5 \
   go install github.com/cleat-team/cleat/cmd/cleat@vX.Y.Z
 cleat version  # should show vX.Y.Z
 ```
 
-`GOTOOLCHAIN=go1.27.3` matters too: an install by version links the library the wasmtime-go module ships, which Go 1.27.4 and newer refuse (README, "From source"). It is a statement about the install path, not the Go that built the release.
+`GOTOOLCHAIN=go1.27.5` matters too: an install by version links the library the wasmtime-go module ships, which Go 1.27.4 alone refused and 1.27.5 links (README, "From source"; cleat#4954). It is a statement about the install path, not the Go that built the release.
 
 `GOWORK=off` matters: this repo has a committed `go.work`, and with the
 workspace active `go install` resolves modules from the local tree rather than

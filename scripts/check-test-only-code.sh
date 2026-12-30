@@ -30,8 +30,10 @@
 #   scripts/check-test-only-code.sh --update     # rewrite the baseline
 #
 # The baseline exists because there is a backlog. New entries fail the build;
-# clearing the existing ones is tracked in IMPROVEMENT-PLAN.md. Removing an
-# entry from the baseline (by wiring the code up or deleting it) never fails.
+# clearing the existing ones is tracked in IMPROVEMENT-PLAN.md. Removing a line
+# from the baseline never fails, but wiring a symbol up while its line stays
+# DOES: the scan no longer reports it, so the line is stale (stale_entries,
+# cleat#1746) and the line has to go in the same change.
 
 set -uo pipefail
 
@@ -178,7 +180,7 @@ scan() {
   while IFS= read -r m; do
     [ -n "$m" ] || continue
     # GOWORK=off below is the point of this pass: each module must resolve on its own requirements, without the workspace's help. It also drops go.work's
-    # replace of the wasmtime-go module, so a cgo analysis would link the library the module ships, which Go 1.27.4 and newer refuse ("disallowed LTO
+    # replace of the wasmtime-go module, so a cgo analysis would link the library the module ships, which Go 1.27.4 refused ("disallowed LTO
     # section ... (compile)", cleat#3701). A module that requires wasmtime-go therefore gets a ONE-MODULE workspace carrying only that module and that one
     # replace, in the temp dir: its own requirements are still what is resolved (no sibling module can supply a missing one), and only the library is the
     # prepared one (scripts/wasmtime-archive.sh). A `-modfile` copy of go.mod was tried first and does not work: staticcheck runs go commands outside the

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -63,6 +64,15 @@ type wasmMeta struct {
 type wasmtimeBackend struct {
 	engine  *wasmtime.Engine
 	handler HostHandler // current execution session
+
+	// guestStderrSink and guestStderrBudget are where a guest's stderr goes and how much of it is kept (cleat#5301). nil and 0 mean os.Stderr and
+	// DefaultWasmtimeGuestStderrBytes; nothing in production sets either, they are the seam the tests use to read what a guest wrote. Copied by
+	// PerExecution, which is the one that runs.
+	guestStderrSink   io.Writer
+	guestStderrBudget int
+	// guestStderrs are the writers THIS execution installed: one per store, which is what makes "per execution attempt" the unit of the budget.
+	// Execute resets it. Per-execution, like budget.
+	guestStderrs []*guestStderr
 
 	// wasiMonotonicNs backs CLOCK_MONOTONIC handed to WASI, and
 	// wasiMonotonicStart is the instant it counts from. Per-execution, same as
@@ -125,19 +135,20 @@ type wasmtimeBackend struct {
 	// "Do NOT close the module" rule below, and why the bound counts entries
 	// rather than bytes.
 	moduleCache  *moduleLRU
-	components   *componentCache // compiled components, in moduleCache's LRU (cleat#3748); PerExecution must copy it
-	compileLocks *sync.Map       // per-key *sync.Mutex to serialize compilation
+	components   *componentCache   // compiled components, in moduleCache's LRU (cleat#3748); PerExecution must copy it
+	compileLocks *compileLockTable // per-key lock serializing compilation; an entry lives only while that key is compiling or awaited (cleat#5302)
 
 	// componentCompileSem lets ONE component compile run at a time in this worker's container, whichever way it is compiled (in this process, in a precompile child, or in this process
 	// after the child failed). compileLocks stops two runs compiling the SAME component and nothing stops two DIFFERENT ones, so a cold start that claims runs of six distinct Python
 	// components compiled six at once: measured 2026-11-23 in a 2Gi container, 40 MiB to the limit in 17 seconds and OOM-killed. A nil channel (a backend built without one) is no limit. Shared
-	// by every PerExecution copy, like compileLocks.
+	// by every PerExecution copy, like compileLocks. A core module's compile takes the same slot (compileModuleMiss) but only when a precompiler or a headroom check is set: a library backend
+	// with neither compiles core modules in parallel and unbounded, as it always did.
 	componentCompileSem chan struct{}
 
-	// compileHeadroom, when non-nil, refuses an in-process component compile the container has no memory left for (WithWasmtimeCompileHeadroom). Shared by every PerExecution copy.
+	// compileHeadroom, when non-nil, refuses an in-process component or core module compile the container has no memory left for (WithWasmtimeCompileHeadroom). Shared by every PerExecution copy.
 	compileHeadroom *compileHeadroom
 
-	// precompiler, when non-nil, compiles components in a child process (WithWasmtimeComponentPrecompile). Shared by every PerExecution copy; the root backend owns its directory.
+	// precompiler, when non-nil, compiles components and core modules in a child process (WithWasmtimeComponentPrecompile). Shared by every PerExecution copy; the root backend owns its directory.
 	precompiler *componentPrecompiler
 	metaCache   *sync.Map // per-key *wasmMeta (envNeeded, hasWasi, language)
 
@@ -235,7 +246,7 @@ func NewWasmtimeBackend(ctx context.Context, opts ...WasmtimeOption) (*wasmtimeB
 		engine:              eng,
 		moduleCache:         moduleCache,
 		components:          newComponentCache(moduleCache),
-		compileLocks:        new(sync.Map),
+		compileLocks:        newCompileLockTable(),
 		componentCompileSem: make(chan struct{}, 1),
 		compileHeadroom:     bcfg.compileHeadroom,
 		metaCache:           new(sync.Map),
@@ -368,6 +379,9 @@ func (b *wasmtimeBackend) PerExecutionWithMemoryLimit(tenantInstanceTimeout time
 		// workflows to slog.Default(), which is the bug this field exists to
 		// fix -- and it would do so while the root backend looked correct.
 		logger: b.logger,
+		// Copied like the logger: a copy that dropped them would send a test's guest stderr to the real one while the root looked right.
+		guestStderrSink:   b.guestStderrSink,
+		guestStderrBudget: b.guestStderrBudget,
 	}
 }
 
@@ -806,6 +820,38 @@ const (
 	wasmtimeOutOfFuelTrapText = "all fuel consumed by WebAssembly"
 )
 
+// loadOrCompileModule returns the compiled module for wKey, compiling it only if no
+// execution has already. Compiles of one key are serialised through compileLocks, whose
+// entry is gone again once nobody compiles or awaits that key (cleat#5302).
+func (b *wasmtimeBackend) loadOrCompileModule(wKey string, wasmBytes []byte, compileStart time.Time) (*wasmtime.Module, error) {
+	// Fast path: module already cached.
+	if cached, ok := b.moduleCache.load(wKey); ok {
+		if DebugTiming {
+			fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile CACHE HIT elapsed=%dms\n", time.Since(compileStart).Milliseconds())
+		}
+		return cached, nil
+	}
+	// Slow path: serialize compilation per unique WASM binary.
+	release := b.compileLocks.acquire(wKey)
+	defer release()
+	// Double-check: another goroutine may have compiled while we waited.
+	if cached, ok := b.moduleCache.load(wKey); ok {
+		if DebugTiming {
+			fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile WAIT THEN HIT elapsed=%dms\n", time.Since(compileStart).Milliseconds())
+		}
+		return cached, nil
+	}
+	module, err := b.compileModuleMiss(wKey, wasmBytes)
+	if DebugTiming {
+		fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile CACHE MISS elapsed=%dms\n", time.Since(compileStart).Milliseconds())
+	}
+	if err != nil {
+		return nil, fmt.Errorf("host: compile: %w", err)
+	}
+	b.moduleCache.store(wKey, module, len(wasmBytes))
+	return module, nil
+}
+
 // Execute compiles, instantiates, and runs a core WASM module via wasmtime.
 //
 // The session provides the HostHandler for all host function calls. The
@@ -816,6 +862,20 @@ const (
 // high offset (10 MB) for input/output buffers and uses the same encoding
 // conventions for export return values.
 func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPoint string, input json.RawMessage, session HostHandler) (*ExecResult, error) {
+	wKey := moduleCacheKey(wasmBytes)
+
+	// A core module is compiled BEFORE the store is configured, as a component is (component_cgo.go, cleat#3746). A cold compile can wait on another compile for up to the precompile
+	// timeout and then run for as long, and none of that belongs to the guest: configureStore starts the guest's wall-clock and instance budgets, so a compile after it would start a guest on
+	// a deadline the compile had already spent. Compiled first, a spent deadline reaches configureStore's own check and the guest never starts. A cached module costs a map lookup here.
+	var module *wasmtime.Module
+	if !isComponentWasm(wasmBytes) {
+		var err error
+		if module, err = b.loadOrCompileModule(wKey, wasmBytes, time.Now()); err != nil {
+			return nil, err
+		}
+		// Do NOT close the module: it's cached and shared.
+	}
+
 	t0 := time.Now()
 
 	// Create per-execution store with WASI configuration.
@@ -825,6 +885,7 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 	b.interruptRequested = false
 	b.interruptArm = 0
 	b.interruptUnwindGranted = false
+	b.guestStderrs = nil
 	defer func() { b.store = nil }()
 	execTimeout, err := b.configureStore(ctx, store)
 	if err != nil {
@@ -863,7 +924,6 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 	// Skip for modules that don't import from WASI (AS, Rust cdylib, TeaVM)
 	// to avoid wasmtime-go v44 nil pointer dereference during fn.Call.
 	// Look up or populate cached per-WASM metadata (envNeeded, hasWasi, language).
-	wKey := moduleCacheKey(wasmBytes)
 	var meta *wasmMeta
 	if cached, ok := b.metaCache.Load(wKey); ok {
 		meta = cached.(*wasmMeta)
@@ -881,11 +941,6 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 	b.envNeeded = meta.envNeeded
 	b.multiMemory = meta.multiMemory
 	needsWasi := meta.hasWasi
-	if needsWasi {
-		wasiConfig := wasmtime.NewWasiConfig()
-		wasiConfig.InheritStderr()
-		store.SetWasi(wasiConfig)
-	}
 
 	// Wrap context so host functions can find the session.
 	ctx = withHandler(ctx, session)
@@ -930,43 +985,17 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 		return b.ExecuteComponentCGo(ctx, wasmBytes, entryPoint, []byte(input), OutBufSize)
 	}
 
-	// Compile the WASM module (cached by xxhash key, computed above).
-	compileStart := time.Now()
-
-	var module *wasmtime.Module
-
-	// Fast path: module already cached.
-	if cached, ok := b.moduleCache.load(wKey); ok {
-		module = cached
-		if DebugTiming {
-			fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile CACHE HIT elapsed=%dms\n", time.Since(compileStart).Milliseconds())
+	// A core module's stderr is bounded here (cleat#5301). This is AFTER the component dispatch on purpose: wasm.HasWasiImports is a substring test, and
+	// a componentized guest contains the bytes of wasi_snapshot_preview1 (the real Python component, 25 times), so needsWasi is true for it too, and
+	// installing here first would give a component's store two writers when only ExecuteComponentCGo's is ever used. Nothing between the old position
+	// and this one depends on WASI.
+	if needsWasi {
+		if err := b.installGuestWasi(store, nil, nil); err != nil {
+			return nil, err
 		}
-	} else {
-		// Slow path: serialize compilation per unique WASM binary.
-		muI, _ := b.compileLocks.LoadOrStore(wKey, new(sync.Mutex))
-		mu := muI.(*sync.Mutex)
-		mu.Lock()
-		// Double-check: another goroutine may have compiled while we waited.
-		if cached, ok := b.moduleCache.load(wKey); ok {
-			module = cached
-			if DebugTiming {
-				fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile WAIT THEN HIT elapsed=%dms\n", time.Since(compileStart).Milliseconds())
-			}
-		} else {
-			var err error
-			module, err = wasmtime.NewModule(b.engine, wasmBytes)
-			if DebugTiming {
-				fmt.Fprintf(os.Stderr, "TIMING: wasmtime compile CACHE MISS elapsed=%dms\n", time.Since(compileStart).Milliseconds())
-			}
-			if err != nil {
-				mu.Unlock()
-				return nil, fmt.Errorf("host: compile: %w", err)
-			}
-			b.moduleCache.store(wKey, module, len(wasmBytes))
-		}
-		mu.Unlock()
 	}
-	// Do NOT close the module — it's cached and shared.
+
+	// The module was compiled (or found cached) at the top of Execute, before the store was configured.
 
 	// Create linker and register host functions.
 	linker := wasmtime.NewLinker(b.engine)
@@ -983,9 +1012,10 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 	t2 := time.Now()
 
 	// Instantiate the module.
-	// Arm here rather than relying on configureStore's deadline: on a cold
-	// module everything above -- compilation included -- happened after that
-	// deadline was set, and came out of the guest's budget.
+	// Arm here rather than relying on configureStore's deadline: everything
+	// above -- the metadata scan, the WASI setup, the host-function linking --
+	// happened after that deadline was set, and came out of the guest's budget.
+	// (A core module's compile no longer does: it runs before configureStore.)
 	b.budget.arm()
 
 	instance, err := linker.Instantiate(store, module)
@@ -1285,7 +1315,7 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 
 	callElapsed := time.Since(t4)
 	if DebugTiming {
-		fmt.Fprintf(os.Stderr, "TIMING-WASMTIME: lang=%s preStart=%d call=%d total=%d ms (store=%d compileLink=%d instantiate=%d)\n",
+		fmt.Fprintf(os.Stderr, "TIMING-WASMTIME: lang=%s preStart=%d call=%d total=%d ms (store=%d link=%d instantiate=%d; a core module compile is before t0 and is in none of them)\n",
 			meta.language,
 			t3.Sub(t0).Milliseconds(),
 			callElapsed.Milliseconds(),

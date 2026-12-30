@@ -115,9 +115,10 @@ func scratchDatabaseName(t *testing.T) string {
 // docker-entrypoint-initdb.d does with the mounted directory, and what
 // docs/explanation/postgresql-schema.md tells an operator to do by hand.
 //
-// It deliberately does NOT use engine/testutil: the point is to exercise the
-// shipped path, so borrowing the test harness's schema setup would defeat the
-// test entirely.
+// It deliberately avoids engine/testutil's schema setup (TestDB, SuiteTestDB):
+// the point is to exercise the shipped path, so borrowing the test harness's
+// schema setup would defeat the test entirely. The file does import testutil,
+// for the stale-database sweep (SweepStaleTestDatabases) and nothing else.
 func bootstrapScratchDB(t *testing.T) *sql.DB {
 	t.Helper()
 
@@ -128,7 +129,7 @@ func bootstrapScratchDB(t *testing.T) *sql.DB {
 	}
 	defer admin.Close()
 	// This file deliberately does not call testutil.TestDB (see the package
-	// doc comment above) so it has to reproduce, not inherit, the
+	// doc comment above; it imports testutil only for the sweep) so it has to reproduce, not inherit, the
 	// configured-vs-default distinction TestDB makes centrally
 	// (engine/testutil/schema.go). Before this fix, this Ping used a bare
 	// t.Skipf regardless of why the connection failed -- the exact bug
@@ -252,7 +253,8 @@ func BootstrapScratchDB(t *testing.T) *sql.DB {
 
 // testutilPostgresDSN resolves the Postgres DSN with the same env-var
 // precedence testutil.PostgresTestDSN uses. Duplicated rather than imported so
-// that this file has no dependency on the test harness it is auditing.
+// that this file's schema setup does not depend on the test harness it is
+// auditing (the file still imports testutil for the stale-database sweep).
 func testutilPostgresDSN(t *testing.T) string {
 	t.Helper()
 	if v := os.Getenv("CLEAT_TEST_POSTGRES"); v != "" {
@@ -270,7 +272,7 @@ func testutilPostgresDSN(t *testing.T) string {
 // `configured` check in testutil.TestDB (engine/testutil/schema.go) --
 // duplicated rather than imported for the same reason testutilPostgresDSN
 // is: this file exercises the shipped migrations independent of the test
-// harness it is auditing.
+// harness's schema setup, which it is auditing.
 func postgresConfiguredForTest() bool {
 	return os.Getenv("CLEAT_TEST_POSTGRES") != "" || os.Getenv("CLEAT_TEST_DB") != ""
 }

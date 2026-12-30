@@ -58,7 +58,7 @@ tenants. Without it, tenant isolation relies on every query including
 
 Create a `plugin.json` in your plugin directory describing the plugin's host
 functions. See the [plugin developer guide](plugin-developer-guide.md) for
-the manifest format, and the [llm plugin.json](../plugins/llm/plugin.json) as a
+the manifest format, and the [llm plugin.json](../../../plugins/llm/plugin.json) as a
 reference example.
 
 **Before** (hand-written registration):

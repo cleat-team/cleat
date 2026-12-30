@@ -999,4 +999,41 @@ class CleatTestEnvTest {
         assertEquals("plugin-not-stubbed", result,
             "pluginCall should not match cleatCall stubs — they use separate registries");
     }
+
+    // ======================================================================
+    // Host call-error code survives the typed wrappers (cleat#5208)
+    // ======================================================================
+    // Only HostCallsBridge runs HostCalls' own typed bodies, so these are the
+    // tests that see a typed wrapper drop the code.
+
+    @Test
+    void testCodeSurvivesPluginCallTyped() {
+        env.expectPluginCall("llm", "chat").respondError("boom", 3);
+        String result = env.execute(h -> {
+            CleatResult<String> r = h.pluginCallTyped("llm", "chat", "{}", String.class);
+            return r.getError() + "|" + r.getErrorCode();
+        });
+        assertEquals("boom|3", result);
+    }
+
+    @Test
+    void testCodeSurvivesCleatCallTyped() {
+        env.expectCall("svc", "op").respondError("boom", 3);
+        String result = env.execute(h -> {
+            CleatResult<String> r = h.cleatCallTyped("svc", "op", "{}", String.class);
+            return r.getError() + "|" + r.getErrorCode();
+        });
+        assertEquals("boom|3", result);
+    }
+
+    @Test
+    void testCodeSurvivesTheGenericCleatCallWithRetry() {
+        env.expectCall("svc", "op").respondError("boom", 3);
+        String result = env.execute(h -> {
+            CleatResult<String> r = h.cleatCallWithRetry("svc", "op", "{}", String.class,
+                new HostCalls.RetryPolicy(3, 100L, 2.0, 5000L, new String[0]));
+            return r.getError() + "|" + r.getErrorCode();
+        });
+        assertEquals("boom|3", result);
+    }
 }

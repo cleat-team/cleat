@@ -286,6 +286,7 @@ var suspendResultFields = map[string]string{
 	"Deferrals":            "not read from SuspendResult by the worker (the table is returned separately); see exemptFromHold[deferrals]",
 	"ContinueAsNewHandled": "continue_as_new only, which is not a wait and is never held",
 	"NewRunID":             "continue_as_new only, which is not a wait and is never held",
+	"ChildWake":            "READ by the worker through engine.WithChildWakeOf at the finalize, to ask the store whether an awaited child already settled (cleat#3782); a child await suspends through suspendErr, never parkOrSuspend (engine/park.go), so it is never held",
 }
 
 // suspendResultFieldsOf returns the field names of the struct type SuspendResult in src.

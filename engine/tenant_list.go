@@ -165,6 +165,13 @@ func (s *PostgresStore) IsTenantSuspended(ctx context.Context, tenantID string) 
 	return suspended, nil
 }
 
+// scopedTenantID is the tenant a store is scoped to. A ShardedStore reads it off a shard's store to ask the OTHER shards whether that tenant is suspended before a guarded cancel
+// (cleat#3552 S5c-1); it is unexported because no caller outside the engine should depend on how a scoped store names its tenant.
+func (s *PostgresStore) scopedTenantID() string { return s.tenantID }
+
+// scopedTenantID is the SQL Server form. See the PostgreSQL implementation.
+func (s *MSSQLStore) scopedTenantID() string { return s.tenantID }
+
 // IsTenantSuspended is the SQL Server form. See the PostgreSQL implementation.
 func (s *MSSQLStore) IsTenantSuspended(ctx context.Context, tenantID string) (bool, error) {
 	var suspended bool
@@ -176,6 +183,89 @@ func (s *MSSQLStore) IsTenantSuspended(ctx context.Context, tenantID string) (bo
 		return false, fmt.Errorf("is tenant suspended: %w", err)
 	}
 	return suspended, nil
+}
+
+// pgTenantSuspendedUnderLock reports whether the caller's tenant is suspended or dropped, in a transaction that already holds the tenant's admin.tenants row lock
+// (cleat#3552 S5c-1, S5e-3). The lock is taken by pgLockTenantIncarnation, the first statement of a guarded cancel, and this runs after it: a plain read, with no FOR UPDATE of its own.
+// This took the row lock itself until S5e-3, with the statement a tenant drop locks the row with (auth/tenant_drop.go); the lock function took that over because it also names the
+// incarnation the cancel is compared against.
+//
+// The read is still made UNDER the lock and still matters: a shared read is compatible with a suspend that is about to commit, so a cancel that read "not suspended" before the lock
+// could write after the tenant was suspended. Under READ COMMITTED each statement here takes a fresh snapshot after the lock was granted, so the flag is the one a suspend that committed
+// while the lock waited wrote, and the tombstone is a SEPARATE statement for the reason it always was: a drop that deleted the row while the lock waited committed its tombstone
+// in the same transaction.
+//
+// A missing row is an error and never "not suspended": the lock function reported the row, and holding its lock means it cannot have gone.
+func pgTenantSuspendedUnderLock(ctx context.Context, tx *sql.Tx, tenantID string) (bool, error) {
+	var suspended bool
+	if err := tx.QueryRowContext(ctx, `SELECT suspended FROM admin.tenants WHERE tenant_id = $1`, tenantID).Scan(&suspended); err != nil {
+		return false, fmt.Errorf("read the locked tenant row: %w", err)
+	}
+	if suspended {
+		return true, nil
+	}
+	var dropped bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM admin.tenant_tombstones WHERE dropped_tenant_id = $1)`, tenantID).Scan(&dropped); err != nil {
+		return false, fmt.Errorf("read the tenant tombstone: %w", err)
+	}
+	return dropped, nil
+}
+
+// mssqlTenantSuspendedUnderLock is pgTenantSuspendedUnderLock for SQL Server. Two statements, so the tombstone read takes its own statement-level snapshot of the committed state
+// after the lock was granted.
+func mssqlTenantSuspendedUnderLock(ctx context.Context, tx *sql.Tx, tenantID string) (bool, error) {
+	var suspended bool
+	if err := tx.QueryRowContext(ctx, `SELECT suspended FROM admin.tenants WHERE tenant_id = @p1`, tenantID).Scan(&suspended); err != nil {
+		return false, fmt.Errorf("read the locked tenant row: %w", err)
+	}
+	if suspended {
+		return true, nil
+	}
+	var dropped bool
+	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (SELECT 1 FROM admin.tenant_tombstones WHERE dropped_tenant_id = @p1) THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END`, tenantID).Scan(&dropped); err != nil {
+		return false, fmt.Errorf("read the tenant tombstone: %w", err)
+	}
+	return dropped, nil
+}
+
+// pgGuardTenant is the first thing a guarded cancel does in its transaction (cleat#3552 S5e-3), in this order: take the tenant's row lock with admin.lock_tenant_incarnation(), refuse
+// ErrIncarnationMoved when there is no row or its incarnation is not `incarnation`, then read the tenant's suspension under that lock (pgTenantSuspendedUnderLock). Nothing of a run has
+// been read or locked yet, so the refusals leave every run row as it was. tx must carry the tenant (beginTxWithRLS).
+func pgGuardTenant(ctx context.Context, tx *sql.Tx, tenantID string, incarnation int64) error {
+	locked, ok, err := pgLockTenantIncarnation(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !ok || locked != incarnation {
+		return ErrIncarnationMoved
+	}
+	suspended, err := pgTenantSuspendedUnderLock(ctx, tx, tenantID)
+	if err != nil {
+		return err
+	}
+	if suspended {
+		return ErrTenantSuspended
+	}
+	return nil
+}
+
+// mssqlGuardTenant is pgGuardTenant on SQL Server (beginTxWithContext).
+func mssqlGuardTenant(ctx context.Context, tx *sql.Tx, tenantID string, incarnation int64) error {
+	locked, ok, err := mssqlLockTenantIncarnation(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !ok || locked != incarnation {
+		return ErrIncarnationMoved
+	}
+	suspended, err := mssqlTenantSuspendedUnderLock(ctx, tx, tenantID)
+	if err != nil {
+		return err
+	}
+	if suspended {
+		return ErrTenantSuspended
+	}
+	return nil
 }
 
 // NoTenantSuspensionMarker is implemented by a store that deliberately has no notion of a suspended

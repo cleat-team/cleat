@@ -225,17 +225,24 @@ func libraryMemberReadError(op, library, name string, version int, err error) er
 // already carry the tenant (beginTxWithRLS, or `cleat deploy`'s own set_config).
 // PostgresStore.DeployWorkflowDef and `cleat deploy` both call it, so the two share
 // one rule instead of each carrying a copy.
-func CheckWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenantID, name string, version int, wasmBytes []byte, force bool) error {
+//
+// replaced is true only when the check returned nil for a row that already existed holding
+// DIFFERENT bytes, which is the case where the write that follows overwrites them (the version
+// has no open run, or force was set). It is false for a first deploy, for identical bytes and on
+// every error, including *WorkflowDefUnchangedError. `cleat deploy` read it so that its success
+// line could say a redeploy replaced a definition; before that the byte comparison made here
+// under the row lock was discarded and a replace printed the same line as a create.
+func CheckWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenantID, name string, version int, wasmBytes []byte, force bool) (replaced bool, err error) {
 	return checkWorkflowDefReplacementPostgres(ctx, tx, tenantID, name, version, wasmBytes, force, nil)
 }
 
-func checkWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenantID, name string, version int, wasmBytes []byte, force bool, keys []string) error {
+func checkWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenantID, name string, version int, wasmBytes []byte, force bool, keys []string) (bool, error) {
 	// D59 (cleat#3629): before anything is read or locked on the row, so a refusal leaves no trace.
 	if err := lockLibraryNames(ctx, tx, DialectPostgres, false); err != nil {
-		return err
+		return false, err
 	}
 	if err := refuseNameUnderLibraryPrefix(ctx, tx, DialectPostgres, name); err != nil {
-		return err
+		return false, err
 	}
 	var same bool
 	var library sql.NullString
@@ -252,21 +259,25 @@ func checkWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenant
 		FOR UPDATE
 	`, tenantID, name, version, wasmBytes).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil // the first deploy of this version
+		return false, nil // the first deploy of this version
 	}
 	if err != nil {
-		return fmt.Errorf("check workflow def replacement: read existing: %w", err)
+		return false, fmt.Errorf("check workflow def replacement: read existing: %w", err)
 	}
 	if keys != nil {
 		if err := checkSortableStateKeysVersion(name, version, stored, keys); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if library.Valid {
-		return &WorkflowDefIsLibraryMemberError{Name: name, Version: version, Library: library.String}
+		return false, &WorkflowDefIsLibraryMemberError{Name: name, Version: version, Library: library.String}
 	}
+	// The row exists, is not a library member and was read under FOR UPDATE, so !same is the
+	// answer to "would the write that follows overwrite different bytes". Taken before the
+	// early return, which `force` would otherwise skip past.
+	replaced := !same
 	if same || force {
-		return nil
+		return replaced, nil
 	}
 	var open int
 	if err := tx.QueryRowContext(ctx, `
@@ -275,22 +286,22 @@ func checkWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenant
 		WHERE p.tenant_id = $1 AND p.def_name = $2 AND p.def_version = $3
 		  AND l.status NOT IN ('done', 'failed', 'dead_lettered', 'terminated', 'cancelled')
 	`, tenantID, name, version).Scan(&open); err != nil {
-		return fmt.Errorf("check workflow def replacement: count open runs: %w", err)
+		return false, fmt.Errorf("check workflow def replacement: count open runs: %w", err)
 	}
 	if open > 0 {
 		incoming := sourceDigestOf(wasmBytes)
 		if incoming != "" {
 			deployed, derr := readDeployedSourceDigest(ctx, tx, DialectPostgres, tenantID, name, version)
 			if derr != nil {
-				return fmt.Errorf("check workflow def replacement: read deployed source digest: %w", derr)
+				return false, fmt.Errorf("check workflow def replacement: read deployed source digest: %w", derr)
 			}
 			if sameSourceUnderOpenRuns(open, incoming, deployed) {
-				return &WorkflowDefUnchangedError{Name: name, Version: version, Digest: incoming}
+				return false, &WorkflowDefUnchangedError{Name: name, Version: version, Digest: incoming}
 			}
 		}
-		return &WorkflowDefInUseError{Name: name, Version: version, OpenRuns: open}
+		return false, &WorkflowDefInUseError{Name: name, Version: version, OpenRuns: open}
 	}
-	return nil
+	return replaced, nil
 }
 
 // checkWorkflowDefReplacement is the rule on MySQL. A run keeps its definition and

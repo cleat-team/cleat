@@ -41,14 +41,14 @@ func refuseMisplacedFlagName(rest []string) error {
 // versionsOverWorker prints the versions of name, newest first, in exactly the
 // form the database path prints them.
 func versionsOverWorker(ctx context.Context, c *workerClient, name string, stdout io.Writer) error {
-	if why := workerAddressable(name, true); why != "" {
+	if why := workerAddressable(name); why != "" {
 		return fmt.Errorf("cannot list versions of %q over a worker: %s; use --db or CLEAT_DATABASE_URL against the database", name, why)
 	}
 	var out []struct {
 		Version int `json:"version"`
 	}
-	if err := c.do(ctx, "GET", []string{"api", "versions", name}, nil, &out); err != nil {
-		return err
+	if err := c.do(ctx, "GET", []string{"api", "versions", "by-name", name}, nil, &out); err != nil {
+		return byNameSkew(err)
 	}
 	if len(out) == 0 {
 		fmt.Fprintf(stdout, "No versions found for workflow %q\n", name)
@@ -94,11 +94,11 @@ func (b *storeScheduleBackend) Close() error { return b.db.Close() }
 type workerScheduleBackend struct{ c *workerClient }
 
 func scheduleRefusal(verb, name string) error {
-	return fmt.Errorf("cannot %s schedule %q over a worker: %s; use --db or CLEAT_DATABASE_URL against the database", verb, name, workerAddressable(name, false))
+	return fmt.Errorf("cannot %s schedule %q over a worker: %s; use --db or CLEAT_DATABASE_URL against the database", verb, name, workerAddressable(name))
 }
 
 func (b *workerScheduleBackend) Create(ctx context.Context, sch engine.Schedule) error {
-	if workerAddressable(sch.Name, false) != "" {
+	if workerAddressable(sch.Name) != "" {
 		// Creating it would make a schedule this CLI cannot enable, disable or delete.
 		return scheduleRefusal("create", sch.Name)
 	}
@@ -136,7 +136,7 @@ func (b *workerScheduleBackend) List(ctx context.Context) ([]engine.Schedule, er
 }
 
 func (b *workerScheduleBackend) Delete(ctx context.Context, name string) error {
-	if workerAddressable(name, false) != "" {
+	if workerAddressable(name) != "" {
 		return scheduleRefusal("delete", name)
 	}
 	return b.c.do(ctx, "DELETE", []string{"api", "schedules", name}, nil, nil)
@@ -147,10 +147,22 @@ func (b *workerScheduleBackend) SetEnabled(ctx context.Context, name string, ena
 	if enabled {
 		verb, action = "enable", "enable"
 	}
-	if workerAddressable(name, false) != "" {
+	if workerAddressable(name) != "" {
 		return scheduleRefusal(verb, name)
 	}
 	return b.c.do(ctx, "POST", []string{"api", "schedules", name, action}, nil, nil)
+}
+
+// scheduleWorkerNotes prints a note for each listed schedule the worker's routes
+// cannot enable, disable or delete, which is a name workerAddressable refuses.
+func scheduleWorkerNotes(w io.Writer, names []string) {
+	for _, name := range names {
+		why := workerAddressable(name)
+		if why == "" {
+			continue
+		}
+		fmt.Fprintf(w, "note: schedule %q cannot be enabled, disabled or deleted through the worker: %s; use --db\n", name, why)
+	}
 }
 
 // openScheduleBackend selects the target and opens it, exiting 1 on failure.

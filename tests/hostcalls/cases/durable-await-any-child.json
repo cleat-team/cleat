@@ -33,7 +33,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a child await has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); a child await has no policy"
     },
     "7": {
       "na": "n/a: truncation needs a child result larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling; no case file carries a result that large"
@@ -135,8 +135,99 @@
       }
     },
     {
+      "id": "await-any-child/failed-winner",
+      "why": "an await whose first settled child FAILED answers that child's run id and its error as a document, on every guest (cleat#5227): the winner is an answer and not a host error, so it is never a raise (a host error carries no run id). The answer is recorded, so the replay does not read the child store again (R.recorded)",
+      "host": {
+        "seed": {
+          "child:c1": {
+            "state": "failed",
+            "error": "boom-c1"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_any_child",
+          "args": {
+            "run_ids": [
+              {
+                "$handle": "c1"
+              }
+            ]
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "run_id": "await-any-child_failed-winner-c1",
+              "error": "boom-c1"
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "child": [
+            "get await-any-child_failed-winner-c1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_any_child",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "child": []
+        }
+      }
+    },
+    {
       "id": "await-any-child/first-settled-of-two",
-      "why": "two children, the first still running and the second finished: the await answers the SETTLED member's run id and result, naming it (S.value), not the first id it was handed and not a wait for both. The engine reads the run ids one at a time in sorted order (engine/children.go:601-627), so the effects list is stable: the running child is read, then the finished one. The one-child cases cannot tell an any-child from one that answers its first id whatever its state",
+      "why": "two children, the first still running and the second finished: the await answers the SETTLED member's run id and result, naming it (S.value), not the first id it was handed and not a wait for both. The engine reads the run ids one at a time in sorted order (engine/children.go:602-628), so the effects list is stable: the running child is read, then the finished one. The one-child cases cannot tell an any-child from one that answers its first id whatever its state",
       "host": {
         "seed": {
           "child:c1": {

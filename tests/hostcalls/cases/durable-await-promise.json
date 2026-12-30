@@ -15,7 +15,7 @@
     "N.no-store"
   ],
   "na": {
-    "D2.continue": "n/a: inside a host-run drain the engine answers this await with the TIMEOUT word and not a stop (engine/signaller.go:391-396, reached from engine/promises.go:297,324), so the body goes on past it and no suspension signal reaches the drain; that is an engine answer inside a drain that ABI.md:714 does not name (issue #5184)",
+    "D2.continue": "n/a: inside a host-run drain the engine answers this await with the TIMEOUT word and not a stop (engine/signaller.go:403-408, reached from engine/promises.go:297,324), so the body goes on past it and no suspension signal reaches the drain; that is an engine answer inside a drain that ABI.md:714 does not name (issue #5184)",
     "L.timeout.wrap": "n/a: a timeout above 2^63-1 is a u64 on the component ABI and an i64 on core, so no one case states it for both; the schema has no per-ABI value (issue #5182)",
     "V.id": "n/a: an unknown promise id is not refused, it reads as pending (engine/store_promises.go:159-160) and the await suspends",
     "V.timeout-ms": "n/a: every timeout is accepted: zero or negative does not wait (ABI.md:1373) and a huge one is clamped, so the host refuses nothing"
@@ -34,7 +34,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a promise await has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); a promise await has no policy"
     },
     "7": {
       "na": "n/a: truncation needs a promise value larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling; no case file carries a value that large"
@@ -102,6 +102,89 @@
           ],
           "promise": [
             "get await-promise_resolved-p1"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_promise",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "promise": []
+        }
+      }
+    },
+    {
+      "id": "await-promise/rejected",
+      "why": "an await on a promise that was REJECTED is a raise on every guest, with the rejection's reason in the text (cleat#5227): on the core ABI the result word cannot tell a rejection from a host error (both are errCode 1, engine/promises.go), so a core guest has only the raise, and the component SDKs, which do carry the distinction, state the same raise from their rejected flag. The rejection is recorded, so the replay answers it from history and does not read the promise store again (R.recorded)",
+      "host": {
+        "seed": {
+          "promise:p1": {
+            "state": "rejected",
+            "error": "refused-p1"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_promise",
+          "args": {
+            "promise_id": {
+              "$handle": "p1"
+            },
+            "timeout_ms": 3600000
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "refused-p1"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "promise": [
+            "get await-promise_rejected-p1"
           ]
         },
         "suspended": false,

@@ -11,8 +11,19 @@ func TestStateOrderListing(t *testing.T) {
 	for _, backend := range registeredBackends {
 		t.Run(backend.Name(), func(t *testing.T) {
 			store, cleanup := backend.Setup(t)
-			defer cleanup()
+			t.Cleanup(cleanup)
 			ctx := context.Background()
+			// On PostgreSQL the sort projection is a trigger that writes nothing
+			// while payload_encryption_ever_enabled holds a row, and Setup's
+			// cleanup does not reach that table. A mark left by an earlier test
+			// in the process turns every run into "absent", ordered by random
+			// run id (cleat#5012). Own the precondition; the helper restores the
+			// prior state in its own t.Cleanup, registered after cleanup above,
+			// so it runs first, while the connection is still open.
+			pg, isPostgres := store.(*PostgresStore)
+			if isPostgres {
+				unmarkSortableStateForTest(t, pg.db)
+			}
 			const name = "list-state"
 			const key = "rank.v1"
 			err := store.DeployWorkflowDef(ctx, &WorkflowDef{Name: name, Version: 1, ABIVersion: 1, MinVersion: 1, WASMBytes: []byte{0}, SortableStateKeys: []string{key}})
@@ -27,7 +38,11 @@ func TestStateOrderListing(t *testing.T) {
 
 			filter := WorkflowFilter{OrderState: key, DefName: name, Limit: 1, IncludeState: true}
 			if ids := listIDsInOrder(t, store, WorkflowFilter{OrderState: key, OrderAsc: true, Limit: 1}); !slices.Equal(ids, []string{empty}) {
-				t.Fatalf("projection-only first page: %v", ids)
+				if isPostgres {
+					marked, err := pg.PayloadEncryptionEverEnabled(ctx)
+					t.Fatalf("projection-only first page: %v (want [%s]; payload_encryption_ever_enabled marked=%v err=%v)", ids, empty, marked, err)
+				}
+				t.Fatalf("projection-only first page: %v (want [%s])", ids, empty)
 			}
 
 			for _, asc := range []bool{true, false} {

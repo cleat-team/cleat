@@ -11,7 +11,7 @@ import (
 // keeps for good, rounded up to 800. Sources, all measured 2026-11-23 on arm64 Linux: a Python component's first in-worker compile raised RSS by +486 to +512 MiB and each further distinct one by
 // +185 to +268 (component-memory measurements); in a 2 GiB container the resident anonymous memory after each of eight in-worker compiles of distinct Python components was 533, 836, 1034, 1277, 1585,
 // 1661, 1716 and 1760 MiB, which is up to about 300 MiB (198 to 308 for each of the first four further components, then 44 to 76) retained per component. This is the need of a Python-sized component, the MAXIMUM: the engine scales it down by the component's wasm length to a
-// floor of 256 MiB for a small C# workflow, from the C# measurements in engine/wasmtime_options.go (a C# compile peaked at +118 MiB for the first in a process and +11 to +60 after). It is a measured
+// floor of 256 MiB for a small C# workflow (and for a core module, which cleat#5298 gates with the same floor and slope: unmeasured for core, see the PR), from the C# measurements in engine/wasmtime_options.go (a C# compile peaked at +118 MiB for the first in a process and +11 to +60 after). It is a measured
 // estimate and a flag, not a constant of nature: --component-compile-min-headroom-mb overrides it, and 0 turns the check off.
 const compileHeadroomFlagDefaultMB = 800
 
@@ -28,11 +28,11 @@ func compileHeadroomReader(read func() MemoryInfo) func() (uint64, bool) {
 	}
 }
 
-// compileHeadroomOptionFromFlags makes the worker refuse to compile a component IN ITS OWN PROCESS (the fallback after a failed precompile child, and every compile with --component-precompile=false)
+// compileHeadroomOptionFromFlags makes the worker refuse to compile a component or a core module IN ITS OWN PROCESS (the fallback after a failed precompile child, and every compile with --component-precompile=false)
 // when the container has less memory left than --component-compile-min-headroom-mb. A refused run is released, not failed. With no cgroup limit the reading is the host's available memory, and it says so.
 func compileHeadroomOptionFromFlags(logger *slog.Logger) []engine.WasmtimeOption {
 	if *componentCompileMinHeadroomMB <= 0 {
-		logger.Info("in-process component compiles are not checked against the memory left (--component-compile-min-headroom-mb is 0)")
+		logger.Info("in-process component and core module compiles are not checked against the memory left (--component-compile-min-headroom-mb is 0)")
 		return nil
 	}
 	mon := NewMemoryMonitor(0) // 0: never cached, because a compile decision needs the memory left NOW
@@ -44,14 +44,14 @@ func compileHeadroomOptionFromFlags(logger *slog.Logger) []engine.WasmtimeOption
 	case "procrss":
 		// The number the monitor has is the machine's total minus THIS process's RSS. It ignores every other process on the host, so it is not
 		// memory left; refusing a compile on it would be worse than not checking (the same reason the Go heap is refused above).
-		logger.Warn("the only memory reading on this host is this worker process's own RSS against the machine total, which does not count other processes, so in-process component compiles are not checked against the memory left", "source", mi.Source)
+		logger.Warn("the only memory reading on this host is this worker process's own RSS against the machine total, which does not count other processes, so in-process component and core module compiles are not checked against the memory left", "source", mi.Source)
 		return nil
 	default:
-		logger.Warn("the memory left in this container could not be read, so in-process component compiles are not checked against it", "source", mi.Source)
+		logger.Warn("the memory left in this container could not be read, so in-process component and core module compiles are not checked against it", "source", mi.Source)
 		return nil
 	}
 	need := uint64(*componentCompileMinHeadroomMB) << 20
-	logger.Info("in-process component compiles are refused when the memory left is under the minimum", "min_headroom_mib", *componentCompileMinHeadroomMB, "source", mi.Source,
+	logger.Info("in-process component and core module compiles are refused when the memory left is under the minimum", "min_headroom_mib", *componentCompileMinHeadroomMB, "source", mi.Source,
 		"total_mib", mi.TotalBytes>>20, "available_mib", mi.AvailableBytes>>20)
 	return []engine.WasmtimeOption{engine.WithWasmtimeCompileHeadroom(compileHeadroomReader(mon.Read), need, componentCompileRefusalWindowOrDefault(), mi.TotalBytes)}
 }

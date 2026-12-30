@@ -1775,6 +1775,37 @@ jobs:
         refuses "requests.memory=4Gi set alone" "resources.limits.memory" --set resources.requests.memory=4Gi
         refuses "limits.memory=1G (1e9, below the 2Gi request)" "resources.requests.memory" --set resources.limits.memory=1G
         exit $fail
+    - name: the default image is v<appVersion>, an explicit tag wins, and the release pin still finds its anchor
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      run: |
+        set -uo pipefail
+        fail=0
+        app="$(sed -n 's/^appVersion: *"\{0,1\}\([^" ]*\)"\{0,1\} *$/\1/p' charts/cleat/Chart.yaml)"
+        [ -n "$app" ] || { echo "::error::could not read appVersion from charts/cleat/Chart.yaml"; exit 1; }
+        repo="ghcr.io/cleat-team/cleat-worker"
+        images() { helm template cleat charts/cleat "$@" | sed -n 's/^ *image: *"\{0,1\}\([^" ]*\)"\{0,1\} *$/\1/p'; }
+        expect() { # <what> <want-image> <helm args...>
+          local what="$1" want="$2"; shift 2
+          local got; got="$(images "$@")"
+          if [ "$(grep -c . <<<"$got")" -eq 2 ] && [ "$(grep -cxF "$want" <<<"$got")" -eq 2 ]; then
+            echo "ok: $what renders $want in the Deployment and the migrate Job"
+          else
+            echo "::error::$what: want exactly two image lines, both $want; got:"; echo "$got"; fail=1
+          fi
+        }
+        expect "the default" "$repo:v$app"
+        expect "--set image.tag=v9.9.9" "$repo:v9.9.9" --set image.tag=v9.9.9
+        expect "--set image.tag= (empty)" "$repo:v$app" --set image.tag=
+        # release.yml's "Pin the chart's default image tag" step needs exactly one `  tag: ""` line (a trailing comment is fine) and rewrites the whole line with this sed.
+        n="$(grep -c '^  tag: ""' charts/cleat/values.yaml || true)"
+        if [ "$n" -ne 1 ]; then echo "::error::release.yml's pin anchor '  tag: \"\"' matches $n lines in values.yaml, want 1"; fail=1; fi
+        pin="$(mktemp -d)"; trap 'rm -rf "$pin"' EXIT; cp -r charts/cleat "$pin/chart"
+        IMAGE_TAG=v9.9.9-pin
+        sed -i "s/^  tag: \"\".*\$/  tag: ${IMAGE_TAG}/" "$pin/chart/values.yaml"
+        pinned="$(helm template cleat "$pin/chart" | sed -n 's/^ *image: *"\{0,1\}\([^" ]*\)"\{0,1\} *$/\1/p')"
+        if [ "$(grep -cxF "$repo:$IMAGE_TAG" <<<"$pinned")" -eq 2 ]; then echo "ok: the release pin renders $repo:$IMAGE_TAG"
+        else echo "::error::the release pin did not render $repo:$IMAGE_TAG; got:"; echo "$pinned"; fail=1; fi
+        exit $fail
     - name: Start a scratch OCI registry
       if: ${{ steps.ci_paths.outputs.run != 'false' }}
       run: |

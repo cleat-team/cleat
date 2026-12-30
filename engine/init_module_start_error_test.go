@@ -9,9 +9,10 @@ import (
 // wasmStartTraps returns a module exporting "_start" as () -> () whose body is
 // a single `unreachable`, plus one page of memory.
 //
-// The memory matters: InitModule's readiness probe returns as soon as
-// mod.Memory() is live, so without it the function would take the
-// no-memory path and never reach the assertion this test is about.
+// The memory mattered while InitModule polled mod.Memory(): without it the
+// function took the no-memory path and never reached the assertion this test is
+// about. The poll was removed in cleat#5288, so the memory no longer matters
+// here; the trap is reached either way.
 func wasmStartTraps() []byte {
 	return []byte{
 		0x00, 0x61, 0x73, 0x6d, // magic

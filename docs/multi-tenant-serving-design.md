@@ -134,7 +134,7 @@ The latency and cost arithmetic does not work.
 The default poll interval is 500 ms (`cmd/cleat-worker/config.go:82`), and the `LISTEN`/`NOTIFY`
 fast path is PostgreSQL-only — `startNotifyListener` is built on `lib/pq`
 (`cmd/cleat-worker/notify.go:27`). On MySQL or SQL Server the median wait before a started run is
-even claimed is therefore around half the poll interval before any work happens (around half `--idle-pass-period` for an idle worker that claims across tenants, since cleat#3552).
+even claimed is therefore around half the poll interval before any work happens (around half `--idle-pass-period`, or half `--idle-pass-period-per-tenant` x the tenant count when that is longer, for an idle worker that claims across tenants, since cleat#3552).
 
 The write cost is worse than the latency. A run costs an insert into `workflow_instances`, a claim
 UPDATE, event-history writes per step, and a completion write. Serving `GET /widgets` that way is
@@ -434,12 +434,15 @@ interfaces, separate middleware chains.
 
 **The `Host`-to-tenant trust chain** is covered above and is the single most important item.
 
-**`fd_write` is allowed and goes to the host's stderr under `InheritStderr`.** The policy table
-calls it "THE WEAKEST ENTRY IN THIS TABLE" and allows it deliberately, because refusing it removes
-a guest's panic output. That trade is right for workflow debugging and wrong for a public request
-path: a tenant-controlled per-request handler can write unbounded data to the worker's stderr,
-which is a log-volume denial of service and a log-injection path into whatever ingests worker logs.
-Routing it through the host logger is already noted in that file as the open follow-up.
+**`fd_write` is allowed and goes to the host's stderr, capped.** The policy table calls it "THE WEAKEST
+ENTRY IN THIS TABLE" and allows it deliberately, because refusing it removes a guest's panic output.
+Both module paths (core `fd_write` and component `wasi:cli/stderr`) keep the first 64 KiB
+(`DefaultWasmtimeGuestStderrBytes`) of a guest's stderr per execution attempt, then write one marker
+line of the host's own and drop the rest (cleat#5301), so a tenant-controlled handler can no longer
+write unbounded data in one attempt. What remains: the budget is per attempt, not per run id, so a
+run's total scales with its replays and retries; the first 64 KiB is still guest-controlled text, so
+the log-injection path into whatever ingests worker logs is not closed; and routing it through the
+host logger is still the open follow-up noted in that file.
 
 **The browser security model is absent.** No session layer, no CSRF tokens, no CORS handling, no
 Content-Security-Policy. Serving a browser application means owning all of it.

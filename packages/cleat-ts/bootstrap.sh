@@ -102,3 +102,8 @@ ewant=$(lock esbuild.version)
 egot=$(npx esbuild --version)
 [ "$egot" = "$ewant" ] || unmeasured "esbuild is $egot, $LOCK pins $ewant"
 echo "esbuild $egot"
+twant=$(lock typescript.version)
+tgot=$(node -p 'require("./node_modules/typescript/package.json").version' 2>/dev/null) \
+  || unmeasured "typescript is not installed after npm ci"
+[ "$tgot" = "$twant" ] || unmeasured "typescript is $tgot, $LOCK pins $twant"
+echo "typescript $tgot"

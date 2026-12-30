@@ -32,12 +32,10 @@ import java.util.Map;
  * scripts/sdk-host-call-coverage.py computes for Java is the set of public methods of {@code HostCalls} and its call
  * pattern is {@code \bh\.<method>\s*\(}; the op table records the same names and section 6.6 checks them.
  *
- * <p>There is deliberately NO arm for {@code interrupt_requested}: the Java SDK has no binding for it, so an arm would be a
- * fabricated {@code ok} rather than a conformance result. The step reports {@code unsupported}, which the leg accepts only
- * for an identity the inventory declares in {@code expected_unsupported}. {@code defer_phase} is a required case whose op Java binds only as the static
- * {@code HostCalls.setDeferPhase}, the SDK's own drain bracket, so the guest has no arm for it (cleat#5242); {@code side_effect} is a
- * required case: {@code HostCalls.sideEffect(String)} is the direct write, but the guest has no arm for it yet (cleat#5243); both are
- * declared in {@code expected_unsupported} and in the runner's {@code NoArm["java"]}. {@code wait_for_event} and
+ * <p>{@code interrupt_requested} calls the public {@code HostCalls.interruptRequested} (cleat#5210), which binds
+ * {@code cleat_interrupt_requested}; it is no longer an unsupported step. {@code defer_phase}
+ * calls the public {@code HostCalls.deferPhase}, never the static {@code HostCalls.setDeferPhase} that the SDK's own drain makes
+ * (cleat#5242), and {@code side_effect} calls the direct write {@code HostCalls.sideEffect(String)} (cleat#5243). {@code wait_for_event} and
  * {@code wait_for_event_resumable} have no arm because their call-table rows' cases are pending (cleat#5181, cleat#5183).
  *
  * <p>The guest matches error text in exactly one place: {@code poll_signal}. The binding reports "no such signal pending" as a
@@ -163,6 +161,18 @@ public final class ScriptGuest {
         return JsonHelper.stringify(raw);
     }
 
+    /** A boolean argument. A JSON non-bool is refused, the way {@code num} refuses a non-number. A missing argument is {@code def}. */
+    private static boolean bool(State st, Map<String, Object> step, String name, boolean def) {
+        Object raw = arg(st, step, name);
+        if (raw == null) {
+            return def;
+        }
+        if (raw instanceof Boolean) {
+            return (Boolean) raw;
+        }
+        throw new IllegalArgumentException("cleat-hostcalls: argument " + name + " is not a boolean: " + JsonHelper.stringify(raw));
+    }
+
     /** A numeric argument, so a case can state an interval or a policy field as a JSON number. */
     private static long num(State st, Map<String, Object> step, String name, long def) {
         Object raw = arg(st, step, name);
@@ -244,16 +254,31 @@ public final class ScriptGuest {
         return o;
     }
 
+    /**
+     * {@code raised} for a failed SDK result: the text is ALWAYS the message, as in the C#, Python and Go guests, and {@code code} and
+     * {@code retryable} are added only when the failure carries the host's call-error code (cleat#5208). A failure with no code (a
+     * guest-side one, or a call whose result layout has none) states the text alone, and the leg's per-field check then reads only
+     * what the case asks for.
+     */
+    private static Map<String, Object> raised(CleatResult<?> r) {
+        Map<String, Object> o = raised(r.getError());
+        if (r.getErrorCode() != null) {
+            o.put("code", r.getErrorCode());
+            o.put("retryable", r.isRetryable());
+        }
+        return o;
+    }
+
     private static Map<String, Object> done(CleatResult<?> r) {
-        return r.isOk() ? ok() : raised(r.getError());
+        return r.isOk() ? ok() : raised(r);
     }
 
     private static Map<String, Object> text(CleatResult<String> r) {
-        return r.isOk() ? okText(r.getValue()) : raised(r.getError());
+        return r.isOk() ? okText(r.getValue()) : raised(r);
     }
 
     private static Map<String, Object> document(CleatResult<String> r) {
-        return r.isOk() ? okDocument(r.getValue()) : raised(r.getError());
+        return r.isOk() ? okDocument(r.getValue()) : raised(r);
     }
 
     // ---- the dispatch table: one arm per op the shared call table has on this SDK's ABI ----
@@ -301,7 +326,7 @@ public final class ScriptGuest {
                 CleatResult<HostCalls.FetchResult> r = h.cleatFetch(
                     str(st, step, "method", ""), str(st, step, "url", ""), headers, str(st, step, "body", ""));
                 if (r.isErr()) {
-                    return raised(r.getError());
+                    return raised(r);
                 }
                 Map<String, Object> reply = new LinkedHashMap<>();
                 reply.put("status", r.getValue().statusCode);
@@ -310,13 +335,15 @@ public final class ScriptGuest {
                 return okValue(reply);
             }
             case "poll_cancellation": {
-                // The binding reads the reason and drops it (HostCalls.pollCancellation), so a cancelled answer carries no value.
-                CleatResult<Boolean> r = h.pollCancellation();
+                // The reason the host wrote is the answer when cancelled, as the Go guest states it (cleat#5209).
+                CleatResult<HostCalls.Cancellation> r = h.pollCancellationWithReason();
                 if (r.isErr()) {
-                    return raised(r.getError());
+                    return raised(r);
                 }
-                return Boolean.TRUE.equals(r.getValue()) ? ok() : outcome("not_found");
+                return r.getValue().isCancelled() ? okText(r.getValue().getReason()) : outcome("not_found");
             }
+            case "interrupt_requested":
+                return okValue(h.interruptRequested() ? 1 : 0);
             case "poll_signal": {
                 // The binding reports "no such signal pending" as an error whose text is exactly this (HostCalls.pollSignal), the same answer
                 // Go and Python give as not-found, so it is the one error this arm states as `not_found` rather than `raised`.
@@ -330,12 +357,19 @@ public final class ScriptGuest {
             case "poll_update": {
                 CleatResult<String> r = h.pollUpdate();
                 if (r.isErr()) {
-                    return raised(r.getError());
+                    return raised(r);
                 }
                 return r.getValue().isEmpty() ? outcome("not_found") : okDocument(r.getValue());
             }
             case "poll_child":
                 return document(h.pollChild(str(st, step, "run_id", "")));
+            case "side_effect":
+                // The direct write: the value was computed before the host was asked, and the host answers the recorded one on replay (cleat#5243).
+                return text(h.sideEffect(str(st, step, "value", "v")));
+            case "defer_phase":
+                // The public binding, which tells the host only (cleat#5242). The drain's own bracket lands after the return, outside every step.
+                h.deferPhase(bool(st, step, "on", false));
+                return ok();
             case "side_effect_recorded": {
                 // The op under test is the lookup sideEffectOnce makes first (cleat#4113); the closure's value is only what a fresh run records.
                 String value = str(st, step, "value", "v");
@@ -352,16 +386,9 @@ public final class ScriptGuest {
                     num(st, step, "backoff_coefficient_100x", 200) / 100.0,
                     num(st, step, "max_interval_ms", 30000),
                     nonRetryable.isEmpty() ? new String[0] : nonRetryable.split(","));
-                // The binding stringifies its request, so the text is parsed first: passed as a String it would be sent as a JSON string literal.
-                Object request = JsonHelper.parse(str(st, step, "request", "{}"), Object.class);
-                // Decode the response ONCE, as Object: String.class strips a JSON string literal's quotes and unescapes it, and
-                // document(r) then parsed the stripped text again, so a JSON-string response like "12" became the number 12
-                // (cleat#4193 S5-java review). Object.class returns the parsed JSON value, matching Go's okDocument for strings,
-                // objects, arrays and numbers; okValue states it without a second parse. A response that is not valid JSON (or is empty) fails
-                // inside the binding's own parse and comes back as an error, so it is `raised` here where Go and Python's okDocument report
-                // `ok` with the text: the SDK's native result (section 3.4), the same family as #5232. No current case answers with plain text.
-                CleatResult<Object> r = h.cleatCallWithRetry(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), request, Object.class, policy);
-                return r.isOk() ? okValue(r.getValue()) : raised(r.getError());
+                // The raw overload sends the request text as given, as the call arm does, so a payload-limit case reaches the host
+                // (cleat#5232); a response that is not JSON then reads `ok` with the text, as Go's and Python's okDocument report it.
+                return document(h.cleatCallWithRetry(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), str(st, step, "request", "{}"), policy));
             }
             case "call_heartbeat":
                 return document(h.cleatCallHeartbeat(str(st, step, "svc", "svc"), str(st, step, "operation", "op"), str(st, step, "request", "{}"),
@@ -408,7 +435,7 @@ public final class ScriptGuest {
             case "await_signals": {
                 CleatResult<HostCalls.AwaitSignalsResult> r = h.awaitSignalsMs(strings(st, step, "names"), num(st, step, "timeout_ms", 0));
                 if (r.isErr()) {
-                    return raised(r.getError());
+                    return raised(r);
                 }
                 if (r.getValue().timedOut) {
                     return outcome("timed_out");
@@ -432,7 +459,7 @@ public final class ScriptGuest {
                 // awaitPromiseMs, the millisecond form: awaitPromise takes seconds and dispatches the same host call.
                 CleatResult<HostCalls.AwaitPromiseResult> r = h.awaitPromiseMs(str(st, step, "promise_id", ""), num(st, step, "timeout_ms", 0));
                 if (r.isErr()) {
-                    return raised(r.getError());
+                    return raised(r);
                 }
                 if (r.getValue().timedOut) {
                     return outcome("timed_out");
@@ -451,7 +478,7 @@ public final class ScriptGuest {
             case "acquire_lock": {
                 // acquireLockMs, the millisecond form: acquireLock takes seconds and dispatches the same host call.
                 CleatResult<Boolean> r = h.acquireLockMs(str(st, step, "key", ""), num(st, step, "ttl_ms", 60000));
-                return r.isOk() ? okValue(r.getValue()) : raised(r.getError());
+                return r.isOk() ? okValue(r.getValue()) : raised(r);
             }
             case "release_lock":
                 return done(h.releaseLock(str(st, step, "key", "")));

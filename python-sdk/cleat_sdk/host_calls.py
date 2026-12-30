@@ -45,7 +45,6 @@ that shadows nothing.
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
@@ -2007,7 +2006,7 @@ class HostCalls:
         Parameters
         ----------
         timeout_seconds : float
-            Sleep duration in seconds.
+            Sleep duration in seconds; 0 or less completes at once (cleat#5186).
 
         Returns
         -------
@@ -2034,7 +2033,7 @@ class HostCalls:
         Parameters
         ----------
         timeout_ms : int
-            Sleep duration in milliseconds.
+            Sleep duration in milliseconds; 0 or less completes at once (cleat#5186).
 
         Returns
         -------
@@ -2048,7 +2047,7 @@ class HostCalls:
             If the workflow should suspend (fresh execution).
         """
         self.dispatch_updates()  # dispatch point; see dispatch_updates
-        result = _import_cleat_sleep(timeout_ms)
+        result = _import_cleat_sleep(max(timeout_ms, 0))
 
         # Some host runtimes return SUSPEND_SENTINEL directly.
         if result == SUSPEND_SENTINEL:
@@ -3989,7 +3988,16 @@ class HostCalls:
             Maximum number of rejection signals tolerated before aborting.
             Set to -1 to disable rejection tracking.
         timeout_ms : int
-            Maximum wait time in milliseconds.
+            Maximum wait time in milliseconds, for the whole quorum. It is
+            measured on the durable clock (:meth:`now`) from the reading taken
+            when this call starts, so a replay sends the same remaining budget
+            to every wait that the original run did. That reading is the
+            timestamp of the last recorded event before the call (the
+            workflow's creation time if there is none), not the instant the
+            first wait begins: time that passed between the two, for example a
+            workflow waiting in the queue before its first claim, counts
+            against ``timeout_ms`` here though the host's own wait does not
+            see it.
 
         Returns
         -------
@@ -4001,12 +4009,16 @@ class HostCalls:
         RuntimeError
             If the timeout expires or max rejections is exceeded.
         """
-        deadline_ns = time.monotonic_ns() + timeout_ms * 1_000_000
+        # Until cleat#5312 this read ``time.monotonic_ns()``, the host's real
+        # clock, which a replay does not reproduce: the deadline restarted
+        # whenever the guest was re-executed, and the budget sent to each wait
+        # depended on how fast the replay ran.
+        start_ms = self.now()
         return _quorum_over(
             signal_names,
             min_count,
             max_rejections,
-            lambda: max(0, (deadline_ns - time.monotonic_ns()) // 1_000_000),
+            lambda: max(0, timeout_ms - (self.now() - start_ms)),
             self.await_signals_ms,
         )
 

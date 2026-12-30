@@ -147,9 +147,22 @@ type versionHandlerMockStore struct {
 	*stubWorkflowStore
 	defs   []WorkflowDef
 	counts map[string]int
+	// tags is what GetWorkflowTags returns per definition name. asked records
+	// every name ListWorkflowDefs was called with and acted every
+	// "<verb> <name> <version>" a deprecate, restore or purge reached, so a test
+	// can say WHICH name the handler decoded to. tagsErr fails GetWorkflowTags.
+	tags    map[string]map[string]int
+	tagsErr error
+	asked   []string
+	acted   []string
+}
+
+func (m *versionHandlerMockStore) GetWorkflowTags(_ context.Context, name string) (map[string]int, error) {
+	return m.tags[name], m.tagsErr
 }
 
 func (m *versionHandlerMockStore) ListWorkflowDefs(_ context.Context, name string) ([]WorkflowDef, error) {
+	m.asked = append(m.asked, name)
 	if name == "" {
 		return m.defs, nil
 	}
@@ -167,10 +180,12 @@ func (m *versionHandlerMockStore) GetActiveInstanceCountsByVersion(_ context.Con
 }
 
 func (m *versionHandlerMockStore) MarkVersionDeprecated(_ context.Context, name string, version int, deprecated bool) error {
+	m.acted = append(m.acted, fmt.Sprintf("deprecated=%t %s %d", deprecated, name, version))
 	return nil
 }
 
 func (m *versionHandlerMockStore) PurgeWorkflowDef(_ context.Context, name string, version int) error {
+	m.acted = append(m.acted, fmt.Sprintf("purge %s %d", name, version))
 	return nil
 }
 
@@ -578,6 +593,16 @@ func (m *versionHandlerErrorStore) MarkVersionDeprecated(_ context.Context, name
 
 func (m *versionHandlerErrorStore) PurgeWorkflowDef(_ context.Context, name string, version int) error {
 	return errors.New("store error")
+}
+
+// versionHandlerListErrStore fails only ListWorkflowDefs, with a chosen error.
+type versionHandlerListErrStore struct {
+	*stubWorkflowStore
+	err error
+}
+
+func (m *versionHandlerListErrStore) ListWorkflowDefs(_ context.Context, _ string) ([]WorkflowDef, error) {
+	return nil, m.err
 }
 
 func TestRegisterVersionHandler_ListAllStoreError(t *testing.T) {
@@ -1010,5 +1035,228 @@ func TestRegisterVersionHandler_RefusesUnauthenticatedRequest(t *testing.T) {
 	}
 	if len(storeA.purgeCalls) != 0 {
 		t.Errorf("an unauthenticated purge request reached the store: %v", storeA.purgeCalls)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Name-scoped routes: a workflow named "stale" (cleat#5031), a name containing
+// "/" (cleat#5032), the tags of an internal definition (cleat#5030).
+// ---------------------------------------------------------------------------
+
+// serveVersions sends one request through a mux carrying the version handler
+// and returns the status and body.
+func serveVersions(t *testing.T, store WorkflowStore, method, target string) (int, string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	RegisterVersionHandler(mux, StaticVersionStore(store))
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(method, target, nil))
+	return w.Code, w.Body.String()
+}
+
+func versionDefs(name string, versions ...int) []WorkflowDef {
+	var out []WorkflowDef
+	for _, v := range versions {
+		out = append(out, WorkflowDef{Name: name, Version: v, CreatedAt: time.Now(), ABIVersion: 1, MinVersion: 1})
+	}
+	return out
+}
+
+// E1: on develop GET /api/versions/stale was the alert report for every caller,
+// so a workflow named "stale" could not list its versions and a client decoded
+// the alert JSON as if it were versions.
+func TestVersionsByNameListsAWorkflowNamedStale(t *testing.T) {
+	store := &versionHandlerMockStore{stubWorkflowStore: &stubWorkflowStore{}, defs: versionDefs("stale", 1, 2)}
+	code, body := serveVersions(t, store, http.MethodGet, "/api/versions/by-name/stale")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/versions/by-name/stale = %d %s, want 200", code, body)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(body), &rows); err != nil {
+		t.Fatalf("not a JSON array of versions: %v: %s", err, body)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("got %d rows, want the 2 versions of stale: %s", len(rows), body)
+	}
+	for _, key := range []string{"message", "days_since_created"} {
+		if _, has := rows[0][key]; has {
+			t.Errorf("row carries %q, which only a stale ALERT has: %s", key, body)
+		}
+	}
+	if rows[0]["name"] != "stale" && rows[0]["Name"] != "stale" {
+		t.Errorf("row is not a version of stale: %s", body)
+	}
+	if len(store.asked) != 1 || store.asked[0] != "stale" {
+		t.Errorf("store was asked for %q, want exactly [stale]", store.asked)
+	}
+}
+
+// E2: the alert report keeps its path; no listing of "stale" happens there.
+func TestVersionsStaleIsStillTheAlertReport(t *testing.T) {
+	store := &versionHandlerMockStore{stubWorkflowStore: &stubWorkflowStore{}, defs: versionDefs("stale", 1)}
+	code, body := serveVersions(t, store, http.MethodGet, "/api/versions/stale")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/versions/stale = %d %s", code, body)
+	}
+	var alerts []StaleVersionAlert
+	if err := json.Unmarshal([]byte(body), &alerts); err != nil {
+		t.Fatalf("not a list of alerts: %v: %s", err, body)
+	}
+	for _, name := range store.asked {
+		if name == "stale" {
+			t.Errorf("the alert report listed the definition named stale (asked %q)", store.asked)
+		}
+	}
+}
+
+// E3: a workflow named "by-name" keeps its legacy listing and actions, and is
+// also listable under by-name/.
+func TestAWorkflowNamedByNameKeepsItsLegacyRoutes(t *testing.T) {
+	store := &versionHandlerMockStore{stubWorkflowStore: &stubWorkflowStore{}, defs: versionDefs("by-name", 1)}
+	code, body := serveVersions(t, store, http.MethodGet, "/api/versions/by-name")
+	if code != http.StatusOK || !strings.Contains(body, "by-name") {
+		t.Fatalf("GET /api/versions/by-name = %d %s, want the listing of the definition by-name", code, body)
+	}
+	code, body = serveVersions(t, store, http.MethodPost, "/api/versions/by-name/1/deprecate")
+	if code != http.StatusOK {
+		t.Fatalf("POST /api/versions/by-name/1/deprecate = %d %s", code, body)
+	}
+	if len(store.acted) != 1 || store.acted[0] != "deprecated=true by-name 1" {
+		t.Errorf("store saw %q, want the deprecate of (by-name, 1)", store.acted)
+	}
+	code, body = serveVersions(t, store, http.MethodGet, "/api/versions/by-name/by-name")
+	if code != http.StatusOK || !strings.Contains(body, "by-name") {
+		t.Errorf("GET /api/versions/by-name/by-name = %d %s, want the listing of the definition by-name", code, body)
+	}
+}
+
+// E4: a name containing "/" reaches the store whole, on every versions route, and
+// an encoded static prefix still routes. On develop the decoded path was split on
+// "/", so each of these was a 400 or reached the store as the wrong name.
+func TestVersionRoutesAddressANameContainingASlash(t *testing.T) {
+	cases := []struct {
+		method, target string
+		wantAsked      string // the name ListWorkflowDefs got, "" if none expected
+		wantActed      string
+	}{
+		{http.MethodGet, "/api/versions/a%2Fb", "a/b", ""},
+		{http.MethodGet, "/api/versions/by-name/a%2Fb", "a/b", ""},
+		{http.MethodGet, "/api/versions/by-name/a%2Fb/tags", "a/b", ""},
+		{http.MethodPost, "/api/versions/a%2Fb/2/purge", "", "purge a/b 2"},
+		{http.MethodPost, "/api/versions/a%2Fb/2/deprecate", "", "deprecated=true a/b 2"},
+		{http.MethodGet, "/api/%76ersions/by-name/a%2Fb", "a/b", ""},
+		{http.MethodGet, "/api/%76ersions/by-name/%73tale", "stale", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.method+" "+c.target, func(t *testing.T) {
+			store := &versionHandlerMockStore{
+				stubWorkflowStore: &stubWorkflowStore{},
+				defs:              append(versionDefs("a/b", 1, 2), versionDefs("stale", 1)...),
+			}
+			code, body := serveVersions(t, store, c.method, c.target)
+			if code != http.StatusOK {
+				t.Fatalf("%s %s = %d %s, want 200", c.method, c.target, code, body)
+			}
+			if c.wantAsked != "" && (len(store.asked) == 0 || store.asked[0] != c.wantAsked) {
+				t.Errorf("store was asked for %q, want %q first", store.asked, c.wantAsked)
+			}
+			if c.wantActed != "" && (len(store.acted) != 1 || store.acted[0] != c.wantActed) {
+				t.Errorf("store saw %q, want %q", store.acted, c.wantActed)
+			}
+		})
+	}
+}
+
+// E5: the channel tags of a definition whose versions are all internal are
+// readable by the tenant. GET /api/workflows/<name>/tags answers 404 for it.
+func TestTagsOfAnInternalDefinitionAreReadableByTheTenant(t *testing.T) {
+	defs := versionDefs("child", 1)
+	defs[0].Exposure = ExposureInternal
+	store := &versionHandlerMockStore{
+		stubWorkflowStore: &stubWorkflowStore{},
+		defs:              defs,
+		tags:              map[string]map[string]int{"child": {"stable": 1}},
+	}
+	code, body := serveVersions(t, store, http.MethodGet, "/api/versions/by-name/child/tags")
+	if code != http.StatusOK || strings.TrimSpace(body) != `{"stable":1}` {
+		t.Fatalf("GET .../by-name/child/tags = %d %s, want 200 {\"stable\":1}", code, body)
+	}
+}
+
+// E6: the edges of the tags read.
+func TestVersionTagsReadEdgeCases(t *testing.T) {
+	t.Run("undeployed name is a 404 naming the definition", func(t *testing.T) {
+		store := &versionHandlerMockStore{stubWorkflowStore: &stubWorkflowStore{}}
+		code, body := serveVersions(t, store, http.MethodGet, "/api/versions/by-name/nope/tags")
+		if code != http.StatusNotFound || !strings.Contains(body, "workflow definition not found") {
+			t.Errorf("= %d %s, want 404 workflow definition not found", code, body)
+		}
+	})
+	t.Run("no tags is an object, never null", func(t *testing.T) {
+		store := &versionHandlerMockStore{stubWorkflowStore: &stubWorkflowStore{}, defs: versionDefs("wf", 1)}
+		code, body := serveVersions(t, store, http.MethodGet, "/api/versions/by-name/wf/tags")
+		if code != http.StatusOK || strings.TrimSpace(body) != `{}` {
+			t.Errorf("= %d %s, want 200 {}", code, body)
+		}
+	})
+	t.Run("a non-GET is a 405", func(t *testing.T) {
+		store := &versionHandlerMockStore{stubWorkflowStore: &stubWorkflowStore{}, defs: versionDefs("wf", 1)}
+		code, _ := serveVersions(t, store, http.MethodPost, "/api/versions/by-name/wf/tags")
+		if code != http.StatusMethodNotAllowed {
+			t.Errorf("POST = %d, want 405", code)
+		}
+	})
+	t.Run("a store error is a 500 without its text", func(t *testing.T) {
+		store := &versionHandlerMockStore{
+			stubWorkflowStore: &stubWorkflowStore{},
+			defs:              versionDefs("wf", 1),
+			tagsErr:           errors.New("pq: password authentication failed for user cleat"),
+		}
+		code, body := serveVersions(t, store, http.MethodGet, "/api/versions/by-name/wf/tags")
+		if code != http.StatusInternalServerError || strings.Contains(body, "password") {
+			t.Errorf("= %d %s, want 500 with no driver text", code, body)
+		}
+	})
+	t.Run("a definitions-listing error is a 500 without its text", func(t *testing.T) {
+		// The first read in listWorkflowTags, ahead of the tags read above.
+		store := &versionHandlerListErrStore{stubWorkflowStore: &stubWorkflowStore{},
+			err: errors.New("pq: password authentication failed for user cleat")}
+		code, body := serveVersions(t, store, http.MethodGet, "/api/versions/by-name/wf/tags")
+		if code != http.StatusInternalServerError || strings.Contains(body, "password") {
+			t.Errorf("= %d %s, want 500 with no driver text", code, body)
+		}
+	})
+	t.Run("an empty name is a 400 and the store is never asked for it", func(t *testing.T) {
+		// Handler-direct, because a mux redirects the doubled slash of
+		// by-name//tags before it got here (by-name/ alone has none).
+		for _, target := range []string{"/api/versions/by-name/", "/api/versions/by-name//tags"} {
+			store := &versionHandlerMockStore{stubWorkflowStore: &stubWorkflowStore{}, defs: versionDefs("wf", 1)}
+			h := &versionHandler{resolve: StaticVersionStore(store)}
+			w := httptest.NewRecorder()
+			h.handleVersions(w, httptest.NewRequest(http.MethodGet, target, nil))
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("GET %s = %d %s, want 400", target, w.Code, w.Body.String())
+			}
+			if len(store.asked) != 0 {
+				t.Errorf("GET %s asked the store for %q; ListWorkflowDefs(\"\") is every definition", target, store.asked)
+			}
+		}
+	})
+}
+
+// E7: the collection with a trailing slash is still the summary, not the listing
+// of a workflow with an empty name (which is every definition in the tenant).
+func TestTheVersionsCollectionWithATrailingSlashIsTheSummary(t *testing.T) {
+	store := &versionHandlerMockStore{stubWorkflowStore: &stubWorkflowStore{}, defs: versionDefs("wf", 1), counts: map[string]int{}}
+	code, body := serveVersions(t, store, http.MethodGet, "/api/versions/")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/versions/ = %d %s", code, body)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(body), &obj); err != nil {
+		t.Fatalf("GET /api/versions/ is not the summary object: %v: %s", err, body)
+	}
+	if _, ok := obj["total_versions"]; !ok {
+		t.Errorf("summary has no total_versions: %s", body)
 	}
 }

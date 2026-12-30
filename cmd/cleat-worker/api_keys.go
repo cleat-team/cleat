@@ -141,6 +141,7 @@ func (s *apiServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		out = append(out, keyJSON(k, "", now))
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	setTenantIncarnationHeader(w, r)
 	s.writeJSON(w, http.StatusOK, KeyListWire{Keys: out, LiveOnly: liveOnly})
 }
 

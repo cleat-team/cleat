@@ -26,8 +26,20 @@
 #
 # `send_webhook` does not deliver inline: it writes a 'pending' delivery row and
 # returns its id, and the plugin's own background loop performs the HTTP
-# request. So a re-executed call is a SECOND ROW -- durable, countable through
-# GET /webhooks/{id}/deliveries, and independent of HTTP timing.
+# request. Until cleat#5300 a re-executed call was a SECOND ROW -- durable,
+# countable through GET /webhooks/{id}/deliveries, and independent of HTTP
+# timing -- and the row count was the whole assertion.
+#
+# IT IS NOT ANY MORE, AND THE ROW COUNT ALONE CAN NO LONGER FAIL ON A
+# RE-EXECUTION. cleat#5300 derives the delivery id from (tenant, workflow, run,
+# step), so a call the engine re-executes finds the first execution's row and
+# writes none: one row either way. What is left to tell "the engine replayed the
+# recorded result" from "the engine re-ran the call and the plugin absorbed it"
+# is the plugin's own log line. A re-executed call logs
+# `notifications: delivery already created` (and a first execution never does),
+# so the worker log since the restart is asserted free of it, beside the row
+# count, which still catches a delivery that was lost or duplicated by anything
+# else.
 #
 # AND THE SINK IS WHERE IT ACTUALLY LANDS, which is a separate fact from the row
 # and is asserted separately. A delivery row says the dispatch was RECORDED; a
@@ -911,10 +923,12 @@ else
 
     # ---- THE ASSERTION ----
     #
-    # One dispatch, one row. A second row means the engine did not record the
-    # send_webhook call and the resumed run made it again -- which is the
+    # One dispatch, one row. Before cleat#5300 a second row meant the engine did
+    # not record the send_webhook call and the resumed run made it again -- the
     # duplicate delivery to the customer's CRM that the recording exists to
-    # prevent.
+    # prevent. Since it, a re-execution writes no second row, so a lost record
+    # shows in the worker log instead: see "the replay line" check after the
+    # known positive below.
     echo
     echo "==> the crash-resume assertion"
     check "delivery rows after crash and resume" "$(delivery_count)" "1"
@@ -973,8 +987,10 @@ fi
 #
 # So move the number on purpose. A second sync against the same connector must
 # produce a SECOND delivery row -- and if it does, the "1" above was a
-# measurement rather than a constant. A replayed call would look exactly like
-# this: two rows for one customer's event.
+# measurement rather than a constant. Before cleat#5300 a replayed call would
+# have looked exactly like this: two rows for one customer's event. It no longer
+# does (a replay finds its step's row), which is why this is a second sync,
+# a different run and step, and not a second execution of the first.
 #
 # Note the shape: this is the same instrument, on the same subject, in a
 # different state. Not a second instrument.
@@ -1005,6 +1021,49 @@ while (( SECONDS < deadline )); do
   sleep 2
 done
 check "delivery rows after a second sync" "$count" "2"
+
+# ---- the replay line: was send_webhook RE-EXECUTED on resume? ------------
+#
+# The row count above cannot say (cleat#5300: a re-executed call writes no
+# second row). The plugin logs `notifications: delivery already created` when a
+# call finds its step's delivery already there, and
+# `notifications: delivery created` when it writes one. Both are Info lines from
+# the same logger, so:
+#
+#   precondition  the log since the restart holds `delivery created` -- the
+#                 second sync's own dispatch, which is the known positive that
+#                 this read can see the plugin's Info lines at all. Absent, the
+#                 check could not have seen a replay either, so it is UNMEASURED
+#                 and counted as a failure rather than a pass.
+#   assertion     the same log holds NO `delivery already created`.
+#
+# The pre-kill log is not usable: --force-recreate replaced the container. The
+# literal below is pinned to the Go log call by TestSendWebhookReplayMultiDB
+# and TestSendWebhookDeliveryID in plugins/notifications.
+echo
+echo "==> the replay line: send_webhook was not re-executed after the restart"
+if [[ -z "${RESTART_AT:-}" ]]; then
+  echo "    UNMEASURED  no restart happened (no dispatch was observed above), so there is no log to read" >&2
+else
+  worker_log=""
+  created=0
+  deadline=$((SECONDS + 15))
+  while (( SECONDS < deadline )); do
+    worker_log="$("${COMPOSE[@]}" logs --since "$RESTART_AT" cleat-worker 2>&1 || true)"
+    created="$(printf '%s\n' "$worker_log" | grep -c 'notifications: delivery created' || true)"
+    [[ "$created" != "0" ]] && break
+    sleep 1
+  done
+  if [[ "$created" == "0" ]]; then
+    echo "    UNMEASURED  the worker log since $RESTART_AT holds no 'notifications: delivery created' line," >&2
+    echo "                so this read cannot see the plugin's Info lines. This is a failure of the CHECK," >&2
+    echo "                not a finding about the worker." >&2
+    failures=$((failures + 1))
+  else
+    replays="$(printf '%s\n' "$worker_log" | grep -c 'notifications: delivery already created' || true)"
+    check "send_webhook re-executions after the restart ('delivery already created' lines)" "$replays" "0"
+  fi
+fi
 
 # ---- the backend, and the page it serves -------------------------------
 #

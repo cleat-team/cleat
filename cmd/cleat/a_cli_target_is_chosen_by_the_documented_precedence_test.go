@@ -129,18 +129,15 @@ func TestAnUnhonouredWorkerFlagIsRefusedByName(t *testing.T) {
 	}
 }
 
+// C6 (cleat#5031, cleat#5032): a name containing "/" and a workflow named "stale"
+// are addressable on a worker now; what is refused is no segment at all (an empty
+// name) and the dot segments the client does not encode.
 func TestWorkerAddressable(t *testing.T) {
-	for name, want := range map[string]string{"orders": "", "-nightly": "", "a b": "", "a/b": fmt.Sprintf("#%d", issueSlashNames), ".": "'.' or '..'", "..": "'.' or '..'", "": "empty"} {
-		got := workerAddressable(name, true)
+	for name, want := range map[string]string{"orders": "", "-nightly": "", "a b": "", "a/b": "", "stale": "", ".": "'.' or '..'", "..": "'.' or '..'", "": "empty"} {
+		got := workerAddressable(name)
 		if (want == "") != (got == "") || !strings.Contains(got, want) {
 			t.Errorf("workerAddressable(%q) = %q, want it to contain %q", name, got, want)
 		}
-	}
-	if got := workerAddressable("stale", true); !strings.Contains(got, fmt.Sprintf("#%d", issueVersionsStale)) {
-		t.Errorf("stale on versions: %q", got)
-	}
-	if got := workerAddressable("stale", false); got != "" {
-		t.Errorf("stale is a fine schedule name: %q", got)
 	}
 }
 

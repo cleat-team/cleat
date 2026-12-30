@@ -22,8 +22,9 @@ fact. If you find one without a date that turns out to be wrong, fix it in the s
   deleted.
 
 **Do not claim support in a doc that `tiers.yaml` does not grant.** Every prior attempt to record
-status in prose here has rotted within days — `docs/review-status.md` declares the project
-production-ready off a stale audit, `README.md` has claimed backend parity that was not true, and
+status in prose here has rotted within days — `docs/review-status.md` declared the project
+production-ready off a stale audit until it was deleted (`fb4347d39`, 2026-08-10), `README.md` has
+claimed backend parity that was not true, and
 `IMPROVEMENT-PLAN.md` has carried ✅ headings over unfixed prose. The manifest exists so status is
 a property CI checks rather than a sentence someone wrote.
 
@@ -1836,9 +1837,11 @@ to check a PR against before asking for a review.
 
 ## Repo structure
 
-- `cmd/` — CLI entrypoints (cleat, cleatctl, cleat-worker, cleat-bench, cleat-gen,
-  cleat-gen-plugin, cleat-plugin-verify, deploy-workflow, wit-rewrite)
-- `engine/` — Core engine: workflow execution, host functions, DB backends (~174 files)
+- `cmd/` — CLI entrypoints (cleat, cleatctl, cleat-worker, cleat-bench,
+  cleat-coverage-controller, cleat-gen, cleat-gen-plugin, cleat-mcp, cleat-plugin-verify,
+  cleat-ts-check, cleat-ts-meta, cleat-ts-run, deploy-workflow, wit-rewrite); re-derive with `ls cmd/`
+- `engine/` — Core engine: workflow execution, host functions, DB backends (276 top-level non-test
+  `.go` files on 2026-12-29: `find engine -maxdepth 1 -name '*.go' ! -name '*_test.go' | wc -l`)
 - `wasm/` — WASM build, module loading, and codegen
 - `wasmrw/` — WASM read/write helpers (small; production code duplicates this inline)
 - `plugin/` — Plugin runtime and interface
@@ -1846,14 +1849,17 @@ to check a PR against before asking for a review.
 - `pluginapi/` — Compatibility aliases for the old in-tree plugin import path
 - `internal/` — Non-public support packages (analyzer, callgraph, closure, plugingen,
   telemetry, transform)
-- `cleat/` — Public Go API (cleattest, embedded, localdev, wasmtest, ai, backendkit)
+- `cleat/` — Public Go API (agentworkflow, backendkit, cleattest, dagrun, embedded, localdev,
+  pluginclients, wasmtest, plus non-public `internal/`); re-derive with `ls cleat/`
 - `plugins/` — built-in plugins (llm, slacknotify, pagerdutyalert, scheduler, etc.);
   `ls -d plugins/*/ | wc -l`. This said 21 and was 22 before cleat#1569 added one — a
   census of a growing population, drifting exactly as this file's own rule predicts.
 - `web/` — Svelte 5 admin dashboard
-- `crates/` — Rust SDK + Java SDK
+- `crates/` — Rust SDK (`cleat-sdk`, `cleat-macro`, `cleat-test`), Java SDK (`cleat-java`), and
+  `cleat-js-link`, `cleat-js-plugin`; re-derive with `ls crates/`
 - `python-sdk/` — Python SDK
-- `packages/` — TypeScript SDK (`cleat-ts`)
+- `packages/` — TypeScript SDK (`cleat-ts`) and C# SDK (`cleat-csharp`);
+  re-derive with `ls packages/`
 - `examples/` — Example workflows
 - `tests/` — Integration test suites (cluster, cross-language, integrity, plugin-harness,
   scale, soak, upgrade)

@@ -7,7 +7,7 @@
 # module's export for it is the camelCase form (place_order -> placeOrder) and its WIT name the kebab-case form
 # (place-order). The language label stamped into the module is "javascript" (engine.WasmtimeLanguages).
 #
-# Run packages/cleat-ts/bootstrap.sh first: it installs the pinned javy and esbuild, verified against toolchain.lock.
+# Run packages/cleat-ts/bootstrap.sh first: it installs the pinned javy, esbuild and typescript, verified against toolchain.lock.
 #
 # Exit: 0 built; 1 the static check refused the source; 2 UNMEASURED (a tool or input is missing, or a build step
 # failed): a failure of the setup, not a finding about the workflow.
@@ -38,6 +38,7 @@ PLUGIN=${PLUGIN:-$W/cleat-plugin.wasm}   # a determinism control build passes it
 mkdir -p "$W"
 [ -x "$J" ] || unmeasured "$HERE/$J is missing: run packages/cleat-ts/bootstrap.sh"
 [ -x node_modules/.bin/esbuild ] || unmeasured "esbuild is missing: run packages/cleat-ts/bootstrap.sh"
+[ -f node_modules/typescript/package.json ] || unmeasured "typescript is missing: run packages/cleat-ts/bootstrap.sh"
 
 # Static determinism check. Built and run directly, not through `go run`, because `go run` reports every non-zero exit
 # as 1 and this check has three outcomes: 0 clean, 1 finding, 2 UNMEASURED. Both 1 and 2 stop the build.
@@ -75,11 +76,12 @@ fi
 # DECLARATION with no parameters. `export const f = workflow(...)` is not seen. So the bundle's entry is a generated
 # file that wraps each workflow in a parameterless function declaration and exports that.
 entry="$W/$out.entry.ts"
+exports_file="$W/$out.exports"   # `abi_entry<TAB>camelName`, one per line: the schema emitter reads it, so the camelCase rule lives in ONE place
 # builtins.ts is imported FIRST (cleat#4184): it captures the intrinsics it calls and patches the built-ins before the SDK or any
 # workflow code has run.
-python3 - "$entries" "$entry" "$SRC_ABS" "$HERE/builtins.ts" <<'PY' || unmeasured "generating the entry file failed"
+python3 - "$entries" "$entry" "$SRC_ABS" "$HERE/builtins.ts" "$exports_file" <<'PY' || unmeasured "generating the entry file failed"
 import sys
-entries, path, src_abs, builtins = sys.argv[1:5]
+entries, path, src_abs, builtins, exports_path = sys.argv[1:6]
 camel = lambda e: (lambda p: p[0] + "".join(x.title() for x in p[1:]))(e.split("_"))
 lines = [f'import "{builtins[:-3]}";', f'import * as m from "{src_abs[:-3]}";']
 for e in entries.split(","):
@@ -87,6 +89,7 @@ for e in entries.split(","):
     lines.append(f"function {c}() {{ return m.{c}(); }}")
 lines.append("export { " + ", ".join(camel(e) for e in entries.split(",")) + " };")
 open(path, "w").write("\n".join(lines) + "\n")
+open(exports_path, "w").write("".join(f"{e}\t{camel(e)}\n" for e in entries.split(",")))
 PY
 # Source maps (SOURCEMAP=0 turns them off): esbuild writes an external map; it is trimmed to {sources, mappings} and
 # APPENDED to the bundle as a global, after everything else, so no line number of the bundle moves. The SDK uses it to
@@ -183,5 +186,23 @@ json.dump({"pin_version": 1, "javy": subprocess.check_output([javy, "--version"]
 PY
 ( cd "$ROOT" && go run ./cmd/cleat-ts-meta -in "$HERE/$W/$out.linked.wasm" -out "$HERE/$W/$out.wasm" -name "$out" \
     -entries "$entries" -language javascript -source "$SRC_ABS" -pin "$HERE/$W/$out.pin.json" ) || unmeasured "cmd/cleat-ts-meta failed"
-if [ -n "${OUT_DIR:-}" ]; then mkdir -p "$OUT_DIR" && cp "$W/$out.wasm" "$OUT_DIR/$out.wasm"; fi
+# The start-input schema (cleat#5320): `<wasm>.schema.json`, keyed by ABI entry, the file Go and Python builds write beside their
+# module and the deploy reads (`cleat deploy`, `cleatctl deploy workflow`). An entry whose input type the emitter cannot read
+# EXACTLY is left out of it, and the entry starts untyped. The sidecar is removed first so a build that writes none cannot leave
+# an earlier build's behind, here or in OUT_DIR. Exit 2 is "could not run" and stops the build; any other failure is a warning:
+# the module is complete and merely unvalidated, which is what every build before this one produced.
+schema="$W/$out.wasm.schema.json"
+rm -f "$schema"
+rc=0
+node schema-emitter.mjs "$SRC_ABS" "$exports_file" "$schema" "$HERE/index.ts" || rc=$?
+case "$rc" in
+  0) ;;
+  2) unmeasured "the entry-point schema emitter could not run (see above)" ;;
+  *) echo "warning: the entry-point schema emitter failed (exit $rc); building without a schema" >&2; rm -f "$schema" ;;
+esac
+if [ -n "${OUT_DIR:-}" ]; then
+  mkdir -p "$OUT_DIR" && rm -f "$OUT_DIR/$out.wasm.schema.json" && cp "$W/$out.wasm" "$OUT_DIR/$out.wasm"
+  if [ -f "$schema" ]; then cp "$schema" "$OUT_DIR/$out.wasm.schema.json"; fi
+fi
 echo "built $W/$out.wasm $(wc -c < "$W/$out.wasm" | tr -d ' ') bytes"
+if [ -f "$schema" ]; then echo "schema $schema"; fi

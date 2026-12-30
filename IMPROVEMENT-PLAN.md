@@ -887,8 +887,8 @@ for attention at the seams, and it went unspent there.
 - `README.md:62` — "full feature parity across all three" backends. Not true for RLS.
 - `ARCHITECTURE.md:17` — names wasmtime; README names wazero; reality is two backends.
   The whole module table also still uses pre-refactor `internal/` paths.
-- `docs/review-status.md` — declares the project production-ready off an audit of 11 plugins
-  and pre-refactor paths.
+- `docs/review-status.md` — declared the project production-ready off an audit of 11 plugins
+  and pre-refactor paths; deleted 2026-08-10 (`fb4347d39`).
 - `specs/CleatClaim.tla` — **fixed in cleat#1996.** Parses under SANY and checks clean under
   TLC (`make tla`, wired into CI on `specs/**` and its named implementers), with a real
   `.cfg`. **cleat#2034 (2026-09-23) found that "checks clean" had been true and unsound at
@@ -8541,6 +8541,14 @@ The two survivors are marked with what their claim rests on, because both are as
 than properties of the code — `blobGet` takes a key and no version, and every store it targets will
 overwrite that key. If either convention fails in a deployment, those are the next wrong entries
 and they will be wrong the same way.
+
+⬛ **SUPERSEDED 2026-12-27 (cleat#3891):** `llm.embed` is no longer a survivor. Its registration is
+now `✅ | ❌`, served from history like `chat`, and `blobstore.get` is the one remaining
+`✅ | ✅` entry. "Near-deterministic" was the claim the table flagged as doing work; a hosted model
+can change behind a stable name, and every replay re-paid the provider. The original row and
+paragraph above are left as written. The vector was already recorded on the original run, so the
+change adds no history; measured through `p.embed`, one 1536-float vector is 21,268 bytes of output
+at 9 significant digits and 32,938 at full `float64` spelling.
 
 **Three findings that changed the work, each recorded on the issue:**
 

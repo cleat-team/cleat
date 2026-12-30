@@ -12,9 +12,9 @@ agreeing is evidence; one implementation agreeing with its own output is not.
     python3 audit_chain_reference.py compare-deleted --tenant <id> --deleted <file> \
         --kept access=<file> --kept domain=<file>
 
-The disposal comparer exits 0 when the deleted rows match the kept exports,
-1 with a row and rule (unchained, own_hash, or set) on mismatch, and 2 when
-an input cannot be read or decoded.
+The disposal comparer exits 0 (and prints `compare-deleted: ok <n> rows (access=<a> domain=<d>)`) when the deleted
+rows match the kept exports, 1 with a row and rule (unchained, own_hash, or set) on mismatch, and 2 when an input
+cannot be read or decoded; the success line is described at compare_deleted().
 
 The hash of a row is
 
@@ -560,17 +560,22 @@ def normalized_hash(value):
 
 
 def compare_deleted():
+    # On exit 0, and only then, one line on stdout: `compare-deleted: ok <n> rows (access=<a> domain=<d>)`, <n> the deleted rows and the counts per
+    # --kept stream name in sorted order (0 prints as `domain=0`). A failure prints nothing on stdout. psql's shell escape and sqlcmd's `:!!` print no
+    # exit status, so that line is what an operator reads to know the comparison passed (docs/design/tenant-provisioning-api.md, "The commit checkpoint").
     parser = argparse.ArgumentParser(prog="audit_chain_reference.py compare-deleted")
     parser.add_argument("--tenant", required=True, type=uuid.UUID)
     parser.add_argument("--deleted", required=True)
     parser.add_argument("--kept", required=True, action="append", metavar="STREAM=FILE")
     args = parser.parse_args(sys.argv[2:])
     kept, deleted = set(), set()
+    streams = set()
     try:
         for arg in args.kept:
             stream, _, path = arg.partition("=")
             if not stream or not path:
                 parser.error("--kept requires STREAM=FILE")
+            streams.add(stream)
             for event in json_lines(path):
                 if event.get("type") != "checkpoint":
                     kept.add((stream, normalized_event_id(event["id"]), normalized_hash(event["hash"])))
@@ -599,6 +604,10 @@ def compare_deleted():
             side = "kept" if (stream, event_id, digest) in kept else "deleted"
             print(f"set: {stream}/{event_id} ({side} only)", file=sys.stderr)
             return 1
+        # The success line is printed last and only here, so a run that printed it passed every check above. The counts are keyed on the --kept
+        # stream names (not the deleted rows' own), so a stream with no deleted row prints 0 instead of vanishing from the line.
+        counts = {name: sum(1 for stream, _, _ in deleted if stream == name) for name in sorted(streams)}
+        print("compare-deleted: ok %d rows (%s)" % (len(deleted), " ".join("%s=%d" % kv for kv in counts.items())))
         return 0
     except (OSError, KeyError, TypeError, ValueError, OverflowError) as err:
         print(f"compare-deleted: {err}", file=sys.stderr)

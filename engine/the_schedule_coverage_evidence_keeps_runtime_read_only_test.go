@@ -77,11 +77,7 @@ func (f coverageEvidenceFixture) login(t *testing.T, role string) *sql.DB {
 		query.Set("database", database)
 		u.RawQuery = query.Encode()
 		coverageExec(t, f.owner, "CREATE LOGIN "+name+" WITH PASSWORD = N'"+password+"', CHECK_POLICY = OFF")
-		t.Cleanup(func() {
-			if _, err := f.owner.Exec("DROP LOGIN " + name); err != nil {
-				t.Errorf("drop test login: %v", err)
-			}
-		})
+		t.Cleanup(func() { dropMSSQLLogin(t, f.owner, name) })
 		coverageExec(t, f.owner, "CREATE USER "+name+" FOR LOGIN "+name)
 		t.Cleanup(func() { coverageExec(t, f.owner, "DROP USER "+name) })
 		coverageExec(t, f.owner, "ALTER ROLE "+role+" ADD MEMBER "+name)
@@ -105,6 +101,34 @@ func (f coverageEvidenceFixture) login(t *testing.T, role string) *sql.DB {
 		t.Fatalf("unexpected restricted connection for %s: user=%s database=%s member=%t", role, actualUser, actualDB, member)
 	}
 	return db
+}
+
+// dropMSSQLLogin drops a test login once SQL Server has finished with its sessions.
+// Closing the client's pool returns before the server notices every connection is
+// gone (it reaps a session asynchronously, and slowly on an emulated host), so a
+// DROP LOGIN issued straight after the close can fail with 15434, "currently logged
+// in". That is a race in the teardown, not in what the test measured: end whatever
+// session of the login is still listed, and retry for a bounded time. A failure that
+// is not 15434, or that outlasts the deadline, is still reported.
+func dropMSSQLLogin(t *testing.T, owner coverageExecutor, name string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		// name is "coverage_" plus 32 hex digits, generated above: no quoting is needed.
+		_, _ = owner.Exec(`DECLARE @k nvarchar(max) = N'';
+SELECT @k += N'KILL ' + CONVERT(nvarchar(10), session_id) + N';'
+FROM sys.dm_exec_sessions WHERE login_name = N'` + name + `' AND session_id <> @@SPID;
+IF LEN(@k) > 0 EXEC (@k);`)
+		_, err := owner.Exec("DROP LOGIN " + name)
+		if err == nil {
+			return
+		}
+		if !strings.Contains(err.Error(), "15434") || time.Now().After(deadline) {
+			t.Errorf("drop test login: %v", err)
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 type coverageExecutor interface {

@@ -143,10 +143,13 @@ func TestTheStepCompactionRecordsIsTheFirstStepItsStateSaysItKeeps(t *testing.T)
 	first := run(t, nil, denseEvents(30, 0))
 	run(t, first, denseEvents(30, first.firstRetainedStep()))
 
-	// Truncated: more than DefaultMaxCompactedEvents compacted events.
+	// A first pass past the cap stops at it (cleat#5059): the state is full, not truncated, and the number is still one.
 	big := run(t, nil, denseEvents(DefaultMaxCompactedEvents+20+10, 0))
-	if truncatedCompactedEvents(big) == 0 {
-		t.Fatal("the cap was not crossed, so this case did not test truncation")
+	if truncatedCompactedEvents(big) != 0 || len(big.Events) != DefaultMaxCompactedEvents {
+		t.Fatalf("the pass past the cap left %d events with %d truncated, want %d and none", len(big.Events), truncatedCompactedEvents(big), DefaultMaxCompactedEvents)
 	}
-	run(t, big, denseEvents(30, big.firstRetainedStep()))
+
+	// A state a build before cleat#5059 truncated (more than DefaultMaxCompactedEvents compacted events) still compacts, and the number is still one.
+	legacy, _ := legacyTruncatedState(t, DefaultMaxCompactedEvents+20)
+	run(t, legacy, denseEvents(30, legacy.firstRetainedStep()))
 }

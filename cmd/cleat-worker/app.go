@@ -97,19 +97,16 @@ func routeRoleProvisionRefusal(api *apiServer, mux *http.ServeMux, next http.Han
 // off by default. While it is off the route does not exist: the answer is the 404 an unregistered /api/
 // path gets, so a caller cannot tell a gated route from a missing one.
 //
-// It exists because worker-level routes (drain, the health detail) accept ANY tenant's API key. Nothing
-// HERE answers "who may drain a worker" per caller, so the decision is made per deployment instead: the
-// operator turns the routes on, and while they are on any authenticated key can call them. The gate is
-// checked per request, not at registration, so a test can flip the flag.
+// It does NOT answer "who may call the route". That is each handler's question, and for the worker-level
+// routes it is settled: drain, the retention sweep and the capability advertisement require an operator
+// credential, and the health detail is the operator's too (requireWorkerOperator, callerIsWorkerOperator).
+// A tenant key is refused with 403, and a tenant key reading health gets only the five public facts. With
+// --require-auth=false there is no auth chain and so no credential to present, and the routes stay open, as
+// the startup warning says. The flag still decides only whether the surface is mounted at all.
 //
-// cleat#2169 has since added the per-caller answer, and it is at the AUTH layer rather than here:
-// auth.OperatorMiddleware lets an operator key reach /api/admin/* and refuses it everywhere else in the
-// API. That does NOT narrow this gate, and the two are independent on purpose -- a TENANT key still calls
-// these routes while the flag is on, which is the behaviour this comment described before operators
-// existed, and changing that would break every deployment whose automation drains a worker with an
-// ordinary key. What an operator credential adds is a key that is CORRECT for these routes, not a
-// restriction on the ones already reaching them. Whether drain in particular should become operator-only
-// is a separate decision, and this comment is the place it was left open.
+// Decided 2026-12-27 (cleat#2267, cleat#5297), closing the question this comment left open since cleat#2169
+// added the operator credential: with per-organisation tenant keys a leaked key of one organisation could
+// stop the shared worker or delete retained data, and the only deployment could switch keys at once. The gate is checked per request, not at registration, so a test can flip the flag.
 func (s *apiServer) adminAPIOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !*enableAdminAPI {
@@ -259,12 +256,16 @@ func (s *apiServer) handleDeadLettersList(w http.ResponseWriter, r *http.Request
 // handleDeadLetters routes /api/dead-letters/* requests. An empty remainder
 // delegates to the list handler, as it always has.
 func (s *apiServer) handleDeadLetters(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, deadLettersSubtreeRoute.pattern)
-	if path == "" || path == "/" {
+	parts, ok := routeSegments(r, deadLettersSubtreeRoute.pattern)
+	if !ok {
+		s.writeError(w, 404, "not found")
+		return
+	}
+	if len(parts) == 0 {
 		s.handleDeadLettersList(w, r)
 		return
 	}
-	s.walkFamily(deadLettersSubtreeRoute, w, r, path, nil)
+	s.walkFamily(deadLettersSubtreeRoute, w, r, parts, nil)
 }
 
 func (s *apiServer) handleDeadLetterReprocess(w http.ResponseWriter, r *http.Request, id string) {
@@ -435,9 +436,9 @@ func (s *apiServer) handleWorkflowRetry(w http.ResponseWriter, r *http.Request, 
 }
 
 // adminAPIExposure is the startup warning for --enable-admin-api, or "" when there is nothing to say. The
-// flag is a deployment decision that widens who can act on the worker, and until cleat has an operator
-// credential (cleat#2169) it widens it to every authenticated key, so it is said in the log where the
-// operator who set it will see it.
+// flag mounts routes that act on the worker, and it is said in the log where the operator who set it will
+// see it. With auth on, drain, the retention sweep and capabilities need an operator credential (cleat#5297),
+// so the warning says who can call them; with auth off nothing can be checked and it says everyone.
 func adminAPIExposure(enabled, requireAuth bool) string {
 	switch {
 	case !enabled:
@@ -446,8 +447,9 @@ func adminAPIExposure(enabled, requireAuth bool) string {
 		return "--enable-admin-api is set with --require-auth=false: EVERYONE who can reach this port can drain the worker and run " +
 			"the admin operations, with no credential at all"
 	default:
-		return "--enable-admin-api is set: any authenticated API key of any tenant can drain this worker and trigger a retention " +
-			"sweep (the tenant-scoped admin operations stay limited to the caller's own workflows). cleat has no operator " +
-			"credential yet (cleat#2169); see docs/operations/admin-api.md"
+		return "--enable-admin-api is set: only an operator credential can drain this worker, trigger a retention sweep or read " +
+			"its capabilities (a tenant key is refused with 403), and a tenant key reads only the public facts from " +
+			"/api/admin/health. The tenant-scoped admin operations stay limited to the caller's own workflows. " +
+			"See docs/operations/admin-api.md"
 	}
 }

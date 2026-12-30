@@ -43,7 +43,7 @@ func TestThePathDigestIsTheSameAfterACompactionRoundTrip(t *testing.T) {
 		t.Fatalf("expanded %d records from %d", len(expanded), len(hist))
 	}
 	for i := range hist {
-		if got, want := string(pathRecordOf(&expanded[i])), string(pathRecordOf(&hist[i])); got != want {
+		if got, want := string(pathRecordOf(&expanded[i], "")), string(pathRecordOf(&hist[i], "")); got != want {
 			t.Errorf("%s: the path projection changed across compaction:\n  live     %s\n  expanded %s", hist[i].EventType, want, got)
 		}
 	}
@@ -83,61 +83,6 @@ func TestACompactedSeededRunStillCarriesItsSeedAndItsStamp(t *testing.T) {
 	s.bindCarriedWaits([]EventRecord{claim})
 	if s.rolloverWaits != nil || s.seedRows != 0 || s.engine.quotaExemptRows.Load() != 0 {
 		t.Fatal("an unseeded history left the seed bookkeeping set")
-	}
-}
-
-// T12c: undecidedCarry, the deferral's predicate, on its rows.
-func TestUndecidedCarryDecidesByTheRecordedVisibleCount(t *testing.T) {
-	seedAt := func(pathLen int) EventRecord {
-		e := waitTestEntry(1_900_000_000_000)
-		e.PathLen = pathLen
-		b, _ := json.Marshal(waitDeadlineCarry{V: 1, Waits: []carriedWait{e}})
-		return EventRecord{Step: 0, EventType: EventTypeAdminAction, Request: string(b)}
-	}
-	rows := func(seed EventRecord, n int) []EventRecord {
-		out := []EventRecord{seed}
-		for i := 1; i <= n; i++ {
-			out = append(out, EventRecord{Step: i, EventType: EventTypeCall, Service: "svc", Op: "op"})
-		}
-		return out
-	}
-	for _, tc := range []struct {
-		name          string
-		pathLen, rows int
-		undecided     bool
-	}{
-		{"claim not recorded yet", 10, 10, true}, // 10 visible rows, the claim is the 11th
-		{"claim just recorded", 10, 11, false},
-		{"well past", 10, 500, false},
-		{"path_len 0, first claim not yet recorded", 0, 0, true},
-		{"path_len 0, first claim recorded", 0, 1, false},
-	} {
-		_, visible, got := undecidedCarry(nil, rows(seedAt(tc.pathLen), tc.rows))
-		if got != tc.undecided {
-			t.Errorf("%s: undecided=%v (visible %d), want %v", tc.name, got, visible, tc.undecided)
-		}
-	}
-	// No seed, a malformed seed and an operator's own audit row never defer.
-	if _, _, got := undecidedCarry(nil, []EventRecord{{EventType: EventTypeCall}}); got {
-		t.Error("an unseeded run was deferred")
-	}
-	if _, _, got := undecidedCarry(nil, []EventRecord{{EventType: EventTypeAdminAction, Request: `{"v":1,"waits":[]}`}}); got {
-		t.Error("a malformed seed was deferred")
-	}
-	if _, _, got := undecidedCarry(nil, []EventRecord{{EventType: EventTypeAdminAction, Service: "operator", Op: "force_fail", Err: "x"}}); got {
-		t.Error("an operator's audit row was taken for a seed")
-	}
-	// A state a build before this change truncated has lost its seed: nothing to protect.
-	if _, _, got := undecidedCarry(&CompactionState{Summary: &TruncationSummary{TruncatedCount: 3}}, rows(seedAt(10), 5)); got {
-		t.Error("a state with a recorded truncation was deferred")
-	}
-	// A state compacted before: the seed is its first compacted event, and the count includes its events.
-	prev, err := extractCompactionStateFrom(nil, rows(seedAt(10), 5))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, v, got := undecidedCarry(prev, []EventRecord{{Step: 6, EventType: EventTypeCall}}); !got || v != 6 {
-		t.Errorf("a compacted seed: undecided=%v visible=%d, want true and 6", got, v)
 	}
 }
 
@@ -239,5 +184,50 @@ func TestASeedDoesNotMoveASuccessorsClock(t *testing.T) {
 	audit := EventRecord{Step: 0, EventType: EventTypeAdminAction, Service: "operator", Op: "re_replay", TimestampMs: 1_000}
 	if got := e.seedNowMs([]EventRecord{audit, {Step: 1, EventType: EventTypeCall, TimestampMs: 5_000}}); got != 1_000 {
 		t.Errorf("an unseeded run's leading audit row anchors at %d, want 1000 as before", got)
+	}
+}
+
+// cleat#5066, C1 and C2: the target of a signal send, and the ids it may resolve to (a child's RunID, a detached run's DetachedRunID), survive compaction's
+// extract and expand, so the digest of the expanded history equals the live one. The generic round trip above probes only the fields pathFieldsByType names,
+// and the target is not one of them: a RunID that compaction dropped or moved would make a compacted successor miss its carry without that test noticing.
+func TestThePathDigestOfASendToARunThePathStartedIsTheSameAfterCompaction(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hist []EventRecord
+	}{
+		{"C1 a child, its await, a send to the child", []EventRecord{
+			{EventType: EventTypeChildWorkflow, ChildName: "worker", ChildInput: `{}`, RunID: "c-0001"},
+			{EventType: EventTypeAwaitChild, RunID: "c-0001", Response: `{"ok":true}`},
+			{EventType: EventTypeSignalReceived, Service: SignalEventService, Op: SignalOpSend, SignalName: "go", SignalPayload: "p", Response: "delivered", RunID: "c-0001"},
+		}},
+		{"C2 a detached run and a send to it", []EventRecord{
+			{EventType: EventTypeRunDetached, DetachedName: "worker", DetachedInput: `{}`, DetachedRunID: "d-1"},
+			{EventType: EventTypeSignalReceived, Service: SignalEventService, Op: SignalOpSend, SignalName: "go", SignalPayload: "p", Response: "delivered", RunID: "d-1"},
+		}},
+		{"C3 a send to an external run", []EventRecord{
+			{EventType: EventTypeSignalReceived, Service: SignalEventService, Op: SignalOpSend, SignalName: "go", SignalPayload: "p", Response: "delivered", RunID: "run-aaaa"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hist := append([]EventRecord(nil), tc.hist...)
+			for i := range hist {
+				hist[i].Step = i
+			}
+			cs, err := extractCompactionStateFrom(nil, hist)
+			if err != nil {
+				t.Fatalf("extractCompactionStateFrom: %v", err)
+			}
+			expanded := buildFullHistoryFromCompaction(nil, cs)
+			if len(expanded) != len(hist) {
+				t.Fatalf("expanded %d records from %d", len(expanded), len(hist))
+			}
+			if got, want := waitPathDigest(expanded), waitPathDigest(hist); got != want {
+				t.Errorf("the digest of the expanded history differs from the live one\n  live     %s\n  expanded %s", want, got)
+			}
+			want, got := pathTargets(hist, ""), pathTargets(expanded, "")
+			if len(want) == 0 || !reflect.DeepEqual(want, got) {
+				t.Errorf("the resolved send targets changed across compaction: live %v, expanded %v (a case with no send measures nothing)", want, got)
+			}
+		})
 	}
 }

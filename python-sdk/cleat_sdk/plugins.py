@@ -1068,7 +1068,12 @@ class Plugins:
         limit : int
             Maximum number of results to return (default 10).
         filter : dict or None
-            Optional metadata filter (applied server-side where supported).
+            Optional metadata filter, applied server-side as JSONB containment
+            (``metadata @> filter``, cleat#3889): a row is returned only if every
+            top-level key is present in its metadata with a contained value.
+            Scalars compare by JSON equality, arrays by element containment and
+            nested objects by containment. An empty filter applies nothing; a
+            value that is not an object is refused.
         min_score : float or None
             Optional minimum similarity score threshold.  Results below
             this threshold are filtered out client-side.

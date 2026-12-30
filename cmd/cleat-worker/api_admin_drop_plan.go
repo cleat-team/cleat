@@ -106,7 +106,7 @@ func (s *apiServer) handleTenantDropPlan(w http.ResponseWriter, r *http.Request,
 // derive its table list from the catalogue, and it is the one that does. That list already contains the
 // admin.* and plugin tables, so on SQL Server there is nothing for the admin half to add.
 func buildDropPlan(ctx context.Context, counter engine.TenantRowCounter, store engine.WorkflowStore, tenant string, header auth.DropPlanHeader, facts auth.DropPlanFacts) (tenantdrop.Plan, error) {
-	plan := tenantdrop.Plan{TenantID: tenant, Name: header.Name, Suspended: header.Suspended}
+	plan := tenantdrop.Plan{TenantID: tenant, Name: header.Name, Suspended: header.Suspended, Fence: header.DrainFence, Now: header.Now}
 	if header.Incarnation > 0 {
 		plan.Incarnation = &header.Incarnation
 	}

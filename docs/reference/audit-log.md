@@ -546,9 +546,13 @@ still open, run:
     python3 -I plugins/auditlog/testdata/audit_chain_reference.py compare-deleted \
       --tenant <id> --deleted <deleted.jsonl> --kept access=<access.jsonl> --kept domain=<domain.jsonl>
 
-Exit `0` means the sets agree. Exit `1` names the stream and event id and the failed rule
-(`unchained`, `own_hash` or `set`). Exit `2` means the inputs could not be read or interpreted.
+Exit `0` means the sets agree, and is the only exit that prints anything on stdout: one line,
+`compare-deleted: ok <n> rows (access=<a> domain=<d>)`, with the count per `--kept` stream name in sorted order
+(`domain=0` when that stream had no deleted row). The disposal's commit checkpoint requires that line for every
+schema, because psql's `\!` and sqlcmd's `:!!` print no exit status. Exit `1` names the stream and event id and the
+failed rule (`unchained`, `own_hash` or `set`). Exit `2` means the inputs could not be read or interpreted.
 Either failure requires a rollback. Commit only at the procedure's operator checkpoint after all checks pass.
+A release that carries this line is the first one after `v0.8.0`; `v0.8.0`'s comparer prints nothing on exit 0.
 
 **The checkpoint is not signed**, and it says which kind of export the file is, so an edit can delete
 records and relabel the file as a range, or move an end to match. From the file alone that is not

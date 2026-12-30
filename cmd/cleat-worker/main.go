@@ -54,6 +54,7 @@ import (
 
 	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/internal/schedulecoverage"
 	"github.com/cleat-team/cleat/internal/tenantctx"
 	"github.com/cleat-team/cleat/migration"
 	"github.com/cleat-team/cleat/migrations"
@@ -451,7 +452,7 @@ var startupFetchDial fetchDialFunc
 
 func main() {
 	// The precompile child. Matched on os.Args[1] BEFORE flag parsing and before anything else main does, so no flag, workflow, HTTP route or environment reaches it: only an exec of this binary with
-	// exactly this first argument does, and the parent that does it is a worker with --component-precompile (see engine.ComponentPrecompile).
+	// exactly this first argument does, and the parent that does it is a worker with --component-precompile (see engine.ComponentPrecompile), for a component or, with --kind=core, a core module.
 	if len(os.Args) > 1 && os.Args[1] == engine.SerializeComponentArg {
 		os.Exit(engine.RunSerializeComponentChild(os.Args[2:], os.Stdout, os.Stderr))
 	}
@@ -490,6 +491,14 @@ func main() {
 		os.Exit(1)
 	}
 	if err := validateIdlePassPeriod(*idlePassPeriod); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := validateIdlePassChunkGap(*idlePassChunkGap, *idlePassPeriod); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := validateIdlePassPeriodPerTenant(*idlePassPeriodPerTenant, *idlePassPeriod); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -579,6 +588,7 @@ func main() {
 
 	// Fall back to CLEAT_DATABASE_URL env var if --db is empty.
 	resolveDBURL()
+	resolveCoverageControllerURL()
 
 	// Set WASM output buffer size before any Runtime is created.
 	applyEngineGlobalsFromFlags()
@@ -650,6 +660,18 @@ func main() {
 		*maxPluginConnections, *uninstallPlugin != ""); err != nil {
 		logger.ErrorContext(context.Background(), "plugin database configuration refused", "worker_id", workerID, "error", err)
 		os.Exit(1)
+	}
+	coverageToken := os.Getenv(coverageEnrollmentTokenEnv)
+	coverageAdmissionToken := os.Getenv(coverageAdmissionTokenEnv)
+	// A --migrate-only job exits before the gate and never enrolls, so a deploy job that
+	// carries the controller's environment is not refused for a registry-aware
+	// configuration it will not use.
+	if !*migrateOnly {
+		if err := validateCoverageConfig(*driver, *shardsFile, *pluginDBURL, *coverageControllerURL, coverageToken, coverageAdmissionToken,
+			*coverageEngineAlias, *coveragePluginAlias, *coverageEnrollTimeout); err != nil {
+			logger.ErrorContext(context.Background(), "schedule coverage configuration refused", "worker_id", workerID, "error", err)
+			os.Exit(1)
+		}
 	}
 	configuredPluginDSN := pluginDatabaseDSN(*pluginDBURL, *schemaName)
 	// pluginMigrateDB is the --plugin-migrate-db pool (cleat#4879 S3), opened in
@@ -1921,14 +1943,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Whether a guarded schedule write can take the tenant's admin.tenants row lock in the database it writes to, decided ONCE, by database identity (cleat#3552 S5e). The assignments
+	// below take the results as they are: guardedLockVerdicts is what the tests call.
+	guardedCoreColocated, guardedPluginColocated := guardedLockVerdicts(ctx, guardedVerdictInputs{
+		Sharded: *shardsFile != "", Driver: *driver, Store: store, DB: db, PluginDB: pluginDB, Log: logger,
+	})
+
 	pluginEnv := &plugin.Environment{
-		HTTPTransport:    pluginEgressTransport(egressAllow, operatorEgress, pluginPrivateHosts),
-		DB:               getPluginDB(db, pluginDB, plugin.Dialect(factory.Dialect())),
-		Mux:              plugMux,
-		Config:           rawPluginConfig,
-		Logger:           slog.Default(),
-		HostResolver:     authResolver,
-		RequireHostMatch: *requireHostMatch,
+		HTTPTransport:             pluginEgressTransport(egressAllow, operatorEgress, pluginPrivateHosts),
+		DB:                        getPluginDB(db, pluginDB, plugin.Dialect(factory.Dialect())),
+		Mux:                       plugMux,
+		Config:                    rawPluginConfig,
+		Logger:                    slog.Default(),
+		HostResolver:              authResolver,
+		RequireHostMatch:          *requireHostMatch,
+		GuardedWriteLockColocated: guardedPluginColocated,
 		// WS-2's addition to WS-3's file, declared as WORKSTREAM.md asks:
 		// leaving this unwired is worse than the cross-stream edit, because a
 		// nil here is an OAuth login that cannot mint a credential, and the
@@ -1984,6 +2013,8 @@ func main() {
 		Done:       ctx.Done(),
 		Dialect:    plugin.Dialect(factory.Dialect()),
 		EventsLost: pluginEventsLostHook(metricsInstance),
+		// cleat#3874: the counters a plugin keeps for an operator, labelled by tenant.
+		CountOperation: pluginOperationHook(metricsInstance),
 		StartWorkflow: func(ctx context.Context, req plugin.StartRequest) (string, error) {
 			return startPluginWorkflow(ctx, store, req)
 		},
@@ -2242,6 +2273,66 @@ func main() {
 		}
 	}
 
+	// REGISTRY-AWARE GATE (cleat#5142 D-I task 3, docs/design/schedule-coverage-guard.md).
+	// Off unless --coverage-controller-url is set. It sits after every schema and plugin
+	// identity check above and BEFORE reportChangeFeedOnShards, worker registration, plugin
+	// Init (which starts the scheduler) and every listener below, so a worker that is not
+	// admitted has registered nothing and serves nothing. It exits; it never logs and
+	// continues.
+	var coverageGate *schedulecoverage.Gate
+	if *coverageControllerURL != "" {
+		in := coverageStartupInput{
+			DB: db, Dialect: coverageDialect(*driver, len(shardMigrationTargets) > 0),
+			Split: configuredPluginDSN != "", EngineAlias: *coverageEngineAlias, PluginAlias: *coveragePluginAlias,
+			EnrollmentID: uuid.NewString(), WorkerID: workerID, Hostname: hostnameOrEmpty(),
+			Timeout: *coverageEnrollTimeout,
+			Info: func(msg string, args ...any) {
+				logger.InfoContext(ctx, msg, append([]any{"worker_id", workerID}, args...)...)
+			},
+			Warn: func(msg string, args ...any) {
+				logger.WarnContext(ctx, msg, append([]any{"worker_id", workerID}, args...)...)
+			},
+		}
+		for i, t := range shardMigrationTargets {
+			r := migrator
+			if i > 0 {
+				r = otherShards[i-1].r
+			}
+			in.Shards = append(in.Shards, coverageShard{name: t.name, db: t.db, runner: r})
+		}
+		client, cerr := schedulecoverage.NewClient(*coverageControllerURL, coverageToken)
+		if cerr != nil {
+			logger.ErrorContext(ctx, "refusing to start (schedule coverage)", "worker_id", workerID, "error", cerr)
+			os.Exit(1)
+		}
+		in.Client = client
+		if err := runCoverageStartup(ctx, in); err != nil {
+			logger.ErrorContext(ctx, "refusing to start (schedule coverage): "+err.Error(), "worker_id", workerID)
+			os.Exit(1)
+		}
+		// The runtime coverage predicate and admission gate (cleat#5142 D-I task 5). Until S5e-4 (2026-12-28) nothing
+		// served covered access through it and its only caller was the boot readout below. Both schedule listings
+		// call it now, through scheduleCoverageAcquirer, to decide X-Cleat-Schedules-Guarded; the readout still runs
+		// beside startup, bounded, so a slow controller never delays the worker.
+		switch {
+		case len(in.Shards) > 0 || in.Split:
+			coverageGate = schedulecoverage.WithheldGate(coverageTopologyReason)
+		case *coverageEngineAlias != "" && coverageAdmissionToken != "":
+			g, gerr := newScheduleCoverageGate(*coverageControllerURL, coverageAdmissionToken, *coverageEngineAlias, db, in.Dialect)
+			if gerr != nil {
+				logger.ErrorContext(ctx, "refusing to start (schedule coverage): "+gerr.Error(), "worker_id", workerID)
+				os.Exit(1)
+			}
+			coverageGate = g
+		}
+		if coverageGate != nil {
+			go func() {
+				defer recoverBackgroundGoroutine(logger, workerID, "schedule-coverage-readout")
+				logScheduleCoverageEligibility(ctx, coverageGate, in.Info)
+			}()
+		}
+	}
+
 	reportChangeFeedOnShards(ctx, logger, workerID, shardMigrationTargets)
 	if len(shardMigrationTargets) > 0 {
 		warnSortableStateIsolation(ctx, logger, shardMigrationTargets)
@@ -2399,6 +2490,10 @@ func main() {
 			}
 		}
 	}
+
+	// The schedule listings' coverage observation (cleat#3552 S5e-4). It is set here, after the gate is built and before
+	// the loop below copies pluginEnv. Nil, with no controller, never marks.
+	pluginEnv.AcquireScheduleCoverage = scheduleCoverageAcquirer(coverageGate)
 
 	// Initialize plugins with per-plugin DB access control.
 	// Each plugin receives a copy of the environment with its DB handle
@@ -2844,6 +2939,8 @@ func main() {
 		claimAcrossTenants:               *claimAcrossTenants,
 		claimTenantsPerTick:              *claimTenantsPerTick,
 		idlePassPeriod:                   *idlePassPeriod,
+		idlePassChunkGap:                 *idlePassChunkGap,
+		idlePassPeriodPerTenant:          *idlePassPeriodPerTenant,
 		concurrency:                      *concurrency,
 		maxReclaimPerTick:                *maxReclaimPerTick,
 		unservableBackoff:                *unservableBackoffFlag,
@@ -3046,26 +3143,29 @@ func main() {
 		subjectVerifier := subjectTokenVerifierFrom(plugList)
 		slog.Info("subject-token verifier", "available", subjectVerifier != nil)
 		api := &apiServer{
-			store:                  store,
-			worker:                 w,
-			maxBodySize:            *maxBodySize,
-			maxDefinitionBodySize:  *maxDefinitionBodySize,
-			maxPriorityMagnitude:   *maxPriorityMagnitude,
-			queryStateSearchWindow: *queryStateSearchWindow,
-			db:                     db,
-			factory:                factory,
-			taskQueues:             taskQueues,
-			requireAuth:            *requireAuth,
-			streamHub:              streamHub,
-			tenantIsolation:        tenantMode,
-			provisioner:            provisioner,
-			adminQuota:             adminQuota,
-			roleCreate:             roleCreate,
-			tenantCreationGuard:    creationGuard,
-			schema:                 *schemaName,
-			readChangeFeedSwitch:   changeFeedSwitchReader(db, *schemaName),
-			keys:                   authResolver,
-			subjectVerifier:        subjectVerifier,
+			store:                   store,
+			guardedNoTenantTable:    *driver == "mysql",
+			guardedLockColocated:    guardedCoreColocated,
+			acquireScheduleCoverage: scheduleCoverageAcquirer(coverageGate),
+			worker:                  w,
+			maxBodySize:             *maxBodySize,
+			maxDefinitionBodySize:   *maxDefinitionBodySize,
+			maxPriorityMagnitude:    *maxPriorityMagnitude,
+			queryStateSearchWindow:  *queryStateSearchWindow,
+			db:                      db,
+			factory:                 factory,
+			taskQueues:              taskQueues,
+			requireAuth:             *requireAuth,
+			streamHub:               streamHub,
+			tenantIsolation:         tenantMode,
+			provisioner:             provisioner,
+			adminQuota:              adminQuota,
+			roleCreate:              roleCreate,
+			tenantCreationGuard:     creationGuard,
+			schema:                  *schemaName,
+			readChangeFeedSwitch:    changeFeedSwitchReader(db, *schemaName),
+			keys:                    authResolver,
+			subjectVerifier:         subjectVerifier,
 
 			maxStreamPollReaders: *maxStreamPollReadersFlag,
 			streamPollInterval:   *streamPollIntervalFlag,
@@ -3647,7 +3747,7 @@ func componentPrecompileOptionFromFlags(logger *slog.Logger) []engine.WasmtimeOp
 		logger.Warn("--component-precompile is on but its parallel setting is not usable; compiling in-process", "error", err)
 		return nil
 	}
-	logger.Info("component precompile in a child process is ON", "parallel_compilation", parallel, "why", reason, "child", exe)
+	logger.Info("component and core module precompile in a child process is ON", "parallel_compilation", parallel, "why", reason, "child", exe)
 	return []engine.WasmtimeOption{engine.WithWasmtimeComponentPrecompile(engine.ComponentPrecompile{
 		Executable:          exe,
 		Timeout:             *componentPrecompileTimeout,

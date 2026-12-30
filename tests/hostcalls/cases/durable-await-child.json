@@ -33,7 +33,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a child await has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); a child await has no policy"
     },
     "7": {
       "na": "n/a: truncation needs a child result larger than the guest's output buffer, which the Go adapter grows to the host's 2 MiB ceiling; no case file carries a result that large"

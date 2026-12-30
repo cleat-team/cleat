@@ -10,18 +10,18 @@
     "executed": 49
   },
   "rust": {
-    "covered": 66,
-    "surface": 77,
-    "executed": 58
+    "covered": 69,
+    "surface": 81,
+    "executed": 61
   },
   "java": {
-    "covered": 74,
-    "surface": 76,
-    "executed": 55
+    "covered": 77,
+    "surface": 79,
+    "executed": 58
   },
   "csharp": {
     "covered": 46,
-    "surface": 51,
+    "surface": 53,
     "executed": 46
   }
 }

@@ -2,23 +2,27 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"regexp"
 	"sync/atomic"
 	"testing"
 )
 
-// cleat#5050, E3. The approved bounded deferral, end to end in one process and with no DSN, over the real compaction functions and the real replay
-// entry (replayHistoryFor, validateReplayStepDensity, the session's replay): a seeded successor whose prefix is long enough that today's compaction would
-// front-truncate it before the wait's first claim.
+// cleat#5050, E3, and cleat#5059. The seed survives a compaction with a retained tail, end to end in one process and with no DSN, over the real compaction
+// functions and the real replay entry (replayHistoryFor, validateReplayHistory, the session's replay): a seeded successor whose prefix is long enough that
+// an unbounded compaction would front-truncate it before the wait's first claim.
 //
 //  1. the successor's rows are [seed, N distinct calls]; an earlier pass compacted the first part (no truncation) and kept a tail
-//  2. the pass that WOULD truncate is deferred, and writes nothing
-//  3. the successor replays the expanded history (dense, with the seed at step 0): its calls meet their own records, no call is sent twice, and the wait
-//     takes the carried deadline at its first claim
-//  4. once the claim is recorded the pass truncates, as it does for any run
-//  5. (residual) a wait still parked after that cut cannot replay the truncated state: the failure is today's step-density failure, the same text an
-//     unseeded run's truncated state gives. That is pre-existing, and not this fix's gate.
+//  2. the pass over that tail fills the state to the cap and stops there (cleat#5059): the seed is still its first event, nothing is truncated, and the rest
+//     of the tail stays in the store
+//  3. the successor replays that state (dense, with the seed at step 0): its calls meet their own records, no call is sent twice, and the wait takes the
+//     carried deadline at its first claim
+//  4. the next pass is refused with ErrCompactionAtCap and writes nothing
+//  5. a state an earlier build truncated cannot replay, seeded or not: it is refused by name, before any guest code
+//
+// Until cleat#5059 the pass in step 2 was deferred (cleat#5050) until the wait had claimed and then truncated, and step 5's refusal was a step-density
+// failure at index 0.
 func TestASeedSurvivesACompactionWithARetainedTailUntilItsWaitClaims(t *testing.T) {
 	const D = int64(1_900_000_000_000)
 	n := DefaultMaxCompactedEvents + 40 // distinct calls before the wait
@@ -48,20 +52,27 @@ func TestASeedSurvivesACompactionWithARetainedTailUntilItsWaitClaims(t *testing.
 	}
 	tail := rows[first:]
 
-	// Step 2: the pass over the tail would truncate (the state would exceed the cap) and the wait has not claimed: deferred.
-	keep := len(tail) - 5
-	ext, err := extractCompactionStateFrom(prev, tail[:keep])
-	if err != nil {
+	// Step 2: the pass over the tail has 1,036 rows to remove and room for 1,000. It stops at the cap.
+	m := &mockCompactStore{events: tail, loadCompactionStateResult: prev}
+	if err := CompactWorkflowHistory(context.Background(), m, "wf-e3", 10, nil); err != nil {
+		t.Fatalf("the pass over the tail: %v", err)
+	}
+	var state CompactionState
+	if err := json.Unmarshal(m.compactState, &state); err != nil {
 		t.Fatal(err)
 	}
-	if truncatedCompactedEvents(ext) <= truncatedCompactedEvents(prev) {
-		t.Fatalf("PRECONDITION: the pass would not truncate (state %d events), so the deferral is not exercised", len(ext.Events))
+	if truncatedCompactedEvents(&state) != 0 || len(state.Events) != DefaultMaxCompactedEvents {
+		t.Fatalf("the state holds %d events with %d truncated, want %d and none", len(state.Events), truncatedCompactedEvents(&state), DefaultMaxCompactedEvents)
 	}
-	if _, v, undecided := undecidedCarry(prev, tail); !undecided {
-		t.Fatalf("the pass over an undecided seed is not deferred (visible %d, path_len %d)", v, n)
+	if state.firstRetainedStep() != m.keepStep || m.keepStep != m.compactStep || m.keepStep != tail[DefaultMaxCompactedEvents-first].Step {
+		t.Fatalf("state first retained step %d, keepStep %d, column %d, want all %d", state.firstRetainedStep(), m.keepStep, m.compactStep, tail[DefaultMaxCompactedEvents-first].Step)
 	}
+	if state.Events[0].Type != eventTypeToCode[EventTypeAdminAction] || !isCarrySeed(EventTypeAdminAction, state.Events[0].Request) {
+		t.Fatalf("the seed is not the state's first event: %+v", state.Events[0])
+	}
+	retained := tail[DefaultMaxCompactedEvents-first:]
 
-	// Step 3: replay the deferred state's history through the real entry points.
+	// Step 3: replay that state's history through the real entry points.
 	caller := &mockCaller{}
 	counter := &eventClaimCounter{}
 	pr := NewPluginRegistry()
@@ -70,10 +81,10 @@ func TestASeedSurvivesACompactionWithARetainedTailUntilItsWaitClaims(t *testing.
 	}
 	var clock atomic.Int64
 	clock.Store(D - 1)
-	e := NewEngine(nil, caller, WithCompactionState(prev), WithWorkflowID("wf-e3"), WithPluginRegistry(pr), WithClock(clock.Load))
-	replayHistory, _ := e.replayHistoryFor(tail)
-	if err := validateReplayStepDensity(replayHistory); err != nil {
-		t.Fatalf("the deferred state does not replay: %v", err)
+	e := NewEngine(nil, caller, WithCompactionState(&state), WithWorkflowID("wf-e3"), WithPluginRegistry(pr), WithClock(clock.Load))
+	replayHistory, _ := e.replayHistoryFor(retained)
+	if err := validateReplayHistory(replayHistory, &state); err != nil {
+		t.Fatalf("the capped state does not replay: %v", err)
 	}
 	if replayHistory[0].EventType != EventTypeAdminAction || carriedWaitsFrom(replayHistory) == nil {
 		t.Fatalf("the seed is not at step 0 of the expanded history: %+v", replayHistory[0])
@@ -100,7 +111,7 @@ func TestASeedSurvivesACompactionWithARetainedTailUntilItsWaitClaims(t *testing.
 	if s.stepCount != n+1 {
 		t.Fatalf("the replay consumed %d records, want %d (a shifted replay would misalign)", s.stepCount, n+1)
 	}
-	// The first take happens here, over the deferred untruncated state, at the wait's first claim.
+	// The first take happens here, at the wait's first claim.
 	clock.Store(D - 1)
 	if msg, failed := waitOnce(s, 900_000); failed {
 		t.Fatalf("the wait failed at D-1: %q (calls to the claim function: %d, stepCount %d of %d)", msg, counter.calls, s.stepCount, len(s.history))
@@ -116,25 +127,24 @@ func TestASeedSurvivesACompactionWithARetainedTailUntilItsWaitClaims(t *testing.
 		t.Fatalf("the wait's first claim = %+v, want the carried deadline %d stamped", claim, D)
 	}
 
-	// Step 4: with the claim recorded the entry is decided, and the pass truncates as it does for any run.
-	decided := append(append([]EventRecord{}, tail...), *claim)
-	if _, v, undecided := undecidedCarry(prev, decided); undecided {
-		t.Fatalf("after the claim (visible %d) the entry is still undecided", v)
+	// Step 4: a state at the cap is not extended, with the claim recorded or not.
+	atCap := &mockCompactStore{events: append(append([]EventRecord{}, retained...), *claim), loadCompactionStateResult: &state}
+	err = CompactWorkflowHistory(context.Background(), atCap, "wf-e3", 10, nil)
+	if !errors.Is(err, ErrCompactionAtCap) || !errors.Is(err, ErrCompactionRefused) {
+		t.Fatalf("a pass over a state at the cap returned %v, want ErrCompactionAtCap and ErrCompactionRefused", err)
 	}
-	truncated, err := extractCompactionStateFrom(prev, decided[:len(decided)-5])
-	if err != nil || truncatedCompactedEvents(truncated) == 0 {
-		t.Fatalf("the pass after the decision did not truncate: err=%v truncated=%d", err, truncatedCompactedEvents(truncated))
+	if atCap.compactCount != 0 || atCap.loadCount != 0 {
+		t.Fatalf("a refused pass compacted %d time(s) and loaded rows %d time(s), want neither", atCap.compactCount, atCap.loadCount)
 	}
 
-	// Step 5: the residual. A truncated state with its retained tail fails today's density check, identically for an unseeded twin.
-	masked := func(err error) string {
-		if err == nil {
-			return "<replayed with no error>"
-		}
-		return regexp.MustCompile(`[0-9]+`).ReplaceAllString(err.Error(), "N")
+	// Step 5: a state an earlier build truncated, with a retained tail, seeded and unseeded.
+	decided := append(append([]EventRecord{}, tail...), *claim)
+	truncated, err := extractCompactionStateFrom(prev, decided[:len(decided)-5])
+	if err != nil || truncatedCompactedEvents(truncated) == 0 {
+		t.Fatalf("the legacy state: err=%v truncated=%d", err, truncatedCompactedEvents(truncated))
 	}
-	seededErr := validateReplayStepDensity(buildFullHistoryFromCompaction(decided[len(decided)-5:], truncated))
-	twinRows := rows[1:] // the same run with no seed
+	seededErr := validateReplayHistory(buildFullHistoryFromCompaction(decided[len(decided)-5:], truncated), truncated)
+	twinRows := append([]EventRecord{}, rows[1:]...) // the same run with no seed
 	for i := range twinRows {
 		twinRows[i].Step = i
 	}
@@ -142,13 +152,10 @@ func TestASeedSurvivesACompactionWithARetainedTailUntilItsWaitClaims(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	twinErr := validateReplayStepDensity(buildFullHistoryFromCompaction(twinRows[len(twinRows)-5:], twinPrev))
-	if seededErr == nil || twinErr == nil {
-		t.Logf("seeded truncated replay error: %v; unseeded twin: %v (a truncated state replayed: the residual described in the PR does not hold)", seededErr, twinErr)
-		return
+	twinErr := validateReplayHistory(buildFullHistoryFromCompaction(twinRows[len(twinRows)-5:], twinPrev), twinPrev)
+	for name, got := range map[string]error{"seeded": seededErr, "unseeded": twinErr} {
+		if !errors.Is(got, errReplayHistoryTruncated) {
+			t.Errorf("%s: a truncated state with a retained tail returned %v, want errReplayHistoryTruncated", name, got)
+		}
 	}
-	if masked(seededErr) != masked(twinErr) {
-		t.Fatalf("the seeded truncated state fails differently from the unseeded twin:\n  seeded %s\n  twin   %s", masked(seededErr), masked(twinErr))
-	}
-	t.Logf("residual (pre-existing, not this fix's gate): %s", masked(seededErr))
 }

@@ -27,7 +27,7 @@
       "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
     },
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:608)"
     },
     "7": {
       "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
@@ -39,7 +39,7 @@
   "cases": [
     {
       "id": "poll-cancellation/cancelled",
-      "why": "a poll answers true only when the store says cancelled, and then records cancellation_observed before answering (engine/signaller.go:497-505), so the replay answers from the record and reads the store zero times. The script ends at the poll: a call after it is refused as `workflow cancelled`, which would make the recorded history this case reads a different one",
+      "why": "a poll answers true only when the store says cancelled, and then records cancellation_observed before answering (engine/signaller.go:509-517), so the replay answers from the record and reads the store zero times. The script ends at the poll: a call after it is refused as `workflow cancelled`, which would make the recorded history this case reads a different one",
       "host": {
         "signals": {
           "cancel": "stop it"
@@ -100,7 +100,7 @@
     },
     {
       "id": "poll-cancellation/answered-in-a-defer-segment",
-      "why": "the step's Refuse is neverRefuse (engine/signaller.go:481), so the poll is answered in a defer segment",
+      "why": "the step's Refuse is neverRefuse (engine/signaller.go:493), so the poll is answered in a defer segment",
       "scaffold": "defer",
       "steps": [
         {

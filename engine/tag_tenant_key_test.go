@@ -3,9 +3,9 @@ package engine
 // IMPROVEMENT-PLAN 3.77 step 4, D7: deployment tags are per-tenant. Last of the
 // three tables that key on a user-chosen name.
 //
-// THIS CLOSES A GAP STEP 2 OPENED. Before migration 035, two tenants could not
+// THIS CLOSES A GAP STEP 2 OPENED. Before the D7 tenant-key migration, two tenants could not
 // both hold a definition called "order-processor", so the question of both
-// tagging it "stable" never came up. After 035 they can hold the definition --
+// tagging it "stable" never came up. After it they can hold the definition --
 // and still could not tag it, because workflow_tags kept a global
 // (workflow_name, tag) key. So the tree was briefly in a state where D7 was
 // half true: names were per-tenant, the pointers into them were not.

@@ -87,9 +87,16 @@ public static partial class ConformanceScript
                     value["status"] = string.IsNullOrEmpty(result.Value.Error) ? "completed" : "failed";
                     if (result.Value.Result.Length != 0)
                         value["result"] = result.Value.Result;
+                    // cleat#5227: a failed child is an answer with the child's error beside the status, as every guest states it.
+                    if (!string.IsNullOrEmpty(result.Value.Error))
+                        value["error"] = result.Value.Error;
                 }
                 return OkValue(value);
             }
+            case "side_effect":
+                // The direct write, the string overload and never the Func<string> one (that is side_effect_recorded): the value was
+                // computed before the host was asked, and the host answers the recorded one on replay (cleat#5243).
+                return Ok(h.SideEffect(Str(state, step, "value", "v")));
             case "side_effect_recorded":
             {
                 // The op under test is the lookup SideEffect makes first (cleat#4113); the closure's value is only what a fresh run records.
@@ -206,13 +213,17 @@ public static partial class ConformanceScript
                 var result = h.AwaitPromiseMs(Str(state, step, "promise_id", ""), Ms(state, step, "timeout_ms", 0));
                 if (result.TimedOut)
                     return new JsonObject { ["kind"] = "timed_out" };
-                // The same value Go and Python state for a resolved or a rejected promise: only "result". The rejection is the host's
-                // answer, not a key this guest adds (a C#-only key would diverge from the other legs on the first case that awaits one).
+                // cleat#5227: a rejected promise is a raise with the reason in the text, as on every guest. On the core ABI the result word
+                // cannot carry a rejection (both a rejection and a host error pack errCode 1), so the raise is the one answer all six can give;
+                // PromiseResult.Rejected is the native field this maps from. Built directly and not through Raised(): the SDK raised nothing here,
+                // so there is no CleatCallException whose code and retryable this guest could state.
+                if (result.Rejected)
+                    return new JsonObject { ["kind"] = "raised", ["text"] = result.Result };
                 return OkValue(new JsonObject { ["result"] = result.Result });
             }
             case "continue_as_new":
-                // The call never returns (HostCalls.ContinueAsNew is [DoesNotReturn]): it records the continuation and throws the stop, which RunStep
-                // lets through. This arm's `ok` is never written, and the guest never catches the stop to make one.
+                // The call RETURNS once the host accepts (cleat#5203, as Go and Python do): the run ends at the next host call that starts new work, which the host
+                // refuses with the stop, or at the script's own end. So this arm's `ok` is written, and RunStep lets the later stop through.
                 h.ContinueAsNew(Str(state, step, "input", "{}"));
                 return Ok();
             case "continue_as_new_versioned":
@@ -239,9 +250,8 @@ public static partial class ConformanceScript
             {
                 // The body is the step's own list, run on whichever drain reaches it with the SAME state: it captures only the step's immutable data.
                 var body = step["body"] as JsonArray;
-                h.Defer("cleanup", () => RunBody(h, state, body, path + "."));
-                // Defer is void: the SDK never returns the id the host minted, so the step has no value to state.
-                return Ok();
+                // The value is the id the host minted (cleat#5204), the same text Go and Python state: a label, `defer-<step>`.
+                return Ok(h.Defer("cleanup", () => RunBody(h, state, body, path + ".")));
             }
         }
         if (op.Trim().Length == 0)

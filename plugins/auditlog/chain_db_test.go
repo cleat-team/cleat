@@ -680,11 +680,14 @@ func TestChainedTenantsListsEveryTenantThatHasAChain(t *testing.T) {
 // cannot reconcile a hash taken over the pre-insert spelling with a verify that reads the
 // post-insert one, once a dialect rewrites a number on the way in.
 //
-// One respelling per dialect, from the issue's own measurement: PostgreSQL's JSONB
-// rewrites an exponent form (1e2 -> 100); MySQL's JSON collapses a redundant trailing
-// zero (2.50 -> 2.5). SQL Server's column is NVARCHAR(MAX) and never rewrites anything,
-// so it gets the same input as a negative control -- proving the mechanism does not
-// depend on respelling actually happening, only on hashing whatever the row holds.
+// One respelling, from the issue's own measurement: PostgreSQL's JSONB rewrites an
+// exponent form (1e2 -> 100). MySQL's JSON column collapsed a redundant trailing zero
+// (2.50 -> 2.5) until cleat#3884 made audit_events.metadata LONGTEXT, and SQL Server's
+// NVARCHAR(MAX) never rewrote anything, so those two now get the same kind of input as
+// negative controls -- proving the mechanism does not depend on respelling actually
+// happening, only on hashing whatever the row holds. The JSON-era MySQL half of cleat#2589
+// is covered by TestV5KeepsAJSONEraChainVerifiableOnMySQL, which writes the chain while the
+// column is still JSON.
 func TestAppendHashesTheStoredMetadataSpellingNotTheSuppliedOne(t *testing.T) {
 	metadataByDialect := map[plugin.Dialect]string{
 		plugin.DialectPostgres: `{"exp":1e2}`,
@@ -707,10 +710,11 @@ func TestAppendHashesTheStoredMetadataSpellingNotTheSuppliedOne(t *testing.T) {
 		var stored string
 		e.scan(tenant, `SELECT metadata FROM audit_events WHERE tenant_id = $1`, []any{tenant.String()}, &stored)
 
-		// Assert the precondition, not just the outcome: on PostgreSQL and MySQL the
-		// stored spelling must actually differ from what was supplied, or this test
-		// would pass for having nothing to catch rather than for catching it.
-		if e.d.dialect != plugin.DialectMSSQL && strings.TrimSpace(stored) == meta {
+		// Assert the precondition, not just the outcome: on PostgreSQL the stored
+		// spelling must actually differ from what was supplied, or this test would
+		// pass for having nothing to catch rather than for catching it. MySQL and
+		// SQL Server are the controls and store the text as written.
+		if e.d.dialect == plugin.DialectPostgres && strings.TrimSpace(stored) == meta {
 			t.Fatalf("the database stored %q unchanged; this dialect no longer respells this "+
 				"value, so the test needs a different one to exercise the fix", stored)
 		}

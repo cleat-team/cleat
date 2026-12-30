@@ -17,6 +17,7 @@ import (
 	"strconv"
 
 	"github.com/cleat-team/cleat/auth"
+	"github.com/cleat-team/cleat/plugin"
 )
 
 var livezRoute = &apiRoute{
@@ -101,7 +102,8 @@ var adminHealthRoute = &apiRoute{
 		examplePath: "/api/admin/health", auth: authOperator, admin: true,
 		tags: []string{"admin"}, summary: "Health detail this worker does not publish publicly",
 		responses: map[string]any{
-			"2XX": jsonBodyResponse("This worker's health detail.", refSchema("AdminHealthWire"), nil),
+			"2XX": anyOfBody("This worker's health detail: the full body for an operator credential, only the five public facts for any other key.",
+				"AdminHealthWire", "AdminHealthTenantWire"),
 		},
 	}},
 }
@@ -120,6 +122,7 @@ var adminCapabilitiesRoute = &apiRoute{
 		responses: map[string]any{
 			"2XX": jsonBodyResponse("The operator-contract view of what this process serves.",
 				refSchema("ServedAdvertisement"), nil),
+			"403": jsonBodyResponse("The caller holds no operator credential. Nothing was changed.", refSchema("Error"), nil),
 		},
 	}},
 }
@@ -147,6 +150,7 @@ var drainRoute = &apiRoute{
 			responses: map[string]any{
 				"2XX": jsonBodyResponse("The drain was started: 202. complete is never set by this operation.",
 					refSchema("DrainStatusWire"), nil),
+				"403": jsonBodyResponse("The caller holds no operator credential. Nothing was changed.", refSchema("Error"), nil),
 			},
 		},
 	},
@@ -189,6 +193,7 @@ var adminRetentionSweepRoute = &apiRoute{
 		responses: map[string]any{
 			"2XX": jsonBodyResponse("What the sweep did or would do, per arm: 200, or 207 when one arm failed and the others ran.",
 				refSchema("RetentionSweepResult"), nil),
+			"403": jsonBodyResponse("The caller holds no operator credential. Nothing was changed.", refSchema("Error"), nil),
 		},
 	}},
 }
@@ -213,7 +218,11 @@ var keysRoute = &apiRoute{
 					"Other values or an omitted parameter select the newest 200 keys, including revoked and expired keys. "+
 					"The database clock selects live keys and the worker clock computes status, so a near-expiry key may have an expired status in a live listing. "+
 					"The listing omits secrets.",
-					refSchema("KeyListWire"), noStoreHeader()),
+					refSchema("KeyListWire"), map[string]any{
+						"Cache-Control": noStoreHeader()["Cache-Control"],
+						tenantIncarnationHeader: headerObject("The incarnation of the tenant the authenticating key resolved to, read in the key's own resolution statement and never from a later read of the tenant row. "+
+							"Absent on MySQL, on a worker that predates it, and when the key's resolver reports none.", "integer", false),
+					}),
 			},
 		},
 		{
@@ -314,6 +323,36 @@ var schedulesSubtreeRoute = &apiRoute{
 			},
 		},
 		{
+			// cleat#3552 S5e. Always guarded; /enable and /disable above are untouched. The path is a literal
+			// second segment, so a worker whose table lacks this entry leaves it unmatched (the family's own
+			// 404 with no `guarded`), which is how a caller tells an older worker from a refusal.
+			method: http.MethodPost, template: "/api/schedules/{name}/set-enabled-guarded", handlerName: "handleSetScheduleEnabledGuarded",
+			examplePath: "/api/schedules/s-1/set-enabled-guarded", auth: authTenant, tags: []string{"schedules"},
+			summary:     "Enable or disable a schedule, refused unless the tenant is still the incarnation the key authenticated as",
+			match:       matchRoute(http.MethodPost, "", "set-enabled-guarded"),
+			requestBody: jsonRequestBody("SetScheduleEnabledGuardedRequest", true),
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The schedule is enabled or disabled, under the tenant's incarnation lock. `status` names which; `guarded` is always true.",
+					refSchema("GuardedScheduleReplyWire"), guardedIncarnationHeaders()),
+				"400": jsonBodyResponse("An unknown, missing or null field, an incarnation below 1, or data after the object. Nothing was written. `guarded` is always true.",
+					refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"403": jsonBodyResponse("`detail` is `incarnation_unauthenticated`: the key's resolution reported no incarnation, so the write cannot be guarded. Nothing was written. `guarded` is always true.",
+					refSchema("GuardedErrorWire"), nil),
+				"404": jsonBodyResponse("No such schedule for this tenant (`detail` is `schedule_not_found`). Nothing was written. `guarded` is always true.",
+					refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"409": jsonBodyResponse("`detail` is `incarnation_moved`: the key and the body name different incarnations (refused before any transaction), or the tenant row, read under its lock, is not "+
+					"the incarnation the key authenticated as or is gone. Nothing was written. `guarded` is always true.",
+					refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"413": jsonBodyResponse("The body is over the route's fixed bound. `guarded` is always true.", refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"501": jsonBodyResponse("Nothing was written. On MySQL there is no `detail`; otherwise `detail` is `incarnation_lock_unavailable`: this worker cannot take the tenant lock where "+
+					"the schedules are written (a sharded worker, or the function absent from that database). `guarded` is always true.",
+					refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+			},
+			serve: func(s *apiServer, c *routeCall) {
+				s.handleSetScheduleEnabledGuarded(c.w, c.r, c.args[0], c.store)
+			},
+		},
+		{
 			method: http.MethodDelete, template: "/api/schedules/{name}", handlerName: "handleDeleteSchedule",
 			examplePath: "/api/schedules/s-1", auth: authTenant, tags: []string{"schedules"},
 			summary: "Delete a schedule",
@@ -342,7 +381,11 @@ var schedulesListRoute = &apiRoute{
 				s.handleScheduleList(c.w, c.r, c.store)
 			},
 			responses: map[string]any{
-				"2XX": jsonBodyResponse("The tenant's schedules.", refArray("ScheduleWire"), nil),
+				"2XX": jsonBodyResponse("The tenant's schedules.", refArray("ScheduleWire"), map[string]any{
+					plugin.SchedulesGuardedHeader: headerObject("Present, as `true`, only on a complete 200, when this worker serves the guarded set-enabled-guarded route and the fleet-wide coverage gate admitted this read "+
+						"before it and still did after it. Absent otherwise, and absent means not established, never not covered. "+
+						"An observation at reply time, never proof of co-location for a deletion.", "string", false),
+				}),
 			},
 		},
 		{
@@ -410,7 +453,7 @@ var installLibraryRoute = &apiRoute{
 		summary:     "Install a published workflow library bundle",
 		requestBody: jsonRequestBody("LibraryInstallRequest", true),
 		responses: map[string]any{
-			"2XX": jsonBodyResponse("The bundle is installed, and these are its members.",
+			"2XX": jsonBodyResponse("The bundle is installed, and these are its members. capability_check is present when a member's required capability set could not be judged and the member was admitted without that check.",
 				refSchema("InstallLibraryResultWire"), nil),
 		},
 	}},
@@ -501,9 +544,27 @@ var versionsRoute = &apiRoute{
 		},
 		{
 			method: http.MethodGet, template: "/api/versions/{name}", examplePath: "/api/versions/wfd",
-			auth: authTenant, tags: []string{"versions"}, summary: "List one definition's versions",
+			auth: authTenant, tags: []string{"versions"},
+			summary: "List one definition's versions (cannot address a definition named stale; use by-name)",
 			responses: map[string]any{
 				"2XX": jsonBodyResponse("One definition's deployed versions.", refArray("WorkflowDefWire"), nil),
+			},
+		},
+		{
+			method: http.MethodGet, template: "/api/versions/by-name/{name}", examplePath: "/api/versions/by-name/wfd",
+			auth: authTenant, tags: []string{"versions"},
+			summary: "List one definition's versions, for any name (including stale and a name containing a slash)",
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("One definition's deployed versions.", refArray("WorkflowDefWire"), nil),
+			},
+		},
+		{
+			method: http.MethodGet, template: "/api/versions/by-name/{name}/tags", examplePath: "/api/versions/by-name/wfd/tags",
+			auth: authTenant, tags: []string{"versions"},
+			summary: "Read one definition's channel tags, whatever the exposure of its versions",
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("Channel tag to version; {} when the definition has no tags (404: no such definition).",
+					refSchema("WorkflowTagsWire"), nil),
 			},
 		},
 		{
@@ -711,6 +772,18 @@ var adminTenantsSubtreeRoute = &apiRoute{
 			"/api/admin/tenants/00000000-0000-4000-8000-0000000000aa/resume", "resume",
 			"handleSetTenantSuspended", "Resume a suspended tenant",
 			func(s *apiServer, c *routeCall) { s.handleSetTenantSuspended(c.w, c.r, c.args[0], false) }),
+		tenantTailOperation(http.MethodPost, "/api/admin/tenants/{tenant}/suspend-drained",
+			"/api/admin/tenants/00000000-0000-4000-8000-0000000000aa/suspend-drained", "suspend-drained",
+			"handleSuspendDrained", "Suspend a tenant only if it is drained and still the one the request describes",
+			func(s *apiServer, c *routeCall) { s.handleSuspendDrained(c.w, c.r, c.args[0]) }),
+		tenantTailOperation(http.MethodPost, "/api/admin/tenants/{tenant}/drop-drained",
+			"/api/admin/tenants/00000000-0000-4000-8000-0000000000aa/drop-drained", "drop-drained",
+			"handleDropDrained", "Drop a drained tenant, bound to the fence and incarnation the caller read",
+			func(s *apiServer, c *routeCall) { s.handleDropDrained(c.w, c.r, c.args[0]) }),
+		tenantTailOperation(http.MethodPost, "/api/admin/tenants/{tenant}/resume-drained",
+			"/api/admin/tenants/00000000-0000-4000-8000-0000000000aa/resume-drained", "resume-drained",
+			"handleResumeDrained", "Back out a drained suspend of the incarnation the request names",
+			func(s *apiServer, c *routeCall) { s.handleResumeDrained(c.w, c.r, c.args[0]) }),
 		tenantTailOperation(http.MethodPost, "/api/admin/tenants/{tenant}/recovery-key",
 			"/api/admin/tenants/00000000-0000-4000-8000-0000000000aa/recovery-key", "recovery-key",
 			"handleRecoveryKey", "Mint a recovery key for a locked-out tenant",
@@ -742,4 +815,12 @@ var spaRoute = &apiRoute{
 		apiAware404(s.spa).ServeHTTP(w, r)
 	},
 	why: "the single-page-app catch-all, registered only when the binary embeds a UI; it serves no API operation",
+}
+
+// guardedIncarnationHeaders is the one response header every guarded route reply carries when the key resolved to an incarnation: the key's own, never a later read of the tenant row.
+func guardedIncarnationHeaders() map[string]any {
+	return map[string]any{
+		tenantIncarnationHeader: headerObject("The incarnation of the tenant the authenticating key resolved to, read in the key's own resolution statement and never from a later read of the tenant row. "+
+			"Absent on MySQL, on a worker that predates it, and when the key's resolver reports none.", "integer", false),
+	}
 }

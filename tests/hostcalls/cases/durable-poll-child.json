@@ -30,7 +30,7 @@
       "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
     },
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:608)"
     },
     "7": {
       "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
@@ -42,7 +42,7 @@
   "cases": [
     {
       "id": "poll-child/completed",
-      "why": "PollChild answers a terminal child from GetChildResult and, for a terminal one, GetChildCompletedAtMs against the parent's durable time (engine/children.go:422-488); the runner seeds a completion instant a second before S0. It records no event, so a replay reads both again: R.reenter",
+      "why": "PollChild answers a terminal child from GetChildResult and, for a terminal one, GetChildCompletedAtMs against the parent's durable time (engine/children.go:423-489); the runner seeds a completion instant a second before S0. It records no event, so a replay reads both again: R.reenter",
       "host": {
         "seed": {
           "child:c2": {
@@ -132,6 +132,103 @@
           ],
           "child.completed_at": [
             "poll-child_completed-c2"
+          ],
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "poll-child/failed",
+      "why": "polling a child that FAILED answers status `failed` with the child's error as a document, on every guest (cleat#5227): a failed child is an answer and not a host error, so it is never a raise. Like a completed child it reads GetChildResult and GetChildCompletedAtMs, records no event, and a replay reads both again (R.reenter)",
+      "host": {
+        "seed": {
+          "child:c2": {
+            "state": "failed",
+            "error": "boom-c2"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "poll_child",
+          "args": {
+            "run_id": {
+              "$handle": "c2"
+            }
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.reenter",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "status": "failed",
+              "error": "boom-c2"
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "child.get": [
+            "poll-child_failed-c2"
+          ],
+          "child.completed_at": [
+            "poll-child_failed-c2"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 poll_child",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "reenter",
+        "effects": {
+          "child.get": [
+            "poll-child_failed-c2"
+          ],
+          "child.completed_at": [
+            "poll-child_failed-c2"
           ],
           "service": []
         }

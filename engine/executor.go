@@ -375,14 +375,8 @@ func (e *Engine) executeWithBackend(
 		// makes every check after it meaningless: the checksum is computed over
 		// the rows that ARE there, and version validation says nothing about
 		// completeness. cleat#1507.
-		if derr := validateReplayStepDensity(replayHistory); derr != nil {
-			if e.Metrics != nil {
-				e.Metrics.RecordReplayFailure(ctx)
-			}
-			e.log().ErrorContext(ctx, "replay history is not dense", "workflow_id", e.workflowID,
-				"tenant_id", e.tenantID, "events", len(replayHistory), "error", derr)
-			return "", nil, nil, nil, nil, fmt.Errorf(
-				"host: workflow %s: replay history is incomplete: %w", e.workflowID, derr)
+		if derr := validateReplayHistory(replayHistory, e.compactionState); derr != nil {
+			return "", nil, nil, nil, nil, e.refuseReplayHistory(ctx, replayHistory, derr)
 		}
 
 		// (a0b) Tail length. The density check above cannot see a missing tail
@@ -595,6 +589,7 @@ func (e *Engine) executeWithBackend(
 			Deferrals:    session.deferrals,
 
 			EventWriteFailure: eventWriteFailureText(session.eventWriteFailure),
+			ChildWake:         se.ChildWake,
 		}
 		if se.Reason == "continue_as_new" && e.continueAsNewHandler != nil && !session.isReplay {
 			newEvents := session.history[len(replayHistory):]
@@ -637,15 +632,9 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 	if e.rt == nil {
 		return "", nil, nil, nil, nil, fmt.Errorf("host: no runtime available for WASM execution")
 	}
-	mod, err := e.rt.InstantiateModule(ctx, compiled)
-	if err != nil {
-		return "", nil, nil, nil, nil, fmt.Errorf("host: instantiate module: %w", err)
-	}
-	defer mod.Close(ctx)
-
-	if err := e.rt.InitModule(ctx, mod); err != nil {
-		return "", nil, nil, nil, nil, fmt.Errorf("host: init module: %w", err)
-	}
+	// The module is instantiated, and its _start run, only after every refusal below that needs no guest (cleat#5288). A Go guest's _start runs main(), which blocks, so InitModule
+	// returns at its grace with _start still live and the deferred mod.Close then races it inside wazero. Starting it first made a replay that was about to be refused run guest
+	// code and then close the module under it.
 
 	// If compaction state is set, merge virtual compacted events with tail history
 	// to produce a complete replay history for deterministic replay.
@@ -712,14 +701,8 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 		// makes every check after it meaningless: the checksum is computed over
 		// the rows that ARE there, and version validation says nothing about
 		// completeness. cleat#1507.
-		if derr := validateReplayStepDensity(replayHistory); derr != nil {
-			if e.Metrics != nil {
-				e.Metrics.RecordReplayFailure(ctx)
-			}
-			e.log().ErrorContext(ctx, "replay history is not dense", "workflow_id", e.workflowID,
-				"tenant_id", e.tenantID, "events", len(replayHistory), "error", derr)
-			return "", nil, nil, nil, nil, fmt.Errorf(
-				"host: workflow %s: replay history is incomplete: %w", e.workflowID, derr)
+		if derr := validateReplayHistory(replayHistory, e.compactionState); derr != nil {
+			return "", nil, nil, nil, nil, e.refuseReplayHistory(ctx, replayHistory, derr)
 		}
 
 		// (a0b) Tail length. The density check above cannot see a missing tail
@@ -757,6 +740,15 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 	// Consume any operator audit rows at the start of the history before the guest runs (cleat#4535). A step-callback quit has already cancelled execCtx.
 	if !session.skipOperatorAuditRows(execCtx) {
 		return "", stripCompactedEvents(session.history, compactedStep), nil, nil, nil, context.Canceled
+	}
+	mod, err := e.rt.InstantiateModule(ctx, compiled)
+	if err != nil {
+		return "", nil, nil, nil, nil, fmt.Errorf("host: instantiate module: %w", err)
+	}
+	defer mod.Close(ctx)
+
+	if err := e.rt.InitModule(ctx, mod); err != nil {
+		return "", nil, nil, nil, nil, fmt.Errorf("host: init module: %w", err)
 	}
 	result, err := e.rt.CallExport(execCtx, mod, entryPoint, input)
 	if err != nil {
@@ -805,6 +797,7 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 				Deferrals:    session.deferrals,
 
 				EventWriteFailure: eventWriteFailureText(session.eventWriteFailure),
+				ChildWake:         se.ChildWake,
 			}
 			if se.Reason == "continue_as_new" && e.continueAsNewHandler != nil && !session.isReplay {
 				// generation is 0 because the engine does not yet track generation
@@ -1163,6 +1156,23 @@ func guestLanguageDisplayName(lang string) string {
 		return "AssemblyScript"
 	}
 	return lang
+}
+
+// refuseReplayHistory records and words the refusal of a replay history that validateReplayHistory rejected, for both executor paths. A history a compaction by
+// an earlier build truncated (cleat#5059) is named for what it is; any other failure is the density error it always was.
+func (e *Engine) refuseReplayHistory(ctx context.Context, replayHistory []EventRecord, derr error) error {
+	if e.Metrics != nil {
+		e.Metrics.RecordReplayFailure(ctx)
+	}
+	if errors.Is(derr, errReplayHistoryTruncated) {
+		e.log().ErrorContext(ctx, "replay history is truncated", "workflow_id", e.workflowID,
+			"tenant_id", e.tenantID, "events", len(replayHistory),
+			"truncated_compacted_events", truncatedCompactedEvents(e.compactionState), "first_step", replayHistory[0].Step, "error", derr)
+		return fmt.Errorf("host: workflow %s: replay refused: %w", e.workflowID, derr)
+	}
+	e.log().ErrorContext(ctx, "replay history is not dense", "workflow_id", e.workflowID,
+		"tenant_id", e.tenantID, "events", len(replayHistory), "error", derr)
+	return fmt.Errorf("host: workflow %s: replay history is incomplete: %w", e.workflowID, derr)
 }
 
 // replayHistoryFor is the history a replay runs against: the tail the store handed back, preceded by the compacted prefix when the run has been compacted, and the step

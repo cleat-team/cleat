@@ -1011,3 +1011,47 @@ var (
 	_ WorkflowMemoryLimitReader = (*MySQLStore)(nil)
 	_ WorkflowMemoryLimitReader = (*ShardedStore)(nil)
 )
+
+// GuardedSettleStore is implemented by a store that can run a cancel under the guard of `POST /api/workflows/{id}/cancel-guarded` (cleat#3552 S5c-1). It is optional and separate from
+// SettleReceiptStore so the unguarded verbs, their receipts and every double of them stay as they were.
+//
+// A guarded cancel is the ordinary one with three refusals added, all decided inside the transaction that does the write:
+//
+//   - FIRST, the tenant's admin.tenants row is locked by admin.lock_tenant_incarnation() (the lock a tenant drop takes) and compared with `incarnation`, the incarnation the request
+//     authenticated as: no row, or another incarnation, gets ErrIncarnationMoved, before any run row is touched. This was a locking read of the caller's own tenant id (S5c-1) until
+//     S5e-3, which could not tell a tenant from the tenant that later held the same id; the explicit parameter, never a context value, is what lets it;
+//   - the tenant is then read under that lock and a suspended or dropped one gets ErrTenantSuspended; a store with no notion of suspension (MySQL) has no tenant row, so it refuses
+//     the whole call with ErrAdminOpNotImplemented. A ShardedStore adds an unlocked read of every OTHER shard's copy (refuseIfSuspendedElsewhere): suspended on any shard is refused;
+//   - a run whose pending_terminal_status is set, read under the run row lock, gets ErrDeferPhaseInProgress.
+//
+// ErrIncarnationLockUnavailable is what a store returns when the lock function is not in its database. Lock order is the tenant row, then run rows. A caller that holds a store which
+// does not implement this must refuse the request rather than fall back to the unguarded verb: the guard is the whole point of the route.
+type GuardedSettleStore interface {
+	CancelWorkflowGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error)
+	RequestCancellationGuardedReceipt(ctx context.Context, workflowID, reason string, incarnation int64) (SettleReceipt, error)
+}
+
+var (
+	_ GuardedSettleStore = (*PostgresStore)(nil)
+	_ GuardedSettleStore = (*MSSQLStore)(nil)
+	_ GuardedSettleStore = (*MySQLStore)(nil)
+	_ GuardedSettleStore = (*ShardedStore)(nil)
+)
+
+// GuardedScheduleStore is implemented by a store that can run `POST /api/schedules/{name}/set-enabled-guarded` (cleat#3552 S5e). It is optional and separate from the
+// Store, so the unguarded SetScheduleEnabled and every double of it stay as they were.
+//
+// ONE transaction, in this order: take the tenant's admin.tenants row lock (admin.lock_tenant_incarnation, the lock a tenant drop takes); no row, or a row whose incarnation is not
+// `incarnation`, is ErrIncarnationMoved and nothing is written; then SetScheduleEnabled's own existence read (ErrScheduleNotFound) and UPDATE. `incarnation` is the one the REQUEST
+// AUTHENTICATED as (the key's), not the body's: the caller has already refused a body that disagrees with it.
+//
+// The function missing from the database the store writes to is ErrIncarnationLockUnavailable, and a caller must refuse the request on it rather than fall back to the unguarded
+// verb. Only PostgresStore and MSSQLStore implement it: MySQL has no tenant row to lock, and a ShardedStore's tenant row lives on one shard while a schedule lives on another.
+type GuardedScheduleStore interface {
+	SetScheduleEnabledGuarded(ctx context.Context, name string, enabled bool, incarnation int64) error
+}
+
+var (
+	_ GuardedScheduleStore = (*PostgresStore)(nil)
+	_ GuardedScheduleStore = (*MSSQLStore)(nil)
+)

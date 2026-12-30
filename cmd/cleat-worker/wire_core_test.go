@@ -54,7 +54,7 @@ type coreOpRow struct {
 	requestRequired  bool
 }
 
-// coreOperations is the 48 operations this child owns, keyed the way the route
+// coreOperations is the operations this child owns, keyed the way the route
 // set keys them. It is the one list the slot and requestBody tests share, so the
 // two cannot drift.
 func coreOperations() []coreOpRow {
@@ -66,7 +66,7 @@ func coreOperations() []coreOpRow {
 		{method: http.MethodGet, template: "/readyz", schema: ref("HealthWire")},
 		{method: http.MethodGet, template: "/healthz", schema: ref("HealthWire")},
 		{method: http.MethodGet, template: "/metrics", mediaType: "text/plain", schema: ref("MetricsText")},
-		{method: http.MethodGet, template: "/api/admin/health", schema: ref("AdminHealthWire")},
+		{method: http.MethodGet, template: "/api/admin/health", schema: map[string]any{"anyOf": []any{ref("AdminHealthWire"), ref("AdminHealthTenantWire")}}},
 		{method: http.MethodGet, template: "/api/admin/capabilities", schema: ref("ServedAdvertisement")},
 		{method: http.MethodGet, template: "/api/admin/drain", schema: ref("DrainStatusWire")},
 		{method: http.MethodPost, template: "/api/admin/drain", schema: ref("DrainStatusWire")},
@@ -96,6 +96,7 @@ func coreOperations() []coreOpRow {
 		},
 		{method: http.MethodPost, template: "/api/schedules/{name}/enable", schema: status()},
 		{method: http.MethodPost, template: "/api/schedules/{name}/disable", schema: status()},
+		{method: http.MethodPost, template: "/api/schedules/{name}/set-enabled-guarded", schema: ref("GuardedScheduleReplyWire"), request: "SetScheduleEnabledGuardedRequest", requestRequired: true},
 		{method: http.MethodDelete, template: "/api/schedules/{name}", schema: status()},
 		{method: http.MethodGet, template: "/api/definitions", schema: arr("WorkflowDefSummaryWire")},
 		{
@@ -114,6 +115,8 @@ func coreOperations() []coreOpRow {
 		{method: http.MethodGet, template: "/api/versions/stale", schema: arr("StaleVersionAlertWire")},
 		{method: http.MethodPost, template: "/api/versions/gc", schema: ref("GCResultWire")},
 		{method: http.MethodGet, template: "/api/versions/{name}", schema: arr("WorkflowDefWire")},
+		{method: http.MethodGet, template: "/api/versions/by-name/{name}", schema: arr("WorkflowDefWire")},
+		{method: http.MethodGet, template: "/api/versions/by-name/{name}/tags", schema: ref("WorkflowTagsWire")},
 		{method: http.MethodPost, template: "/api/versions/{name}/{version}/deprecate", schema: status()},
 		{method: http.MethodPost, template: "/api/versions/{name}/{version}/restore", schema: status()},
 		{method: http.MethodPost, template: "/api/versions/{name}/{version}/purge", schema: status()},
@@ -134,6 +137,9 @@ func coreOperations() []coreOpRow {
 		coreOpRow{method: http.MethodGet, template: "/api/admin/tenants/{tenant}/drop-plan", schema: ref("DropPlan")},
 		coreOpRow{method: http.MethodPost, template: "/api/admin/tenants/{tenant}/suspend", schema: ref("SuspendTenantReplyWire")},
 		coreOpRow{method: http.MethodPost, template: "/api/admin/tenants/{tenant}/resume", schema: ref("SuspendTenantReplyWire")},
+		coreOpRow{method: http.MethodPost, template: "/api/admin/tenants/{tenant}/suspend-drained", schema: ref("DrainedTenantReplyWire"), request: "DrainedRequest", requestRequired: true},
+		coreOpRow{method: http.MethodPost, template: "/api/admin/tenants/{tenant}/drop-drained", schema: ref("GuardedDropTenantReplyWire"), request: "DrainedRequest", requestRequired: true},
+		coreOpRow{method: http.MethodPost, template: "/api/admin/tenants/{tenant}/resume-drained", schema: ref("DrainedTenantReplyWire"), request: "ResumeDrainedRequest", requestRequired: true},
 		coreOpRow{method: http.MethodPost, template: "/api/admin/tenants/{tenant}/recovery-key", schema: ref("RecoveryKeyReplyWire"), noStore: true, request: "RecoveryKeyRequest", requestRequired: true},
 		coreOpRow{method: http.MethodDelete, template: "/api/admin/tenants/{tenant}/tombstone", schema: ref("TombstoneDeleteReplyWire")},
 		coreOpRow{method: http.MethodDelete, template: "/api/admin/tenants/{tenant}", schema: ref("DropTenantReplyWire")},
@@ -299,6 +305,13 @@ func TestTheCoreRequestMirrorsRequireExactlyWhatTheEndpointEnforces(t *testing.T
 		"TenantPolicyWriteRequest": {"revision"},
 		// api_admin_recovery_key.go validates a non-empty reason.
 		"RecoveryKeyRequest": {"reason"},
+		// api_admin_suspend.go: suspend-drained and drop-drained 400 an absent not_after and a non-positive
+		// incarnation; `fence` is optional because ABSENT is the 409 fence_required, not a 400.
+		"DrainedRequest":       {"incarnation", "not_after"},
+		"ResumeDrainedRequest": {"incarnation"},
+		// server.go's decodeSetEnabledGuarded 400s an absent or null enabled and incarnation (a zero value would be a
+		// different request: a disable, or an incarnation no tenant has).
+		"SetScheduleEnabledGuardedRequest": {"enabled", "incarnation"},
 		// engine.ValidateLibraryRef refuses an absent bundle_version.
 		"LibraryInstallRequest": {"bundle_version"},
 		// The tolerated bodies and the generation-only ones enforce nothing at
@@ -364,9 +377,10 @@ func TestTheRequestBodyRequirednessIsWhatTheEndpointEnforces(t *testing.T) {
 		}
 	}
 
-	// The arithmetic, stated once: fifteen required and two tolerated.
-	if bodyOps != 17 {
-		t.Errorf("the operation table has %d body-taking operations, want 17", bodyOps)
+	// The arithmetic, stated once: nineteen required (fifteen, the
+	// suspend-drained, drop-drained and resume-drained routes, and set-enabled-guarded) and two tolerated.
+	if bodyOps != 21 {
+		t.Errorf("the operation table has %d body-taking operations, want 21", bodyOps)
 	}
 }
 
@@ -385,6 +399,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 	properties := map[string][]string{
 		"HealthWire":              {"degraded", "ok", "reason", "reasons"},
 		"AdminHealthWire":         {"database", "degraded", "draining", "live", "loops_blocked_on_database", "memory_pressure", "not_ready", "plugins", "ready", "schema", "stale_loops"},
+		"AdminHealthTenantWire":   {"degraded", "draining", "live", "not_ready", "ready"},
 		"AdminHealthDatabaseWire": {"consecutive_failures", "known", "last_error", "last_probe_ms", "last_success", "reachable", "unreachable_since"},
 		"AdminHealthSchemaWire":   {"behind", "last_error", "latest_applied", "latest_shipped", "pending"},
 		"KeyListWire":             {"keys", "live_only"},
@@ -404,57 +419,65 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 			"retention_dead_letter_ceiling_days", "retention_dead_letter_floor_days",
 			"retention_events_ceiling_days", "retention_events_floor_days",
 		},
-		"DrainStatusWire":           {"complete", "draining", "in_flight"},
-		"WorkflowDefSummaryWire":    {"abi_version", "active_instances", "created_at", "deprecated", "memory", "min_version", "name", "version"},
-		"ResolveStepReplyWire":      {"resolved_by", "status", "step"},
-		"ConfirmTenantReplyWire":    {"already_confirmed", "confirmed", "key_id", "tenant_id"},
-		"SuspendTenantReplyWire":    {"suspended", "tenant_id"},
-		"RecoveryKeyReplyWire":      {"expires_at", "key_id", "next", "provisional", "secret", "tenant_id", "valid_for_seconds"},
-		"AuditChainWire":            {"hash", "seq"},
-		"DropTenantReplyWire":       {"already_dropped", "audit_chain", "audit_chains", "audit_domain_chain", "audit_expectation", "audit_unchained_loss", "dropped", "dropped_at", "dropped_by", "incarnation", "tenant_id"},
-		"TombstoneWire":             {"audit_chain", "audit_domain_chain", "created_by", "dropped_at", "dropped_by", "name", "org_id", "tenant_id"},
-		"TombstoneDeleteReplyWire":  {"tenant_id", "tombstone", "tombstone_deleted"},
-		"LibraryInstallsReplyWire":  {"installs"},
-		"LibraryBundlesReplyWire":   {"bundles"},
-		"ScheduleCreateReplyWire":   {"idempotent_replay", "status"},
-		"CreateDefinitionReplyWire": {"capability_check", "created", "name", "plugin_deps", "sortable_state_keys", "version"},
-		"UnchangedReplyWire":        {"capability_check", "name", "source_digest", "status", "sortable_state_keys", "version"},
-		"CapabilityCheckWire":       {"reason", "status"},
+		"DrainStatusWire":            {"complete", "draining", "in_flight"},
+		"WorkflowDefSummaryWire":     {"abi_version", "active_instances", "created_at", "deprecated", "memory", "min_version", "name", "version"},
+		"ResolveStepReplyWire":       {"resolved_by", "status", "step"},
+		"ConfirmTenantReplyWire":     {"already_confirmed", "confirmed", "key_id", "tenant_id"},
+		"SuspendTenantReplyWire":     {"suspended", "tenant_id"},
+		"RecoveryKeyReplyWire":       {"expires_at", "key_id", "next", "provisional", "secret", "tenant_id", "valid_for_seconds"},
+		"DrainedTenantReplyWire":     {"fence", "guarded", "incarnation", "suspended", "tenant_id"},
+		"DrainedErrorWire":           {"detail", "error", "guarded", "unsettled"},
+		"GuardedDropTenantReplyWire": {"already_dropped", "audit_chain", "audit_chains", "audit_domain_chain", "audit_expectation", "audit_unchained_loss", "dropped", "dropped_at", "dropped_by", "guarded", "incarnation", "tenant_id"},
+		"AuditChainWire":             {"hash", "seq"},
+		"DropTenantReplyWire":        {"already_dropped", "audit_chain", "audit_chains", "audit_domain_chain", "audit_expectation", "audit_unchained_loss", "dropped", "dropped_at", "dropped_by", "incarnation", "tenant_id"},
+		"TombstoneWire":              {"audit_chain", "audit_domain_chain", "created_by", "dropped_at", "dropped_by", "name", "org_id", "tenant_id"},
+		"TombstoneDeleteReplyWire":   {"tenant_id", "tombstone", "tombstone_deleted"},
+		"LibraryInstallsReplyWire":   {"installs"},
+		"LibraryBundlesReplyWire":    {"bundles"},
+		"ScheduleCreateReplyWire":    {"idempotent_replay", "status"},
+		"CreateDefinitionReplyWire":  {"capability_check", "created", "name", "plugin_deps", "sortable_state_keys", "version"},
+		"UnchangedReplyWire":         {"capability_check", "name", "source_digest", "status", "sortable_state_keys", "version"},
+		"CapabilityCheckWire":        {"reason", "status"},
 
 		// The components over a type that IS the served wire shape. A tag
 		// rename cannot drift these (the handler serialises the same type), but
 		// registering the WRONG type under the name would publish a plausible
 		// schema with nothing else redding, so their property names are pinned
 		// too. Requiredness is not listed: it follows the served type.
-		"ServedAdvertisement":   {"capabilities", "deployment_tier", "disabled", "implementation", "limits", "registry_version", "schema_version", "unavailable"},
-		"DropPlan":              {"incarnation", "name", "plugin_tables", "retained", "skipped_plugin_tables", "suspended", "tables", "tenant_id", "total_rows", "uncounted_plugin_tables", "unsettled_internal_runs", "unsettled_runs"},
-		"DropPlanRowCount":      {"rows", "table"},
-		"DropPlanRetainedTable": {"reason", "table"},
-		"RetentionSweepResult":  {"compaction_state_cleared", "completed_workflows_deleted", "dead_lettered_workflows_deleted", "dry_run", "errors", "events_deleted", "skipped", "windows"},
-		"ProvisionTenantReply":  {"key", "outcome", "tenant"},
+		"ServedAdvertisement":      {"capabilities", "deployment_tier", "disabled", "implementation", "limits", "registry_version", "schema_version", "unavailable"},
+		"DropPlan":                 {"fence", "incarnation", "name", "now", "plugin_tables", "retained", "skipped_plugin_tables", "suspended", "tables", "tenant_id", "total_rows", "uncounted_plugin_tables", "unsettled_internal_runs", "unsettled_runs"},
+		"DropPlanRowCount":         {"rows", "table"},
+		"DropPlanRetainedTable":    {"reason", "table"},
+		"RetentionSweepResult":     {"compaction_state_cleared", "completed_workflows_deleted", "dead_lettered_workflows_deleted", "dry_run", "errors", "events_deleted", "skipped", "windows"},
+		"ProvisionTenantReply":     {"key", "outcome", "tenant"},
+		"GuardedScheduleReplyWire": {"guarded", "status"},
 
 		// The request mirrors' property names, so a tag rename on an OPTIONAL
 		// field -- which the required-list table cannot see -- reds here. The
 		// concrete handler test that pins each one's meaning is named in the PR
 		// body's per-extraction table.
-		"CreateDefRequest":         {"allow_missing_capabilities", "allow_missing_plugins", "entry_point_schemas", "entry_points", "max_history_length", "max_memory_mb", "name", "plugin_deps", "sortable_state_keys", "task_queue", "version", "wasm_bytes_base64"},
-		"ScheduleCreateRequest":    {"catch_up_limit", "cron", "def_name", "entry_point", "input", "misfire_policy", "name", "overlap_policy", "timezone"},
-		"RetentionSweepRequest":    {"dry_run", "older_than"},
-		"ConfirmTenantRequest":     {"key_id"},
-		"TenantPolicyWriteRequest": {"audit_read_logging", "retention_completed_days", "retention_completed_forever", "retention_dead_letter_days", "retention_dead_letter_forever", "retention_events_days", "retention_events_forever", "revision"},
-		"RecoveryKeyRequest":       {"reason"},
-		"LibraryInstallRequest":    {"bundle_version"},
-		"MintKeyRequest":           {"act_on_behalf", "description", "expires_at"},
-		"ProvisionTenantRequest":   {"display_name", "key", "name", "org_id", "org_name", "tenant_id"},
-		"ForceCompleteRequest":     {"generation", "result"},
-		"ForceFailRequest":         {"error_code", "error_message", "generation"},
-		"ReReplayRequest":          {"generation"},
-		"ResolveStepRequest":       {"response"},
+		"CreateDefRequest":                 {"allow_missing_capabilities", "allow_missing_plugins", "allow_no_entry_point", "entry_point_schemas", "entry_points", "max_history_length", "max_memory_mb", "name", "plugin_deps", "sortable_state_keys", "task_queue", "version", "wasm_bytes_base64"},
+		"ScheduleCreateRequest":            {"catch_up_limit", "cron", "def_name", "entry_point", "input", "misfire_policy", "name", "overlap_policy", "timezone"},
+		"RetentionSweepRequest":            {"dry_run", "older_than"},
+		"ConfirmTenantRequest":             {"key_id"},
+		"TenantPolicyWriteRequest":         {"audit_read_logging", "retention_completed_days", "retention_completed_forever", "retention_dead_letter_days", "retention_dead_letter_forever", "retention_events_days", "retention_events_forever", "revision"},
+		"RecoveryKeyRequest":               {"incarnation", "reason"},
+		"DrainedRequest":                   {"fence", "incarnation", "not_after"},
+		"ResumeDrainedRequest":             {"incarnation"},
+		"SetScheduleEnabledGuardedRequest": {"enabled", "incarnation"},
+		"LibraryInstallRequest":            {"bundle_version"},
+		"MintKeyRequest":                   {"act_on_behalf", "description", "expires_at"},
+		"ProvisionTenantRequest":           {"display_name", "key", "name", "org_id", "org_name", "tenant_id"},
+		"ForceCompleteRequest":             {"generation", "result"},
+		"ForceFailRequest":                 {"error_code", "error_message", "generation"},
+		"ReReplayRequest":                  {"generation"},
+		"ResolveStepRequest":               {"response"},
 	}
 	required := map[string][]string{
-		"DropPlan":                {"name", "retained", "suspended", "tables", "tenant_id", "total_rows", "unsettled_runs"},
+		"DropPlan":                {"fence", "name", "now", "retained", "suspended", "tables", "tenant_id", "total_rows", "unsettled_runs"},
 		"HealthWire":              {"ok"},
 		"AdminHealthWire":         {"database", "degraded", "draining", "live", "loops_blocked_on_database", "memory_pressure", "not_ready", "plugins", "ready", "schema", "stale_loops"},
+		"AdminHealthTenantWire":   {"degraded", "draining", "live", "not_ready", "ready"},
 		"AdminHealthDatabaseWire": {"consecutive_failures", "known", "last_error", "last_probe_ms", "reachable"},
 		"AdminHealthSchemaWire":   {"behind"},
 		"KeyListWire":             {"keys"},
@@ -474,22 +497,25 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 			"retention_dead_letter_ceiling_days", "retention_dead_letter_floor_days",
 			"retention_events_ceiling_days", "retention_events_floor_days",
 		},
-		"DrainStatusWire":           {"draining", "in_flight"},
-		"WorkflowDefSummaryWire":    {"abi_version", "active_instances", "created_at", "deprecated", "min_version", "name", "version"},
-		"ResolveStepReplyWire":      {"resolved_by", "status", "step"},
-		"ConfirmTenantReplyWire":    {"already_confirmed", "confirmed", "key_id", "tenant_id"},
-		"SuspendTenantReplyWire":    {"suspended", "tenant_id"},
-		"RecoveryKeyReplyWire":      {"expires_at", "key_id", "next", "provisional", "secret", "tenant_id", "valid_for_seconds"},
-		"AuditChainWire":            {"hash", "seq"},
-		"DropTenantReplyWire":       {"already_dropped", "audit_chain", "audit_domain_chain", "dropped", "dropped_at", "dropped_by", "tenant_id"},
-		"TombstoneWire":             {"audit_chain", "audit_domain_chain", "created_by", "dropped_at", "dropped_by", "name", "org_id", "tenant_id"},
-		"TombstoneDeleteReplyWire":  {"tenant_id", "tombstone", "tombstone_deleted"},
-		"LibraryInstallsReplyWire":  {"installs"},
-		"LibraryBundlesReplyWire":   {"bundles"},
-		"ScheduleCreateReplyWire":   {"idempotent_replay", "status"},
-		"CreateDefinitionReplyWire": {"created", "name", "plugin_deps", "sortable_state_keys", "version"},
-		"UnchangedReplyWire":        {"name", "status", "sortable_state_keys", "version"},
-		"CapabilityCheckWire":       {"reason", "status"},
+		"DrainStatusWire":            {"draining", "in_flight"},
+		"WorkflowDefSummaryWire":     {"abi_version", "active_instances", "created_at", "deprecated", "min_version", "name", "version"},
+		"ResolveStepReplyWire":       {"resolved_by", "status", "step"},
+		"ConfirmTenantReplyWire":     {"already_confirmed", "confirmed", "key_id", "tenant_id"},
+		"SuspendTenantReplyWire":     {"suspended", "tenant_id"},
+		"RecoveryKeyReplyWire":       {"expires_at", "key_id", "next", "provisional", "secret", "tenant_id", "valid_for_seconds"},
+		"DrainedTenantReplyWire":     {"fence", "guarded", "incarnation", "suspended", "tenant_id"},
+		"DrainedErrorWire":           {"error", "guarded"},
+		"GuardedDropTenantReplyWire": {"already_dropped", "audit_chain", "audit_domain_chain", "dropped", "dropped_at", "dropped_by", "guarded", "tenant_id"},
+		"AuditChainWire":             {"hash", "seq"},
+		"DropTenantReplyWire":        {"already_dropped", "audit_chain", "audit_domain_chain", "dropped", "dropped_at", "dropped_by", "tenant_id"},
+		"TombstoneWire":              {"audit_chain", "audit_domain_chain", "created_by", "dropped_at", "dropped_by", "name", "org_id", "tenant_id"},
+		"TombstoneDeleteReplyWire":   {"tenant_id", "tombstone", "tombstone_deleted"},
+		"LibraryInstallsReplyWire":   {"installs"},
+		"LibraryBundlesReplyWire":    {"bundles"},
+		"ScheduleCreateReplyWire":    {"idempotent_replay", "status"},
+		"CreateDefinitionReplyWire":  {"created", "name", "plugin_deps", "sortable_state_keys", "version"},
+		"UnchangedReplyWire":         {"name", "status", "sortable_state_keys", "version"},
+		"CapabilityCheckWire":        {"reason", "status"},
 	}
 
 	for component, want := range properties {
@@ -536,6 +562,10 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 			refSchema("CapabilityCheckWire"), map[string]any{"type": "null"},
 		}}},
 		{"UnchangedReplyWire", "capability_check", map[string]any{"anyOf": []any{
+			refSchema("CapabilityCheckWire"), map[string]any{"type": "null"},
+		}}},
+		// cleat#5260: an install says the same thing when a member's required set was not judged.
+		{"InstallLibraryResultWire", "capability_check", map[string]any{"anyOf": []any{
 			refSchema("CapabilityCheckWire"), map[string]any{"type": "null"},
 		}}},
 		{"KeyListWire", "live_only", map[string]any{"type": "boolean"}},
@@ -702,17 +732,24 @@ func TestTheExtractedAndMirroredRepliesServeTheirComponents(t *testing.T) {
 		{name: "GET /livez", component: "HealthWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
 			return serve(plainAPI(&mockStore{}), tenantReq(http.MethodGet, "/livez", "")), http.StatusOK
 		}},
-		{name: "GET /api/admin/health", component: "AdminHealthWire",
+		{name: "GET /api/admin/health (auth off)", component: "AdminHealthWire",
 			nested: map[string]string{"database": "AdminHealthDatabaseWire", "schema": "AdminHealthSchemaWire"},
 			run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
 				enableAdminRoutes(t)
 				return serve(plainAPI(&mockStore{}), tenantReq(http.MethodGet, "/api/admin/health", "")), http.StatusOK
 			}},
-		{name: "GET /api/admin/drain", component: "DrainStatusWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
+		{name: "GET /api/admin/health (tenant key, auth on)", component: "AdminHealthTenantWire",
+			run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
+				enableAdminRoutes(t)
+				api := plainAPI(&mockStore{})
+				api.requireAuth = true
+				return serve(api, tenantReq(http.MethodGet, "/api/admin/health", "")), http.StatusOK
+			}},
+		{name: "GET /api/admin/drain (auth off)", component: "DrainStatusWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
 			enableAdminRoutes(t)
 			return serve(plainAPI(&mockStore{}), tenantReq(http.MethodGet, "/api/admin/drain", "")), http.StatusOK
 		}},
-		{name: "POST /api/admin/drain", component: "DrainStatusWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
+		{name: "POST /api/admin/drain (auth off)", component: "DrainStatusWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
 			enableAdminRoutes(t)
 			return serve(plainAPI(&mockStore{}), tenantReq(http.MethodPost, "/api/admin/drain", "")), http.StatusAccepted
 		}},
@@ -999,6 +1036,41 @@ func TestTheTenantTailsServeTheirComponents(t *testing.T) {
 		checkServedShape(t, "recovery-key", "RecoveryKeyReplyWire", decode(t, w.Body.Bytes()))
 	})
 
+	t.Run("DrainedTenantReplyWire", func(t *testing.T) {
+		f := buildChain(t, false)
+		f.api.provisioner = newDrainedFake()
+		soon := drainedBody(time.Now().Add(time.Hour), i64p(41), 7)
+		for tail, body := range map[string]string{"suspend-drained": soon, "resume-drained": `{"incarnation":7}`} {
+			rec := drainedDo(f, http.MethodPost, tail, f.adminKey, body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s = %d: %s", tail, rec.Code, rec.Body.String())
+			}
+			checkServedShape(t, tail, "DrainedTenantReplyWire", decode(t, rec.Body.Bytes()))
+		}
+	})
+
+	t.Run("GuardedDropTenantReplyWire", func(t *testing.T) {
+		f := buildChain(t, false)
+		f.api.provisioner = &drainedFake{fakeProvisioner: &fakeProvisioner{dropRes: droppedResult()}}
+		rec := drainedDo(f, http.MethodPost, "drop-drained", f.adminKey, drainedBody(time.Now().Add(time.Hour), i64p(41), 7), dropDrainedHeaders...)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("drop-drained = %d: %s", rec.Code, rec.Body.String())
+		}
+		checkServedShape(t, "drop-drained", "GuardedDropTenantReplyWire", decode(t, rec.Body.Bytes()))
+	})
+
+	t.Run("DrainedErrorWire", func(t *testing.T) {
+		f := buildChain(t, false)
+		d := newDrainedFake()
+		d.suspendErr = &auth.DropRefusedError{Reason: auth.DropRefusedUnsettledRuns, Unsettled: 2}
+		f.api.provisioner = d
+		rec := drainedDo(f, http.MethodPost, "suspend-drained", f.adminKey, drainedBody(time.Now().Add(time.Hour), i64p(41), 7))
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("suspend-drained = %d: %s", rec.Code, rec.Body.String())
+		}
+		checkServedShape(t, "suspend-drained 409", "DrainedErrorWire", decode(t, rec.Body.Bytes()))
+	})
+
 	t.Run("TombstoneDeleteReplyWire", func(t *testing.T) {
 		f := buildChain(t, false)
 		f.api.provisioner = &fakeProvisioner{tombstone: auth.Tombstone{
@@ -1117,7 +1189,13 @@ func TestTheCoreDocumentedHeadersAreTheServedOnes(t *testing.T) {
 		run              func(t *testing.T) *httptest.ResponseRecorder
 	}{
 		{http.MethodGet, "/api/keys", func(t *testing.T) *httptest.ResponseRecorder {
-			return serve(keysAPI(), tenantReq(http.MethodGet, "/api/keys", ""))
+			// The incarnation rides on the context the way the auth middleware puts it there (cleat#3552
+			// S5e), so this row also serves X-Cleat-Tenant-Incarnation and the document's promise of it is
+			// checked in both directions. It is a database-free positive control for
+			// setTenantIncarnationHeader.
+			req := tenantReq(http.MethodGet, "/api/keys", "")
+			req = req.WithContext(auth.WithTenantIncarnation(req.Context(), 7))
+			return serve(keysAPI(), req)
 		}},
 		{http.MethodPost, "/api/keys", func(t *testing.T) *httptest.ResponseRecorder {
 			return serve(keysAPI(), tenantReq(http.MethodPost, "/api/keys", ""))
@@ -1177,12 +1255,18 @@ func TestTheCoreDocumentedHeadersAreTheServedOnes(t *testing.T) {
 					documented[name] = true
 				}
 			}
-			// Scoped to the headers this child documents (Cache-Control). The
+			// Scoped to the headers this child documents (Cache-Control, and the keys listing's
+			// X-Cleat-Tenant-Incarnation). The
 			// middleware-set set (Content-Type, Date) is not per-operation
 			// information and is not compared.
 			served := map[string]bool{}
-			if _, ok := rec.Header()["Cache-Control"]; ok {
-				served["Cache-Control"] = true
+			for _, name := range []string{"Cache-Control", tenantIncarnationHeader} {
+				if _, ok := rec.Header()[http.CanonicalHeaderKey(name)]; ok {
+					served[name] = true
+				}
+			}
+			if row.method == http.MethodGet && row.template == "/api/keys" && rec.Header().Get(tenantIncarnationHeader) != "7" {
+				t.Errorf("GET /api/keys answered %s %q, want the context's incarnation 7", tenantIncarnationHeader, rec.Header().Get(tenantIncarnationHeader))
 			}
 			for name := range documented {
 				if !served[name] {

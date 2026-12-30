@@ -23,6 +23,11 @@ type fakeConnector struct {
 	mu          sync.Mutex
 	collections map[string]*fakeCollection
 	embeddings  map[uuid.UUID]*fakeEmbedding // keyed by embedding row ID
+
+	// queries and queryArgs record every statement that reached QueryContext,
+	// in order, so a test can assert on the SQL the plugin sent (cleat#3889).
+	queries   []string
+	queryArgs [][]driver.NamedValue
 }
 
 type fakeCollection struct {
@@ -198,6 +203,8 @@ func (s *fakeStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (
 	fc := s.fc
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
+	fc.queries = append(fc.queries, q)
+	fc.queryArgs = append(fc.queryArgs, args)
 
 	if sqlMatch(q, "SELECT id, dimensions FROM pgvector_collections") {
 		name := stringArg(args, 0)
@@ -737,7 +744,7 @@ func TestUpsertWithoutEmbedding(t *testing.T) {
 	input, _ := json.Marshal(upsertInput{
 		Collection: "docs",
 		Content:    "content without embedding",
-		Metadata:   map[string]any{"key": "value"},
+		Metadata:   json.RawMessage(`{"key":"value"}`),
 	})
 	out, err := p.upsert(tenantCtx(), string(input))
 	if err != nil {
@@ -880,7 +887,7 @@ func TestUpsertWithExternalIDWithoutEmbedding(t *testing.T) {
 		Collection: "docs",
 		ExternalID: "ext-no-vec",
 		Content:    "content without embedding vector",
-		Metadata:   map[string]any{"key": "value"},
+		Metadata:   json.RawMessage(`{"key":"value"}`),
 	})
 	out, err := p.upsert(tenantCtx(), string(input))
 	if err != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -111,9 +112,17 @@ type createDefRequest struct {
 	// (cleat#4946, design tier-capabilities.md §9.9): without it a definition whose module
 	// requires a call.* id no worker in the pool has ever served is refused with 422. With it
 	// the deploy proceeds, the missing ids are logged at WARN, and one append-only row is
-	// written to admin.capability_admission_overrides. The docs spell this name exactly:
-	// decodeBody does not reject unknown fields, so a misspelt name silently means false.
+	// written to admin.capability_admission_overrides. The docs spell this name exactly.
+	// Until cleat#5318 the deploy body was decoded with decodeJSONBody, which does not
+	// reject unknown fields, so a misspelt name silently meant false; it is now decoded
+	// with decodeStrictJSONBody, so a misspelt name is a 400 that names it.
 	AllowMissingCapabilities bool `json:"allow_missing_capabilities,omitempty"`
+	// AllowNoEntryPoint is the explicit override of the entry-point check (cleat#5315): without
+	// it a module whose cleat.metadata is readable but declares no entry point, and which exports
+	// no handle_* function, is refused with 400, because a start that names no entry point cannot
+	// run it. With it the deploy proceeds and the override is logged at WARN. It is not recorded:
+	// there is no audit row for it. A module whose metadata cannot be read is never checked.
+	AllowNoEntryPoint bool `json:"allow_no_entry_point,omitempty"`
 }
 
 // ---- HTTP API server ----
@@ -132,6 +141,18 @@ type apiServer struct {
 	// base64 inside JSON. 0 means the default, definitionMaxBodySize (cleat#4400).
 	maxDefinitionBodySize int64
 	db                    *sql.DB
+
+	// guardedNoTenantTable is true on a MySQL worker: there is no admin.tenants row to lock, so the guarded routes answer 501 with no `detail` (D41). The zero value is false, so a
+	// test server that does not set it takes the next refusal rather than skipping this one. It is the dialect test, not engine.NoTenantSuspensionMarker, which a counting decorator hides.
+	//
+	// guardedLockColocated is the core verdict of guardedLockVerdicts: this worker can take a tenant's admin.tenants row lock in the transaction that writes its schedules (not sharded,
+	// not MySQL, and a store that implements engine.GuardedScheduleStore). Its zero value is false, which is a 501 `incarnation_lock_unavailable`, so a server that was never told
+	// serves no guarded write. cancel-guarded and the schedule listing header read it too (cleat#3552 S5e-3, S5e-4).
+	guardedNoTenantTable bool
+	guardedLockColocated bool
+	// acquireScheduleCoverage starts one listing request's observation of schedule coverage (cleat#3552 S5e-4): the
+	// D-I gate behind plugin.ScheduleCoverage. Nil, the zero value, never marks X-Cleat-Schedules-Guarded.
+	acquireScheduleCoverage func(context.Context) plugin.ScheduleCoverage
 
 	// subjectVerifier verifies X-Cleat-Subject-Token (cleat#4514 S3). nil when the oauth-provider plugin is
 	// not loaded and healthy, which the handlers answer 501.
@@ -610,7 +631,7 @@ func terminateBodyLimit() bodyLimit {
 // the same omission. TestEveryBoundedBodyGoesThroughTheHelper fails if a
 // MaxBytesReader call appears outside this function.
 func (s *apiServer) decodeJSONBody(w http.ResponseWriter, r *http.Request, lim bodyLimit, dst any) bool {
-	return s.decodeBody(w, r, lim, dst, false)
+	return s.decodeBody(w, r, lim, dst, bodyDecodeOpts{})
 }
 
 // decodeOptionalJSONBody is decodeJSONBody where an EMPTY body is a supported
@@ -623,7 +644,33 @@ func (s *apiServer) decodeJSONBody(w http.ResponseWriter, r *http.Request, lim b
 // errors.Is(err, io.EOF) does not match -- cleat#1337 turns on those two being
 // distinguishable, so the carve-out is for io.EOF only and stays that way.
 func (s *apiServer) decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, lim bodyLimit, dst any) bool {
-	return s.decodeBody(w, r, lim, dst, true)
+	return s.decodeBody(w, r, lim, dst, bodyDecodeOpts{allowEmpty: true})
+}
+
+// decodeStrictJSONBody is decodeJSONBody that also refuses an unknown field and
+// anything after the JSON object.
+//
+// Only the deploy route (handleCreateDefinition) uses it, and it must stay that
+// way until another route's clients have been audited: cleat#5318. A deploy body
+// carries two safety overrides (allow_missing_plugins, allow_missing_capabilities)
+// that default to false, so a misspelt override name decoded cleanly as false and
+// the caller saw a refusal that contradicted their request. Here it is a 400 that
+// names the field, and nothing has been stored.
+//
+// It is a mode of decodeBody rather than a second function because the body bound
+// and its 413 translation live in decodeBody alone
+// (TestEveryBoundedBodyGoesThroughTheHelper).
+func (s *apiServer) decodeStrictJSONBody(w http.ResponseWriter, r *http.Request, lim bodyLimit, dst any) bool {
+	return s.decodeBody(w, r, lim, dst, bodyDecodeOpts{strict: true})
+}
+
+// bodyDecodeOpts selects what decodeBody accepts beyond the default. Two bools
+// would be indistinguishable at a call site.
+type bodyDecodeOpts struct {
+	// allowEmpty makes an empty body (io.EOF) a success.
+	allowEmpty bool
+	// strict refuses an unknown field and any data after the first JSON value.
+	strict bool
 }
 
 // readBody bounds the request body and returns it unparsed, writing the
@@ -651,16 +698,32 @@ func (s *apiServer) readBody(w http.ResponseWriter, r *http.Request, lim bodyLim
 	return body, true
 }
 
-func (s *apiServer) decodeBody(w http.ResponseWriter, r *http.Request, lim bodyLimit, dst any, allowEmpty bool) bool {
+func (s *apiServer) decodeBody(w http.ResponseWriter, r *http.Request, lim bodyLimit, dst any, opts bodyDecodeOpts) bool {
 	if r.Body == nil {
 		return true
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, lim.max)
-	err := json.NewDecoder(r.Body).Decode(dst)
+	dec := json.NewDecoder(r.Body)
+	if opts.strict {
+		dec.DisallowUnknownFields()
+	}
+	err := dec.Decode(dst)
+	if err == nil && opts.strict {
+		// The same check the drained routes make (decodeCancelGuarded): a second
+		// value after the object is not part of the request. Token skips trailing
+		// whitespace and answers io.EOF for it. A limit reached inside that
+		// whitespace surfaces here, as *http.MaxBytesError, and takes the 413 arm.
+		if _, terr := dec.Token(); !errors.Is(terr, io.EOF) {
+			err = terr
+			if terr == nil || !errors.As(terr, new(*http.MaxBytesError)) {
+				err = errors.New("unexpected data after the request object")
+			}
+		}
+	}
 	switch {
 	case err == nil:
 		return true
-	case allowEmpty && errors.Is(err, io.EOF):
+	case opts.allowEmpty && errors.Is(err, io.EOF):
 		return true
 	}
 	var maxErr *http.MaxBytesError
@@ -771,8 +834,12 @@ func (s *apiServer) handleDrain(w http.ResponseWriter, r *http.Request) {
 	s.walkMethod(drainRoute, w, r)
 }
 
-// handleDrainStart initiates a worker drain.
+// handleDrainStart initiates a worker drain. It requires an operator credential (cleat#5297): a drain stops
+// the whole worker taking work, so a tenant key is refused with 403 before anything is touched.
 func (s *apiServer) handleDrainStart(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWorkerOperator(w, r) {
+		return
+	}
 	s.worker.draining.Store(true)
 
 	count := 0
@@ -1001,12 +1068,16 @@ func (s *apiServer) writeListWorkflowsError(w http.ResponseWriter, r *http.Reque
 // promises/{p} before promises/{p}/resolve|reject. An empty remainder delegates
 // to the list handler, the same delegation the mux makes for /api/workflows.
 func (s *apiServer) handleWorkflows(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, workflowsSubtreeRoute.pattern)
-	if path == "" || path == "/" {
+	parts, ok := routeSegments(r, workflowsSubtreeRoute.pattern)
+	if !ok {
+		s.writeError(w, 404, "not found")
+		return
+	}
+	if len(parts) == 0 {
 		s.handleWorkflowsList(w, r)
 		return
 	}
-	s.walkFamily(workflowsSubtreeRoute, w, r, path, nil)
+	s.walkFamily(workflowsSubtreeRoute, w, r, parts, nil)
 }
 
 func (s *apiServer) handleGetWorkflow(w http.ResponseWriter, r *http.Request, id string) {
@@ -2137,6 +2208,172 @@ func (s *apiServer) handleCancel(w http.ResponseWriter, r *http.Request, id stri
 	s.writeJSON(w, 200, settleReply("cancellation_requested", id, rec))
 }
 
+// cancelGuardedBodyMessage is the 400 text for a body that is not {"reason"?: string, "preemptive"?: bool, "incarnation": integer}. It names the shape and echoes no input.
+const cancelGuardedBodyMessage = "invalid request body: expected {\"reason\": <string>, \"preemptive\": <bool>, \"incarnation\": <integer>}"
+
+// decodeCancelGuarded reads the body of cancel-guarded (cleat#3552 S5e-3), as decodeSetEnabledGuarded reads its own: a missing or `null` incarnation is an error (a zero value would
+// be an incarnation no tenant has), then an unknown field, anything after the one object, and an incarnation below 1 (the sequence starts at 1: migrations/postgres/032) are.
+// `reason` and `preemptive` stay optional, as on /cancel. The error text is the 400's message and carries no input.
+func decodeCancelGuarded(raw []byte) (CancelGuardedRequest, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil || keys == nil {
+		return CancelGuardedRequest{}, errors.New("invalid request body: one JSON object expected")
+	}
+	if v, ok := keys["incarnation"]; !ok || string(bytes.TrimSpace(v)) == "null" {
+		return CancelGuardedRequest{}, errors.New("incarnation is required")
+	}
+	var req CancelGuardedRequest
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return CancelGuardedRequest{}, errors.New(cancelGuardedBodyMessage)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return CancelGuardedRequest{}, errors.New("invalid request body: one JSON object expected")
+	}
+	if req.Incarnation <= 0 {
+		return CancelGuardedRequest{}, errors.New("incarnation is required and must be a positive integer")
+	}
+	return req, nil
+}
+
+// handleCancelGuarded handles POST /api/workflows/{id}/cancel-guarded (cleat#3552 S5c-1, S5e-3).
+//
+// It is /cancel with refusals the store decides inside the transaction that does the write -- a tenant that is not the incarnation the request authenticated as (409
+// `incarnation_moved`, compared with the row read under admin.lock_tenant_incarnation()), a suspended tenant (409 `tenant_suspended`, read under that same lock) and a run whose
+// pending_terminal_status is set, which is a `terminating` run or a claimed defer segment (409 `defer_phase_in_progress`) -- and with `"guarded": true` on EVERY reply it writes, and
+// `X-Cleat-Tenant-Incarnation` when the key resolved to one. A reply without the field came from a worker that has no such route.
+//
+// Order, and nothing past a refusal has run:
+//
+//  1. a worker with no tenant table (MySQL): 501, no `detail`;
+//  2. a worker that cannot take the lock where the run is (sharded, or never told it can): 501 `incarnation_lock_unavailable`;
+//  3. the body: 400, or 413 past the signal bound;
+//  4. guardIncarnation: 403 `incarnation_unauthenticated`, or an early 409 `incarnation_moved` when the key and the body name different incarnations;
+//  5. the prelude of /cancel, callerOwnsTarget then refuseIfInternalRun: a foreign run and an internal run still answer the same 404 before the store is reached;
+//  6. ONE transaction in the store: the lock function, the locked compare of Ia with the row, the suspension read, then the cancel.
+//
+// STEPS 1 TO 4 READ ONLY CONFIGURATION, THE BODY AND THE CONTEXT. They answer alike for an absent, a foreign, an internal and an owned run, so a request refused there is refused
+// without a store being resolved, and the 404 of step 5 stays indistinguishable. The store is handed Ia, the incarnation the key authenticated as, not the body's.
+//
+// A store that cannot guard is refused (501), never given the unguarded verb: the guard is the reason the caller chose this route.
+func (s *apiServer) handleCancelGuarded(w http.ResponseWriter, r *http.Request, id string) {
+	gw := &guardedReplyWriter{writeJSON: s.writeJSON, w: w}
+	defer gw.finish()
+	w = gw
+	setTenantIncarnationHeader(w, r)
+
+	if s.guardedNoTenantTable {
+		s.writeError(w, http.StatusNotImplemented, "this dialect has no tenant row to lock, so a guarded write is not available")
+		return
+	}
+	if !s.guardedLockColocated {
+		s.writeJSON(w, http.StatusNotImplemented, GuardedErrorWire{Error: "this worker cannot take the tenant lock where the run is", Detail: "incarnation_lock_unavailable", Guarded: true})
+		return
+	}
+	raw, ok := s.readBody(w, r, signalBodyLimit())
+	if !ok {
+		return
+	}
+	req, err := decodeCancelGuarded(raw)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ia, ok := s.guardIncarnation(w, r, req.Incarnation)
+	if !ok {
+		return
+	}
+
+	st, ok := s.callerOwnsTarget(w, r, id)
+	if !ok {
+		return
+	}
+	if s.refuseIfInternalRun(w, r, st, id, "not found") {
+		return
+	}
+	gs, ok := st.(engine.GuardedSettleStore)
+	if !ok {
+		s.writeError(w, http.StatusNotImplemented, "this store cannot run a guarded cancel")
+		return
+	}
+
+	var rec engine.SettleReceipt
+	status := "cancellation_requested"
+	if req.Preemptive {
+		status = "cancelled"
+		rec, err = gs.CancelWorkflowGuardedReceipt(r.Context(), id, req.Reason, ia)
+	} else {
+		rec, err = gs.RequestCancellationGuardedReceipt(r.Context(), id, req.Reason, ia)
+	}
+	switch {
+	case err == nil:
+		reply := settleReply(status, id, rec)
+		s.writeJSON(w, 200, GuardedSettleReplyWire{Status: reply.Status, WorkflowID: reply.WorkflowID, ForwardedFrom: reply.ForwardedFrom, Guarded: true})
+	case errors.Is(err, engine.ErrIncarnationMoved):
+		s.writeJSON(w, http.StatusConflict, GuardedErrorWire{Error: "the tenant no longer has the incarnation this request authenticated as", Detail: "incarnation_moved", Guarded: true})
+	case errors.Is(err, engine.ErrIncarnationLockUnavailable):
+		s.writeJSON(w, http.StatusNotImplemented, GuardedErrorWire{Error: "this worker cannot take the tenant lock where the run is", Detail: "incarnation_lock_unavailable", Guarded: true})
+	case errors.Is(err, engine.ErrTenantSuspended):
+		s.writeJSON(w, 409, GuardedErrorWire{Error: "tenant is suspended", Detail: "tenant_suspended", Guarded: true})
+	case errors.Is(err, engine.ErrDeferPhaseInProgress):
+		s.writeJSON(w, 409, GuardedErrorWire{Error: "workflow is in its defer phase", Detail: "defer_phase_in_progress", Guarded: true})
+	case errors.Is(err, engine.ErrWorkflowNotFound):
+		// callerOwnsTarget has answered 404 for a run this tenant does not own, so reaching here means the row went away in between.
+		s.writeError(w, 404, "not found")
+	default:
+		// 409 state_conflict for a settled run, 501 for a store that does not implement a verb, otherwise what writeStoreError makes of it.
+		s.handleAdminOpError(w, r, err)
+	}
+}
+
+// guardedReplyWriter holds a handler's reply until the handler returns, then writes it with `"guarded": true` added to its JSON object body (cleat#3552 S5c-1).
+//
+// It exists because two of the replies the guarded route must mark are written by shared helpers (callerOwnsTarget, refuseIfInternalRun) before any store call, and those helpers
+// serve routes whose bodies must not change. The status and every other field are passed through as written; a body that is not a JSON object is passed through untouched.
+//
+// It holds the one method it needs as a func value, not the *apiServer. This value is boxed into an http.ResponseWriter, and `deadcode` (scripts/check-unreachable-main.sh) follows a boxed
+// type's fields through reflection, so a *apiServer field made every exported method of everything the server holds look reachable, and two baseline entries (Worker.DrainComplete,
+// MemoryController.WorkflowMemoryEstimate) dropped out of the scan with nothing wired up.
+type guardedReplyWriter struct {
+	writeJSON func(http.ResponseWriter, int, any)
+	w         http.ResponseWriter
+	status    int
+	buf       bytes.Buffer
+}
+
+func (g *guardedReplyWriter) Header() http.Header { return g.w.Header() }
+
+func (g *guardedReplyWriter) WriteHeader(code int) {
+	if g.status == 0 {
+		g.status = code
+	}
+}
+
+func (g *guardedReplyWriter) Write(b []byte) (int, error) {
+	if g.status == 0 {
+		g.status = http.StatusOK
+	}
+	return g.buf.Write(b)
+}
+
+// finish writes the held reply. A handler that wrote nothing leaves the response to whoever wraps it.
+func (g *guardedReplyWriter) finish() {
+	if g.status == 0 {
+		return
+	}
+	g.w.Header().Del("Content-Length")
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(g.buf.Bytes(), &obj) == nil && obj != nil {
+		obj["guarded"] = json.RawMessage("true")
+		// Through writeJSON, the one place a response is serialised (cleat#3581).
+		g.writeJSON(g.w, g.status, obj)
+		return
+	}
+	g.w.WriteHeader(g.status)
+	g.w.Write(g.buf.Bytes())
+}
+
 // settleWithReceipt runs a cancel or a terminate through the store's receipt form when it has one, and through the plain verb when it does not (a test double, an older store), whose
 // receipt says the addressed run was acted on, which is what it did (cleat#4340).
 func settleWithReceipt(st engine.WorkflowStore, withReceipt func(engine.SettleReceiptStore) (engine.SettleReceipt, error), plain func() error, addressed string) (engine.SettleReceipt, error) {
@@ -3227,7 +3464,14 @@ func (s *apiServer) handleSchedulesList(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleScheduleList serves GET /api/schedules.
+//
+// X-Cleat-Schedules-Guarded: true is written only on a complete 200, when (1) this worker serves the core guarded route
+// (guardedLockColocated), (2) the read completed, and (3) the D-I gate admitted the request before the read and still
+// does after it. Acquire is before the read and Recheck after it, so a generation that changes while the read runs is
+// withheld. Those three are the only inputs: not the dialect, not a flag, not the repository's history.
 func (s *apiServer) handleScheduleList(w http.ResponseWriter, r *http.Request, st engine.WorkflowStore) {
+	cov := plugin.AcquireScheduleListingCoverage(r.Context(), s.guardedLockColocated, s.acquireScheduleCoverage)
+	defer cov.Release(r.Context())
 	schedules, err := st.ListSchedules(r.Context())
 	if err != nil {
 		s.writeStoreError(w, r, err)
@@ -3251,13 +3495,14 @@ func (s *apiServer) handleScheduleList(w http.ResponseWriter, r *http.Request, s
 		}
 		hideInternalScheduleTargets(internalNames, schedules)
 	}
+	cov.MarkIfCovered(r.Context(), w.Header())
 	s.writeJSON(w, 200, scheduleWiresFrom(schedules))
 }
 
 // handleSchedules routes /api/schedules/* requests.
 //
 // The store is resolved before the path is matched (as before), and the
-// operations are the three mutation arms of schedulesSubtreeRoute. A path or
+// operations are the four mutation arms of schedulesSubtreeRoute. A path or
 // method no operation takes is the 404 the switch's default arm wrote -- never a
 // dispatcher-level 405, which is why the family's matchers carry the method.
 func (s *apiServer) handleSchedules(w http.ResponseWriter, r *http.Request) {
@@ -3265,12 +3510,16 @@ func (s *apiServer) handleSchedules(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	path := strings.TrimPrefix(r.URL.Path, schedulesSubtreeRoute.pattern)
-	if path == "" || path == "/" {
+	parts, ok := routeSegments(r, schedulesSubtreeRoute.pattern)
+	if !ok {
+		s.writeError(w, 404, "not found")
+		return
+	}
+	if len(parts) == 0 {
 		s.handleSchedulesList(w, r)
 		return
 	}
-	s.walkFamily(schedulesSubtreeRoute, w, r, path, st)
+	s.walkFamily(schedulesSubtreeRoute, w, r, parts, st)
 }
 
 func (s *apiServer) handleEnableSchedule(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {
@@ -3287,6 +3536,104 @@ func (s *apiServer) handleDisableSchedule(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.writeJSON(w, 200, map[string]string{"status": "disabled"})
+}
+
+// guardedScheduleBodyLimit bounds the body of the guarded schedule routes. The largest legal one is two short scalars.
+const guardedScheduleBodyLimit = 4 << 10
+
+// setEnabledGuardedRequest is the body of POST /api/schedules/{name}/set-enabled-guarded: both fields required, the incarnation the caller believes it is writing to (cleat#3552 S5e).
+// Value fields, so the published schema says `boolean` and `integer` and not a nullable pair; ABSENT is a 400 here, detected by key presence in decodeSetEnabledGuarded.
+type setEnabledGuardedRequest struct {
+	Enabled     bool  `json:"enabled" cleat:"required"`
+	Incarnation int64 `json:"incarnation" cleat:"required"`
+}
+
+// decodeSetEnabledGuarded reads the body of a guarded schedule write. A missing key, or one whose value is `null`, is an error (a zero value would be a different request: disable,
+// or an incarnation no tenant has), then an unknown field, anything after the one object, and an incarnation below 1 (the sequence starts at 1: migrations/postgres/032) are.
+// The error text is the 400's message and carries no input.
+func decodeSetEnabledGuarded(raw []byte) (setEnabledGuardedRequest, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil || keys == nil {
+		return setEnabledGuardedRequest{}, errors.New("invalid request body: one JSON object expected")
+	}
+	for _, k := range []string{"enabled", "incarnation"} {
+		if v, ok := keys[k]; !ok || string(bytes.TrimSpace(v)) == "null" {
+			return setEnabledGuardedRequest{}, fmt.Errorf("%s is required", k)
+		}
+	}
+	var req setEnabledGuardedRequest
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return setEnabledGuardedRequest{}, errors.New("invalid request body: expected {\"enabled\": <bool>, \"incarnation\": <integer>}")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return setEnabledGuardedRequest{}, errors.New("invalid request body: one JSON object expected")
+	}
+	if req.Incarnation <= 0 {
+		return setEnabledGuardedRequest{}, errors.New("incarnation is required and must be a positive integer")
+	}
+	return req, nil
+}
+
+// handleSetScheduleEnabledGuarded handles POST /api/schedules/{name}/set-enabled-guarded (cleat#3552 S5e): /enable and /disable in one route, refused unless the tenant the request
+// authenticated as still holds its id, decided under the tenant's admin.tenants row lock in the transaction that writes.
+//
+// EVERY REPLY CARRIES `"guarded": true`, the 400, 403, 404, 409, 413, 500 and 501 as much as the 200, and `X-Cleat-Tenant-Incarnation` when the key resolved to one. A reply without
+// `guarded` came from a worker that has no such route. Order, and nothing past a refusal has run:
+//
+//  1. a worker with no tenant table (MySQL): 501, no `detail`;
+//  2. a worker that cannot take the lock where the schedules are (sharded, or a store without GuardedScheduleStore): 501 `incarnation_lock_unavailable`, before the body is read;
+//  3. the body: 400, or 413 past guardedScheduleBodyLimit;
+//  4. guardIncarnation: 403 `incarnation_unauthenticated`, or an early 409 `incarnation_moved` when the key and the body name different incarnations (no transaction opened);
+//  5. ONE transaction in the store: the lock, the locked compare of Ia with the row (409 `incarnation_moved`), the existence read (404) and the write.
+//
+// IT NEVER FALLS BACK TO THE UNGUARDED WRITE. The store is handed Ia, the incarnation the key authenticated as, not the body's: the body is compared only in step 4.
+func (s *apiServer) handleSetScheduleEnabledGuarded(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {
+	gw := &guardedReplyWriter{writeJSON: s.writeJSON, w: w}
+	defer gw.finish()
+	w = gw
+	setTenantIncarnationHeader(w, r)
+
+	if s.guardedNoTenantTable {
+		s.writeError(w, http.StatusNotImplemented, "this dialect has no tenant row to lock, so a guarded write is not available")
+		return
+	}
+	gs, ok := st.(engine.GuardedScheduleStore)
+	if !s.guardedLockColocated || !ok {
+		s.writeJSON(w, http.StatusNotImplemented, GuardedErrorWire{Error: "this worker cannot take the tenant lock where the schedules are written", Detail: "incarnation_lock_unavailable", Guarded: true})
+		return
+	}
+	raw, ok := s.readBody(w, r, bodyLimit{guardedScheduleBodyLimit, "fixed for the guarded schedule endpoints and not moved by --max-body-size"})
+	if !ok {
+		return
+	}
+	req, err := decodeSetEnabledGuarded(raw)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ia, ok := s.guardIncarnation(w, r, req.Incarnation)
+	if !ok {
+		return
+	}
+
+	switch err := gs.SetScheduleEnabledGuarded(r.Context(), name, req.Enabled, ia); {
+	case err == nil:
+		status := "disabled"
+		if req.Enabled {
+			status = "enabled"
+		}
+		s.writeJSON(w, http.StatusOK, GuardedScheduleReplyWire{Status: status, Guarded: true})
+	case errors.Is(err, engine.ErrIncarnationMoved):
+		s.writeJSON(w, http.StatusConflict, GuardedErrorWire{Error: "the tenant no longer has the incarnation this request authenticated as", Detail: "incarnation_moved", Guarded: true})
+	case errors.Is(err, engine.ErrIncarnationLockUnavailable):
+		s.writeJSON(w, http.StatusNotImplemented, GuardedErrorWire{Error: "this worker cannot take the tenant lock where the schedules are written", Detail: "incarnation_lock_unavailable", Guarded: true})
+	case errors.Is(err, engine.ErrScheduleNotFound):
+		s.writeJSON(w, http.StatusNotFound, GuardedErrorWire{Error: fmt.Sprintf("no schedule named %q", name), Detail: "schedule_not_found", Guarded: true})
+	default:
+		s.writeStoreError(w, r, err)
+	}
 }
 
 func (s *apiServer) handleDeleteSchedule(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {
@@ -3616,6 +3963,31 @@ func classifyDeployError(err error) (deployErrorClassification, bool) {
 	return deployErrorClassification{}, false
 }
 
+// noEntryPointMessage is the 400 body for cleat#5315. It names what is wrong and both fixes: the
+// build that records entry points, and the override for a deployment where every start names its
+// entry point. Tests assert the substrings "declares no entry point", "cleat build",
+// "--allow-no-entry-point" and "allow_no_entry_point".
+const noEntryPointMessage = "the module's cleat.metadata declares no entry point and the module exports no handle_* function, " +
+	"so a workflow start that names no entry point cannot run it; " +
+	"rebuild it with `cleat build`, which records the entry points (if that build printed " +
+	"\"could not compute an entry point schema\", fix what that warning names first; for Python, usually that cleat_sdk is not importable); " +
+	"or, if every start names its entry point, deploy it anyway with `cleat deploy --allow-no-entry-point` " +
+	"or \"allow_no_entry_point\": true in the POST /api/definitions body"
+
+// deployFirstHandleExport is firstHandleExport for a deploy: an upload is untrusted bytes, and
+// firstHandleExport (setup.go) has no bounds checks (decodeULEB128 indexes past the end of a
+// truncated section) and reads a component's section id 7, a type section, as if it were an export
+// section. A panic here counts as "no handle_* export", so the caller refuses or applies the
+// override rather than failing the request.
+func deployFirstHandleExport(b []byte) (name string) {
+	defer func() {
+		if recover() != nil {
+			name = ""
+		}
+	}()
+	return firstHandleExport(b)
+}
+
 func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Request) {
 	if _, ok := auth.TenantIDFromContext(r.Context()); s.requireAuth && !ok {
 		s.writeError(w, http.StatusUnauthorized, "authentication required")
@@ -3629,8 +4001,11 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 	// This one said "body too large" under a 400 -- the message and the status
 	// contradicting each other in a single response, on the WASM upload, which
 	// is the most legitimate 413 in the API. cleat#1338.
+	//
+	// The decode is strict (cleat#5318): an unknown field or data after the object is
+	// a 400 and nothing is stored, so a misspelt override name cannot read as false.
 	var req createDefRequest
-	if !s.decodeJSONBody(w, r, s.definitionBodyLimit(), &req) {
+	if !s.decodeStrictJSONBody(w, r, s.definitionBodyLimit(), &req) {
 		return
 	}
 
@@ -3697,6 +4072,18 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		version = stamp
+		// cleat#5315. The same predicate determineEntryPoint fails on for a start that names no
+		// entry point: nothing declared and no handle_* export. Before anything is written, so a
+		// refusal leaves no row. A module whose metadata cannot be read (the else branch) is not
+		// asked, as before.
+		if len(meta.EntryPoints) == 0 && deployFirstHandleExport(wasmBytes) == "" {
+			if !req.AllowNoEntryPoint {
+				s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": noEntryPointMessage})
+				return
+			}
+			slog.WarnContext(r.Context(), "deploying a module that declares no entry point and exports no handle_* function (allow_no_entry_point)",
+				"name", req.Name, "version", version, "allow_no_entry_point", true)
+		}
 	} else if version <= 0 {
 		defs, err := st.ListWorkflowDefs(ctx, req.Name)
 		if err == nil {

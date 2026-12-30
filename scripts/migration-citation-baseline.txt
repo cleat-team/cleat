@@ -97,7 +97,6 @@ engine/claim_defers_a_held_concurrency_key_test.go	migration 058
 engine/db.go	migration 101
 engine/db.go	migrations/postgres/049
 engine/db.go	migrations/postgres/101
-engine/def_lookup_tenant_property_test.go	migration 035
 engine/deployment_secrets.go	migration 103
 engine/drop_tenant_test.go	032_drop_tenant_deletes_tenant_data.sql
 engine/fence_lost_integration_test.go	004_fix_finalize_workflow_status_fence.sql
@@ -105,7 +104,6 @@ engine/finalize_retries_a_mysql_deadlock_on_event_count_test.go	071_the_finalize
 engine/flush_dialect_test.go	migration 103
 engine/flush_rls_test.go	005_app_role.sql
 engine/memory_profile_rls_layer_test.go	061_the_memory_profile_has_a_policy_behind_its_predicate.sql
-engine/mssql_admin_login_defs_tenant_test.go	migration 035
 engine/mssql_admin_login_schedule_tenant_test.go	012_admin_role.sql
 engine/mssql_admin_login_schedule_tenant_test.go	migration 075
 engine/mssql_block_predicates_test.go	103_a_filtered_write_is_a_blocked_write.sql
@@ -116,7 +114,6 @@ engine/mssql_index_parity_test.go	migrations/postgres/040
 engine/mssql_json_parity_test.go	migrations/mssql/015
 engine/mssql_lifecycle.go	010_idempotency_keys_tenant_id.sql
 engine/mssql_plugin_deps_check_test.go	036_plugin_deps_isjson.sql
-engine/mssql_plugin_deps_check_test.go	migration 036
 engine/mssql_plugin_deps_check_test.go	migration 103
 engine/mssql_rls_enforcement_test.go	migration 103
 engine/mssql_schedule_tenant_id_test.go	migration 103
@@ -150,7 +147,6 @@ engine/store_promises.go	037_json_column_checks.sql
 engine/store_types.go	migration 055
 engine/store_types.go	migrations/postgres/072
 engine/store_versioning.go	migration 037
-engine/tag_tenant_key_test.go	migration 035
 engine/tenant_list.go	migration 023
 engine/tenant_secrets.go	migration 075
 engine/tenant_secrets.go	migration 081
@@ -174,7 +170,6 @@ engine/the_tenant_assertion_is_stable_not_volatile_test.go	migrations/postgres/0
 engine/types.go	migration 053
 engine/update_request_key_test.go	migrations/postgres/068
 engine/updater.go	migrations/postgres/068
-engine/workflow_def_tenant_test.go	migration 035
 migration/a_non_default_schema_test.go	020_event_intent.sql
 migration/catalogdiff/mssql.go	008_app_login.sql
 migration/catalogdiff/the_mssql_snapshot_sees_schema_grants_and_denies_test.go	008_app_login.sql
@@ -203,7 +198,6 @@ plugin/plugin.go	migration 061
 plugin/tenant_role_password.go	migrations/postgres/064
 plugins/auditlog/audit_rows_are_scoped_to_their_tenant_test.go	migrations/postgres/063
 plugins/blobstore/blobstore_stale_workflow_refs_multidb_test.go	038_single_tenant_guard.sql
-plugins/blobstore/blobstore_stale_workflow_refs_multidb_test.go	migration 035
 plugins/blobstore/blobstore_stale_workflow_refs_multidb_test.go	migration 075
 plugins/blobstore/blobstore_stale_workflow_refs_multidb_test.go	migration 102
 plugins/blobstore/queries.go	migration 073

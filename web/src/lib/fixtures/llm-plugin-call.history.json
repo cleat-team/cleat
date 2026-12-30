@@ -1,0 +1,42 @@
+[
+  {
+    "step": 0,
+    "type": "plugin_call",
+    "timestamp_ms": 1798400087217,
+    "created_at": "2026-12-27T19:34:47.217Z",
+    "plugin_name": "llm",
+    "plugin_func": "chat",
+    "plugin_input": "{\"provider\":\"openai\",\"model\":\"agent-stub-1\",\"messages\":[{\"role\":\"system\",\"content\":\"You are a careful operations agent. Use the tools available to you. Ask for approval before anything a human would want to sign off on. When you have the answer, reply with it as plain text and no tool call.\"},{\"role\":\"user\",\"content\":\"Summarise yesterday's incidents.\"}],\"max_tokens\":4096,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"save_report\",\"description\":\"Save a report the agent has written, so a human can read it later.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"body\":{\"type\":\"string\",\"description\":\"The report body\"}},\"required\":[\"body\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"request_approval\",\"description\":\"Ask a human to approve the next action. Blocks the run until a decision arrives or the wait expires.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}}]}",
+    "plugin_output": "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"save_report\",\"arguments\":\"{\\\"body\\\": \\\"Two incidents yesterday, both resolved by a rollback.\\\"}\"}}]},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":30,\"total_tokens\":150},\"cost\":0.0021,\"model\":\"agent-stub-1\",\"estimated_cost\":true}"
+  },
+  {
+    "step": 1,
+    "type": "plugin_call",
+    "timestamp_ms": 1798400087973,
+    "created_at": "2026-12-27T19:34:47.973Z",
+    "plugin_name": "blobstore",
+    "plugin_func": "put",
+    "plugin_input": "{\"data\":\"VHdvIGluY2lkZW50cyB5ZXN0ZXJkYXksIGJvdGggcmVzb2x2ZWQgYnkgYSByb2xsYmFjay4=\",\"key\":\"report\"}",
+    "plugin_output": "{\"key\":\"report\",\"sha256\":\"dcd170a980f5f887cbe1055df1e0b4cecd64e6a769aee0fa4266d478a11e7027\",\"size\":53}"
+  },
+  {
+    "step": 2,
+    "type": "plugin_call",
+    "timestamp_ms": 1798400088218,
+    "created_at": "2026-12-27T19:34:48.218Z",
+    "plugin_name": "llm",
+    "plugin_func": "chat",
+    "plugin_input": "{\"provider\":\"openai\",\"model\":\"agent-stub-1\",\"messages\":[{\"role\":\"system\",\"content\":\"You are a careful operations agent. Use the tools available to you. Ask for approval before anything a human would want to sign off on. When you have the answer, reply with it as plain text and no tool call.\"},{\"role\":\"user\",\"content\":\"Summarise yesterday's incidents.\"},{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"save_report\",\"arguments\":\"{\\\"body\\\": \\\"Two incidents yesterday, both resolved by a rollback.\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"{\\\"key\\\":\\\"report\\\",\\\"sha256\\\":\\\"dcd170a980f5f887cbe1055df1e0b4cecd64e6a769aee0fa4266d478a11e7027\\\",\\\"size\\\":53}\",\"tool_call_id\":\"call_1\",\"name\":\"save_report\"}],\"max_tokens\":4096,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"save_report\",\"description\":\"Save a report the agent has written, so a human can read it later.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"body\":{\"type\":\"string\",\"description\":\"The report body\"}},\"required\":[\"body\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"request_approval\",\"description\":\"Ask a human to approve the next action. Blocks the run until a decision arrives or the wait expires.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}}]}",
+    "plugin_output": "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Saved the report and summarised: two incidents, both resolved by a rollback.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":30,\"total_tokens\":150},\"cost\":0.0021,\"model\":\"agent-stub-1\",\"estimated_cost\":true}"
+  },
+  {
+    "step": 3,
+    "type": "plugin_call",
+    "timestamp_ms": 1798400088385,
+    "created_at": "2026-12-27T19:34:48.385Z",
+    "plugin_name": "blobstore",
+    "plugin_func": "put",
+    "plugin_input": "{\"data\":\"U2F2ZWQgdGhlIHJlcG9ydCBhbmQgc3VtbWFyaXNlZDogdHdvIGluY2lkZW50cywgYm90aCByZXNvbHZlZCBieSBhIHJvbGxiYWNrLg==\",\"key\":\"reports/nightly.md\"}",
+    "plugin_output": "{\"key\":\"reports/nightly.md\",\"sha256\":\"558c81529f3b6b7469f4a82bcaaa13c854fa7a1973d2770f4ecce25c7bf3c717\",\"size\":76}"
+  }
+]

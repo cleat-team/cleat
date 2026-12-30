@@ -25,7 +25,7 @@ use proc_macro::TokenStream;
 /// #[cleat_entry]
 /// fn place_order(h: &HostCalls, input: PlaceOrderInput) -> Result<String, String> {
 ///     h.cleat_log(&format!("Starting order for user {}", input.user_id));
-///     let (reservation_json, err) = h.cleat_call("inventory", "Reserve", &serde_json::to_string(&input).unwrap());
+///     let reservation_json = h.cleat_call("inventory", "Reserve", &serde_json::to_string(&input).unwrap())?;
 ///     // ...
 ///     Ok("done".to_string())
 /// }

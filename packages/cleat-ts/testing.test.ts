@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runWorkflow } from "./testing.ts";
+import { ReplayRecorder, runWorkflow, Unmeasured } from "./testing.ts";
 import { MAX_WAIT_BIGINT, MAX_WAIT_MS, waitMs } from "./waits.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -383,4 +383,181 @@ test("zero, a negative number and NaN are passed through unchanged", () => {
   assert.equal(waitMs(-1), -1);
   assert.equal(waitMs(-Infinity), -Infinity);
   assert.ok(Number.isNaN(waitMs(NaN)));
+});
+
+// cleat#5322: the replay recorder. The runner records the calls it sees under Go's key and replays them; these tests run the
+// DEPLOYED module through it, so a divergence is a real change in what the workflow sent. Each test that expects a count has a
+// control with the opposite expectation beside it (the unchanged run reads 0), because a recorder that always read 0 would pass
+// every "no divergence" test and fail only the ones that matter.
+const REPLAY_ENTRIES = ["replay", "replay_fetch", "replay_empty"];
+const replayModule = (): string => buildEntries("tests/typescript/testdata/workflows/replay.ts", REPLAY_ENTRIES);
+const REPLAY_ANSWERS = { "payments/charge": JSON.stringify({ id: "ch_1" }), "audit/record": JSON.stringify({ id: "a_1" }) };
+const CHARGE_KEY = 'DurableCall|payments|charge|{"amount":10}';
+const AUDIT_KEY = 'DurableCall|audit|record|{"kind":"charge"}';
+
+// A recorder that has recorded one run of `replay` with `input` and has started replay.
+function recordedReplay(module: string, input: unknown = {}): { r: ReplayRecorder; first: ReturnType<ReplayRecorder["run"]> } {
+  const r = new ReplayRecorder();
+  r.enableReplay();
+  const first = r.run(module, "replay", input, { answers: REPLAY_ANSWERS });
+  assert.equal(first.ok, true, `the recording run failed: ${first.error}`);
+  r.startReplay();
+  return { r, first };
+}
+
+test("replay: an unchanged run replays with no divergence, the same result, and without consulting the script", () => {
+  const module = replayModule();
+  const { r, first } = recordedReplay(module);
+  assert.deepEqual(first.hostCalls?.map((c) => c.key), [CHARGE_KEY, AUDIT_KEY]);
+  assert.deepEqual(first.hostCalls?.map((c) => c.function), ["DurableCall", "DurableCall"]);
+  // A script that names neither call: a replayed call that fell through to live would be refused, so a hit is what passes here.
+  const second = r.run(module, "replay", {}, { answers: { "unused/x": "{}" } });
+  assert.equal(second.ok, true, `the replay failed, so a call did not hit: ${second.error}`);
+  assert.deepEqual(second.result, first.result);
+  r.assertReplayDivergence(0);
+});
+
+test("replay: a changed argument is one divergence and runs live", () => {
+  const module = replayModule();
+  const { r, first } = recordedReplay(module);
+  const second = r.run(module, "replay", { amount: 11 }, { answers: { ...REPLAY_ANSWERS, "payments/charge": JSON.stringify({ id: "ch_LIVE" }) } });
+  assert.deepEqual((second.result as { charge: unknown }).charge, { id: "ch_LIVE" }, "the miss did not run the live call");
+  assert.deepEqual((second.result as { audit: unknown }).audit, (first.result as { audit: unknown }).audit);
+  r.assertReplayDivergence(1);
+  assert.throws(() => r.assertReplayDivergence(0), /expected replay divergence count 0, got 1/);
+});
+
+test("replay: a changed call order is not a divergence", () => {
+  const module = replayModule();
+  const { r } = recordedReplay(module);
+  const second = r.run(module, "replay", { swap: true }, { answers: { "unused/x": "{}" } });
+  assert.equal(second.ok, true, `the swapped replay failed: ${second.error}`);
+  r.assertReplayDivergence(0);
+});
+
+test("replay: a call made only on replay is one divergence", () => {
+  const module = replayModule();
+  const { r } = recordedReplay(module);
+  const second = r.run(module, "replay", { extra: true }, { answers: { "risk/score": JSON.stringify({ score: 3 }) } });
+  assert.equal(second.ok, true, `the replay with an extra call failed: ${second.error}`);
+  assert.deepEqual((second.result as { risk: unknown }).risk, { score: 3 });
+  r.assertReplayDivergence(1);
+});
+
+test("replay: a recorded answer wins over a new answer for the same key", () => {
+  const module = replayModule();
+  const { r, first } = recordedReplay(module);
+  const second = r.run(module, "replay", {}, { answers: { ...REPLAY_ANSWERS, "payments/charge": JSON.stringify({ id: "ch_NEW" }) } });
+  assert.deepEqual(second.result, first.result);
+  assert.deepEqual((second.result as { charge: unknown }).charge, { id: "ch_1" });
+  r.assertReplayDivergence(0);
+});
+
+test("replay: a recorded refusal is refused again with the same text, even when the replay script now answers", () => {
+  const module = replayModule();
+  const r = new ReplayRecorder();
+  r.enableReplay();
+  const first = r.run(module, "replay", {}, { answers: { "audit/record": REPLAY_ANSWERS["audit/record"] } });
+  assert.equal(first.ok, false, "the unscripted call was answered");
+  assert.match(first.error ?? "", /payments\/charge/);
+  r.startReplay();
+  const second = r.run(module, "replay", {}, { answers: REPLAY_ANSWERS });
+  assert.equal(second.ok, false, "the replay answered a call whose recorded outcome was a refusal");
+  assert.match(second.error ?? "", /scripted no answer for .*payments\/charge.*add it to the answers file/);
+  assert.equal(second.error, first.error, "the replayed refusal is not the recorded text");
+  r.assertReplayDivergence(0);
+});
+
+// A fetch is answered ONLY by the scripted Fetcher, so this is the one test that shows a hit never reaches the script: the replay
+// script names only B, and A is answered anyway, with no request row. Replaying B twice is what shows the count ADDS across runs.
+test("replay: a recorded fetch is answered without the script, a changed URL diverges, and the count accumulates", () => {
+  const module = replayModule();
+  const A = "https://a.test/";
+  const B = "https://b.test/";
+  const r = new ReplayRecorder();
+  r.enableReplay();
+  const first = r.run(module, "replay_fetch", { url: A }, { scripts: { fetch: { [`GET ${A}`]: { status: 200, body: "from-a" } } } });
+  assert.deepEqual(first.result, { status: 200, body: "from-a" });
+  assert.deepEqual(first.hostCalls?.map((c) => c.function), ["Fetch"]);
+  r.startReplay();
+  const hit = r.run(module, "replay_fetch", { url: A }, { scripts: { fetch: { [`GET ${B}`]: { status: 200, body: "from-b" } } } });
+  assert.deepEqual(hit.result, { status: 200, body: "from-a" }, "the replayed fetch was not the recorded answer");
+  assert.deepEqual(hit.extras?.fetchRequests ?? [], [], "a hit consulted the script");
+  r.assertReplayDivergence(0);
+  const miss = r.run(module, "replay_fetch", { url: B }, { scripts: { fetch: { [`GET ${B}`]: { status: 200, body: "from-b" } } } });
+  assert.deepEqual(miss.result, { status: 200, body: "from-b" });
+  r.assertReplayDivergence(1);
+  r.run(module, "replay_fetch", { url: B }, { scripts: { fetch: { [`GET ${B}`]: { status: 200, body: "from-b" } } } });
+  r.assertReplayDivergence(2);
+});
+
+test("replay: the assert refuses until replay has started, and reset clears the recording", () => {
+  const module = replayModule();
+  const r = new ReplayRecorder();
+  assert.throws(() => r.assertReplayDivergence(0), /enableReplay\(\) has not been called/);
+  r.enableReplay();
+  r.run(module, "replay", {}, { answers: REPLAY_ANSWERS });
+  assert.throws(() => r.assertReplayDivergence(0), /startReplay\(\) has not been called since enableReplay\(\)/);
+  r.startReplay();
+  r.reset();
+  assert.throws(() => r.assertReplayDivergence(0), /enableReplay\(\) has not been called/);
+  // After the reset the history is empty, so a replay of the same workflow diverges on both of its calls.
+  r.enableReplay();
+  r.startReplay();
+  r.run(module, "replay", {}, { answers: REPLAY_ANSWERS });
+  r.assertReplayDivergence(2);
+});
+
+test("replay: a plain run carries neither field, and a recorder that was never enabled is a plain run", () => {
+  const module = replayModule();
+  const plain = runWorkflow(module, "replay", {}, { answers: REPLAY_ANSWERS });
+  assert.equal(plain.hostCalls, undefined);
+  assert.equal(plain.replayDivergence, undefined);
+  const viaRecorder = new ReplayRecorder().run(module, "replay", {}, { answers: REPLAY_ANSWERS });
+  assert.equal(viaRecorder.hostCalls, undefined);
+  assert.deepEqual(viaRecorder.result, plain.result);
+});
+
+test("replay: replaying a recorded fetch with no fetch script is UNMEASURED, not a hit and not a divergence of 0", () => {
+  const module = replayModule();
+  const r = new ReplayRecorder();
+  r.enableReplay();
+  r.run(module, "replay_fetch", { url: "https://a.test/" }, { scripts: { fetch: { "GET https://a.test/": { status: 200, body: "x" } } } });
+  r.startReplay();
+  // The SAME url, so a recorded answer exists for it: with no script the engine refuses the fetch before any Fetcher, so the
+  // record is never consulted. The run must say so rather than read 0.
+  assert.throws(
+    () => r.run(module, "replay_fetch", { url: "https://a.test/" }),
+    (e: unknown) => e instanceof Unmeasured && /no -script fetch=/.test((e as Error).message),
+  );
+});
+
+test("replay: recording a fetch with no fetch script is UNMEASURED, because nothing could be recorded", () => {
+  const module = replayModule();
+  const r = new ReplayRecorder();
+  r.enableReplay();
+  assert.throws(
+    () => r.run(module, "replay_fetch", { url: "https://a.test/" }),
+    (e: unknown) => e instanceof Unmeasured && /GET https:\/\/a\.test\//.test((e as Error).message) && /no -script fetch=/.test((e as Error).message),
+  );
+});
+
+test("replay: a recorder refuses the options it sets itself, and so does the runner", () => {
+  const module = replayModule();
+  const r = new ReplayRecorder();
+  assert.throws(() => r.run(module, "replay", {}, { record: true }), /sets `record` and `replay` itself/);
+  assert.throws(() => r.run(module, "replay", {}, { replay: [] }), /sets `record` and `replay` itself/);
+  assert.throws(() => runWorkflow(module, "replay", {}, { record: true, replay: [] }), /exclusive/);
+});
+
+test("replay: a workflow that makes no host call records [] and replays it with no divergence", () => {
+  const module = replayModule();
+  const r = new ReplayRecorder();
+  r.enableReplay();
+  const first = r.run(module, "replay_empty");
+  assert.deepEqual(first.hostCalls, [], "an empty recording must be [], not absent and not null");
+  r.startReplay();
+  const second = r.run(module, "replay_empty");
+  assert.deepEqual(second.result, { done: true });
+  r.assertReplayDivergence(0);
 });

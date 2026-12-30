@@ -340,7 +340,7 @@ func (s *PostgresStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef)
 
 	// cleat#3497: this tenant's own redeploy of a version with open runs may not
 	// replace its bytes. See engine/workflow_def_replacement.go for the rule.
-	if err := checkWorkflowDefReplacementPostgres(ctx, tx, tenantID, def.Name, def.Version, def.WASMBytes, def.ReplaceUnderOpenRuns, keys); err != nil {
+	if _, err := checkWorkflowDefReplacementPostgres(ctx, tx, tenantID, def.Name, def.Version, def.WASMBytes, def.ReplaceUnderOpenRuns, keys); err != nil {
 		return err
 	}
 
@@ -409,7 +409,8 @@ func (s *PostgresStore) preflightWorkflowDefReplacement(ctx context.Context, def
 			return err
 		}
 	}
-	return checkWorkflowDefReplacementPostgres(ctx, tx, s.tenantID, def.Name, def.Version, def.WASMBytes, def.ReplaceUnderOpenRuns, keys)
+	_, err = checkWorkflowDefReplacementPostgres(ctx, tx, s.tenantID, def.Name, def.Version, def.WASMBytes, def.ReplaceUnderOpenRuns, keys)
+	return err
 }
 
 // beginWorkflowDefPurge runs a purge's DELETE on THIS database and keeps the transaction OPEN, so

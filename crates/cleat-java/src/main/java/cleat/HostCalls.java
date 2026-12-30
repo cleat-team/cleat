@@ -143,7 +143,8 @@ public class HostCalls {
      * classified failed rather than dead_lettered, and deleted by retention
      * instead of retained for an operator. cleat#1155.
      *
-     * Called by {@link Defer#runDeferred()}, not by workflow code.
+     * Called by {@link Defer#runDeferred()}, not by workflow code; workflow
+     * code calls {@link #deferPhase(boolean)}.
      */
     public static void setDeferPhase(boolean on) {
         try {
@@ -167,8 +168,50 @@ public class HostCalls {
         }
     }
 
+    /**
+     * Tells the host that the code running next is, or is no longer, a defer drain.
+     *
+     * <p>This is the low-level bracket {@link Defer#runDeferred()} already makes
+     * around every deferred function, exposed so a program can make it itself.
+     * Workflow code should not need it, and calling it is the unusual case. It is
+     * a supported call, not a test hook, but a low-level one.
+     *
+     * <p>What it does, read from the engine and not from a run: it sets the
+     * host's per-session defer-phase flag and the host answers 0 whatever the
+     * value, so there is no result to return. It records no event and takes no
+     * step. Called outside a drain it has these consequences:
+     * <ul>
+     *   <li>Events the host records while the flag is on carry
+     *       {@code in_defer_phase}, which dead-letter classification reads and
+     *       which the stoppable-event scans skip.</li>
+     *   <li>After a suspension, calls made while a phase that began earlier is
+     *       still on are exempt from the cleat#4285 refusal. A guest that keeps
+     *       calling after a swallowed suspension can record calls that run again
+     *       on resume. Pair every {@code deferPhase(true)} with a
+     *       {@code deferPhase(false)} and call nothing that can suspend between
+     *       them.</li>
+     * </ul>
+     *
+     * <p>The SDK's own guard flag ({@link Defer#inDeferPhase()}, which makes
+     * {@code continueAsNew} and {@code deferFunc} refuse inside a drain) is not
+     * touched: this method only tells the host. On the JVM, with no WASM host,
+     * the call is swallowed the way {@link #setDeferPhase(boolean)} swallows it,
+     * which it delegates to. A guest whose worker does not export
+     * {@code cleat_defer_phase} takes that path too and carries on, which is the
+     * right direction here as it is for the drain: the host answers 0 and nothing
+     * reads a result.
+     *
+     * @param on {@code true} when a drain begins, {@code false} when it ends
+     */
+    public void deferPhase(boolean on) {
+        setDeferPhase(on);
+    }
+
     @Import(module = "env", name = "cleat_poll_cancellation")
     private static native long cleatPollCancellationRaw(int outPtr, int maxLen);
+
+    @Import(module = "env", name = "cleat_interrupt_requested")
+    private static native int cleatInterruptRequestedRaw();
 
     @Import(module = "env", name = "cleat_poll_signal")
     private static native long cleatPollSignalRaw(
@@ -608,12 +651,19 @@ public class HostCalls {
         int responseLen = Memory.decodeCallResponseLen(result);
 
         if (errCode != 0) {
-            String errMsg = readOutput(responseLen);
-            return CleatResult.err(errMsg);
+            return callFailure(result, responseLen);
         }
 
         String response = readOutput(responseLen);
         return CleatResult.ok(response);
+    }
+
+    /**
+     * A failed durable call as a {@link CleatResult}: the host's message, and
+     * the host's call-error code from bits 8-39 of the result word.
+     */
+    private static <T> CleatResult<T> callFailure(long word, int responseLen) {
+        return CleatResult.err(readOutput(responseLen), Memory.decodeCallErrorCode(word));
     }
 
     /**
@@ -819,15 +869,68 @@ public class HostCalls {
      *         requested, {@code false} otherwise
      */
     public CleatResult<Boolean> pollCancellation() {
+        CleatResult<Cancellation> r = pollCancellationWithReason();
+        return CleatResult.ok(r.getValue().isCancelled());
+    }
+
+    /**
+     * What {@link #pollCancellationWithReason()} reads: whether the run is
+     * cancelled, and the reason the host wrote when it is.
+     */
+    public static final class Cancellation {
+        private final boolean cancelled;
+        private final String reason;
+
+        /**
+         * @param cancelled whether cancellation has been requested
+         * @param reason    the cancellation reason; {@code ""} when not cancelled
+         *                  or when the host wrote none
+         */
+        public Cancellation(boolean cancelled, String reason) {
+            this.cancelled = cancelled;
+            this.reason = reason == null ? "" : reason;
+        }
+
+        /** {@code true} if cancellation has been requested. */
+        public boolean isCancelled() {
+            return cancelled;
+        }
+
+        /** The cancellation reason, or {@code ""} when not cancelled. */
+        public String getReason() {
+            return reason;
+        }
+    }
+
+    /**
+     * Like {@link #pollCancellation()}, and also returns the cancellation
+     * reason the host wrote to the output buffer. The reason is read only when
+     * the run is cancelled and the host reported a non-empty one; otherwise it
+     * is {@code ""}.
+     *
+     * @return a result whose value says whether cancellation was requested and
+     *         why
+     */
+    public CleatResult<Cancellation> pollCancellationWithReason() {
         long result = cleatPollCancellationRaw(Memory.OUTPUT_OFFSET, Memory.OUT_BUF_SIZE);
 
         boolean cancelled = Memory.decodePollCancelCancelled(result);
         int reasonLen = Memory.decodePollCancelReasonLen(result);
 
-        // The cancellation reason is written to the output buffer when
-        // cancelled.  We do not propagate the reason here; callers that
-        // need it can expand this wrapper.
-        return CleatResult.ok(cancelled);
+        String reason = cancelled && reasonLen > 0 ? readOutput(reasonLen) : "";
+        return CleatResult.ok(new Cancellation(cancelled, reason));
+    }
+
+    /**
+     * Ask whether the host wants this run interrupted: the soft kill, as
+     * opposed to the hard kill a cancellation or a stop is. Poll it from a
+     * long loop and return when it reads {@code true}. The host answers 0 or 1
+     * and has no refusal path, so there is no stop bit to check.
+     *
+     * @return {@code true} when an interrupt has been requested
+     */
+    public boolean interruptRequested() {
+        return cleatInterruptRequestedRaw() != 0;
     }
 
     /**
@@ -1408,7 +1511,7 @@ public class HostCalls {
             }
 
             if (errCode != 0) {
-                return CleatResult.err(readOutput(responseLen));
+                return callFailure(result, responseLen);
             }
             return CleatResult.ok(readOutput(responseLen));
         }
@@ -1938,8 +2041,7 @@ public class HostCalls {
         int responseLen = Memory.decodeCallResponseLen(result);
 
         if (errCode != 0) {
-            String errMsg = readOutput(responseLen);
-            return CleatResult.err(errMsg);
+            return callFailure(result, responseLen);
         }
 
         return CleatResult.ok(readOutput(responseLen));
@@ -1975,8 +2077,7 @@ public class HostCalls {
         int responseLen = Memory.decodeCallResponseLen(result);
 
         if (errCode != 0) {
-            String errMsg = readOutput(responseLen);
-            return CleatResult.err(errMsg);
+            return callFailure(result, responseLen);
         }
 
         return CleatResult.ok(readOutput(responseLen));
@@ -2014,7 +2115,7 @@ public class HostCalls {
         String inputJson = JsonHelper.toJson(input);
         CleatResult<String> raw = pluginCall(pluginName, functionName, inputJson);
         if (raw.isErr()) {
-            return CleatResult.err(raw.errorOrNull());
+            return CleatResult.errFrom(raw);
         }
         try {
             T result = JsonHelper.fromJson(raw.valueOrNull(), resultType);
@@ -3170,8 +3271,7 @@ public class HostCalls {
         int responseLen = Memory.decodeCallResponseLen(result);
 
         if (errCode != 0) {
-            String errMsg = readOutput(responseLen);
-            return CleatResult.err(errMsg);
+            return callFailure(result, responseLen);
         }
 
         String response = readOutput(responseLen);
@@ -3217,7 +3317,7 @@ public class HostCalls {
 
         CleatResult<String> result = cleatCall(service, operation, requestJson);
         if (result.isErr()) {
-            return CleatResult.err(result.getError());
+            return CleatResult.errFrom(result);
         }
 
         try {
@@ -3228,6 +3328,69 @@ public class HostCalls {
             String truncatedJson = respJson.substring(0, Math.min(respJson.length(), 200));
             return CleatResult.err("cleatCallTyped: failed to parse response: " + e.getMessage() + ". JSON: " + truncatedJson);
         }
+    }
+
+    /**
+     * Make a durable call with a retry policy, sending the request text exactly
+     * as given.
+     * <p>
+     * Unlike the five-argument {@link #cleatCallWithRetry(String, String, Object, Class, RetryPolicy)},
+     * which serialises an object with {@link JsonHelper#stringify(Object)}
+     * (so a {@code String} request is sent QUOTED, two bytes longer), this method
+     * sends {@code requestJSON} as the request body unchanged, as
+     * {@link #cleatCall(String, String, String)} does, and returns the response
+     * text unparsed. Use it for text you already hold, including text that is
+     * not valid JSON, and for a request whose exact size matters to the host's
+     * payload limit.
+     *
+     * @param service     the service name
+     * @param operation   the operation name
+     * @param requestJSON the request body, sent as given
+     * @param policy      the retry policy configuration
+     * @return a result containing the response text on success, or the host's
+     *         failure message and call-error code
+     */
+    public CleatResult<String> cleatCallWithRetry(
+            String service, String operation, String requestJSON, RetryPolicy policy) {
+        // Serialize nonRetryableErrors as a JSON array string.
+        String nonRetryableErrorsJson = policy.nonRetryableErrorsToJson();
+
+        // Pack service, operation, requestJSON into scratch memory (three strings).
+        int[] p = packStrings(service, operation, requestJSON);
+        int svcOff = p[0], opOff = p[1], reqOff = p[2];
+        int svcLen = p[3], opLen = p[4], reqLen = p[5];
+
+        // Write nonRetryableErrorsJson into scratch memory after the packed strings.
+        int current = Memory.SCRATCH_BASE + svcLen + opLen + reqLen;
+        byte[] nreBytes = nonRetryableErrorsJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int nreLen = Math.min(nreBytes.length, Memory.OUT_BUF_SIZE);
+        for (int i = 0; i < nreLen; i++) {
+            org.teavm.interop.Address.fromInt(current + i).putByte(nreBytes[i]);
+        }
+        int nreOff = current;
+
+        // Compute backoffCoefficient100x from backoffMultiplier.
+        long backoffCoefficient100x = (long) (policy.backoffMultiplier * 100.0);
+
+        long result = cleatCallRetryRaw(
+            svcOff, svcLen,
+            opOff, opLen,
+            reqOff, reqLen,
+            policy.maxAttempts, policy.initialIntervalMs,
+            backoffCoefficient100x, policy.maximumIntervalMs,
+            nreOff, nreLen,
+            Memory.OUTPUT_OFFSET, Memory.OUT_BUF_SIZE);
+
+        Memory.throwIfStopped(result);
+
+        int errCode = Memory.decodeCallErrCode(result);
+        int responseLen = Memory.decodeCallResponseLen(result);
+
+        if (errCode != 0) {
+            return callFailure(result, responseLen);
+        }
+
+        return CleatResult.ok(readOutput(responseLen));
     }
 
     /**
@@ -3266,46 +3429,12 @@ public class HostCalls {
             Class<R> responseClass, RetryPolicy retryPolicy) {
         String requestJson = JsonHelper.stringify(request);
 
-        // Serialize nonRetryableErrors as a JSON array string.
-        String nonRetryableErrorsJson = retryPolicy.nonRetryableErrorsToJson();
-
-        // Pack service, operation, requestJson into scratch memory (three strings).
-        int[] p = packStrings(service, operation, requestJson);
-        int svcOff = p[0], opOff = p[1], reqOff = p[2];
-        int svcLen = p[3], opLen = p[4], reqLen = p[5];
-
-        // Write nonRetryableErrorsJson into scratch memory after the packed strings.
-        int current = Memory.SCRATCH_BASE + svcLen + opLen + reqLen;
-        byte[] nreBytes = nonRetryableErrorsJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        int nreLen = Math.min(nreBytes.length, Memory.OUT_BUF_SIZE);
-        for (int i = 0; i < nreLen; i++) {
-            org.teavm.interop.Address.fromInt(current + i).putByte(nreBytes[i]);
-        }
-        int nreOff = current;
-
-        // Compute backoffCoefficient100x from backoffMultiplier.
-        long backoffCoefficient100x = (long) (retryPolicy.backoffMultiplier * 100.0);
-
-        long result = cleatCallRetryRaw(
-            svcOff, svcLen,
-            opOff, opLen,
-            reqOff, reqLen,
-            retryPolicy.maxAttempts, retryPolicy.initialIntervalMs,
-            backoffCoefficient100x, retryPolicy.maximumIntervalMs,
-            nreOff, nreLen,
-            Memory.OUTPUT_OFFSET, Memory.OUT_BUF_SIZE);
-
-        Memory.throwIfStopped(result);
-
-        int errCode = Memory.decodeCallErrCode(result);
-        int responseLen = Memory.decodeCallResponseLen(result);
-
-        if (errCode != 0) {
-            String errMsg = readOutput(responseLen);
-            return CleatResult.err(errMsg);
+        CleatResult<String> raw = cleatCallWithRetry(service, operation, requestJson, retryPolicy);
+        if (raw.isErr()) {
+            return CleatResult.errFrom(raw);
         }
 
-        String response = readOutput(responseLen);
+        String response = raw.getValue();
         try {
             R parsed = JsonHelper.parse(response, responseClass);
             return CleatResult.ok(parsed);

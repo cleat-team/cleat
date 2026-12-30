@@ -2830,6 +2830,17 @@ type Worker struct {
 	// reaches maxIdleTicks (cleat#3552). Zero (the struct's zero value) is the per-tick backoff; the 30 s
 	// default lives in the flag.
 	idlePassPeriod time.Duration
+	// idlePassChunkGap is the least wait between two continued chunks of one unfinished empty pass
+	// (cleat#4712). Zero (the struct's zero value, and the flag's default) is the burst: the next chunk goes
+	// straight on. A wake cuts the wait short. Reached only in by-pass mode (idleByPass).
+	idlePassChunkGap time.Duration
+	// idlePassPeriodPerTenant makes the by-pass sleep max(idlePassPeriod, this x tenant count) (cleat#4712).
+	// Zero is the flat period. READ: idlePassPeriodFor.
+	idlePassPeriodPerTenant time.Duration
+	// idleAfter is the seam the dispatch loop's idle waits take their timer from: nil is time.After. A test
+	// sets it to see every requested duration and to fire it without waiting. Only the idle sleep and the
+	// chunk gap use it.
+	idleAfter func(time.Duration) <-chan time.Time
 
 	// tenantRotation is the cursor the claim resumes from. Worker-local: see
 	// the type's doc for why there is no shared counter table.
@@ -3978,7 +3989,7 @@ func (w *Worker) startPluginBackground() {
 
 // maxIdleTicks caps the dispatch loop's progressive idle backoff at
 // maxIdleTicks * pollInterval. In by-pass mode (idleByPass) it is the number of rungs: from the
-// maxIdleTicks-th completed empty pass on, the sleep is --idle-pass-period instead.
+// maxIdleTicks-th completed empty pass on, the sleep is --idle-pass-period instead (or --idle-pass-period-per-tenant x the tenant count, when that is longer; cleat#4712).
 //
 // Package-scoped rather than function-local so a test can bind to the real
 // value instead of a copy: TestTheRunnableCountIsAskedOnlyAtFullBackoff asserts
@@ -3998,6 +4009,55 @@ func idleSleep(idleTicks int, poll, period time.Duration, byPass bool) time.Dura
 		idleTicks = maxIdleTicks
 	}
 	return time.Duration(idleTicks) * poll
+}
+
+// idlePassPeriodFor is the by-pass sleep from rung maxIdleTicks on: the flat period, or perTenant x tenants
+// when that is longer (cleat#4712). perTenant <= 0, an unknown tenant count (<= 0) and a zero period leave
+// the period as it is, so every default is today's behaviour. The product saturates at MaxInt64/2 so that
+// the health tracker's 6x interval (healthTracker.isStale) cannot overflow.
+func idlePassPeriodFor(period, perTenant time.Duration, tenants int) time.Duration {
+	if perTenant <= 0 || tenants <= 0 || period <= 0 {
+		return period
+	}
+	const ceiling = time.Duration(math.MaxInt64 / 2)
+	scaled := ceiling
+	if perTenant <= ceiling/time.Duration(tenants) {
+		scaled = perTenant * time.Duration(tenants)
+	}
+	return max(period, scaled)
+}
+
+// effectiveIdlePassPeriod is the by-pass period now: --idle-pass-period, raised to
+// --idle-pass-period-per-tenant x the tenant count the last rotating tick saw.
+func (w *Worker) effectiveIdlePassPeriod() time.Duration {
+	return idlePassPeriodFor(w.idlePassPeriod, w.idlePassPeriodPerTenant, w.tenantRotation.count())
+}
+
+// after is time.After through the idleAfter seam.
+func (w *Worker) after(d time.Duration) <-chan time.Time {
+	if w.idleAfter != nil {
+		return w.idleAfter(d)
+	}
+	return time.After(d)
+}
+
+// idleWait is the dispatch loop's one idle wait: d, cut short by shutdown (stop) or by any of the four
+// wakes (woke), after which the caller resets its ladder and polls now.
+func (w *Worker) idleWait(d time.Duration) (stop, woke bool) {
+	select {
+	case <-w.ctx.Done():
+		return true, false
+	case <-w.parentWakeCh:
+		return false, true // reset backoff, poll immediately
+	case <-w.notifyCh:
+		return false, true // PostgreSQL NOTIFY: reset backoff, poll immediately
+	case <-w.timerWakeCh:
+		return false, true // a timer this worker suspended came due (cleat#4491), or this worker accepted a signal (cleat#4507): poll now, not at the next rung of the ladder
+	case <-w.reclaimWakeCh:
+		return false, true // READ: reclaimWakeCh field doc above (cleat#4719): this worker's reaper reclaimed a run; the loop polls now
+	case <-w.after(d):
+		return false, false
+	}
 }
 
 // idleByPass reports whether the idle backoff counts passes. It needs a positive period,
@@ -4044,7 +4104,8 @@ func (w *Worker) dispatchLoop() {
 
 	const maxBatchSize = 20 // cap claims per query to avoid oversized batches
 	idleTicks := 0
-	healthWidened := false
+	// healthPeriod is the by-pass period the health interval was last set for; 0 = not widened yet.
+	var healthPeriod time.Duration
 
 	for {
 		// A backstop for every `continue` below that leaves a claim pass early: a reservation never outlives the pass that made it (cleat#4684).
@@ -4230,19 +4291,37 @@ func (w *Worker) dispatchLoop() {
 		if len(wfs) == 0 {
 			// No work found — progressive backoff.
 			byPass := w.idleByPass()
-			if byPass && !healthWidened {
-				// Before any sleep this branch takes in by-pass mode, so the tracker never judges a
-				// period-long sleep against 6x --poll (cleat#3552; READ: healthTracker.isStale).
-				w.healthTracker.setInterval("dispatch", dispatchHealthInterval(w.pollInterval, w.idlePassPeriod, true))
-				healthWidened = true
+			// The by-pass period: flat unless --idle-pass-period-per-tenant raises it (cleat#4712).
+			period := w.idlePassPeriod
+			if byPass {
+				period = w.effectiveIdlePassPeriod()
+				if period != healthPeriod {
+					// Before any sleep this branch takes in by-pass mode, so the tracker never judges a
+					// period-long sleep against 6x --poll (cleat#3552; READ: healthTracker.isStale). Set again
+					// when the period changes with the tenant count.
+					w.healthTracker.setInterval("dispatch", dispatchHealthInterval(w.pollInterval, period, true))
+					healthPeriod = period
+				}
 			}
 			if byPass && w.tenantRotation.passIncomplete() {
-				// The pass over the tenant list is not finished: the next chunk now, no sleep,
-				// idleTicks unchanged (cleat#3552).
+				// The pass over the tenant list is not finished: the next chunk now, idleTicks unchanged
+				// (cleat#3552). --idle-pass-chunk-gap, when set, is the least wait first (cleat#4712); a
+				// wake cuts that one gap short and resets the ladder. It names no tenant, so the pass carries on
+				// from the rotation cursor and takes its remaining gaps: a run in a later tenant is still up to
+				// (chunks - 1) x gap late.
+				if w.idlePassChunkGap > 0 {
+					stop, woke := w.idleWait(w.idlePassChunkGap)
+					if stop {
+						return
+					}
+					if woke {
+						idleTicks = 0
+					}
+				}
 				continue
 			}
 			idleTicks++
-			sleep := idleSleep(idleTicks, w.pollInterval, w.idlePassPeriod, byPass)
+			sleep := idleSleep(idleTicks, w.pollInterval, period, byPass)
 
 			// A zero claim has two meanings and this loop cannot tell them
 			// apart: ClaimWorkflows uses FOR UPDATE SKIP LOCKED (READPAST on
@@ -4280,18 +4359,12 @@ func (w *Worker) dispatchLoop() {
 						"poll_interval", w.pollInterval)
 				}
 			}
-			select {
-			case <-w.ctx.Done():
+			stop, woke := w.idleWait(sleep)
+			if stop {
 				return
-			case <-w.parentWakeCh:
-				idleTicks = 0 // reset backoff, poll immediately
-			case <-w.notifyCh:
-				idleTicks = 0 // PostgreSQL NOTIFY: reset backoff, poll immediately
-			case <-w.timerWakeCh:
-				idleTicks = 0 // a timer this worker suspended came due (cleat#4491), or this worker accepted a signal (cleat#4507): poll now, not at the next rung of the ladder
-			case <-w.reclaimWakeCh:
-				idleTicks = 0 // READ: reclaimWakeCh field doc above (cleat#4719): this worker's reaper reclaimed a run; the loop polls now
-			case <-time.After(sleep):
+			}
+			if woke {
+				idleTicks = 0
 			}
 			continue
 		}
@@ -4650,7 +4723,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	}
 
 	// ---- Load event history ----
-	history, err := execStore.LoadEventHistory(w.ctx, wf.ID)
+	history, histElapsed, err := loadEventHistoryTimed(w.ctx, execStore, wf.ID, engine.DebugTiming)
 	if err != nil {
 		if isConnectionError(err) {
 			w.logger.WarnContext(context.Background(), "DB down loading history", "worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID)
@@ -4680,7 +4753,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	}
 
 	if engine.DebugTiming {
-		w.logger.InfoContext(context.Background(), "loaded history events", "worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID, "count", len(history))
+		logHistoryLoaded(w.logger, w.id, wf, len(history), histElapsed)
 	}
 
 	// ---- Determine entry point ----
@@ -5340,7 +5413,9 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	}
 
 	queryStart := time.Now()
-	err = execStore.FinalizeWorkflowSegment(w.ctx, wf.ID, w.id, wf.Generation, newEvents, finalStatus, result, "", "", queryState, nextWakeAt)
+	// cleat#3782: a child await's suspension names the children, and the store checks them inside this finalize's transaction (engine/child_wake.go).
+	fctx := engine.WithChildWakeOf(w.ctx, suspended)
+	err = execStore.FinalizeWorkflowSegment(fctx, wf.ID, w.id, wf.Generation, newEvents, finalStatus, result, "", "", queryState, nextWakeAt)
 	finalizeElapsed := time.Since(queryStart)
 	if errors.Is(err, engine.ErrFenceLost) {
 		// Normal and expected under reaping: another worker now owns this
@@ -5374,11 +5449,17 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		return
 	}
 	w.Metrics.RecordDBQueryLatency(context.Background(), time.Since(queryStart), "finalize")
+	// Read outside the `ready` block below on purpose: the hold guard records every outermost call inside a suspension-conditioned block.
+	childWoke := engine.ChildWakeFired(fctx)
 
 	// A run suspended on a timer comes due at nextWakeAt, and nothing else wakes an idle worker for it (cleat#4491): schedule the poll for that moment. After the finalize SUCCEEDED, and
 	// not before it: a fence-lost or failed finalize returned above, and a nudge for a run this worker no longer owns would be a wasted claim.
 	if finalStatus == "ready" {
 		w.timerNudge.at(nextWakeAt)
+		if childWoke {
+			// cleat#3782: the store moved this run's wake to now because an awaited child had already finished; poll for it now, not at +30 s.
+			w.timerNudge.at(time.Now())
+		}
 	}
 
 	// finalStatus here is only ever "done" or "ready" (set a few lines up),
@@ -8396,7 +8477,16 @@ func (w *Worker) compactStoreOnce(tenant string, st engine.WorkflowStore) (int, 
 					// rows/state mismatch can also fire once on a healthy run when
 					// another worker compacts between the two reads; see
 					// engine.ErrCompactionRefused.)
-					w.logger.ErrorContext(w.ctx, "compaction: the run's history was refused for compaction; leaving it out of the batch for the skip window",
+					//
+					// The exception is a run at the compaction cap (cleat#5059): that is
+					// correct behaviour, not a fault, and it recurs on every window for
+					// the rest of the run, so at Error it would emit a line per full run
+					// per worker per window. Info.
+					level := slog.LevelError
+					if errors.Is(err, engine.ErrCompactionAtCap) {
+						level = slog.LevelInfo
+					}
+					w.logger.Log(w.ctx, level, "compaction: the run's history was refused for compaction; leaving it out of the batch for the skip window",
 						"worker_id", w.id, "workflow_id", wfID, "tenant_id", tenant,
 						"skipped_for", compactionSkipWindow.String(), "error", err)
 				}
@@ -10030,11 +10120,11 @@ func (w *Worker) releaseForLimitsUnavailable(wf *engine.WorkflowInstance, cause 
 	w.returnToQueueAfterBackoff(wf)
 }
 
-// releaseForComponentCompileRefused returns a run to the queue because the precompile child that would have compiled its component was killed, almost certainly by the container's
-// memory limit (engine.ErrComponentCompileRefused). The guest never ran, so there is no outcome to record; the run is released, not failed, and it may be served by a worker with more
-// memory. It is released for the refusal's retry-after, which is also how long THIS worker refuses to start another child for that component.
+// releaseForComponentCompileRefused returns a run to the queue because the precompile child that would have compiled its component or core module was killed, almost certainly by the container's
+// memory limit, or (a core module only) ran past --component-precompile-timeout (engine.ErrComponentCompileRefused). The guest never ran, so there is no outcome to record; the run is released, not failed, and it may be served by a worker with more
+// memory. It is released for the refusal's retry-after, which is also how long THIS worker refuses to start another child for that component or module.
 //
-// ERROR, rate-limited per run, and counted on cleat_workflow_releases_total{check="component_compile_refused"} with the memory limit, the compile mode and the reason (child_killed, or low_headroom for an in-process compile the container had no memory left for) as labels: a deployment
+// ERROR, rate-limited per run, and counted on cleat_workflow_releases_total{check="component_compile_refused"} with the memory limit, the compile mode and the reason (child_killed; low_headroom for an in-process compile the container had no memory left for; timeout for a core module whose child ran past --component-precompile-timeout) as labels: a deployment
 // whose limit is too small for its component stops running that workflow here, and has to be able to see it.
 func (w *Worker) releaseForComponentCompileRefused(wf *engine.WorkflowInstance, cause error) {
 	ctx := context.Background()
@@ -10056,8 +10146,15 @@ func (w *Worker) releaseForComponentCompileRefused(wf *engine.WorkflowInstance, 
 	if w.shouldWarnUnservable(wf.ID, op, time.Now()) {
 		level = slog.LevelError
 	}
-	w.logger.Log(ctx, level,
-		"could not compile this workflow's component for want of memory; returning it to the queue rather than failing it",
+	// A component keeps its message verbatim; a core module names itself, and a timeout names the flag that bounded it.
+	msg := "could not compile this workflow's component for want of memory; returning it to the queue rather than failing it"
+	if ref != nil && ref.CoreModule {
+		msg = "could not compile this workflow's core module for want of memory; returning it to the queue rather than failing it"
+		if ref.Reason == engine.ComponentCompileRefusedTimeout {
+			msg = "could not compile this workflow's core module within --component-precompile-timeout; returning it to the queue rather than failing it"
+		}
+	}
+	w.logger.Log(ctx, level, msg,
 		"worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID,
 		"def_name", wf.DefName, "def_version", wf.DefVersion, "retry_after", retryAfter.Round(time.Second), "error", cause)
 	w.returnToQueueAfter(wf, retryAfter)

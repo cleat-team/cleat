@@ -133,7 +133,7 @@ The first argument to `Call` (`"payments"` in the example above) is a service na
 A call the declaration refuses, such as one from a tenant not granted a `"grants": "required"` service, throws a
 `CleatCallException` (`tenant is not granted service "payments"`) before any request is sent.
 
-**Defers** run last-registered-first. The guest drains them when the workflow finishes or fails; when the workflow is
+**Defers** run last-registered-first. `Defer` returns the id the host minted (`defer-<step>`, a label nothing looks a body up by). The guest drains them when the workflow finishes or fails; when the workflow is
 terminated the host drains them on the same instance (`run-deferred`). A body that throws does not stop the others. A
 suspended run does **not** drain: the workflow has not exited. If a call in a defer body suspends (a durable sleep, say) and the suspension exception unwinds the body, the guest's own drain stops at that body and the wake finishes it before the older defers run, while the host's drain (`run-deferred`) moves on to the next body. An await on a pending child inside a drain is answered with a value instead, so no exception reaches the drain and that case is outside the rule ([ABI.md §2.10c](../../ABI.md#210c-a-defer-body-that-suspends), O1).
 
@@ -194,28 +194,28 @@ runs each entry point on the wasmtime backend with the engine's default memory l
 
 ## What `HostCalls` binds
 
-Every function in `python-sdk/wit/cleat.wit` is either bound or listed in `tests/csharp/unbound.d/`:
-`durable-register-query-handler` (permanent, `e.txt`) and `durable-wait-for-event` /
-`durable-wait-for-event-resumable` (`wait.txt`: cleat#4539 bound both for Python, and the C# SDK has
-not wired them yet — a gap opened by another half's change, not a decision against them). The authority is `tiers.yaml`
+Every function in `python-sdk/wit/cleat.wit` is either bound or listed in `tests/csharp/unbound.d/`: the one listed is
+`durable-register-query-handler` (permanent, `e.txt`). `durable-wait-for-event` and `durable-wait-for-event-resumable` are bound as
+`WaitForEvent` / `WaitForEventMs` (cleat#5202; `wait.txt` was deleted when they were). The authority is `tiers.yaml`
 (entry `sdk-csharp`); `tests/csharp/unbound_drift_test.go` fails if a function is neither bound nor listed in
 `tests/csharp/unbound.d/`. `HostCalls` is a `partial class` with one file per group in `src/Bindings/`:
 
 | What | Methods | File |
 |---|---|---|
 | Service calls, time, entropy, logging, identity, version, defers, cancellation | `Call`, `Sleep`/`SleepMs`, `Now`, `Random`, `Log`, `WorkflowId`, `RunId`, `Version`, `Defer`, `PollCancellation` | `HostCalls.cs` |
-| Retries, heartbeats, versioning, continue-as-new | `CallWithRetry` (takes a `RetryPolicy`), `CallWithHeartbeat`, `MinVersion`, `ContinueAsNew` | `HostCalls.A.cs` |
+| Retries, heartbeats, versioning, continue-as-new | `CallWithRetry` (takes a `RetryPolicy`), `CallWithHeartbeat`, `MinVersion`, `ContinueAsNew` (returns once the host accepts; the run ends at the next host call that starts new work, or the return, so return right after it) | `HostCalls.A.cs` |
 | Child workflows | `ChildWorkflow`, `ChildWorkflowWithOptions`, `AwaitChild`, `AwaitAllChildren`, `AwaitAnyChild`, `PollChild` | `HostCalls.Children.cs` |
 | Locks, scopes, deterministic ids | `AcquireLock`, `ReleaseLock`, `SetScope`, `GetScope`, `Uuid` | `HostCalls.D.cs` |
 | Messaging and cron | `Send`, `ScheduleInvoke`, `ScheduleCron`, `DeleteCron`, `ListCrons` | `HostCalls.F.cs` |
 | HTTP fetch, side effects, detached runs | `Fetch`, `SideEffect`, `RunDetached` | `HostCalls.G.cs` |
+| Waiting for an event a plugin claims | `WaitForEvent` (a `TimeSpan`), `WaitForEventMs`: a dispatch point, resumed with the host's own deadline when an update interrupts it | `HostCalls.Wait.cs` |
 | Plugin calls | `PluginCall` (JSON strings), `PluginCall<TRequest, TResponse>` (typed, through your `JsonSerializerContext`), `PluginCallStreaming` | `HostCalls.H.cs` |
 | Promises | `CreatePromise`, `AwaitPromise`/`AwaitPromiseMs`, `ResolvePromise`, `RejectPromise` | `HostCalls.Promises.cs` |
 | Signals | `AwaitSignals`/`AwaitSignalsMs`, `PollSignal`, `SignalWorkflow` | `HostCalls.Signals.cs` |
 | Updates and query state | `SetQueryState`, `RegisterUpdateHandler` (the result is a `JsonResult`), `DispatchUpdates`, `PollUpdate`, `CompleteUpdate` | `HostCalls.Updates.cs`, `JsonResult.cs` |
 
 The table lists methods only; the types they take or return (`RetryPolicy`, `ChildWorkflowOptions`, `ChildResult`, `FetchResponse`,
-`CronSchedule`, `SignalResult`, `PromiseResult`, `StreamChunk`, the `ParentClosePolicy` enum and the `WaitForeverMs` constant) are public too. Re-derive the method set with
+`CronSchedule`, `SignalResult`, `PromiseResult`, `StreamChunk`, the `ParentClosePolicy` enum and the `WaitForeverMs` and `MaxWaitForEventTimeoutMs` constants) are public too. Re-derive the method set with
 `grep -nE '^\s+public [^=()]*\(' packages/cleat-csharp/src/Bindings/*.cs`.
 
 **Not bound, on purpose:** `durable-register-query-handler`. Publish queryable state with `SetQueryState` instead; see
@@ -243,7 +243,7 @@ also refuses a string holding a lone surrogate, which the string lowering would 
 surrogate as the six-character escape `\uFFFD` (measured): the host receives a valid document, but not the string the author passed, and `Of` does not refuse it. **Migrating from the `Func<string, string>` overload, which is removed:** a handler that
 returned JSON text returns `JsonResult.Raw(text)`; one that built it with `JsonValue.Create(x)!.ToJsonString()` returns `JsonResult.Of(x)`; one that
 returned `""` returns `JsonResult.None`. Updates are served at a dispatch point,
-not the instant they arrive. `DispatchUpdates()` is called by `SleepMs`, `AwaitChild`, `AwaitSignalsMs` and `AwaitPromiseMs` before they
+not the instant they arrive. `DispatchUpdates()` is called by `SleepMs`, `AwaitChild`, `AwaitSignalsMs`, `AwaitPromiseMs` and `WaitForEventMs` before they
 wait, and a workflow can call it itself to serve updates at more points. An illustrative handler (no test builds README snippets):
 
 ```csharp

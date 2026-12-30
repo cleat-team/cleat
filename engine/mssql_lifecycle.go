@@ -1479,6 +1479,21 @@ func (s *MSSQLStore) finalizeWorkflowSegmentOnce(ctx context.Context, runID, wor
 		return fmt.Errorf("finalize workflow: set session: %w", err)
 	}
 
+	// cleat#3782: a segment that ends `ready` on a child await first share-locks the awaited rows that are this run's children, before anything else in this
+	// transaction. A child that committed `done` is seen now, and a child's write in flight is waited for; one that starts after the lock waits for this commit,
+	// and its own wake then finds this run `ready`. Reset first: a retried attempt starts from nothing.
+	setChildWakeFired(ctx, false)
+	var childDue bool
+	if finalStatus == "ready" {
+		if cw, ok := childWakeFrom(ctx); ok {
+			due, err := s.lockAwaitedChildrenTx(ctx, tx, runID, cw)
+			if err != nil {
+				return fmt.Errorf("finalize workflow: check awaited children: %w", err)
+			}
+			childDue = due
+		}
+	}
+
 	// Append new events within the same transaction.
 	if err := s.appendEventsInTx(ctx, tx, runID, newEvents); err != nil {
 		return fmt.Errorf("finalize workflow: append events: %w", err)
@@ -1506,9 +1521,20 @@ func (s *MSSQLStore) finalizeWorkflowSegmentOnce(ctx context.Context, runID, wor
 		return ErrFenceLost
 	}
 
+	// cleat#3782: the procedure has written this run `ready` with the caller's wake; an awaited child that was already settled brings it forward to now.
+	var childWoke bool
+	if childDue {
+		woke, err := s.wakeParentNowTx(ctx, tx, runID)
+		if err != nil {
+			return fmt.Errorf("finalize workflow: wake on settled child: %w", err)
+		}
+		childWoke = woke
+	}
+
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	setChildWakeFired(ctx, childWoke)
 
 	// Best-effort cleanup for terminal statuses (post-commit).
 	if finalStatus == "done" || finalStatus == "failed" {
@@ -1530,12 +1556,14 @@ func (s *MSSQLStore) RequestCancellation(ctx context.Context, workflowID, reason
 }
 
 func (s *MSSQLStore) requestCancellationOnce(ctx context.Context, workflowID, reason string) error {
-	return s.requestCancellationOnceTo(ctx, workflowID, reason, nil)
+	return s.requestCancellationOnceTo(ctx, workflowID, reason, nil, false, 0)
 }
 
 // requestCancellationOnceTo sets the flag on the END of workflowID's continue-as-new chain, under the lock that orders it against that run's continue (cleat#4340). It is the body the
 // deadlock retry wraps. A flag set on a run that then continues is carried to its successor by ContinueAsNew.
-func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, reason string, settled *string) error {
+//
+// guarded is the `cancel-guarded` form (cleat#3552 S5c-1, S5e-3); see preemptivelySettleOnceTo.
+func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, reason string, settled *string, guarded bool, incarnation int64) error {
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
 	if err != nil {
 		return fmt.Errorf("request cancellation: resolve the chain: %w", err)
@@ -1545,6 +1573,11 @@ func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, 
 		return fmt.Errorf("request cancellation: begin: %w", err)
 	}
 	defer tx.Rollback()
+	if guarded {
+		if err := mssqlGuardTenant(ctx, tx, s.tenantID, incarnation); err != nil {
+			return fmt.Errorf("request cancellation: %w", err)
+		}
+	}
 	end, err := s.lockChainEndTx(ctx, tx, workflowID, hint)
 	if err != nil {
 		return fmt.Errorf("request cancellation: lock: %w", err)
@@ -1565,6 +1598,11 @@ func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, 
 		return fmt.Errorf("request cancellation: read the end's status: %w", err)
 	}
 	workflowID = end
+	if guarded {
+		if err := mssqlRefuseIfDeferPhase(ctx, tx, end, s.tenantID, "request cancellation"); err != nil {
+			return err
+		}
+	}
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE workflow_instances

@@ -139,9 +139,25 @@ type Environment struct {
     Done          <-chan struct{}        // closes on shutdown
     Dialect       Dialect                // which database this deployment runs, for dialect-specific SQL
     EventsLost    func(pluginName, reason string, n int64) // report events your plugin gave up on; nil means nobody is counting
+    CountOperation func(pluginName, tenantID, operation string, n int64) // report an operation an operator wants counted; nil means nobody is counting
     HTTPTransport EgressTransport        // the egress-guarded RoundTripper -- every outbound HTTP request must go through this
+    GuardedWriteLockColocated bool       // the plugin's DB is the database holding admin.tenants (proved by database identity); false, the zero value, means a guarded write answers 501
+    AcquireScheduleCoverage func(ctx context.Context) ScheduleCoverage // the host's schedule-coverage gate for one request; nil, the zero value, never marks a listing
 }
 ```
+
+**Marking a schedule listing.** `AcquireScheduleCoverage` is for the scheduler's `GET /schedules` and for a plugin
+that serves a schedule listing of its own. The host sets it only from its fleet-wide coverage gate, so a nil field,
+which is what an embedding, cleattest and a unit test see, never sends `plugin.SchedulesGuardedHeader`
+(`X-Cleat-Schedules-Guarded`). Do not derive the header from the dialect or a flag. The three pieces are exported
+in-package API for in-tree plugins (this package carries no stability promise to third parties, see `plugin.go`):
+
+- `plugin.ScheduleCoverage`: `Eligible() bool`, `Recheck(ctx) bool`, `Release(ctx)`.
+- `plugin.AcquireScheduleListingCoverage(ctx, wired, env.AcquireScheduleCoverage)` returns what a listing holds. It
+  calls the field only when `wired` (the route's own co-location verdict, `GuardedWriteLockColocated`) is true.
+- `cov.MarkIfCovered(ctx, w.Header())` sets the header only when the coverage was eligible at the acquire and still
+  holds at the recheck; `cov.Release(ctx)` ends it. The order is acquire, read, mark, write the status, release; mark
+  only a complete `200`.
 
 > Corrected 2026-09-30: this previously showed `DB *sql.DB` and
 > `Mux *http.ServeMux`, and said "Use `env.DB` for `database/sql` queries" --
@@ -159,6 +175,16 @@ type Environment struct {
 > `Dispatcher` -- `ServeHTTP` only, for a plugin's own tests to dispatch an
 > already-registered request -- and registering routes is `RegisterRoutes`'s
 > job, same as before. Breaking change, pre-authorized; see cleat#2279 item 3.
+
+**Counting something an operator should see.** A counter kept in a field of your plugin has no
+reader: nothing scrapes it. Report it through `env.CountOperation(pluginName, tenantID, operation, n)`
+instead, once per occurrence, and the worker exposes it as
+`cleat_plugin_operations_total{plugin,tenant_id,operation}`. `operation` is a short fixed word, never
+error text or anything unbounded, because the series count is tenants times your operations;
+`tenantID` is the tenant the operation was for (`""` if it has none), so tenants never share a series.
+`CountOperation` is nil under cleattest, the embedded runner and your own unit tests: check it, as
+`EventsLost` asks. event-triggers reports `event_retry_dispatched`, `event_dead_lettered` and
+`awaiter_reconciled` this way (cleat#3874).
 
 No wrappers, no abstractions for `DB`: it is a narrower interface
 (`Begin`/`Exec`/`Query`/`QueryRow`/`Ping`) scoped to your plugin's declared

@@ -148,6 +148,53 @@ func OnBehalfGrantFromContext(ctx context.Context) (OnBehalfGrant, bool) {
 	return g, ok
 }
 
+// ResolvedKey is everything one resolution of an API key says: the tenant and the key, the four grant
+// columns, and the incarnation of the tenant row the key resolved to. It is a struct so that
+// ResolveAPIKeyGrant's seven-value tuple does not widen again.
+//
+// Incarnation is the tenant row's, read in the SAME statement as the key (cleat#3552 S5e): a request that
+// authenticated as incarnation I1 keeps naming I1 for as long as it lives, whatever happens to the tenant
+// meanwhile. HasIncarnation is false when the resolver cannot say (MySQL, D41) or the tenant row has no
+// incarnation; both mean "no incarnation", and a route that needs one refuses.
+type ResolvedKey struct {
+	TenantID       uuid.UUID
+	KeyID          uuid.UUID
+	ActOnBehalf    bool
+	Issuer         string
+	Audience       string
+	MaxAgeSeconds  int64
+	Incarnation    int64
+	HasIncarnation bool
+}
+
+// IncarnationResolver is a GrantResolver that also reports the incarnation of the key's tenant, in the same
+// statement. ONLY *TenantStore implements it (a compile assertion in tenant_store.go): the engine's own
+// stores (PostgresStore, MSSQLStore, MySQLStore, ShardedStore) resolve a key against the engine's tenant
+// tables, are untouched, and stay legacy, which is "no incarnation". It is optional for the reason
+// GrantResolver is, with the same weakness: a resolver that lacks it silently carries no incarnation, and a
+// guarded route then refuses it with 403 incarnation_unauthenticated, which is the safe direction.
+type IncarnationResolver interface {
+	GrantResolver
+	// ResolveAPIKeyIncarnation is ResolveAPIKeyGrant as a struct, plus the incarnation.
+	ResolveAPIKeyIncarnation(ctx context.Context, keyHash []byte) (ResolvedKey, error)
+}
+
+type tenantIncarnationContextKey struct{}
+
+// WithTenantIncarnation records the incarnation the authenticating key resolved to. Only this package's
+// middleware calls it in production, and only when the resolver reported one: a request cannot carry its
+// own, and an operator credential, which reaches the inner handler past the tenant layer, carries none.
+func WithTenantIncarnation(ctx context.Context, n int64) context.Context {
+	return context.WithValue(ctx, tenantIncarnationContextKey{}, n)
+}
+
+// TenantIncarnationFromContext returns the incarnation the authenticating key resolved to. ok is false when
+// no key resolved or the resolver reported none; both are the same answer.
+func TenantIncarnationFromContext(ctx context.Context) (int64, bool) {
+	n, ok := ctx.Value(tenantIncarnationContextKey{}).(int64)
+	return n, ok
+}
+
 // TenantFromAPIKey looks up a tenant by API key hash.
 func TenantFromAPIKey(ctx context.Context, store TenantResolver, keyHash []byte) (uuid.UUID, error) {
 	return store.ResolveTenantFromAPIKey(ctx, keyHash)
@@ -158,26 +205,27 @@ func TenantFromAPIKey(ctx context.Context, store TenantResolver, keyHash []byte)
 // from the secret and reveals nothing that could be used as one. NEVER the secret, and never its hash.
 const KeySubjectPrefix = "key:"
 
-// resolveKey resolves an API key hash to its tenant and, when the resolver can say, the key's id.
-// keyID is uuid.Nil for a resolver that cannot (a TenantResolver that is not a KeyResolver). grant is the
-// key's act_on_behalf grant, nil unless the resolver is a GrantResolver AND the key's flag is true.
-func resolveKey(ctx context.Context, store TenantResolver, keyHash []byte) (tenantID, keyID uuid.UUID, grant *OnBehalfGrant, err error) {
+// resolveKey resolves an API key hash to its tenant and, when the resolver can say, the key's id, grant and
+// incarnation. KeyID is uuid.Nil for a resolver that cannot name one (a TenantResolver that is not a
+// KeyResolver). The grant is carried as ActOnBehalf plus its three columns, and is read by the caller only
+// when the flag is true. HasIncarnation is true only for an IncarnationResolver whose tenant row had one.
+func resolveKey(ctx context.Context, store TenantResolver, keyHash []byte) (ResolvedKey, error) {
+	if ir, ok := store.(IncarnationResolver); ok {
+		return ir.ResolveAPIKeyIncarnation(ctx, keyHash)
+	}
 	if gr, ok := store.(GrantResolver); ok {
 		tenantID, keyID, flag, issuer, audience, maxAge, err := gr.ResolveAPIKeyGrant(ctx, keyHash)
 		if err != nil {
-			return uuid.Nil, uuid.Nil, nil, err
+			return ResolvedKey{}, err
 		}
-		if flag {
-			grant = &OnBehalfGrant{Issuer: issuer, Audience: audience, MaxAge: time.Duration(maxAge) * time.Second}
-		}
-		return tenantID, keyID, grant, nil
+		return ResolvedKey{TenantID: tenantID, KeyID: keyID, ActOnBehalf: flag, Issuer: issuer, Audience: audience, MaxAgeSeconds: maxAge}, nil
 	}
 	if kr, ok := store.(KeyResolver); ok {
-		tenantID, keyID, err = kr.ResolveAPIKey(ctx, keyHash)
-		return tenantID, keyID, nil, err
+		tenantID, keyID, err := kr.ResolveAPIKey(ctx, keyHash)
+		return ResolvedKey{TenantID: tenantID, KeyID: keyID}, err
 	}
-	tenantID, err = TenantFromAPIKey(ctx, store, keyHash)
-	return tenantID, uuid.Nil, nil, err
+	tenantID, err := TenantFromAPIKey(ctx, store, keyHash)
+	return ResolvedKey{TenantID: tenantID}, err
 }
 
 // infrastructurePaths are answered without a credential because the things that call them (a kubelet,
@@ -267,12 +315,18 @@ func MiddlewareWithMux(store TenantResolver, requireAuth bool, mux *http.ServeMu
 				return
 			}
 			keyHash := sha256Hash(key)
-			tenantID, keyID, grant, err := resolveKey(r.Context(), store, keyHash)
+			rk, err := resolveKey(r.Context(), store, keyHash)
 			if err != nil {
 				http.Error(w, `{"error":"invalid or revoked API key"}`, http.StatusUnauthorized)
 				return
 			}
+			tenantID, keyID := rk.TenantID, rk.KeyID
 			ctx := tenantctx.With(r.Context(), tenantID)
+			// The incarnation the key resolved to, from the key's own resolution statement. Only when the
+			// resolver reported one: "no incarnation" leaves the slot empty, never a zero.
+			if rk.HasIncarnation {
+				ctx = WithTenantIncarnation(ctx, rk.Incarnation)
+			}
 			// WHO made the request, for anything that attributes an action (the audit log's user_id, a
 			// library install's installed_by, a plugin-dependency override's actor). Before cleat#3623
 			// an API-key caller, which is the normal way a request authenticates, carried no subject
@@ -294,8 +348,8 @@ func MiddlewareWithMux(store TenantResolver, requireAuth bool, mux *http.ServeMu
 				// The grant rides with the key it belongs to: a resolver that named no key (keyID is Nil)
 				// can have named no grant either. Only a TRUE flag puts anything on the context, so "no key
 				// resolved" and "a key with no grant" leave the same empty slot (design row 13: both 403).
-				if grant != nil {
-					ctx = WithOnBehalfGrant(ctx, *grant)
+				if rk.ActOnBehalf {
+					ctx = WithOnBehalfGrant(ctx, OnBehalfGrant{Issuer: rk.Issuer, Audience: rk.Audience, MaxAge: time.Duration(rk.MaxAgeSeconds) * time.Second})
 				}
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))

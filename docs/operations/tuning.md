@@ -183,7 +183,14 @@ and most SQL Server idle trials ran under host load above 4, see the
 `--idle-pass-period` entry in `docs/reference/worker-config.md` for the
 caveats and the issue comments they come from). A wake (a PostgreSQL NOTIFY)
 costs up to six passes, not one: it resets the backoff to its first step. The idle cost grows as N divided by the
-period (DERIVED); a deployment that wants a flat cost sets a longer period. In
+period (DERIVED); a deployment that wants a flat cost sets a longer period, or
+`--idle-pass-period-per-tenant` (for example `189ms`, 189 s at 1,000 tenants), which
+holds the idle per-tenant claim rate flat at the price of a revisit interval of that
+value times the tenant count (MEASURED at N=1,000 on PostgreSQL, cleat#4712:
+22.3 statements a second against 106.5 at the flat 30 s period and a per-tick
+22.9-23.5, see `docs/design/idle-pass-burst-and-idle-cost-measured.md` section 4).
+`--idle-pass-chunk-gap` spaces the chunks of one pass instead, at the price of a
+longer pass. Both default to 0. In
 this mode the dispatch tick, which also drives the memory controller and its
 gauges, runs once per period on a worker below its `--concurrency` limit that
 finds nothing to claim. See `docs/reference/worker-config.md`.
@@ -201,7 +208,7 @@ The latency column is for a worker that is finding work, or that runs the
 per-tick backoff (`--idle-pass-period 0`, MySQL, or a worker that does not claim
 across tenants). A worker claiming across tenants on PostgreSQL or SQL Server that
 has been idle for a while notices new work within up to `--idle-pass-period`
-unless a NOTIFY or a timer it set wakes it.
+(or `--idle-pass-period-per-tenant` x tenants, when set and larger) unless a NOTIFY or a timer it set wakes it.
 
 ### Recommendations
 
@@ -373,7 +380,7 @@ especially one with an `older_than` override, which can scope far wider than the
 configured window — ask what it would remove:
 
 ```
-POST /api/admin/retention/sweep
+POST /api/admin/retention/sweep        (needs --enable-admin-api and an admin-scoped operator key)
 {"older_than": "720h", "dry_run": true}
 ```
 

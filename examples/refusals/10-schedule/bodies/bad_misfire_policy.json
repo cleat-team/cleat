@@ -1,0 +1,1 @@
+{"name": "nightly", "cron": "0 3 * * *", "def_name": "w", "misfire_policy": "sometimes"}

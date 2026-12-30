@@ -613,7 +613,9 @@ Measured at 0.44 to 0.67 s per claim for a minimal guest.
 
 ### Reading the residency metrics
 
-A worker with residency on (`--resident-max-runs` above 0) reports every residency series from the moment it starts, at 0: the gauges `cleat_resident_runs` and `cleat_resident_memory_charged_bytes`, and each series of `cleat_resident_parks_total`, `cleat_resident_refusals_total`, `cleat_resident_rechecks_total` and `cleat_resident_evictions_total` that the engine can record (a `kind` that cannot end a given way has no series for that outcome: a sleep and a store-driven wait are held, and a store-driven wait is rechecked). A worker that has held nothing therefore reads 0, and a missing `cleat_resident_*` series means the worker has residency off or is not the version that starts them (before 0.7.0 they appeared on their first measurement). A worker with residency off exports none of them.
+A worker with residency on (`--resident-max-runs` above 0) reports every residency series from the moment it starts, at 0: the gauges `cleat_resident_runs` and `cleat_resident_memory_charged_bytes`, and each series of `cleat_resident_parks_total`, `cleat_resident_refusals_total`, `cleat_resident_rechecks_total`, `cleat_resident_evictions_total`, `cleat_resident_refused_history_events_total` (the history length of each refused run, by the labels of the refusal it belongs to) and `cleat_resident_evicted_history_events_total` (the same for each eviction) that the engine can record (a `kind` that cannot end a given way has no series for that outcome: a sleep and a store-driven wait are held, and a store-driven wait is rechecked). A worker that has held nothing therefore reads 0, and a missing `cleat_resident_*` series means the worker has residency off or is not the version that starts them (before 0.7.0 they appeared on their first measurement). A worker with residency off exports none of them.
+
+`cleat_resident_hold_duration_seconds` is the exception: it is a histogram of how long each held wait was held, by `kind` and `outcome`, and a histogram cannot start at 0 without an observation, so it appears on the first hold. Read a missing one beside `cleat_resident_parks_total`: a parks total of 0 means nothing was held. The queries that gather the data window for [cleat#5049](../design/residency-eviction-decision.md) are in that memo's "Collecting the data window" section.
 
 `cleat_workflows_active` is the exception, because it is labelled by workflow name and a worker cannot know the names before it runs them. Its series for a workflow appears when a run of that workflow first starts, so **a missing series means 0**. Write a query that must return a number as `sum(cleat_workflows_active) or vector(0)`, and per workflow as `sum by (workflow_name) (cleat_workflows_active)`, which returns nothing for a workflow that has not run on that worker.
 
@@ -986,6 +988,91 @@ the flag such a boot refuses, because the owner would be `cleat_app`.
 
 Both flags are set explicitly on the command line with no environment
 fallback. Command-line credentials can appear in process listings.
+
+---
+
+### --coverage-controller-url
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | Base URL of the schedule coverage admission controller |
+
+**Registry-aware mode** (cleat#5142). Empty, the default, leaves the worker
+unchanged: none of the checks below run and nothing contacts a controller.
+Set, it also reads `CLEAT_COVERAGE_CONTROLLER_URL` when the flag is empty, and
+requires `CLEAT_COVERAGE_ENROLLMENT_TOKEN` in the environment (never a flag, so
+it stays out of process listings; it is not `CLEAT_INTERNAL_AUTH_KEY`). Plain
+`http://` is accepted only to a loopback host; use `https://`, or a TLS
+terminator in front of the controller, otherwise. `--driver=mysql` is refused.
+
+Before the worker registers, starts a scheduler, opens a listener or reports
+ready, it verifies that `admin.schedule_coverage_state` and
+`admin.schedule_coverage_marks` are readable by the runtime role, and that no
+core migration is pending on **every** shard, including a secondary whose
+shard 0 is current. A failure exits with status 1 naming the shard, the table
+and the SQLSTATE or the pending migrations. A sharded worker then sends its
+shard names (shard 0 first) to the controller, and a worker with `--plugin-db`
+sends its plugin target after the existing plugin identity checks pass. The
+worker stays closed until the controller reports a committed mark for every
+engine database named, and then reads each mark back from its own database. An
+alias the controller cannot resolve, a bad token, or any answer other than a
+retryable 502, 503 or 504 exits with status 1; retryable answers and network
+errors are retried until `--coverage-enrollment-timeout`.
+
+Marks are permanent. A database that has been marked stays marked if it is
+later run unsharded or returned to co-location, and there is no supported way
+to clear one. The controller is described in `internal/schedulecoverage`; the
+one in this repository is a reference implementation, not a production
+profile.
+
+---
+
+### --coverage-engine-alias
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | The controller's alias for this worker's engine database |
+
+Requires `--coverage-controller-url`. An unsharded worker with `--plugin-db`
+requires it: it is that worker's engine alias, and the worker enrolls it. An
+unsharded worker **without** `--plugin-db` (co-located) may set it together with
+`CLEAT_COVERAGE_ADMISSION_TOKEN`, and then it is only the alias the worker asks
+the controller to admit it under: nothing is enrolled and no mark is written. The
+alias and the token are set together or not at all. A sharded worker's aliases
+are the `name` fields of its shards file, so the flag is refused there.
+
+`CLEAT_COVERAGE_ADMISSION_TOKEN` is environment only, like
+`CLEAT_COVERAGE_ENROLLMENT_TOKEN`, and is a different credential from it: boot
+refuses the two equal, refuses the token with `--shards-file` or `--plugin-db`
+(such a worker can never hold positive coverage), and ignores it without
+`--coverage-controller-url`. It is the registry's `admission_token_env` value
+for that lineage. At boot a co-located worker logs `schedule coverage eligible`
+or `schedule coverage withheld` and releases its admission; nothing reads the
+result yet, and no listing is marked (cleat#5142 task 5).
+
+---
+
+### --coverage-plugin-alias
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | The controller's alias for this worker's plugin target |
+
+Requires `--coverage-controller-url`. Required with `--plugin-db`, and refused
+without it.
+
+---
+
+### --coverage-enrollment-timeout
+
+| Type | Default | Description |
+|------|---------|-------------|
+| duration | `5m` | How long to retry enrollment before exiting with status 1 |
+
+Applies to each enrollment request separately (a sharded worker with
+`--plugin-db` sends two) and only with `--coverage-controller-url`. Each
+restart is a new enrollment and adds mark rows, so prefer a supervisor backoff
+to a short timeout.
 
 ---
 
@@ -1489,6 +1576,19 @@ on every call.
 
 **A worker compiles one component at a time**, in the child or in the worker (a fallback below), so a burst of runs of distinct components queues instead of compiling together. Before 0.6.0 only runs of the *same* component waited for each other.
 
+**Core modules (Go, Rust, Java, TypeScript) are bounded the same way, since cleat#5298.** Before, a core module compiled in the worker with no time bound, no memory check and no child, so a tenant-deployed module could hang or out-of-memory-kill the worker on its first compile. The same child, flags, queue and refusal window now cover it, with these differences, which are the only ones:
+
+| What happens | A component | A core module |
+|---|---|---|
+| the child compiles it | the artifact is loaded | the artifact is loaded into the module cache; a cached module is never compiled again |
+| the child is killed (SIGKILL, nearly always the out-of-memory killer) | refused, `reason="child_killed"`, for the refusal window | the same |
+| the child runs past `--component-precompile-timeout` | falls back to compiling in the worker | **refused**, `reason="timeout"`, for the refusal window, and **never compiled in the worker**: an in-process compile cannot be stopped, so retrying one is the hang this exists to prevent |
+| the child cannot compile the module (it is invalid) | falls back (and the worker's compile fails the same way) | **the module's own compile error**: not retried in the worker, not a fallback, not counted, not refused |
+| any other child failure | falls back, counted | falls back, counted on the same metric |
+| the fallback, or `--component-precompile=false` | refused below `--component-compile-min-headroom-mb` | the same |
+
+With **`--component-precompile=false`** there is no child for either kind: a core module compiles in the worker with **no time bound** (nothing in-process can give it one), one at a time and refused below the headroom. With `--component-compile-min-headroom-mb=0` as well, a core module compiles exactly as it did before this change: in parallel, unbounded, unchecked. The first compile of each distinct core module now costs a child process start and a serialize/deserialize, and waits its turn behind any other compile in the worker, so a burst of distinct modules compiles one at a time where it used to compile in parallel; a cached module costs none of that. A module that does not compile is never cached, so each run of it starts a child again. The worker names the refusal for what it is: the release log and the error say "core module", and a timeout names `--component-precompile-timeout`.
+
 **What it is for.** The first compile of a Python workflow raises the worker's
 resident memory by about 490 MiB, and most of it stays resident for the life of
 the process. With this flag the compile happens in a child that exits, which
@@ -1540,7 +1640,7 @@ memory limit, the compile mode and the fix, and counts it on
 a rate on that check is the alert. Every *other* child failure (cannot start,
 times out, exits non-zero, writes an artifact the worker will not accept) is
 logged as a WARN and falls back to the in-process compile, **one at a time like any other compile**, and is counted on
-`cleat_component_precompile_fallbacks_total{reason}` (`timeout`, `child_exit`, `record`, `artifact`, `deserialize`, `workdir` or `other`).
+`cleat_component_precompile_fallbacks_total{reason}` (`timeout`, `child_exit`, `record`, `artifact`, `deserialize`, `workdir` or `other`; a core module that times out is refused, not counted here, as above).
 **A rate on that counter means the flag is not protecting the worker's memory**: each fallback retains what an in-process compile retains (about
 up to about 300 MiB (198 to 308 for each of the first four further components, then 44 to 76) per distinct Python component), so a child that fails systematically makes this the same as `--component-precompile=false`. The WARN
 carries the error and says where to look: a timeout means `--component-precompile-timeout` (default 5 minutes) or a loaded node, and an exit or an
@@ -1609,7 +1709,7 @@ judgement, not a measured boundary.
 
 | Type | Default | Description |
 |------|---------|-------------|
-| duration | `5m` | After a precompile child is OOM-killed compiling a component, how long this worker refuses to start another child for **that component** |
+| duration | `5m` | After a precompile child is OOM-killed compiling a component (or a core module, or a core module's child runs past `--component-precompile-timeout`), how long this worker refuses to start another child for **that component or module** |
 
 A run refused inside the window is released for the rest of it (it stays `ready`) and may be served by a worker with more memory; it is not failed, and the worker does not compile the component itself. A different component has its own window. One attempt per component per window means a released run cannot loop a child that was just killed.
 
@@ -1617,7 +1717,7 @@ A run refused inside the window is released for the rest of it (it stays `ready`
 
 | Type | Default | Description |
 |------|---------|-------------|
-| duration | `5m` | Bound on one precompile child; over it, the child is killed and the worker compiles in-process |
+| duration | `5m` | Bound on one precompile child (a component or a core module); over it the child is killed. A component is then compiled in the worker; a core module is refused for the refusal window and its run released, because an in-process compile cannot be stopped |
 
 ---
 
@@ -2253,7 +2353,8 @@ An idle worker sleeps only after a completed empty pass over every tenant it
 claims for. That is every tenant, the worker's own included, and a deployment
 with one tenant (READ: `listTenantsToServe` returns `ListTenantIDs`, every
 non-suspended tenant, and a one-tenant tick completes a pass). A pass that is not finished goes straight on to the next
-`--claim-tenants-per-tick` tenants with no sleep. The first five completed empty
+`--claim-tenants-per-tick` tenants with no sleep, unless `--idle-pass-chunk-gap` is
+set. The first five completed empty
 passes sleep 1x to 5x `--poll`; from the sixth on the sleep is this period.
 Before cleat#3552 the worker slept after every chunk of tenants, so one pass
 over many tenants took minutes of sleeping and a lone busy tenant was starved.
@@ -2321,7 +2422,67 @@ The idle cost grows as N divided by the period (DERIVED, not measured): about
 130 statements per second at N=1,000 and 30 s on PostgreSQL, against a flat 21.8;
 on SQL Server 7 batches per tenant visit x N / period, so about 46 batches per
 second at N=200 in the steady state (about 1.3x the flat 36) and about 230 at
-N=1,000 (about 6x). A deployment that wants the flat cost sets a longer period.
+N=1,000 (about 6x). A deployment that wants the flat cost sets a longer period,
+or sets `--idle-pass-period-per-tenant` so the period grows with the tenant count.
+
+### --idle-pass-chunk-gap
+
+| Type | Default | Description |
+|------|---------|-------------|
+| duration | `0` | The least time an idle worker waits between two chunks of one unfinished pass over the tenants it claims for |
+
+`--idle-pass-chunk-gap` applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant.
+
+With the default `0` a pass over N tenants is about N / `--claim-tenants-per-tick`
+chunks, one straight after the other: 63 at N=1,000 and 626 at N=10,000 with the
+default 16 (cited from the measurement in
+`docs/design/idle-pass-burst-and-idle-cost-measured.md`: 1,000 to 3,600
+statements a second for 1.3 to 1.9 s a pass at N=1,000, 19 s on PostgreSQL to
+33 to 53 s on SQL Server at N=10,000, on an idle database; harm to a loaded
+database or to several workers was not measured). A positive gap waits that long
+between two chunks of the same pass. Only a pass that is not finished waits: a pass of one
+chunk (N at most `--claim-tenants-per-tick`) never does, and a tick that finds work
+ends the pass and goes on at once, so a lone busy tenant is reached after at most
+(chunks - 1) gaps.
+
+The cost is the pass length: a pass takes (chunks - 1) x the gap longer, which is
+how late a new run in a tenant late in the rotation is first reached, on every
+dialect this applies to, with a wake or without one. At 20 ms that is 12.5 s more
+per pass at N=10,000 (DERIVED: 625 x 20 ms, read from the code, not measured). A
+wake (NOTIFY, a finished child, a timer, a signal, a reclaim) ends only the gap it
+lands in and resets the backoff: it names no tenant, so the pass carries on from
+the rotation cursor and takes the gaps it has left. A wake therefore does not
+skip the pass-length cost; it only avoids waiting out one gap. The value must be below `--idle-pass-period`, which must be positive (the
+dispatch loop's health interval is computed from the period); a negative value is
+refused at startup. The default stays `0`: the measurement found no harm on an
+idle database for the gap to remove (cleat#4712).
+
+### --idle-pass-period-per-tenant
+
+| Type | Default | Description |
+|------|---------|-------------|
+| duration | `0` | Makes the sleep after a completed empty pass grow with the tenant count |
+
+`--idle-pass-period-per-tenant` applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant.
+
+From the sixth completed empty pass the worker sleeps the longer of
+`--idle-pass-period` and this value x the number of tenants it saw in its last
+tick. `0`, the default, is the flat `--idle-pass-period`. The flat period is
+the floor, so one tenant is never polled more often than today.
+`189ms` is the shape 1 s / 5.3 per tenant: 189 s at N=1,000 and 1,890 s at
+N=10,000. It holds **per-tenant claims** per second flat as tenants are added;
+the per-tick tenant listing and sticky claim are not scaled, so total statements
+fall more slowly than N grows (DERIVED: (N + 2 x ceil(N/16)) per pass).
+
+The cost is the same number as the benefit: the revisit interval of an idle
+tenant becomes this value x N, which is the interval a per-tick worker has at
+those N. On a dialect with no wake a new run in an idle tenant can wait up to the
+whole sleep, and a suspended timer due more than 15 minutes out (past the
+dispatch nudge horizon) is claimed up to that late. A wake still ends the sleep.
+The dispatch loop's health interval follows the period. It needs a positive
+`--idle-pass-period`; a negative value is refused at startup. The default stays
+`0`, because matching today's idle cost does not also fix a lone busy tenant on a
+dialect with no wake (cleat#4712).
 
 ### Why SQL Server's opt-in exists, and what it still does
 
@@ -2605,15 +2766,19 @@ The sections above carry the full description of each flag that has one.
 | `--compaction-interval` | duration | `5m0s` | Interval between compaction checks |
 | `--compaction-threshold` | int | `100` | Number of events before history compaction triggers |
 | `--completed-workflow-retention-days` | int | `0` | Days to retain workflow_instances rows for terminal workflows (done/failed/terminated/cancelled) before permanently deleting them, along with any remaining event_history. 0 (default) disables this -- unlike --retention-days, this deletes the workflow record itself (status, result, error, def_name), not just its step-by-step history, so it is opt-in rather than on by default. dead_lettered workflows are never touched by this flag. |
-| `--component-compile-min-headroom-mb` | int | `800` | The most memory, in MB, a container must have left for this worker to compile a Component Model component IN ITS OWN PROCESS (the need of a Python-sized component; a smaller component needs proportionally less, down to 256 MB for a small C# one): the fallback after a --component-precompile child failed, and every compile when --component-precompile=false. Below it the run is released, not failed (retried after --component-precompile-refusal-window, possibly on another worker), components already compiled keep running, and the worker logs an ERROR and counts cleat_workflow_releases_total{check="component_compile_refused",reason="low_headroom"}. The default, 800, is about 500 MiB of scratch plus about 300 MiB a Python compile keeps (measured 2026-11-23); the memory a compile keeps does not come back without a restart, so a refusal usually lasts until a restart or a larger limit. 0 turns the check off. With no cgroup v2 limit it reads the host's available memory and says so. |
-| `--component-precompile` | bool | `true` | ON by default since 0.6.0; --component-precompile=false turns it off. Compile a Component Model component (a Python or C# workflow) in a short-lived child process of this binary and load the serialized result, instead of compiling in the worker. Lowers the worker's resident memory after a compile (the compile's ~490 MiB Python scratch goes back to the OS when the child exits, where compiling in the worker keeps for good 198 to 308 MiB for each of the first four further distinct Python components and 44 to 76 for each of the next three (mean 175)); it does NOT lower the compile peak, because the child shares this container's memory limit. A worker compiles ONE component at a time, in the child or in-process. A child killed by the out-of-memory killer is refused, not retried in-process; any other child failure falls back to compiling in-process (counted on cleat_component_precompile_fallbacks_total), and an in-process compile is refused when the container has less than --component-compile-min-headroom-mb left. |
-| `--component-precompile-parallel` | string | `"auto"` | wasmtime parallel_compilation in the --component-precompile CHILD: auto, true or false. auto (default) is parallel unless this worker's memory limit is under 1 GiB, where it is off: off roughly halves the child's memory high-water for several times its compile time. It does not change what the worker can load |
-| `--component-precompile-refusal-window` | duration | `5m0s` | How long, after a --component-precompile child is OOM-killed compiling a component, this worker refuses to start another child for THAT component. A run refused in the window is released for the rest of it and may be served by a worker with more memory; it is not failed, and the worker does not compile the component itself, which would need more memory than the child did |
-| `--component-precompile-timeout` | duration | `5m0s` | Bound on one --component-precompile child; a child over it is killed and the worker compiles in-process |
+| `--component-compile-min-headroom-mb` | int | `800` | The most memory, in MB, a container must have left for this worker to compile a Component Model component or a core module IN ITS OWN PROCESS (the need of a Python-sized component; a smaller component, and any core module of ordinary size, needs proportionally less, down to 256 MB): the fallback after a --component-precompile child failed, and every compile when --component-precompile=false. Below it the run is released, not failed (retried after --component-precompile-refusal-window, possibly on another worker), components already compiled keep running, and the worker logs an ERROR and counts cleat_workflow_releases_total{check="component_compile_refused",reason="low_headroom"}. The default, 800, is about 500 MiB of scratch plus about 300 MiB a Python compile keeps (measured 2026-11-23); the memory a compile keeps does not come back without a restart, so a refusal usually lasts until a restart or a larger limit. 0 turns the check off. With no cgroup v2 limit it reads the host's available memory and says so. |
+| `--component-precompile` | bool | `true` | ON by default since 0.6.0; --component-precompile=false turns it off. Compile a Component Model component (a Python or C# workflow) OR A CORE MODULE (a Go, Rust, Java or TypeScript workflow) in a short-lived child process of this binary and load the serialized result, instead of compiling in the worker. A core module used to compile in the worker with no time or memory bound; it is now bounded the same way (cleat#5298). Lowers the worker's resident memory after a compile (the compile's ~490 MiB Python scratch goes back to the OS when the child exits, where compiling in the worker keeps for good 198 to 308 MiB for each of the first four further distinct Python components and 44 to 76 for each of the next three (mean 175)); it does NOT lower the compile peak, because the child shares this container's memory limit. A worker compiles ONE component or core module at a time, in the child or in-process. A child killed by the out-of-memory killer is refused, not retried in-process; any other child failure falls back to compiling in-process (counted on cleat_component_precompile_fallbacks_total), and an in-process compile is refused when the container has less than --component-compile-min-headroom-mb left. A child that runs past --component-precompile-timeout is a fallback for a component and a REFUSAL for a core module, because an in-process compile cannot be stopped. A core module the child cannot compile is that module's own compile error, not a fallback. --component-precompile=false: no child for either kind; a core module then compiles in this process with NO time bound, one at a time and behind the headroom check (unless --component-compile-min-headroom-mb is 0, when it compiles with no check and no queue, as before). |
+| `--component-precompile-parallel` | string | `"auto"` | wasmtime parallel_compilation in the --component-precompile CHILD (components and core modules): auto, true or false. auto (default) is parallel unless this worker's memory limit is under 1 GiB, where it is off: off roughly halves the child's memory high-water for several times its compile time. It does not change what the worker can load |
+| `--component-precompile-refusal-window` | duration | `5m0s` | How long, after a --component-precompile child is OOM-killed compiling a component, this worker refuses to start another child for THAT component or core module (a core module whose child ran past --component-precompile-timeout is refused the same way). A run refused in the window is released for the rest of it and may be served by a worker with more memory; it is not failed, and the worker does not compile the component or module itself, which would need more memory than the child did, or cannot be stopped |
+| `--component-precompile-timeout` | duration | `5m0s` | Bound on one --component-precompile child, for a Component Model component or a core module; a child over it is killed. A component is then compiled in-process; a core module is refused for --component-precompile-refusal-window and the run is released, because an in-process compile cannot be stopped |
 | `--concurrency` | int | `10` | Max workflow executions running at once. A run held on the worker through a wait (--resident-max-runs) does not count; when its wait ends it waits for a free slot before it runs again (cleat#4684) |
 | `--concurrency-key-expiry-window` | duration | `5m0s` | How far ahead cleat_concurrency_keys_expiring_soon looks. A key inside this window is one the sweep owes shortly; a rising count is the leading indicator of a sweep falling behind. |
 | `--connection-budget` | int | `0` | Total database connections this worker may open across ALL its pools (0 = unset, no check). The census includes core, plugin, adaptive flusher, shard, migration, heartbeat, tenant role provisioning and per-tenant pools where configured. When set, the worker logs the breakdown at startup and refuses to start if its fixed pools alone exceed it. cleat#1486 |
 | `--cors-allowed-origins` | string | `""` | Comma-separated list of exact origins (e.g. https://app.example.com) allowed to make cross-origin requests to this worker's HTTP API. Empty (default) disables CORS entirely -- no preflight handling, no Access-Control-* response headers. Never "*"; origins are matched by exact string equality. See docs/reference/worker-config.md before enabling this on a deployment that is not behind the recommended same-origin proxy (#2344) |
+| `--coverage-controller-url` | string | `""` | Registry-aware mode (cleat#5142): the base URL of the schedule coverage admission controller. Empty (the default; env CLEAT_COVERAGE_CONTROLLER_URL when the flag is empty) leaves the worker unchanged. When set, the worker verifies the coverage evidence schema and that no core migration is pending on every shard, then enrolls its resolved shard set (and plugin target) and stays closed until the controller reports every mark committed. Needs CLEAT_COVERAGE_ENROLLMENT_TOKEN (and, for a co-located worker, CLEAT_COVERAGE_ADMISSION_TOKEN with --coverage-engine-alias). Plain http is accepted only to a loopback host. PostgreSQL and SQL Server only. |
+| `--coverage-engine-alias` | string | `""` | The controller's alias for this worker's engine database. Required with --plugin-db on an unsharded worker; on an unsharded worker without --plugin-db it is the admission alias and needs CLEAT_COVERAGE_ADMISSION_TOKEN (nothing is enrolled); a sharded worker's aliases are its shards-file names. Requires --coverage-controller-url. |
+| `--coverage-enrollment-timeout` | duration | `5m0s` | How long the worker keeps retrying ONE enrollment request before exiting with status 1; a sharded and split boot sends two requests (shards, then plugin), so it can wait up to twice this. Each restart is a new enrollment. Only used with --coverage-controller-url. |
+| `--coverage-plugin-alias` | string | `""` | The controller's alias for this worker's plugin target. Required with --plugin-db when --coverage-controller-url is set; refused without --plugin-db. |
 | `--create-org` | string | `""` | Create an org with the given name, print its UUID, and exit (PostgreSQL and SQL Server; MySQL is single-tenant) |
 | `--create-tenant` | string | `""` | Create a tenant with the given name, print its UUID, and exit (PostgreSQL and SQL Server; MySQL is single-tenant). Requires --org |
 | `--db` | string | `""` | Database connection URL (required). For Postgres: postgres://... For MySQL: user:pass@tcp(host:port)/dbname?parseTime=true For MSSQL: sqlserver://user:pass@host:port?database=dbname |
@@ -2623,7 +2788,7 @@ The sections above carry the full description of each flag that has one.
 | `--disable-checksum-verification` | bool | `false` | Disable event history checksum verification on replay (default: enabled) |
 | `--driver` | string | `"postgres"` | Database driver: postgres, mysql, or mssql |
 | `--egress-allowlist` | string | `""` | Hosts THIS DEPLOYMENT may reach, comma-separated. Empty (the default) permits every PUBLIC host -- the loopback, link-local and RFC1918 floor still applies, so "all public" really is all public. Egress needs BOTH permissions: a destination is reachable only when the operator permits it and the requesting tenant permits it (cleatctl egress-allow). Either saying no is a refusal, and the refusal names which. A tenant can only ever narrow within this list. It is the ONLY policy for egress that has no tenant at all -- plugin background sweeps, and auth-exempt routes such as the OAuth callback, which says in its own code that the state parameter identifies the tenant so there is none to scope by. Entry forms: an exact host, or a leading dot for any host ending in it, which excludes the apex. cleat#1565 |
-| `--enable-admin-api` | bool | `false` | Enable the /api/admin/* routes: drain, retention sweep, force-complete, force-fail, re-replay and step resolve. Off by default, and while off every one answers 404. force-complete, force-fail, re-replay and resolve act on the CALLER's tenant only, or on the tenant named in the /api/admin/tenants/&lt;id&gt;/instances/... form, which requires an operator credential. drain and the retention sweep act on the WORKER, and while this flag is on ANY authenticated API key of ANY tenant can call them: they are not tenant-scoped, so an operator credential confers nothing on them and none is required (cleat#2169). See docs/operations/admin-api.md. |
+| `--enable-admin-api` | bool | `false` | Enable the /api/admin/* routes: drain, retention sweep, force-complete, force-fail, re-replay and step resolve. Off by default, and while off every one answers 404. force-complete, force-fail, re-replay and resolve act on the CALLER's tenant only, or on the tenant named in the /api/admin/tenants/&lt;id&gt;/instances/... form, which requires an operator credential. drain, the retention sweep and the capability advertisement act on the WORKER and require an operator credential: a tenant key is refused with 403, and reads only the five public facts from /api/admin/health (cleat#5297). With --require-auth=false there is no credential to check and they are open. See docs/operations/admin-api.md. |
 | `--enable-workflow-fetch` | bool | `false` | Serve cleat_fetch, the guest's direct outbound HTTP call. Off by default, and while off every cleat_fetch fails with an error that names this flag. Turning it on grants workflows the ability to ATTEMPT an outbound request from this worker; it grants no destination. The request goes through the same egress guard as DurableCall("http", "fetch"): the floor (loopback, link-local, RFC1918) is always refused, --egress-allowlist narrows what this deployment may reach, and the requesting tenant's own list (cleatctl egress-allow) must permit the host -- an empty tenant list permits nothing. See docs/operations/egress-policy.md. cleat#3377 |
 | `--encrypt-sensitive-payloads` | bool | `false` | Enable encryption of sensitive event payload fields |
 | `--encryption-key-file` | string | `""` | Path to file containing base64-encoded AES-256-GCM encryption key (32 bytes after decode). Every new payload seal uses this key. |
@@ -2645,7 +2810,9 @@ The sections above carry the full description of each flag that has one.
 | `--http-write-timeout` | duration | `1m0s` | HTTP write timeout |
 | `--idempotency-key-ops` | string | `""` | Comma-separated service.operation pairs whose service accepts an idempotency key and guarantees a repeated key returns the original outcome (cleat#2897, decision (c) on cleat#1984). This is the DEFAULT path for such a service: when a crash leaves a --write-ahead-intent-ops call's outcome unrecorded, the worker re-dispatches the SAME call under its ORIGINAL idempotency key instead of surfacing [AMBIGUOUS] -- the service's own key table resolves it. A 409 is read as "a request under this key is still being processed" and retried a few times before falling back to [AMBIGUOUS]; see --ambiguity-lookup for the alternative for a service that can answer "what happened to this key" but does not itself deduplicate a repeated one. An operation here must also be declared in --write-ahead-intent-ops, and must NOT also appear in --ambiguity-lookup -- the two are different capabilities a service either has or does not, and the worker refuses to start on either violation rather than leave the precedence between them unstated. |
 | `--idempotency-key-retention` | duration | `24h0m0s` | How long after a call's original dispatch --idempotency-key-ops will still re-send it under the original key. Beyond the service's own key-retention window a resend is a NEW call, not a dedupe candidate -- set this to (or below) whatever window the services named in --idempotency-key-ops actually guarantee (Stripe: 24h; Adyen: &gt;=7 days; check your provider). Default matches Stripe's, the shorter of the two this flag's design issue surveyed, because a bound that is too long is unsafe and one that is too short only costs an occasional avoidable [AMBIGUOUS]. |
-| `--idle-pass-period` | duration | `30s` | How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for (its own tenant included, and a deployment with one tenant too). A pass that is not finished goes straight on to the next --claim-tenants-per-tick tenants with no sleep. The first five completed empty passes sleep 1x..5x --poll; from the sixth on the sleep is this period. 0 restores the per-tick backoff (up to 6x --poll). A negative value stops the worker at startup. A period at or below --poll makes an idle worker sweep every tenant almost continuously. --idle-pass-period applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. The cost: on SQL Server, and on PostgreSQL when its NOTIFY listener is down or disabled, a new run in an idle tenant waits up to one period (cleat#3552) |
+| `--idle-pass-chunk-gap` | duration | `0s` | The least time an idle worker waits between two chunks of one pass over the tenants it claims for, when the pass is not finished (--claim-tenants-per-tick tenants a chunk). 0 (the default) goes straight on, so a pass over N tenants is about N/--claim-tenants-per-tick back-to-back chunks (63 at N=1,000 and 626 at N=10,000 with the default 16), which measured 1.3-1.9 s and 19-53 s of continuous queries on an idle database. A positive value spaces them out. The cost is the pass length: a pass takes (chunks-1) x this longer, which is how late a run in a tenant late in the rotation is first reached (625 x 20ms = 12.5 s at N=10,000), on every dialect, a wake or none. A NOTIFY, timer, signal or reclaim wake ends only the gap it lands in: it names no tenant, so the pass carries on from where it was and takes its remaining gaps. A pass of one chunk never waits. Must be below --idle-pass-period, which must be positive; a negative value stops the worker at startup. It applies to PostgreSQL and SQL Server and has no effect on MySQL, which is single-tenant and claims only its own tenant (cleat#4712) |
+| `--idle-pass-period` | duration | `30s` | How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for (its own tenant included, and a deployment with one tenant too). A pass that is not finished goes straight on to the next --claim-tenants-per-tick tenants with no sleep unless --idle-pass-chunk-gap is set. The first five completed empty passes sleep 1x..5x --poll; from the sixth on the sleep is this period. 0 restores the per-tick backoff (up to 6x --poll). A negative value stops the worker at startup. A period at or below --poll makes an idle worker sweep every tenant almost continuously. --idle-pass-period applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. The cost: on SQL Server, and on PostgreSQL when its NOTIFY listener is down or disabled, a new run in an idle tenant waits up to one period (cleat#3552) |
+| `--idle-pass-period-per-tenant` | duration | `0s` | Makes the sleep after a completed empty pass grow with the tenant count: from the sixth such pass the worker sleeps the longer of --idle-pass-period and this duration x the number of tenants it saw in its last pass. 0 (the default) is the flat --idle-pass-period. 189ms is the shape 1s/5.3 per tenant: 189 s at N=1,000 and 1,890 s at N=10,000. It holds the per-tenant claims an idle worker issues each second flat as tenants are added (per-tick calls to list the tenants and claim sticky runs are not scaled, so total statements fall more slowly). The cost is the same number as the revisit interval: on a dialect with no wake a new run in an idle tenant can wait up to the whole sleep (up to this duration x N), and a suspended timer due more than 15 minutes out is claimed up to that late. Needs a positive --idle-pass-period; a negative value stops the worker at startup. It applies to PostgreSQL and SQL Server and has no effect on MySQL, which is single-tenant and claims only its own tenant (cleat#4712) |
 | `--internal-addr` | string | `""` | Worker-to-worker internal HTTP listen address (e.g., :7070). Serves /internal/holds for cleat#2196's reaper veto channel. Empty disables it (default). Requires CLEAT_INTERNAL_AUTH_KEY to be set, and is refused otherwise. |
 | `--list-plugins` | bool | `false` | Print the plugins linked into this binary and exit. A plugin registers via init(), so this reports the import block in main.go -- see IMPROVEMENT-PLAN.md 3.315. |
 | `--log-level` | string | `"info"` | Log level: debug, info, warn, error |

@@ -22,7 +22,7 @@
   },
   "codes": {
     "0": {
-      "produced_at": "engine/durablecalls.go:275"
+      "produced_at": "engine/durablecalls.go:282"
     },
     "1": {},
     "2": {
@@ -34,7 +34,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); a plain call has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); a plain call has no policy"
     },
     "7": {
       "produced_at": "engine/memory.go:354"
@@ -106,7 +106,7 @@
     },
     {
       "id": "call/service-fails",
-      "why": "a failed service call is recorded as the failure it was and replayed as that failure (engine/durablecalls.go:373-395): the guest is raised with code 2 on the fresh run, while the replay answers the recorded failure from history and does not reach the caller at all (which is why its effects.service is empty)",
+      "why": "a failed service call is recorded as the failure it was and replayed as that failure (engine/durablecalls.go:380-402): the guest is raised with code 2 on the fresh run, while the replay answers the recorded failure from history and does not reach the caller at all (which is why its effects.service is empty)",
       "host": {
         "service": {
           "svc/fail": {
@@ -169,7 +169,7 @@
     },
     {
       "id": "call/cancelled-before-dispatch",
-      "why": "a cancelled workflow's fresh call is refused before it is dispatched (engine/durablecalls.go:266-276): the engine packs its own classification code 0 with `workflow cancelled`, and the cancelled poll is the only access",
+      "why": "a cancelled workflow's fresh call is refused before it is dispatched (engine/durablecalls.go:273-283): the engine packs its own classification code 0 with `workflow cancelled`, and the cancelled poll is the only access",
       "host": {
         "stores": [
           "signal"
@@ -447,7 +447,7 @@
     },
     {
       "id": "call/response-over",
-      "why": "a service answer one byte over the response ceiling (engine.MaxHostCallResponseBytes, 2 MiB, on the component; on the core the guest SDK's own output buffer, which starts at 64 KiB and doubles up to a 2 MiB ceiling only on a later call, so the first call is truncated at the 64 KiB floor) is NOT silently cut: the call fails with code 7 (OutputTruncated) after the effect, so the service WAS asked and the guest sees a raise. The limit sets the ceiling to its default (2 MiB); a smaller one is reachable: a 64 KiB case (limit bytes 65536, an answer one byte over) should answer code 7 on the component (which refuses at limit.bytes) and on the Go core (whose first call is cut at its 64 KiB floor; the other core SDKs have output buffers of their own) and cost about 1/32 of this case's measured 8.4 MB Python artifact, which is derived from wasm/adapter_component.go:214-216 and not measured here; cleat#5164 stays open for it",
+      "why": "a service answer one byte over the response ceiling (engine.MaxHostCallResponseBytes, 2 MiB, on the component; on the core the guest SDK's own output buffer, which starts at 64 KiB and doubles up to a 2 MiB ceiling only on a later call, so the first call is truncated at the 64 KiB floor) is NOT silently cut: the call fails with code 7 (OutputTruncated) after the effect, so the service WAS asked and the guest sees a raise. The limit sets the ceiling to its default (2 MiB); a smaller one is reachable: a 64 KiB case (limit bytes 65536, an answer one byte over) should answer code 7 on the component (which refuses at limit.bytes) and on the Go core (whose first call is cut at its 64 KiB floor; the other core SDKs have output buffers of their own) and cost about 1/32 of this case's measured 8.4 MB Python artifact, which is derived from wasm/adapter_component.go:214-216 and not measured here; cleat#5294 tracks it",
       "steps": [
         {
           "op": "call",

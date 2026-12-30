@@ -64,8 +64,9 @@ public class RetryPolicyWireTests
     public void ANullCodeIsRefusedNotWrittenAsNull()
         => Assert.Throws<ArgumentException>(() => RetryPolicy.EncodeNonRetryable(new string[] { null! }));
 
-    [Fact] public void ZeroAttemptsIsRefused() => Assert.Throws<ArgumentOutOfRangeException>(() => new RetryPolicy { MaxAttempts = 0 }.ToWire());
-    [Fact] public void NegativeAttemptsIsRefused() => Assert.Throws<ArgumentOutOfRangeException>(() => new RetryPolicy { MaxAttempts = -1 }.ToWire());
+    // cleat#5205: fewer than one attempt is a value the u64 can carry as 0, and the HOST refuses it (code 4), so the SDK sends it.
+    [Fact] public void ZeroAttemptsIsSentAsZero() => Assert.Equal(0UL, new RetryPolicy { MaxAttempts = 0 }.ToWire().MaxAttempts);
+    [Fact] public void NegativeAttemptsIsSentAsZero() => Assert.Equal(0UL, new RetryPolicy { MaxAttempts = -1 }.ToWire().MaxAttempts);
     [Fact] public void OneAttemptIsAPolicy() => Assert.Equal(1UL, new RetryPolicy { MaxAttempts = 1 }.ToWire().MaxAttempts);
 
     [Fact]
@@ -86,6 +87,16 @@ public class RetryPolicyWireTests
     [InlineData(1e300)]
     public void ACoefficientThatCannotBeHundredthsIsRefused(double coefficient)
         => Assert.Throws<ArgumentOutOfRangeException>(() => new RetryPolicy { BackoffCoefficient = coefficient }.ToWire());
+
+    // cleat#5205: the heartbeat interval is the host's to refuse. Below one millisecond, a negative one included, is 0 and nothing throws.
+    [Theory]
+    [InlineData(-5.0, 0UL)]
+    [InlineData(0.0, 0UL)]
+    [InlineData(0.4, 0UL)]
+    [InlineData(1.0, 1UL)]
+    [InlineData(50.0, 50UL)]
+    public void AHeartbeatIntervalBelowOneMillisecondIsSentAsZero(double ms, ulong want)
+        => Assert.Equal(want, RetryPolicy.HeartbeatWire(TimeSpan.FromMilliseconds(ms)));
 
     [Fact] public void TheRefusedPolicyCodeIsTheHostsCode() => Assert.Equal(6u, RetryPolicy.RetryPolicyTooLongCode);
 }

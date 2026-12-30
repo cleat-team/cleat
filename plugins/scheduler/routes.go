@@ -1,11 +1,15 @@
 package scheduler
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/cleat-team/cleat/auth"
@@ -23,6 +27,7 @@ func (p *Plugin) RegisterRoutes(mux plugin.Router) error {
 	mux.HandleFunc("PUT /schedules/{id}", p.handleUpdate)
 	mux.HandleFunc("DELETE /schedules/{id}", p.handleDelete)
 	mux.HandleFunc("POST /schedules/{id}/trigger", p.handleTrigger)
+	mux.HandleFunc("POST /schedules/{id}/set-enabled-guarded", p.handleSetEnabledGuarded)
 	return nil
 }
 
@@ -147,6 +152,17 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// X-Cleat-Schedules-Guarded (cleat#3552 S5e-4): acquire before the read, mark after it and before the status, release
+	// on every path. The wiring input is the host's own co-location verdict, the acquire input the host's gate; a host that
+	// sets neither never marks, and a 500 below never does.
+	var acquire func(context.Context) plugin.ScheduleCoverage
+	wired := p.env != nil && p.env.GuardedWriteLockColocated
+	if p.env != nil {
+		acquire = p.env.AcquireScheduleCoverage
+	}
+	cov := plugin.AcquireScheduleListingCoverage(r.Context(), wired, acquire)
+	defer cov.Release(r.Context())
+
 	rows, err := p.db.Query(r.Context(), `
 		SELECT id, name, cron, workflow_name, input, enabled, last_run_at, next_run_at, created_at, updated_at
 		FROM schedules
@@ -181,6 +197,7 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cov.MarkIfCovered(r.Context(), w.Header())
 	p.writeJSON(w, 200, schedules)
 }
 
@@ -433,4 +450,242 @@ func (p *Plugin) handleTrigger(w http.ResponseWriter, r *http.Request) {
 		"schedule_id":   id,
 		"workflow_name": workflowName,
 	})
+}
+
+// ---- POST /schedules/{id}/set-enabled-guarded (cleat#3552 S5e) ----
+
+// tenantIncarnationHeader is the worker's X-Cleat-Tenant-Incarnation (cmd/cleat-worker/guarded_incarnation.go): the incarnation of the tenant the authenticating key resolved to. The plugin
+// cannot import the worker's constant, so a misspelling here is caught by the worker's tests, which read the header through that one.
+const tenantIncarnationHeader = "X-Cleat-Tenant-Incarnation"
+
+// guardedPluginReply holds a handler's reply until the handler returns, then writes it with `"guarded": true` added to its JSON object body: the plugin-side equivalent of the
+// worker's guardedReplyWriter, which a plugin cannot use. It wraps the ResponseWriter at the TOP of the handler so that a reply written by plugin.ReadBody (its 413 and 400) is marked
+// too. A body that is not a JSON object is passed through untouched.
+type guardedPluginReply struct {
+	w      http.ResponseWriter
+	status int
+	buf    bytes.Buffer
+}
+
+func (g *guardedPluginReply) Header() http.Header { return g.w.Header() }
+
+func (g *guardedPluginReply) WriteHeader(code int) {
+	if g.status == 0 {
+		g.status = code
+	}
+}
+
+func (g *guardedPluginReply) Write(b []byte) (int, error) {
+	if g.status == 0 {
+		g.status = http.StatusOK
+	}
+	return g.buf.Write(b)
+}
+
+func (g *guardedPluginReply) finish() {
+	if g.status == 0 {
+		return
+	}
+	g.w.Header().Del("Content-Length")
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(g.buf.Bytes(), &obj) == nil && obj != nil {
+		obj["guarded"] = json.RawMessage("true")
+		if out, err := json.Marshal(obj); err == nil {
+			g.w.Header().Set("Content-Type", "application/json")
+			g.w.WriteHeader(g.status)
+			g.w.Write(out)
+			return
+		}
+	}
+	g.w.WriteHeader(g.status)
+	g.w.Write(g.buf.Bytes())
+}
+
+// guardedRefusal writes a guarded error body: {"error"} and, where the refusal has a machine-readable name, `detail`. `guarded` is added when the reply is finished. It is used instead of
+// writeError, which writes {"error"} alone.
+func (p *Plugin) guardedRefusal(w http.ResponseWriter, status int, msg, detail string) {
+	body := map[string]string{"error": msg}
+	if detail != "" {
+		body["detail"] = detail
+	}
+	p.writeJSON(w, status, body)
+}
+
+// setEnabledGuardedRequest is the body of the route: both fields required. Pointers, so that ABSENT and null are told from false and 0.
+type setEnabledGuardedRequest struct {
+	Enabled     *bool  `json:"enabled"`
+	Incarnation *int64 `json:"incarnation"`
+}
+
+// decodeSetEnabledGuarded is the strict decode of the route's body: one object, no unknown field, nothing after it,
+// both fields present and not null (the pointer fields: an absent key and a `null` both leave them nil, which a
+// bool or an int64 could not tell from false and 0), and an incarnation of at least 1 (the sequence starts at 1:
+// migrations/postgres/032). plugin.ReadJSONBody is not used for this: it accepts unknown fields.
+func decodeSetEnabledGuarded(raw []byte) (enabled bool, incarnation int64, err error) {
+	var req setEnabledGuardedRequest
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return false, 0, errors.New("invalid request body: expected {\"enabled\": <bool>, \"incarnation\": <integer>}")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return false, 0, errors.New("invalid request body: one JSON object expected")
+	}
+	switch {
+	case req.Enabled == nil:
+		return false, 0, errors.New("enabled is required")
+	case req.Incarnation == nil:
+		return false, 0, errors.New("incarnation is required")
+	case *req.Incarnation <= 0:
+		return false, 0, errors.New("incarnation is required and must be a positive integer")
+	}
+	return *req.Enabled, *req.Incarnation, nil
+}
+
+// lockAbsent reports an error that says the lock function or its table is not in this database, by CODE and never by driver text: PostgreSQL 42883 and 42P01, SQL Server 2812 and 208.
+func lockAbsent(err error) bool {
+	var pg interface{ SQLState() string }
+	var ms interface{ SQLErrorNumber() int32 }
+	switch {
+	case errors.As(err, &pg):
+		s := pg.SQLState()
+		return s == "42883" || s == "42P01"
+	case errors.As(err, &ms):
+		n := ms.SQLErrorNumber()
+		return n == 2812 || n == 208
+	}
+	return false
+}
+
+// handleSetEnabledGuarded enables or disables one schedule, refused unless the tenant the request authenticated as still holds its id, decided under the tenant's admin.tenants row lock
+// in the transaction that writes (cleat#3552 S5e). It is the worker's core route with the plugin's own tables.
+//
+// EVERY REPLY CARRIES `"guarded": true` and, when the key resolved to one, X-Cleat-Tenant-Incarnation. Order, and nothing past a refusal has run:
+//
+//  1. MySQL: 501, no `detail`;
+//  2. the host did not prove the plugin's database is the one holding admin.tenants (Environment.GuardedWriteLockColocated, whose zero value is false): 501 `incarnation_lock_unavailable`;
+//  3. the tenant (401), the id (400), the body (400, or 413 from plugin.ReadBody);
+//  4. no incarnation on the request (403 `incarnation_unauthenticated`), or the key and the body name different ones (409 `incarnation_moved`, before any transaction);
+//  5. ONE transaction: the lock (the function absent: 501), the locked compare of the KEY's incarnation with the row (409), the existence read (404) and the write.
+//
+// It never falls back to an unguarded write. The body's incarnation is compared in step 4 only; step 5 compares the one the key authenticated as.
+func (p *Plugin) handleSetEnabledGuarded(w http.ResponseWriter, r *http.Request) {
+	gw := &guardedPluginReply{w: w}
+	defer gw.finish()
+	w = gw
+	ia, haveIa := auth.TenantIncarnationFromContext(r.Context())
+	if haveIa {
+		w.Header().Set(tenantIncarnationHeader, strconv.FormatInt(ia, 10))
+	}
+
+	if p.dialect == plugin.DialectMySQL {
+		p.writeError(w, http.StatusNotImplemented, "this dialect has no tenant row to lock, so a guarded write is not available")
+		return
+	}
+	if p.env == nil || !p.env.GuardedWriteLockColocated || p.db == nil {
+		p.guardedRefusal(w, http.StatusNotImplemented, "this worker cannot take the tenant lock where the schedules are written", "incarnation_lock_unavailable")
+		return
+	}
+
+	tid, ok := auth.TenantIDFromRequest(r)
+	if !ok {
+		p.writeError(w, http.StatusUnauthorized, "tenant required")
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		p.writeError(w, http.StatusBadRequest, "invalid schedule id")
+		return
+	}
+	raw, ok := plugin.ReadBody(w, r)
+	if !ok {
+		return
+	}
+	enabled, requested, err := decodeSetEnabledGuarded(raw)
+	if err != nil {
+		p.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !haveIa {
+		p.guardedRefusal(w, http.StatusForbidden, "the request's key does not name its tenant's incarnation, so a guarded write cannot be made", "incarnation_unauthenticated")
+		return
+	}
+	if ia != requested {
+		p.guardedRefusal(w, http.StatusConflict, "the request's incarnation is not the one its key authenticated as", "incarnation_moved")
+		return
+	}
+
+	ctx := r.Context()
+	tx, err := p.db.Begin(ctx)
+	if err != nil {
+		p.logger.Error("scheduler: set-enabled-guarded begin", "id", id, "error", err)
+		p.writeError(w, http.StatusInternalServerError, "failed to update schedule")
+		return
+	}
+	defer tx.Rollback() // no-op after Commit
+
+	lockSQL := `SELECT admin.lock_tenant_incarnation()`
+	if p.dialect == plugin.DialectMSSQL {
+		lockSQL = `DECLARE @i BIGINT; EXEC admin.lock_tenant_incarnation @incarnation = @i OUTPUT; SELECT @i;`
+	}
+	var locked sql.NullInt64
+	if err := tx.QueryRow(ctx, lockSQL).Scan(&locked); err != nil {
+		if lockAbsent(err) {
+			p.guardedRefusal(w, http.StatusNotImplemented, "this worker cannot take the tenant lock where the schedules are written", "incarnation_lock_unavailable")
+			return
+		}
+		p.logger.Error("scheduler: set-enabled-guarded lock", "id", id, "error", err)
+		p.writeError(w, http.StatusInternalServerError, "failed to update schedule")
+		return
+	}
+	if !locked.Valid || locked.Int64 != ia {
+		p.guardedRefusal(w, http.StatusConflict, "the tenant no longer has the incarnation this request authenticated as", "incarnation_moved")
+		return
+	}
+
+	var cron string
+	var current bool
+	err = tx.QueryRow(ctx, `SELECT cron, enabled FROM schedules WHERE id = $1 AND tenant_id = $2`, id, tid).Scan(&cron, &current)
+	if errors.Is(err, sql.ErrNoRows) {
+		p.writeError(w, http.StatusNotFound, "schedule not found")
+		return
+	}
+	if err != nil {
+		p.logger.Error("scheduler: set-enabled-guarded fetch", "id", id, "error", err)
+		p.writeError(w, http.StatusInternalServerError, "failed to update schedule")
+		return
+	}
+
+	// The `enabled` and `next_run_at` arms of PUT /schedules/{id}: an enabled schedule needs a next run, and a cron with no future match is refused.
+	query, args := `UPDATE schedules SET updated_at = now(), enabled = $1 WHERE id = $2 AND tenant_id = $3`, []any{enabled, id, tid}
+	if enabled {
+		nextRunVal := nextRun(cron, time.Now())
+		if nextRunVal.IsZero() {
+			p.writeError(w, http.StatusBadRequest, "invalid cron expression or no future match found")
+			return
+		}
+		query, args = `UPDATE schedules SET updated_at = now(), enabled = $1, next_run_at = $2 WHERE id = $3 AND tenant_id = $4`, []any{enabled, nextRunVal, id, tid}
+	}
+	rows, err := tx.Exec(ctx, query, args...)
+	if err != nil {
+		p.logger.Error("scheduler: set-enabled-guarded update", "id", id, "error", err)
+		p.writeError(w, http.StatusInternalServerError, "failed to update schedule")
+		return
+	}
+	if rows == 0 {
+		// The existence read above found the row in this same transaction. PostgreSQL and SQL Server count rows MATCHED, so 0 means it went away; MySQL, which counts rows CHANGED, never reaches here.
+		p.writeError(w, http.StatusNotFound, "schedule not found")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		p.logger.Error("scheduler: set-enabled-guarded commit", "id", id, "error", err)
+		p.writeError(w, http.StatusInternalServerError, "failed to update schedule")
+		return
+	}
+	p.logger.Info("scheduler: set enabled (guarded)", "id", id, "tenant", tid, "enabled", enabled)
+	status := "disabled"
+	if enabled {
+		status = "enabled"
+	}
+	p.writeJSON(w, http.StatusOK, map[string]string{"status": status})
 }

@@ -59,6 +59,16 @@ type TenantStore struct {
 
 	afterReleaseInventory func()
 	beforeTombstoneDelete func()
+
+	// Synchronization points of the drained routes and the recovery mint (cleat#3552 S5c-2b). Nil in
+	// production and set only by a test through export_test.go.
+	//
+	// afterDrainedLock runs after a drained request has locked the tenant's row and before it reads the
+	// database clock; beforeDrainedCommit runs after the write and before the commit; afterRecoveryCompare
+	// runs after MintRecoveryKey's incarnation compare, which is itself after the row lock.
+	afterDrainedLock     func()
+	beforeDrainedCommit  func()
+	afterRecoveryCompare func()
 }
 
 // NewTenantStore creates a TenantStore for PostgreSQL.
@@ -281,40 +291,71 @@ func (s *TenantStore) ResolveAPIKey(ctx context.Context, keyHash []byte) (tenant
 
 // ResolveAPIKeyGrant is ResolveAPIKey plus the key's act_on_behalf grant (cleat#4514 S3), read in the same
 // statement. It satisfies GrantResolver. actOnBehalf is false for a key with no grant, whatever the other
-// three values hold (a NULL column scans as its zero value).
+// three values hold (a NULL column scans as its zero value). It answers through ResolveAPIKeyIncarnation, the
+// one scan of the one statement, and drops the incarnation.
 func (s *TenantStore) ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, actOnBehalf bool, issuer, audience string, maxAgeSeconds int64, err error) {
+	rk, err := s.ResolveAPIKeyIncarnation(ctx, keyHash)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, false, "", "", 0, err
+	}
+	return rk.TenantID, rk.KeyID, rk.ActOnBehalf, rk.Issuer, rk.Audience, rk.MaxAgeSeconds, nil
+}
+
+// TenantStore is the only IncarnationResolver. Asserted in production code so it is always compiled: an
+// optional interface that its one implementer quietly stops satisfying is a mechanism wired to nothing
+// (cleat#3552 S5e).
+var _ IncarnationResolver = (*TenantStore)(nil)
+
+// ResolveAPIKeyIncarnation is ResolveAPIKeyGrant as a struct, plus the incarnation of the key's tenant row
+// (cleat#3552 S5e). It is the only scan of resolveAPIKeyStmt, so the tenant, the key, the grant and the
+// incarnation come from one statement and cannot disagree. On MySQL it reports HasIncarnation=false (D41):
+// MySQL has no admin.tenants to join, and the guarded routes answer 501 there.
+func (s *TenantStore) ResolveAPIKeyIncarnation(ctx context.Context, keyHash []byte) (ResolvedKey, error) {
 	var (
 		flag    sql.NullBool
 		gIssuer sql.NullString
 		gAud    sql.NullString
 		gMaxAge sql.NullInt64
+		inc     sql.NullInt64
 	)
-	// SQL Server returns UNIQUEIDENTIFIER in a byte order the uuid package does
-	// not scan directly, so BOTH columns are converted in the projection and parsed
-	// here -- the same shape as MSSQLStore.ResolveAPIKey (engine/mssql_deployment.go).
-	// engine's TestMSSQLUUIDColumnsAreConvertedInProjections enforces this across
-	// the tree and caught the first version of this function, which selected the
-	// raw column.
-	if s.dialect == DialectMSSQL {
+	rk := ResolvedKey{}
+	switch s.dialect {
+	case DialectMSSQL:
+		// SQL Server returns UNIQUEIDENTIFIER in a byte order the uuid package does
+		// not scan directly, so BOTH columns are converted in the projection and parsed
+		// here -- the same shape as MSSQLStore.ResolveAPIKey (engine/mssql_deployment.go).
+		// engine's TestMSSQLUUIDColumnsAreConvertedInProjections enforces this across
+		// the tree and caught the first version of this function, which selected the
+		// raw column.
 		var rawTenant, rawKey string
-		if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&rawTenant, &rawKey, &flag, &gIssuer, &gAud, &gMaxAge); err != nil {
-			return uuid.Nil, uuid.Nil, false, "", "", 0, err
+		if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&rawTenant, &rawKey, &flag, &gIssuer, &gAud, &gMaxAge, &inc); err != nil {
+			return ResolvedKey{}, err
 		}
 		tenantID, err := uuid.Parse(rawTenant)
 		if err != nil {
-			return uuid.Nil, uuid.Nil, false, "", "", 0, fmt.Errorf("resolve tenant from api key: parse tenant uuid: %w", err)
+			return ResolvedKey{}, fmt.Errorf("resolve tenant from api key: parse tenant uuid: %w", err)
 		}
 		keyID, err := uuid.Parse(rawKey)
 		if err != nil {
-			return uuid.Nil, uuid.Nil, false, "", "", 0, fmt.Errorf("resolve tenant from api key: parse key uuid: %w", err)
+			return ResolvedKey{}, fmt.Errorf("resolve tenant from api key: parse key uuid: %w", err)
 		}
-		return tenantID, keyID, flag.Valid && flag.Bool, gIssuer.String, gAud.String, gMaxAge.Int64, nil
+		rk.TenantID, rk.KeyID = tenantID, keyID
+	case DialectMySQL:
+		// The MySQL statement selects no incarnation column and stays byte-identical to what shipped.
+		if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&rk.TenantID, &rk.KeyID, &flag, &gIssuer, &gAud, &gMaxAge); err != nil {
+			return ResolvedKey{}, err
+		}
+	default:
+		if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&rk.TenantID, &rk.KeyID, &flag, &gIssuer, &gAud, &gMaxAge, &inc); err != nil {
+			return ResolvedKey{}, err
+		}
 	}
-
-	if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&tenantID, &keyID, &flag, &gIssuer, &gAud, &gMaxAge); err != nil {
-		return uuid.Nil, uuid.Nil, false, "", "", 0, err
-	}
-	return tenantID, keyID, flag.Valid && flag.Bool, gIssuer.String, gAud.String, gMaxAge.Int64, nil
+	rk.ActOnBehalf = flag.Valid && flag.Bool
+	rk.Issuer, rk.Audience, rk.MaxAgeSeconds = gIssuer.String, gAud.String, gMaxAge.Int64
+	// A NULL incarnation (the LEFT JOIN found no tenant row, or the column is NULL) is "no incarnation",
+	// never zero.
+	rk.Incarnation, rk.HasIncarnation = inc.Int64, inc.Valid
+	return rk, nil
 }
 
 // resolveAPIKeyStmt mirrors createAPIKeyStmt: same table per dialect, same
@@ -326,6 +367,14 @@ func (s *TenantStore) ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (t
 // default for every key created before migration 105/104/105 landed, and for
 // any manually-provisioned service key since), so that half of the OR is what
 // keeps every existing key authenticating exactly as before this change.
+//
+// cleat#3552 S5e: the PostgreSQL and SQL Server statements also return the tenant row's incarnation, so the
+// key names the incarnation it authenticated as in the SAME statement. The join is a LEFT JOIN on purpose:
+// it exists for one more column, and no key may change whether it authenticates (the WHERE is untouched, and
+// is deliberately left unqualified: of the names it uses, only tenant_id exists on both tables and the
+// projection and the ON qualify that one). A missing tenant row reads as a NULL incarnation, which is "no
+// incarnation". On SQL Server the table hint holds the key row's shared lock to the end of the statement, so
+// a concurrent UPDATE of that key row waits for it; the statement's cost is UNMEASURED.
 func resolveAPIKeyStmt(dialect string) string {
 	switch dialect {
 	case DialectMySQL:
@@ -333,9 +382,9 @@ func resolveAPIKeyStmt(dialect string) string {
 		// the keys live in the base database the DSN names.
 		return `SELECT tenant_id, key_id, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM tenant_api_keys WHERE key_hash = ? AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > NOW(6))`
 	case DialectMSSQL:
-		return `SELECT LOWER(CONVERT(NVARCHAR(36), tenant_id)), LOWER(CONVERT(NVARCHAR(36), key_id)), act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE key_hash = @p1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`
+		return `SELECT LOWER(CONVERT(NVARCHAR(36), k.tenant_id)), LOWER(CONVERT(NVARCHAR(36), key_id)), act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds, t.incarnation FROM admin.tenant_api_keys k WITH (REPEATABLEREAD) LEFT JOIN admin.tenants t ON t.tenant_id = k.tenant_id WHERE key_hash = @p1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`
 	default:
-		return `SELECT tenant_id, key_id, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE key_hash = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`
+		return `SELECT k.tenant_id, key_id, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds, t.incarnation FROM admin.tenant_api_keys k LEFT JOIN admin.tenants t ON t.tenant_id = k.tenant_id WHERE key_hash = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`
 	}
 }
 
@@ -474,7 +523,21 @@ func (s *TenantStore) RevokeExpiredOAuthAPIKeys(ctx context.Context) (int64, err
 	return res.RowsAffected()
 }
 
-// SetTenantSuspended sets or clears a tenant's suspended flag.
+// TenantFence is what a write of a tenant's suspended flag leaves on its row: the tenant's drain fence and
+// its incarnation (cleat#3552, S5c-2a). PostgreSQL and SQL Server only; MySQL's tenants has neither column
+// (D41), so a MySQL write answers the zero value.
+type TenantFence struct {
+	// DrainFence is a value of one global sequence. Every write of suspended = false moves it, to the
+	// sequence's next value and whatever the old value was; a write of suspended = true never does.
+	DrainFence int64
+
+	// Incarnation is the tenant's incarnation, which no write of the flag changes.
+	Incarnation int64
+}
+
+// SetTenantSuspended sets or clears a tenant's suspended flag. It is SetTenantSuspendedReturning without
+// the row it answers: every caller that does not need the fence still bumps it, because there is one
+// statement.
 //
 // Extracted from cmd/cleatctl/suspendtenant.go, which used to inline this
 // UPDATE directly. cleatctl calls this now, and so does
@@ -484,9 +547,7 @@ func (s *TenantStore) RevokeExpiredOAuthAPIKeys(ctx context.Context) (int64, err
 // where a row lives looks like; this table has no reason to risk it a second
 // time.
 //
-// Works on every dialect. Unlike CreateTenant and the API-key writes above,
-// an UPDATE ... SET suspended = ? WHERE tenant_id = ? needs no
-// RETURNING-shaped workaround, so there is no dialect this refuses.
+// Works on every dialect.
 //
 // Returns ErrTenantNotFound when the update affects zero rows, rather than
 // succeeding silently. A caller acting on a tenant id it did not just read
@@ -494,32 +555,95 @@ func (s *TenantStore) RevokeExpiredOAuthAPIKeys(ctx context.Context) (int64, err
 // be able to tell "suspended" from "no such tenant" rather than getting the
 // same nil error for both.
 func (s *TenantStore) SetTenantSuspended(ctx context.Context, tenantID uuid.UUID, suspended bool) error {
-	res, err := s.db.ExecContext(ctx, setTenantSuspendedStmt(s.dialect), suspended, tenantID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return fmt.Errorf("%w: %s", ErrTenantNotFound, tenantID)
-	}
-	return nil
+	_, err := s.SetTenantSuspendedReturning(ctx, tenantID, suspended)
+	return err
 }
 
-// setTenantSuspendedStmt mirrors createAPIKeyStmt's per-dialect table naming:
-// admin.tenants on PostgreSQL and SQL Server, the unqualified tenants on
-// MySQL, which has no admin schema.
-func setTenantSuspendedStmt(dialect string) string {
-	switch dialect {
+// SetTenantSuspendedReturning is SetTenantSuspended, and answers the tenant's drain fence and incarnation as
+// the write left them (cleat#3552, S5c-2a).
+//
+// Every write of suspended = false moves the drain fence to the next value of admin.tenant_drain_fence_seq,
+// including a resume of a tenant that was never suspended and a repeated resume; a write of true leaves it
+// alone. "Idempotent" therefore describes the flag only, not the fence. Until S5c-2a a resume wrote one bit
+// and needed no RETURNING-shaped workaround; it now does on PostgreSQL and SQL Server, and MySQL keeps the
+// old write.
+//
+// On MySQL the answer is the zero TenantFence: MySQL's tenants has no such columns (D41).
+//
+// Returns ErrTenantNotFound when no row matches.
+func (s *TenantStore) SetTenantSuspendedReturning(ctx context.Context, tenantID uuid.UUID, suspended bool) (TenantFence, error) {
+	switch s.dialect {
 	case DialectMySQL:
-		return `UPDATE tenants SET suspended = ? WHERE tenant_id = ?`
+		res, err := s.db.ExecContext(ctx, `UPDATE tenants SET suspended = ? WHERE tenant_id = ?`, suspended, tenantID)
+		if err != nil {
+			return TenantFence{}, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return TenantFence{}, err
+		}
+		if n == 0 {
+			return TenantFence{}, fmt.Errorf("%w: %s", ErrTenantNotFound, tenantID)
+		}
+		return TenantFence{}, nil
 	case DialectMSSQL:
-		return `UPDATE admin.tenants SET suspended = @p1 WHERE tenant_id = @p2`
+		// One transaction: the statement draws a sequence value and then writes it or not.
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return TenantFence{}, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		f, err := setTenantSuspendedOn(ctx, tx, s.dialect, suspended, tenantID)
+		if err != nil {
+			return TenantFence{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return TenantFence{}, err
+		}
+		return f, nil
 	default:
-		return `UPDATE admin.tenants SET suspended = $1 WHERE tenant_id = $2`
+		return setTenantSuspendedOn(ctx, s.db, s.dialect, suspended, tenantID)
 	}
+}
+
+// setTenantSuspendedOn is the one statement that writes admin.tenants.suspended on PostgreSQL and SQL Server,
+// run on q, which is the pool or a transaction. It scans the row the statement answers, so no caller leaves it
+// unread.
+//
+// PostgreSQL moves the fence in a CASE, which evaluates nextval only for a resume. SQL Server does not take
+// NEXT VALUE FOR inside a CASE, so the batch draws @f first: a suspend spends a sequence value and writes
+// none, and a gap is harmless because a fence only has to differ. The SQL Server UPDATE answers through
+// OUTPUT ... INTO a table variable: admin.tenants has an AFTER UPDATE trigger
+// (admin.trg_tenants_org_id_immutable), and SQL Server refuses a bare OUTPUT on such a table (Msg 334).
+//
+// MySQL has neither column and is refused here, so that a caller cannot route it through a statement whose
+// no-row answer is not an UPDATE's.
+func setTenantSuspendedOn(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, dialect string, suspended bool, id uuid.UUID) (TenantFence, error) {
+	var stmt string
+	switch dialect {
+	case DialectMSSQL:
+		stmt = `DECLARE @f bigint = NEXT VALUE FOR admin.tenant_drain_fence_seq;
+DECLARE @out TABLE (drain_fence bigint NOT NULL, incarnation bigint NOT NULL);
+UPDATE admin.tenants
+   SET suspended = @p1, drain_fence = CASE WHEN @p1 = 1 THEN drain_fence ELSE @f END
+OUTPUT INSERTED.drain_fence, INSERTED.incarnation INTO @out
+ WHERE tenant_id = @p2;
+SELECT drain_fence, incarnation FROM @out;`
+	case DialectMySQL:
+		return TenantFence{}, errors.New("auth: the drain fence does not exist on MySQL")
+	default:
+		stmt = `UPDATE admin.tenants SET suspended = $1, drain_fence = CASE WHEN $1 THEN drain_fence ELSE nextval('admin.tenant_drain_fence_seq') END WHERE tenant_id = $2 RETURNING drain_fence, incarnation`
+	}
+	var f TenantFence
+	if err := q.QueryRowContext(ctx, stmt, suspended, id).Scan(&f.DrainFence, &f.Incarnation); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return TenantFence{}, fmt.Errorf("%w: %s", ErrTenantNotFound, id)
+		}
+		return TenantFence{}, err
+	}
+	return f, nil
 }
 
 // SetTenantAllowsPublicExposure sets or clears a tenant's operator opt-in for
@@ -549,8 +673,9 @@ func (s *TenantStore) SetTenantAllowsPublicExposure(ctx context.Context, tenantI
 	return nil
 }
 
-// setTenantAllowsPublicExposureStmt mirrors setTenantSuspendedStmt's per-dialect
-// table naming exactly.
+// setTenantAllowsPublicExposureStmt mirrors the per-dialect table naming of
+// setTenantSuspendedOn: admin.tenants on PostgreSQL and SQL Server, the unqualified
+// tenants on MySQL.
 func setTenantAllowsPublicExposureStmt(dialect string) string {
 	switch dialect {
 	case DialectMySQL:

@@ -144,6 +144,9 @@ type InstallLibraryResultWire struct {
 	BundleVersion         string                       `json:"bundle_version"`
 	PreviousBundleVersion string                       `json:"previous_bundle_version,omitempty"`
 	Members               []InstalledLibraryMemberWire `json:"members"`
+	// CapabilityCheck is present when a member's required capability set could not be
+	// judged and it was admitted without that check (cleat#5260, the deploy's §9.10 body).
+	CapabilityCheck *UnmeasuredCapabilitySet `json:"capability_check,omitempty"`
 }
 
 // LibraryBundleSummaryWire is the wire shape of engine.LibraryBundleSummary.
@@ -259,7 +262,7 @@ type HealthWire struct {
 	Reasons  []string `json:"reasons,omitempty"`
 }
 
-// AdminHealthWire is GET /api/admin/health: the facts the public bodies leave out.
+// AdminHealthWire is GET /api/admin/health for an operator credential: the facts the public bodies leave out.
 type AdminHealthWire struct {
 	Live                   bool                    `json:"live"`
 	Ready                  bool                    `json:"ready"`
@@ -272,6 +275,17 @@ type AdminHealthWire struct {
 	Draining               bool                    `json:"draining"`
 	Database               AdminHealthDatabaseWire `json:"database"`
 	Schema                 AdminHealthSchemaWire   `json:"schema"`
+}
+
+// AdminHealthTenantWire is GET /api/admin/health for a caller that is not an operator (cleat#5297): the facts
+// /livez and /readyz already publish, and none of AdminHealthWire's detail. It is a separate type rather than
+// AdminHealthWire with fields zeroed, because a zero database.reachable of false would be a lie.
+type AdminHealthTenantWire struct {
+	Live     bool     `json:"live"`
+	Ready    bool     `json:"ready"`
+	NotReady []string `json:"not_ready"`
+	Degraded []string `json:"degraded"`
+	Draining bool     `json:"draining"`
 }
 
 // AdminHealthDatabaseWire is the database arm of AdminHealthWire.
@@ -383,6 +397,33 @@ type ConfirmTenantReplyWire struct {
 type SuspendTenantReplyWire struct {
 	TenantID  string `json:"tenant_id"`
 	Suspended bool   `json:"suspended"`
+}
+
+// DrainedTenantReplyWire is the 200 body of suspend-drained and resume-drained: the tenant's suspension as
+// it is after the write, with the tenant's fence and incarnation, which is what a caller carries into its next
+// guarded request. `guarded` is always true; a reply without it came from a worker that has no such route.
+type DrainedTenantReplyWire struct {
+	TenantID    string `json:"tenant_id"`
+	Suspended   bool   `json:"suspended"`
+	Fence       int64  `json:"fence"`
+	Incarnation int64  `json:"incarnation"`
+	Guarded     bool   `json:"guarded"`
+}
+
+// GuardedDropTenantReplyWire is the 200 body of drop-drained: DropTenantReplyWire, plus `guarded`.
+type GuardedDropTenantReplyWire struct {
+	DropTenantReplyWire
+	Guarded bool `json:"guarded"`
+}
+
+// DrainedErrorWire is the error body of the three drained routes: {"error"} as every error body, `detail`
+// where the refusal has a machine-readable name, `unsettled` for unsettled_runs, and `guarded`, always true.
+// An audit refusal of drop-drained carries drop-checked's own keys as well (`reason`, `observed`, ...).
+type DrainedErrorWire struct {
+	Error     string `json:"error"`
+	Detail    string `json:"detail,omitempty"`
+	Unsettled *int64 `json:"unsettled,omitempty"`
+	Guarded   bool   `json:"guarded"`
 }
 
 // RecoveryKeyReplyWire is the tenant recovery-key tail. The secret appears here
@@ -579,6 +620,7 @@ func init() {
 	// Extracted handler replies and hand-declared components.
 	registerComponent("HealthWire", HealthWire{})
 	registerComponent("AdminHealthWire", AdminHealthWire{})
+	registerComponent("AdminHealthTenantWire", AdminHealthTenantWire{})
 	registerComponent("AdminHealthDatabaseWire", AdminHealthDatabaseWire{})
 	registerComponent("AdminHealthSchemaWire", AdminHealthSchemaWire{})
 	registerComponent("KeyListWire", KeyListWire{})
@@ -594,6 +636,9 @@ func init() {
 	registerComponent("ConfirmTenantReplyWire", ConfirmTenantReplyWire{})
 	registerComponent("SuspendTenantReplyWire", SuspendTenantReplyWire{})
 	registerComponent("RecoveryKeyReplyWire", RecoveryKeyReplyWire{})
+	registerComponent("DrainedTenantReplyWire", DrainedTenantReplyWire{})
+	registerComponent("GuardedDropTenantReplyWire", GuardedDropTenantReplyWire{})
+	registerComponent("DrainedErrorWire", DrainedErrorWire{})
 	registerComponent("AuditChainWire", AuditChainWire{})
 	registerComponent("DropTenantReplyWire", DropTenantReplyWire{})
 	registerComponent("TombstoneWire", TombstoneWire{})
@@ -624,6 +669,9 @@ func init() {
 	registerRequest("ConfirmTenantRequest", ConfirmTenantRequest{})
 	registerRequest("TenantPolicyWriteRequest", tenantPolicyWriteRequest{})
 	registerRequest("RecoveryKeyRequest", recoveryKeyRequest{})
+	registerRequest("DrainedRequest", drainedRequestBody{})
+	registerRequest("ResumeDrainedRequest", resumeDrainedRequestBody{})
+	registerRequest("SetScheduleEnabledGuardedRequest", setEnabledGuardedRequest{})
 	registerRequest("LibraryInstallRequest", LibraryInstallRequest{})
 	registerRequest("MintKeyRequest", mintKeyRequest{})
 	registerRequest("ProvisionTenantRequest", provisionTenantRequest{})
@@ -793,9 +841,35 @@ func applyConstructedCoreSlots() {
 	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/resume", map[string]any{
 		"2XX": jsonBodyResponse("The tenant is resumed.", refSchema("SuspendTenantReplyWire"), nil),
 	}, nil)
+	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/suspend-drained", map[string]any{
+		"2XX": jsonBodyResponse("The tenant is suspended and has no unsettled run.", refSchema("DrainedTenantReplyWire"), nil),
+		"400": jsonBodyResponse("Invalid tenant id or request body (unknown field, bad not_after, absent incarnation).", refSchema("DrainedErrorWire"), nil),
+		"404": jsonBodyResponse("The tenant is absent or unavailable to the caller.", refSchema("DrainedErrorWire"), nil),
+		"409": jsonBodyResponse("The request no longer describes the tenant, or it has unsettled runs; `detail` names which.",
+			refSchema("DrainedErrorWire"), nil),
+	}, jsonRequestBody("DrainedRequest", true))
+	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/drop-drained", map[string]any{
+		"2XX": jsonBodyResponse("The tenant was dropped, or the matching tombstone of this request's own fence was found.",
+			refSchema("GuardedDropTenantReplyWire"), nil),
+		"400": jsonBodyResponse("Invalid tenant id, header or request body (unknown field, bad not_after, absent incarnation, no audit disposition).", refSchema("DrainedErrorWire"), nil),
+		"404": checkedDropError("The tenant or tombstone is absent or unavailable to the caller.",
+			map[string]any{"const": "tenant_not_found"}),
+		"409": jsonBodyResponse("The request no longer describes the tenant, or it is not drained; `detail` names which.",
+			refSchema("DrainedErrorWire"), nil),
+	}, jsonRequestBody("DrainedRequest", true))
+	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/resume-drained", map[string]any{
+		"2XX": jsonBodyResponse("The tenant is resumed; `fence` is its new fence.", refSchema("DrainedTenantReplyWire"), nil),
+		"400": jsonBodyResponse("Invalid tenant id or request body (unknown field, absent incarnation).", refSchema("DrainedErrorWire"), nil),
+		"404": jsonBodyResponse("The tenant is absent.", refSchema("DrainedErrorWire"), nil),
+		"409": jsonBodyResponse("The tenant is not the incarnation the request names (`incarnation_moved`).",
+			refSchema("DrainedErrorWire"), nil),
+	}, jsonRequestBody("ResumeDrainedRequest", true))
 	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/recovery-key", map[string]any{
 		"2XX": jsonBodyResponse("A recovery key, its lifetime, and what to do next.",
 			refSchema("RecoveryKeyReplyWire"), noStoreSecretHeader()),
+		"409": jsonBodyResponse("The tenant has a live key, is suspended, or is not the incarnation the request names (`detail: incarnation_moved`, nothing minted).",
+			map[string]any{"type": "object", "properties": map[string]any{
+				"error": map[string]any{"type": "string"}, "reason": map[string]any{"type": "string"}, "detail": map[string]any{"type": "string"}, "live_keys": map[string]any{"type": "integer"}}}, nil),
 	}, jsonRequestBody("RecoveryKeyRequest", true))
 	fill(adminTenantsSubtreeRoute, "DELETE", "/api/admin/tenants/{tenant}/tombstone", map[string]any{
 		"2XX": jsonBodyResponse("The tombstone was deleted, and here is what it held.",

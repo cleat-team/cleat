@@ -1298,7 +1298,7 @@ jobs:
 
       # The TypeScript toolchain, as typescript-tier2.yml provisions it. tier1.languages names
       # typescript (cleat#4185), so scripts/tier-gate.sh --typescript checks node, cargo, the
-      # wasm32-wasip1 target, javy and esbuild and FAILS on any that is missing. D6 in tiers.yaml
+      # wasm32-wasip1 target, javy, esbuild and typescript and FAILS on any that is missing. D6 in tiers.yaml
       # records the price: npm, the sha256-pinned javy release and crates.io become release blockers.
       - name: Setup Rust + wasm32-wasip1
         if: github.event_name != 'merge_group'
@@ -1456,7 +1456,7 @@ jobs:
 
       # The TypeScript toolchain, as typescript-tier2.yml provisions it. tier1.languages names
       # typescript (cleat#4185), so scripts/tier-gate.sh --typescript checks node, cargo, the
-      # wasm32-wasip1 target, javy and esbuild and FAILS on any that is missing. D6 in tiers.yaml
+      # wasm32-wasip1 target, javy, esbuild and typescript and FAILS on any that is missing. D6 in tiers.yaml
       # records the price: npm, the sha256-pinned javy release and crates.io become release blockers.
       - name: Setup Rust + wasm32-wasip1
         if: github.event_name != 'merge_group'
@@ -1613,7 +1613,7 @@ jobs:
 
       # The TypeScript toolchain, as typescript-tier2.yml provisions it. tier1.languages names
       # typescript (cleat#4185), so scripts/tier-gate.sh --typescript checks node, cargo, the
-      # wasm32-wasip1 target, javy and esbuild and FAILS on any that is missing. D6 in tiers.yaml
+      # wasm32-wasip1 target, javy, esbuild and typescript and FAILS on any that is missing. D6 in tiers.yaml
       # records the price: npm, the sha256-pinned javy release and crates.io become release blockers.
       - name: Setup Rust + wasm32-wasip1
         if: github.event_name != 'merge_group'

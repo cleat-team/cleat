@@ -111,6 +111,41 @@ var workflowsSubtreeRoute = &apiRoute{
 			requestBody: jsonRequestBody("CancelRequest", true),
 		},
 		{
+			// cleat#3552 S5c-1. Always guarded; /cancel above is untouched. The path is a literal second
+			// segment, so a worker whose table lacks this entry leaves it unmatched (a 404 with no
+			// `guarded`), which is how a caller tells an older worker from a refusal.
+			method: http.MethodPost, template: "/api/workflows/{id}/cancel-guarded", handlerName: "handleCancelGuarded",
+			examplePath: "/api/workflows/RUN/cancel-guarded", auth: authTenant,
+			tags: []string{"workflows"}, summary: "Cancel a run, refused unless the tenant is still the incarnation the key authenticated as, and refusing a run in its defer phase or a suspended tenant's",
+			match: matchRoute(http.MethodPost, "", "cancel-guarded"),
+			serve: func(s *apiServer, c *routeCall) { s.handleCancelGuarded(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The cancellation was requested or performed (200), exactly as `/cancel` "+
+					"does it. `status` names the outcome; `workflow_id`/`forwarded_from` appear when the verb "+
+					"was forwarded to the end of a continued run. `guarded` is always true.",
+					refSchema("GuardedSettleReplyWire"), guardedIncarnationHeaders()),
+				"400": jsonBodyResponse("An unknown, missing or null field, an incarnation below 1, or data after the object. "+
+					"Nothing was written. `guarded` is always true.", refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"403": jsonBodyResponse("`detail` is `incarnation_unauthenticated`: the key's resolution reported no incarnation "+
+					"(a worker without `--require-auth` has no key), so the cancel cannot be guarded. Nothing was written. `guarded` is always true.",
+					refSchema("GuardedErrorWire"), nil),
+				"404": jsonBodyResponse("No such run, a run of another tenant's, or an internal run: one body for "+
+					"all three. `guarded` is always true.", refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"409": jsonBodyResponse("Refused, and nothing was written. `detail` is `incarnation_moved` (the key and the body "+
+					"name different incarnations, refused before any transaction, or the tenant row, read under its lock, is "+
+					"not the incarnation the key authenticated as or is gone), `state_conflict` (the run is "+
+					"settled), `defer_phase_in_progress` (the run is `terminating`, or a claimed defer segment "+
+					"is running) or `tenant_suspended`. `guarded` is always true.",
+					refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"413": jsonBodyResponse("The body is over the signal body bound. `guarded` is always true.", refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+				"501": jsonBodyResponse("Nothing was written. On MySQL there is no `detail`; otherwise `detail` is "+
+					"`incarnation_lock_unavailable`: this worker cannot take the tenant lock where the run is "+
+					"(a sharded worker, or the function absent from that database). `guarded` is always true.",
+					refSchema("GuardedErrorWire"), guardedIncarnationHeaders()),
+			},
+			requestBody: jsonRequestBody("CancelGuardedRequest", true),
+		},
+		{
 			method: http.MethodPost, template: "/api/workflows/{id}/retry", handlerName: "handleWorkflowRetry",
 			examplePath: "/api/workflows/RUN/retry", auth: authTenant,
 			tags: []string{"workflows"}, summary: "Retry a dead-lettered run",

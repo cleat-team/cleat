@@ -52,6 +52,8 @@ type tenantRotation struct {
 	incomplete bool
 	// ticked is set once recordTick has run: the rotating claim really ran, not the fallback.
 	ticked bool
+	// total is the tenant-list length the last recordTick was given, 0 until one has run (cleat#4712).
+	total int
 }
 
 // recordTick accounts one rotating tick. A tick that found work resets the streak. An empty tick
@@ -61,6 +63,7 @@ func (r *tenantRotation) recordTick(visited, total int, foundWork bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ticked = true
+	r.total = max(total, 0)
 	if foundWork {
 		r.visited, r.incomplete = 0, false
 		return
@@ -79,6 +82,14 @@ func (r *tenantRotation) passIncomplete() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.incomplete
+}
+
+// count is the tenant-list length the last rotating tick saw; 0 means unknown (no tick yet, or an empty
+// list). READ: Worker.effectiveIdlePassPeriod, which scales --idle-pass-period-per-tenant by it.
+func (r *tenantRotation) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.total
 }
 
 // active reports whether the rotating claim has run at least once.

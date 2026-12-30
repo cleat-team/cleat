@@ -20,10 +20,11 @@ import (
 //
 // Why this is a source guard rather than a test that runs the code:
 //
-// Whether the poller reaches that select at all is a timing accident. On an idle
-// machine the trap lands in errCh before the first 100µs backoff elapses and an
-// earlier select catches it, so the defect is invisible. Measured 2026-09-01
-// with the fix removed:
+// Whether the poller reached that select at all was a timing accident. Until
+// cleat#5288 the poller first waited 100µs; on an idle machine the trap landed
+// in errCh before that elapsed and an earlier select caught it, so the defect
+// was invisible. Measured 2026-09-01, with that wait still in place and the fix
+// removed:
 //
 //	TestInitModuleReportsATrappingStart, default GOMAXPROCS   0 failures / 40
 //	TestInitModuleReportsATrappingStart, -cpu 1               4 failures / 200

@@ -45,6 +45,25 @@ var (
 	// deployed to a worker.
 	ErrLibraryPluginsUnmet = errors.New("the bundle declares plugins that no worker has registered")
 
+	// ErrLibraryCapabilitiesUnmet: 422 carrying the worker's detail code
+	// "library_capabilities_unmet" (cleat#5260). A core member requires a call no worker in the
+	// pool has ever served, and an install has no override. The error is an
+	// *UnmetLibraryCapabilitiesError, which carries the list. It clears once a worker that
+	// serves the calls has registered. Nothing was written.
+	ErrLibraryCapabilitiesUnmet = errors.New("the bundle requires calls that no worker in the pool serves")
+
+	// ErrLibraryCapabilityAdmissionUnavailable: 501 carrying the detail code
+	// "capability_admission_unavailable". The worker could not read the pool capability record,
+	// so it could not tell whether the bundle's calls are served and admitted nothing. Unlike
+	// ErrLibraryInstallUnsupported, retrying may help.
+	ErrLibraryCapabilityAdmissionUnavailable = errors.New("the worker could not read the pool capability record, so the install was not admitted")
+
+	// ErrLibraryCapabilitySetUnderivable: 501 carrying the detail code
+	// "capability_required_set_unavailable". The worker could not derive a member's required
+	// capability set. That is a fault in the worker, not in the bundle, and retrying will not
+	// help.
+	ErrLibraryCapabilitySetUnderivable = errors.New("the worker could not derive a member's required capability set, so the install was not admitted")
+
 	// ErrLibraryInstallBadRequest: 400. Either the library name or bundle version is not
 	// valid, or the bundle declares exposure `public` and the operator has not opted this
 	// tenant in. The worker uses one status for both, so tell them apart by the message in
@@ -57,7 +76,9 @@ var (
 
 	// ErrLibraryInstallUnsupported: 501. This deployment cannot install libraries, by design:
 	// a sharded deployment does not (owner decision D55, cleat#3606) and MySQL does not (D41).
-	// Retrying never helps.
+	// Retrying never helps. A 501 that carries one of the two capability-admission detail codes
+	// is NOT this: see ErrLibraryCapabilityAdmissionUnavailable and
+	// ErrLibraryCapabilitySetUnderivable.
 	ErrLibraryInstallUnsupported = errors.New("this deployment cannot install workflow libraries")
 
 	// ErrLibraryRouteMissing: any 404 WITHOUT that detail code, so one the install handler did
@@ -73,6 +94,14 @@ var (
 // for a bundle that is not published (cmd/cleat-worker/library_install.go, which pins it).
 const libraryBundleNotFoundDetail = "library_bundle_not_found"
 
+// The detail codes the install handler puts on its capability refusals (cleat#5260;
+// cmd/cleat-worker/library_install.go pins them).
+const (
+	libraryCapabilitiesUnmetDetail     = "library_capabilities_unmet"
+	libraryCapabilityAdmissionDetail   = "capability_admission_unavailable"
+	libraryCapabilityRequiredSetDetail = "capability_required_set_unavailable"
+)
+
 // InstalledLibraryMember is one definition an install wrote or refreshed.
 type InstalledLibraryMember struct {
 	Name     string `json:"name"`
@@ -87,6 +116,57 @@ type InstallLibraryResult struct {
 	BundleVersion         string                   `json:"bundle_version"`
 	PreviousBundleVersion string                   `json:"previous_bundle_version,omitempty"`
 	Members               []InstalledLibraryMember `json:"members"`
+	// CapabilityCheck is non-nil when a member's required capability set could not be judged
+	// (a component, say) and the member was installed without that check.
+	CapabilityCheck *CapabilityCheck `json:"capability_check,omitempty"`
+}
+
+// CapabilityCheck is the worker's declared body for an artefact whose required capability set
+// could not be judged: Status is "unmeasured" and Reason says why, naming the member.
+type CapabilityCheck struct {
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+// MissingLibraryCapability is one unmet requirement of one member of a bundle.
+type MissingLibraryCapability struct {
+	// ID is the call id, such as "call.cleat_complete".
+	ID string `json:"id"`
+	// Code is "tier-lacks-capability" (no worker has served it) or "disabled-by-deployment".
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+	// RequiredBy names the member that requires the id.
+	RequiredBy string `json:"required_by"`
+}
+
+// UnmetLibraryCapabilitiesError is the 422 an install answers when a core member requires calls
+// no worker has served. It matches ErrLibraryCapabilitiesUnmet with errors.Is, and a caller
+// gets the list with errors.As.
+type UnmetLibraryCapabilitiesError struct {
+	// Missing lists every unmet requirement, not the first.
+	Missing []MissingLibraryCapability
+	// Truncated is true when the worker's reply was longer than this client reads (4096
+	// bytes) and the list could not be decoded. Missing is then empty or short, and "nothing
+	// is missing" is NOT what that means.
+	Truncated bool
+	// Message is the worker's own sentence.
+	Message string
+
+	upstream *UpstreamStatusError
+}
+
+func (e *UnmetLibraryCapabilitiesError) Error() string {
+	if e.Truncated {
+		return fmt.Sprintf("%s (the list of missing capabilities was cut off by the %d-byte read limit): %s",
+			ErrLibraryCapabilitiesUnmet.Error(), doRequestErrorBodyLimit, e.upstream.Error())
+	}
+	return ErrLibraryCapabilitiesUnmet.Error() + ": " + e.Message
+}
+
+// Unwrap lets errors.Is match ErrLibraryCapabilitiesUnmet and errors.As reach the
+// *UpstreamStatusError.
+func (e *UnmetLibraryCapabilitiesError) Unwrap() []error {
+	return []error{ErrLibraryCapabilitiesUnmet, e.upstream}
 }
 
 // MissingPlugin is one unmet plugin dependency of a bundle.
@@ -186,6 +266,12 @@ func classifyLibraryInstall(up *UpstreamStatusError) error {
 	case http.StatusConflict:
 		return fmt.Errorf("%w: %w", ErrLibraryDefinitionCollision, up)
 	case http.StatusNotImplemented:
+		switch installDetail(up.Body) {
+		case libraryCapabilityAdmissionDetail:
+			return fmt.Errorf("%w: %w", ErrLibraryCapabilityAdmissionUnavailable, up)
+		case libraryCapabilityRequiredSetDetail:
+			return fmt.Errorf("%w: %w", ErrLibraryCapabilitySetUnderivable, up)
+		}
 		return fmt.Errorf("%w: %w", ErrLibraryInstallUnsupported, up)
 	case http.StatusNotFound:
 		// Only the install handler writes the detail code, so its presence means the handler
@@ -199,9 +285,51 @@ func classifyLibraryInstall(up *UpstreamStatusError) error {
 		}
 		return fmt.Errorf("%w: %w", ErrLibraryRouteMissing, up)
 	case http.StatusUnprocessableEntity:
+		if isCapabilityRefusal(up.Body) {
+			return unmetLibraryCapabilities(up)
+		}
 		return unmetLibraryPlugins(up)
 	}
 	return up
+}
+
+// installDetail returns the top-level detail code of a refusal body, or "" when the body does
+// not decode or has none.
+func installDetail(body []byte) string {
+	var e struct {
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return ""
+	}
+	return e.Detail
+}
+
+// isCapabilityRefusal says whether a 422 is the capability refusal. The worker writes the detail
+// first (a Go map is encoded key-sorted, and "detail" sorts before "error" and
+// "missing_capabilities"), so a body cut at doRequest's read limit still carries it; that body
+// does not decode, which is why the fallback reads the bytes. The plugin refusal carries no
+// detail, so it never matches.
+func isCapabilityRefusal(body []byte) bool {
+	if installDetail(body) == libraryCapabilitiesUnmetDetail {
+		return true
+	}
+	return bytes.Contains(body, []byte(`"detail":"`+libraryCapabilitiesUnmetDetail+`"`))
+}
+
+func unmetLibraryCapabilities(up *UpstreamStatusError) error {
+	var parsed struct {
+		Error   string                     `json:"error"`
+		Missing []MissingLibraryCapability `json:"missing_capabilities"`
+	}
+	if err := json.Unmarshal(up.Body, &parsed); err != nil {
+		return &UnmetLibraryCapabilitiesError{
+			Truncated: len(up.Body) >= doRequestErrorBodyLimit,
+			Message:   strings.TrimSpace(string(up.Body)),
+			upstream:  up,
+		}
+	}
+	return &UnmetLibraryCapabilitiesError{Missing: parsed.Missing, Message: parsed.Error, upstream: up}
 }
 
 func unmetLibraryPlugins(up *UpstreamStatusError) error {

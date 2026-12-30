@@ -150,7 +150,7 @@ a real overcommit of the memory budget, and that is what an eviction must prove 
 **Build only if** a real worker, over a metrics window of at least a day, shows memory refusals
 that are material in absolute terms (a refusal share of the waits that reached the budget check,
 `parks + held + memory + code` attempts, and a count of replays that cost something) **and** the
-held waits' durations are measured as spread (the `duration_ms` in the sleep events), **and**
+held waits' durations are measured as spread (`cleat_resident_hold_duration_seconds`; on the worker path a sleep records no event, so there is no `duration_ms` to read, `engine/durablecalls.go` `DurableSleep`), **and**
 raising the budget is not available. Then replay the measured duration distribution through
 `loss.py` at that worker's C to get the absolute suspensions saved (this needs `loss.py` extended:
 `draw` today offers only its three built-in distributions, fixed, uniform and exp), and build only
@@ -159,6 +159,40 @@ if that is worth the four races above. The thing to prove first is that the case
 **Follow-up:** this memo does not file one. The refusal is not shown to be frequent and material on
 a real worker, which is the condition for filing. A follow-up issue is needed to obtain the
 real-worker metrics window above.
+
+## Collecting the data window (cleat#5049)
+
+Instrumentation only: this section says which series an operator reads, on any real worker, to obtain the window the "Build only if" paragraph asks for. It adds no policy and
+changes no admission or refusal behaviour. Labels: **READ** = from the code at the commit that added it; **UNMEASURED** = no real worker has run this window, so every query below is
+unrun against a real scrape (the three new series are exercised by unit tests on a fake clock only).
+
+**Method.** One worker, residency on, at least one day, a stated scrape interval. Record with the window every `--resident-*` flag (`--resident-max-runs`,
+`--resident-memory-percent`, `--resident-memory-budget-mb`, `--resident-window-floor`, `--resident-window-cap`, `--resident-replay-multiplier`, `--resident-replay-fixed`,
+`--resident-replay-per-event`) and `--wasm-wall-clock-ceiling`: the floor, cap and multiplier export no series and decide which waits are held at all. `<W>` below is the window, `1d` for a day.
+
+**Preconditions. A window that fails one is reported UNMEASURED with the reason, never as 0:**
+
+- Residency on throughout: `min_over_time(cleat_resident_memory_budget_bytes[<W>])` is present and above 0. A worker with residency off exports no residency series, so an empty result is not "0 refusals".
+- No restart: `sum(resets(cleat_resident_parks_total[<W>])) + sum(resets(cleat_resident_refusals_total[<W>])) == 0`.
+- Coverage: `count_over_time(cleat_resident_memory_budget_bytes[<W>])` samples, times the scrape interval in seconds, is at least 82800 (23 h). At a 30 s interval that is at least 2760 samples; report the covered hours.
+- A zero denominator is UNMEASURED, not a 0% share.
+
+| # | #5049 item | series and query | status |
+|---|---|---|---|
+| 1a | memory refusals, absolute | `sum(increase(cleat_resident_refusals_total{reason="memory"}[<W>]))` | answerable before this change |
+| 1b | share of attempts that reached the budget check | the query above divided by `sum(increase(cleat_resident_parks_total[<W>])) + sum(increase(cleat_resident_refusals_total{reason=~"memory\|code"}[<W>]))` | answerable before this change |
+| 2 | occupancy | `max_over_time((cleat_resident_memory_charged_bytes / cleat_resident_memory_budget_bytes)[<W>:])`, `quantile_over_time(0.95, (cleat_resident_memory_charged_bytes / cleat_resident_memory_budget_bytes)[<W>:])`, time near the ceiling `avg_over_time((cleat_resident_memory_charged_bytes / cleat_resident_memory_budget_bytes >= bool 0.9)[<W>:30s])`, and `max_over_time(cleat_resident_runs[<W>])` against `--resident-max-runs` | answerable before this change, as sampled |
+| 3 | held-wait duration spread | `sum by (le, kind) (increase(cleat_resident_hold_duration_seconds_bucket{outcome=~"deadline\|woke\|update"}[<W>]))` (the bucket counts `loss.py` needs) and `histogram_quantile(0.5\|0.9\|0.99, <that>)` | **new** |
+| 4 | replay cost | events per refusal `increase(cleat_resident_refused_history_events_total{reason="memory"}[<W>]) / increase(cleat_resident_refusals_total{reason="memory"}[<W>])`, and for evictions `increase(cleat_resident_evicted_history_events_total[<W>]) / increase(cleat_resident_evictions_total[<W>])` | **new**, an estimate input |
+| 4b | distinct refused runs | none | cannot be had with bounded labels |
+
+Notes per row:
+
+- **1b.** The admission switch tests draining, then count, then memory, then code, so a wait reached the budget check if it was refused for `memory` or `code` or was admitted (READ, `ResidentRun.Wait` in `engine/resident.go`). A park is counted when the hold ENDS, so a hold open at the window's end is missing and one admitted before its start but ended inside it is extra: each edge errs by at most `cleat_resident_runs` at that instant.
+- **2.** Sampled by scrapes: a peak between two scrapes is invisible (UNMEASURED by design). `--resident-max-runs` is not exported; read it from the worker's configuration.
+- **3.** Only HELD waits are in it: a refused wait's duration is not observed. It is observed from admission to the end of the hold, before the worker's wake gate, with the set's own clock. `outcome="deadline"` holds equal the wait's remaining time at admission; `evicted`, `cancelled` and `recheck_failed` are truncated, so they are excluded from the spread (read them separately with `outcome=~"evicted|cancelled|recheck_failed"` for how early holds end). The quantiles pool the `deadline`, `woke` and `update` outcomes of one `kind`; add `outcome` to the `by` list to separate them. The top finite bucket is 3600 s: a `--resident-window-cap` above an hour saturates, and a quantile that falls in `+Inf` reads 3600. The series appears on the first hold (a histogram cannot start at 0): `increase(cleat_resident_parks_total[<W>]) == 0` means no holds, and parks above 0 with the histogram absent is UNMEASURED (an older worker, or an exporter fault).
+- **4.** `EventCount` is the run's history length when it was claimed, so the counters are a lower bound on what the replay re-reads: events the run appended in that segment before the refusal are not counted. Estimated replay seconds are refusals times `--resident-replay-fixed` (measured 0.44 to 0.67 s for a minimal guest) plus events times `--resident-replay-per-event` (default 0, UNMEASURED). It is an **estimate**: `cleat_replay_duration_seconds` has no cause label and the replay happens on a later claim, possibly on another worker, so the replay actually spent after a refusal is not attributed. Each refusal causes at most one replay (a refusal suspends the run), so refusals bound the replays it caused. Replays after a `recheck_failed` hold (`cleat_resident_parks_total{outcome="recheck_failed"}`) or a wake-gate error are outside these counters. A NaN from the ratio is a zero denominator: UNMEASURED.
+- **4b.** A run is refused once per segment, but whether the same run is refused again on its next claim needs either a per-run label (unbounded) or state that survives a suspension whose next claim may be on another worker. Neither is added. What would settle it is a persisted per-refusal marker in the store, a schema change; it is not in this change.
 
 ## Not measured, and why
 

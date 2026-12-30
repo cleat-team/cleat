@@ -116,17 +116,17 @@ The admin API provides a `/api/admin/drain` endpoint. When a worker receives a
 database but continues executing its currently claimed in-flight workflows.
 
 The endpoint does not exist unless the worker was started with `--enable-admin-api`
-(it answers 404), and while that flag is on any authenticated API key can call it. The
-calls below need `-H "Authorization: Bearer $CLEAT_API_KEY"` when authentication is on, which it is by
-default. Read [The admin API](admin-api.md) before enabling it.
+(it answers 404), and while that flag is on only an operator credential can call it: a tenant key gets `403`.
+The calls below need `-H "Authorization: Bearer $CLEAT_OPERATOR_KEY"` (an admin-scoped operator key) when
+authentication is on, which it is by default. Read [The admin API](admin-api.md) before enabling it.
 
 ```bash
 # Drain a specific worker (by address)
-curl -X POST http://blue-worker-1:8080/api/admin/drain
+curl -X POST -H "Authorization: Bearer $CLEAT_OPERATOR_KEY" http://blue-worker-1:8080/api/admin/drain
 
 # Drain all workers in the blue pool (using orchestrator-aware addressing)
 for worker in blue-worker-1 blue-worker-2 blue-worker-3; do
-    curl -X POST "http://$worker:8080/api/admin/drain"
+    curl -X POST -H "Authorization: Bearer $CLEAT_OPERATOR_KEY" "http://$worker:8080/api/admin/drain"
 done
 ```
 
@@ -356,7 +356,7 @@ Use the admin API or SIGTERM to drain the green pool:
 ```bash
 # Drain each green worker
 for worker in green-worker-1 green-worker-2 green-worker-3; do
-    curl -X POST "http://$worker:8080/api/admin/drain"
+    curl -X POST -H "Authorization: Bearer $CLEAT_OPERATOR_KEY" "http://$worker:8080/api/admin/drain"
 done
 
 # Or send SIGTERM to the green pool
@@ -457,7 +457,7 @@ spec:
               - -c
               - |
                 # Signal drain to the worker via the admin API
-                curl -X POST http://localhost:8080/api/admin/drain
+                curl -X POST -H "Authorization: Bearer $CLEAT_OPERATOR_KEY" http://localhost:8080/api/admin/drain
                 # Wait for drain to complete or timeout
                 sleep 60
 ```

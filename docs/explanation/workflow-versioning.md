@@ -11,9 +11,23 @@ Workflow versions are monotonic integers (1, 2, 3, ...). Each `(name, version)`
 pair identifies a specific WASM binary in the `workflow_defs` table. Workflow
 instances are pinned to their `def_version` at creation time and never change.
 
-Deploying a new version is `INSERT INTO workflow_defs`, not a service
-deployment. Workers are a stable runtime that loads the right WASM blob for
-each instance.
+Deploying a new version writes a row, not a service deployment: a deploy is an
+upsert on `(tenant, name, version)`, so a new version adds a row and a redeploy
+of an existing version updates it. Workers are a stable runtime that loads the
+right WASM blob for each instance.
+
+A redeploy of identical bytes is harmless and still updates the version's deploy
+options. A redeploy of different bytes onto a version that still has open runs
+is refused, because those runs replay their recorded history under whatever
+bytes the version holds, and replacing the bytes under a live run can make it
+diverge (cleat#3497). One case is let through: when the old and the new build
+carry the same non-empty `source_digest` (a Python rebuild of unchanged source,
+which is not byte-reproducible), the redeploy succeeds and keeps the bytes
+already deployed (cleat#4545). To change the code that open runs will see, build
+a higher version and let them keep their original code. A direct database
+deploy can override the refusal with `--force`; the worker's upload API answers
+`409` instead. See
+[Choose a direct database or worker target](../how-to/deploy-workflows.md#choose-a-direct-database-or-worker-target).
 
 ## Deployment tags (channels)
 
@@ -52,6 +66,15 @@ as `{"tag":"stable","version":5}`. Remove it with
 When a parent workflow spawns a child, the engine resolves which version of the
 child to use. The policy is embedded in the parent's WASM metadata at build
 time (in the `cleat.metadata` custom section).
+
+**The default.** A build with no `--channel` and no target (`--db`, `--worker-url`
+and the other ways of naming one) embeds the `latest` policy, whatever the
+`cleat.lock` holds. A parent built that way takes the newest non-deprecated
+child version each time it creates a child, including a parent that is already
+running, unless the code names a version or a runtime override applies (see the
+resolution priority below). With a target set, the default is `--channel stable`.
+For production, choose one deliberately: `--channel stable` to follow a tag you
+move, or `--channel frozen` to pin the versions known at build time.
 
 ### Available policies
 
@@ -92,7 +115,7 @@ The `--channel` flag determines both:
 - Which versions are resolved into `ChildVersions` in the WASM metadata
 - What `ChildBindingPolicy` is embedded (controls runtime behavior)
 
-**Default**: `--channel stable` when `--db` is provided, `--channel latest` otherwise.
+**Default**: `--channel stable` when a target, such as `--db` or `--worker-url`, is set, `--channel latest` otherwise.
 
 The `--tenant` flag (or `CLEAT_TENANT_ID` env var) scopes all build-time database queries
 to a specific tenant. This is required in multi-tenant installations so that tag resolution
@@ -177,12 +200,11 @@ environment without affecting other workers.
 ### 2. Production: old parent uses old children (frozen)
 
 ```
-cleat build --channel stable
-# Then edit the cleat.lock and change policy to "frozen" before embedding
+cleat build --channel frozen
 ```
 
-There is no `--binding-policy` flag to set this directly at build time; the
-`cleat.lock` edit above is the only way to select `"frozen"` today.
+`--channel frozen` embeds the `frozen` policy and pins the child versions known at
+build time, read from `cleat.lock` or resolved through the target.
 
 With `"frozen"`, the parent workflow compiled as version 1 will always spawn
 child `Payment` version 3 (what was pinned at build time), even after

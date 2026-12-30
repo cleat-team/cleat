@@ -435,24 +435,28 @@ func TestArmImportsDropsExactlyTheNoArmIdentities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all := map[string]bool{"cleat_log": true, "cleat_uuid": true, "plugin_call": true}
-	for _, id := range []string{"cleat_child_workflow", "cleat_await_child", "cleat_poll_update", "cleat_complete_update", "cleat_interrupt_requested", "cleat_random"} {
+	all := map[string]bool{"cleat_log": true, "cleat_uuid": true, "plugin_call": true, "cleat_random": true, "cleat_side_effect": true}
+	for _, id := range []string{"cleat_child_workflow", "cleat_await_child", "cleat_poll_update", "cleat_complete_update", "cleat_interrupt_requested", "cleat_defer_phase"} {
 		all[id] = true
 	}
 	got := ArmImports(tree, "typescript", all)
-	want := map[string]bool{"cleat_log": true, "cleat_uuid": true, "plugin_call": true}
+	// `cleat_random` and `cleat_side_effect` stay: the guest has an arm for each since cleat#5219 and #5243.
+	want := map[string]bool{"cleat_log": true, "cleat_uuid": true, "plugin_call": true, "cleat_random": true, "cleat_side_effect": true}
 	if !maps.Equal(got, want) {
 		t.Errorf("ArmImports(typescript) = %v, want %v", got, want)
 	}
 	if !all["cleat_child_workflow"] {
 		t.Error("ArmImports changed its argument")
 	}
-	// Rust and Java link cleat_defer_phase for their own defer drain; NoArm says no arm calls it, so only that identity leaves their sets (cleat#5242).
-	for _, sdk := range []string{"rust", "java"} {
-		in := map[string]bool{"cleat_log": true, "cleat_defer_phase": true}
-		if got := ArmImports(tree, sdk, in); !maps.Equal(got, map[string]bool{"cleat_log": true}) {
-			t.Errorf("ArmImports(%s) = %v, want cleat_defer_phase dropped and cleat_log kept", sdk, got)
-		}
+	// Java has no NoArm entry since cleat#5210 gave it an arm for interrupt_requested (and cleat#5242 and #5243 for defer_phase and side_effect), so its
+	// import set comes back unchanged, cleat_interrupt_requested included.
+	in := map[string]bool{"cleat_log": true, "cleat_defer_phase": true, "cleat_side_effect": true, "cleat_interrupt_requested": true}
+	if got := ArmImports(tree, "java", in); !maps.Equal(got, in) {
+		t.Errorf("ArmImports(java) = %v, want its input unchanged (%v)", got, in)
+	}
+	// Rust has no NoArm entry either: its import set comes back unchanged, cleat_defer_phase included.
+	if got := ArmImports(tree, "rust", in); !maps.Equal(got, in) {
+		t.Errorf("ArmImports(rust) = %v, want its input unchanged (%v)", got, in)
 	}
 	if got := ArmImports(tree, "no-such-sdk", all); !maps.Equal(got, all) {
 		t.Errorf("an SDK with no NoArm entry must keep every import, got %v", got)
@@ -497,6 +501,14 @@ func TestOpTableRowsAreTheCSharpGuestsArms(t *testing.T) {
 		if _, ok := arms[op]; ok {
 			t.Errorf("op %s must have no arm in the C# guest (section 3.4), and the guest has one", op)
 		}
+	}
+	// `side_effect_recorded` and `side_effect` are two ops over two overloads of one method name, and the `h.SideEffect(` check above cannot tell them
+	// apart: the recorded arm passes a lambda (the Func<string> overload, which asks the host's lookup first) and the direct write passes the string.
+	if body := arms["side_effect"]; strings.Contains(body, "=>") {
+		t.Errorf("the side_effect arm passes a lambda to h.SideEffect, which is the Func<string> overload (side_effect_recorded's); the direct write takes the string")
+	}
+	if body := arms["side_effect_recorded"]; !strings.Contains(body, "=>") {
+		t.Errorf("the side_effect_recorded arm passes no lambda to h.SideEffect, so it is not the Func<string> overload that asks the host's lookup first")
 	}
 	plain, versioned := arms["continue_as_new"], arms["continue_as_new_versioned"]
 	if n := csharpCallArity(plain, "h.ContinueAsNew("); n != 1 {

@@ -66,15 +66,21 @@ func (e *RecoveryRefusedError) Error() string {
 
 func tenantSuspendedStmt(dialect string) string {
 	if dialect == DialectMSSQL {
-		return `SELECT suspended FROM admin.tenants WHERE tenant_id = @p1`
+		return `SELECT suspended, incarnation FROM admin.tenants WHERE tenant_id = @p1`
 	}
-	return `SELECT suspended FROM admin.tenants WHERE tenant_id = $1`
+	return `SELECT suspended, incarnation FROM admin.tenants WHERE tenant_id = $1`
 }
 
 // MintRecoveryKey mints a provisional key for a tenant that has no live key, and returns its secret, which
 // exists nowhere else. It is refused with a *RecoveryRefusedError, writing nothing, when the tenant is
 // suspended or holds any live key (permanent, or provisional and not yet lapsed).
-func (s *TenantStore) MintRecoveryKey(ctx context.Context, tenantID uuid.UUID, description string) (RecoveryKey, error) {
+//
+// A non-nil incarnation binds the mint to one incarnation of the tenant (cleat#3552 S5c-2b): it is compared
+// with the row's under the lock, and another is an *IncarnationMovedError with nothing minted. Without it a
+// caller that recovered "tenant T" could mint for a replacement that took T's id after T was dropped, and
+// hand a stranger's tenant's credential to the caller that meant the old one. Nil binds by id alone, as
+// before.
+func (s *TenantStore) MintRecoveryKey(ctx context.Context, tenantID uuid.UUID, description string, incarnation *int64) (RecoveryKey, error) {
 	if tenantID == uuid.Nil {
 		return RecoveryKey{}, ErrTenantNotFound
 	}
@@ -97,8 +103,17 @@ func (s *TenantStore) MintRecoveryKey(ctx context.Context, tenantID uuid.UUID, d
 		return RecoveryKey{}, err
 	}
 	var suspended bool
-	if err := tx.QueryRowContext(ctx, tenantSuspendedStmt(s.dialect), tenantID.String()).Scan(&suspended); err != nil {
+	var actual int64
+	if err := tx.QueryRowContext(ctx, tenantSuspendedStmt(s.dialect), tenantID.String()).Scan(&suspended, &actual); err != nil {
 		return RecoveryKey{}, err
+	}
+	// Compared before the suspended check, so a request for another incarnation learns nothing of this
+	// one's state, and after the lock, so the row it compares is the row it then writes under.
+	if err := compareDropIncarnation(incarnation, &actual); err != nil {
+		return RecoveryKey{}, err
+	}
+	if s.afterRecoveryCompare != nil {
+		s.afterRecoveryCompare()
 	}
 	if suspended {
 		return RecoveryKey{}, &RecoveryRefusedError{Reason: RecoveryRefusedSuspended}

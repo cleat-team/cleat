@@ -264,9 +264,12 @@ func (s *PostgresStore) readChildOutcome(ctx context.Context, runID string) (Chi
 	// a parent awaiting a child that exhausted its retries, or was
 	// terminated, or was cancelled, suspended, was re-claimed on its
 	// next_wake_at, replayed, got the same non-answer and suspended again,
-	// for the life of the deployment. Nothing pushes a parent awake early;
-	// the only wake is the timeout, so "the parent waits to be re-checked"
-	// and "the parent replays forever" are the same behaviour here.
+	// for the life of the deployment. Nothing pushed a parent awake early for
+	// a child that FAILED, was terminated or cancelled, and still does not
+	// (cleat#3782 wakes the parent for a child that was already settled when it
+	// suspended, and finalize_workflow_status wakes it for a child that finishes
+	// `done`), so for those the timeout is the wake, and "the parent waits to be
+	// re-checked" and "the parent replays forever" were the same behaviour here.
 	//
 	// A settled-but-not-done run's `result` column is never written --
 	// migration 053 routes finalize's payload to `error_msg` on that branch

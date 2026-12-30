@@ -440,5 +440,55 @@ func (p *Plugin) Migrations() []plugin.Migration {
 					ALTER TABLE audit_chain_heads ADD CONSTRAINT pk_audit_chain_heads_tenant PRIMARY KEY (tenant_id);
 			`,
 		},
+		{
+			// cleat#3884: an audit event's metadata is stored as written on MySQL, as it already is on SQL Server
+			// and, in digits, on PostgreSQL. audit_events.metadata stayed a JSON column when the event-triggers
+			// plugin converted its own (cleat#1622, cleat#3873), so a number outside what MySQL's JSON type keeps
+			// exactly was respelled in the stored text:
+			//
+			//     sent    {"x":123456789012345678901234567890}
+			//     stored  {"x": 1.2345678901234566e29}
+			//
+			// The chain hashes the STORED text (chain_store.go reads it back before hashing), so the chain stayed
+			// consistent while the record said a different number than the caller wrote. Converting the column
+			// does not change that for rows already stored: their digits were lost at write time and cannot be
+			// recovered, and the ALTER keeps each row's text exactly, which is what keeps them verifying. What
+			// changes is every write from here on.
+			//
+			// LONGTEXT with the CHECK that restores the validation the JSON type gave. The column was nullable with
+			// DEFAULT ('{}') and still is.
+			//
+			// A NEW VERSION, for the reason eventtriggers' step 13 gives: an UpMySQL added to a version MySQL has
+			// already recorded would never run on a database that has migrated.
+			//
+			// ONE ALTER, ONE COPY. The type change and the CHECK are one statement, so the table is rebuilt once;
+			// ADD CONSTRAINT ... CHECK asks for a copy on its own. ALGORITHM=COPY, LOCK=SHARED is stated outright:
+			// reads continue and writers wait for the copy, and the copy scales with the table. Measured 2026-12-27
+			// on MySQL 8.4.11 in a local arm64 container: 3.88 s for 500,000 rows of about 250 bytes, on a table
+			// that had the columns but not the secondary indexes of the real one, so a floor and not a forecast.
+			// audit_events is the plugin's largest table; size the window from its row count.
+			//
+			// Guarded on the column's current type, so a re-run after a crash between the ALTER and the version
+			// record does nothing (MySQL DDL is not transactional).
+			//
+			// Not TenantScoped: the policies come from versions 2 and 3, and this step touches neither tenant_id
+			// nor a policy.
+			Version:         5,
+			Up:              "",
+			DialectSpecific: "MySQL only: PostgreSQL's JSONB already keeps the digits and SQL Server's column is NVARCHAR(MAX), so neither has anything to do. cleat#3884.",
+			UpMySQL: `
+				SET @typ := (SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'audit_events' AND COLUMN_NAME = 'metadata');
+				SET @ddl := IF(@typ = 'json', 'ALTER TABLE audit_events MODIFY metadata LONGTEXT NULL DEFAULT (''{}''), ADD CONSTRAINT ck_audit_events_metadata CHECK (metadata IS NULL OR JSON_VALID(metadata)), ALGORITHM=COPY, LOCK=SHARED', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+			`,
+			// Reversal restores the JSON type and with it the narrowing: a value stored intact while this step was
+			// applied is rewritten by the ALTER itself, so this is lossy, and it changes what the chain's stored
+			// text is for any row that held such a number. It costs the same copy.
+			DownMySQL: `
+				SET @typ := (SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'audit_events' AND COLUMN_NAME = 'metadata');
+				SET @ddl := IF(@typ <> 'json', 'ALTER TABLE audit_events DROP CONSTRAINT ck_audit_events_metadata, MODIFY metadata JSON NULL DEFAULT (''{}''), ALGORITHM=COPY, LOCK=SHARED', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+			`,
+		},
 	}
 }

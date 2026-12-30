@@ -277,6 +277,8 @@ plugin calls would start hitting the cap), so the migration does not do it silen
 is written (`DurableCall`, plus the two no-wait awaits, since #4151 has merged), through a spec field, and a later, separately
 announced PR decides whether to widen it.
 
+**Update, 2026-12-27 (cleat#5108).** A WaitForEvent loop's claims, await slices and deliveries now count toward the cap too, and the cap refuses its next claim or slice (the claim before its function runs). A plain `plugin_call` and a timed `await_signals` outside that loop still do not. When replay ends the count is raised to the history's length, so a segment whose worker was lost is not under-counted.
+
 ---
 
 ## 6. Migration: small PRs, each checked

@@ -31,8 +31,10 @@ import (
 const DefaultCompactionThreshold = 1000
 
 // DefaultMaxCompactedEvents caps the number of compacted events stored in a
-// single compaction state JSONB. Beyond this limit, the oldest events are
-// truncated into a summary to keep the compaction state size bounded.
+// single compaction state JSONB, which keeps the state's size bounded. Compaction
+// stops filling a state at this number (cleat#5059): a state that dropped its
+// oldest events into a summary, as an earlier build's did past it, cannot be
+// replayed from its start.
 const DefaultMaxCompactedEvents = 10000
 
 // Event type codes for compact JSONB storage. Short int codes minimize
@@ -117,9 +119,17 @@ const (
 // Wrap ONLY a refusal decided from the data. A load, store, context or marshal
 // failure is transient and must never carry this.
 //
-// A third case (cleat#5050): a pass DEFERRED because it would front-truncate a run whose history still starts with a carried wait-deadline seed that has
-// an undecided entry. It writes nothing, and ends on its own once the run's recorded history passes the carried wait.
+// A third case (cleat#5059): the run's state holds the event cap untruncated, so the pass stops rather than drop the run's oldest events. It writes nothing
+// and recurs for the rest of the run; it also carries ErrCompactionAtCap.
 var ErrCompactionRefused = errors.New("compaction refused")
+
+// ErrCompactionAtCap is carried with ErrCompactionRefused when a run's compaction
+// state already holds DefaultMaxCompactedEvents events and was never truncated
+// (cleat#5059). Compacting more would drop the run's oldest events, and a run
+// without them cannot be replayed from its start. The history stays as it is. It
+// writes nothing, is expected, and recurs on every pass for the rest of the run,
+// so a caller that logs a refusal can tell it from one that needs attention.
+var ErrCompactionAtCap = errors.New("compaction state is at its event cap")
 
 var eventTypeToCode = map[EventType]int{
 	EventTypeCall:                  EventCodeCall,
@@ -218,8 +228,11 @@ type CompactionState struct {
 	// compacted without it; empty on a state written before that fix.
 	PrevChecksum string `json:"prev_checksum,omitempty"`
 
-	// Summary is populated when Events exceeds DefaultMaxCompactedEvents and is
-	// truncated. It records the truncation count for observability.
+	// Summary is populated on a state an earlier build truncated: it exceeded
+	// DefaultMaxCompactedEvents and its oldest events were dropped. It records
+	// how many, and Events then holds the steps Summary.TruncatedCount and up. A
+	// state is never truncated now (cleat#5059), and one that was cannot be
+	// replayed (validateReplayHistory).
 	Summary *TruncationSummary `json:"summary,omitempty"`
 
 	// StampedFrom is the index in Events of the first event that was captured by a build that carries the drain stamps (InDeferPhase, InDeferSegment) and a signal send's
@@ -245,8 +258,10 @@ func (cs *CompactionState) unstampedRecords() int {
 	return min(max(*cs.StampedFrom, 0), len(cs.Events))
 }
 
-// TruncationSummary records how many compacted events were truncated to keep
-// the compaction state JSONB size bounded.
+// TruncationSummary records how many compacted events an earlier build's
+// compaction dropped from the front of a state to keep its JSONB size bounded.
+// The dropped records exist nowhere, and this count is the whole of how a state
+// represents them.
 type TruncationSummary struct {
 	TruncatedCount int `json:"truncated_count"`
 }
@@ -470,6 +485,30 @@ func CompactWorkflowHistory(ctx context.Context, store WorkflowStore, workflowID
 		return fmt.Errorf("compact: load existing compaction state: %w", err)
 	}
 
+	// Room under the cap (cleat#5059). A state that holds DefaultMaxCompactedEvents
+	// cannot take another event without dropping its oldest, and a run whose
+	// oldest are dropped cannot be replayed from its start: the first calls'
+	// results exist nowhere. So a state that has not been truncated is never
+	// extended past the cap. This sits before the rows load, so a refused attempt
+	// reads nothing, and before the threshold return, which also writes nothing: a
+	// direct call over a state at the cap with few rows therefore returns this
+	// refusal where it once returned nil. The worker's candidate query never
+	// offers such a run (it offers runs with more rows than the threshold).
+	// A state an earlier build already truncated is past saving and compacts as it
+	// always did.
+	room := -1 // no limit: the state is already truncated
+	if truncatedCompactedEvents(prev) == 0 {
+		prevLen := 0
+		if prev != nil {
+			prevLen = len(prev.Events)
+		}
+		room = DefaultMaxCompactedEvents - prevLen
+		if room < 1 {
+			return fmt.Errorf("compact: workflow %s holds the %d-event compaction cap untruncated, so its history stays as it is (cleat#5059): %w: %w",
+				workflowID, DefaultMaxCompactedEvents, ErrCompactionRefused, ErrCompactionAtCap)
+		}
+	}
+
 	events, err := store.LoadEventHistory(ctx, workflowID)
 	if err != nil {
 		return fmt.Errorf("compact: load events: %w", err)
@@ -491,6 +530,13 @@ func CompactWorkflowHistory(ctx context.Context, store WorkflowStore, workflowID
 	if keepIdx < 1 {
 		return nil // nothing to remove
 	}
+	// Clamp to the room left under the cap, before keepStep is read, so the step
+	// the store deletes up to, the step the state records and the compaction_step
+	// column the candidate query reads are one number (cleat#3838). A pass below
+	// the cap is unchanged.
+	if room > 0 && keepIdx > room {
+		keepIdx = room
+	}
 	keepStep := events[len(events)-1].Step + 1
 	if keepIdx < len(events) {
 		keepStep = events[keepIdx].Step
@@ -508,19 +554,6 @@ func CompactWorkflowHistory(ctx context.Context, store WorkflowStore, workflowID
 	if err != nil {
 		// Not compacting is always safe; compacting wrongly is not.
 		return err
-	}
-
-	// cleat#5050. This pass would front-truncate, and the run's history still starts with a carried wait-deadline seed that has an undecided entry.
-	// Truncating now would drop the seed before the wait it is for has made its first claim, and a truncated state cannot be replayed to reach that
-	// claim (validateReplayStepDensity). The deferral ends on its own: once the run's recorded history holds more than path_len visible records, the
-	// claim that decides the entry exists, and the next pass truncates exactly as for any run. The check sits before anything is written, so a deferred
-	// pass writes nothing.
-	if truncatedCompactedEvents(cs) > truncatedCompactedEvents(prev) {
-		if pathLen, visible, undecided := undecidedCarry(prev, events); undecided {
-			return fmt.Errorf("compact: workflow %s: truncation deferred: its history starts with a carried wait-deadline seed (cleat#5050) "+
-				"whose wait has not made its first claim yet (%d visible records recorded, the wait is at %d); this is expected and ends "+
-				"when the run passes that point: %w", workflowID, visible, pathLen, ErrCompactionRefused)
-		}
 	}
 
 	// json.Marshal cannot fail for CompactionState's current field types (ints,
@@ -594,7 +627,8 @@ func isCompactionDeadlockError(err error) bool {
 // nil prev it builds the state for a first compaction.
 //
 // CompactedStep always means "the events for steps 0..CompactedStep-1 are in
-// Events" (less any truncated from the front), which is what a second
+// Events" (less any an earlier build truncated from the front, which leaves
+// steps T..CompactedStep+T-1 there), which is what a second
 // compaction has to preserve: a state built from the removed rows alone covers
 // only those, and the replay that rebuilds the prefix from it hands the guest
 // events from the wrong steps (cleat#3838).
@@ -904,14 +938,21 @@ func extractCompactionStateFrom(prev *CompactionState, events []EventRecord) (*C
 // buildFullHistoryFromCompaction reconstructs the full event history by
 // prepending virtual events reconstructed from the compaction state to the
 // tail events loaded from the database. This gives the engine a complete,
-// contiguous history for deterministic replay.
+// contiguous history for deterministic replay, from step 0 unless an earlier
+// build's compaction dropped the oldest events (see truncatedCompactedEvents).
 func buildFullHistoryFromCompaction(tail []EventRecord, cs *CompactionState) []EventRecord {
 	totalLen := len(cs.Events) + len(tail)
 	full := make([]EventRecord, 0, totalLen)
 
+	// A prefix record carries the step it was recorded at: Events[i] is step i
+	// plus the records an earlier build's compaction dropped from the front. With
+	// none dropped that is i, and the history is byte-identical to what it always
+	// was (cleat#5059).
+	truncated := truncatedCompactedEvents(cs)
+
 	for i, ce := range cs.Events {
 		rec := EventRecord{
-			Step:      i,
+			Step:      i + truncated,
 			EventType: codeToEventType[ce.Type],
 			// TimestampMs is restored for every event, mirroring the
 			// universal (not per-type) assignment in extractCompactionState.
@@ -1095,52 +1136,11 @@ func buildFullHistoryFromCompaction(tail []EventRecord, cs *CompactionState) []E
 	}
 
 	// Append tail events. Their Step fields already reflect their original
-	// positions, which align with the reconstructed array indices.
+	// positions, which continue from the last prefix record's. They align with
+	// the array indices only when nothing was dropped from the front; a history
+	// whose front was dropped cannot be replayed, and validateReplayHistory says so
+	// before any guest code runs.
 	full = append(full, tail...)
 
 	return full
-}
-
-// undecidedCarry reports whether this run's carry seed still has an entry no recorded claim has decided (cleat#5050). The seed is prev.Events[0] when the
-// run was compacted before and that state was never truncated, or events[0] when it was not compacted before. visible counts the run's recorded visible
-// records: prev's non-admin_action events, plus every loaded row that is not an operator audit row. An entry is decided once visible > its path_len,
-// because only the claim at visible index path_len can take it. Pure.
-func undecidedCarry(prev *CompactionState, events []EventRecord) (maxPathLen, visible int, undecided bool) {
-	var request string
-	var found bool
-	if prev != nil {
-		if prev.Summary != nil && prev.Summary.TruncatedCount > 0 {
-			return 0, 0, false // an older build's truncation dropped any seed: nothing left to protect
-		}
-		if len(prev.Events) > 0 && prev.Events[0].Type == eventTypeToCode[EventTypeAdminAction] && isCarrySeed(EventTypeAdminAction, prev.Events[0].Request) {
-			request, found = prev.Events[0].Request, true
-		}
-	} else if len(events) > 0 && isCarrySeed(events[0].EventType, events[0].Request) {
-		request, found = events[0].Request, true
-	}
-	if !found {
-		return 0, 0, false
-	}
-	waits, ok := parseWaitDeadlineCarry(request)
-	if !ok {
-		return 0, 0, false
-	}
-	for _, w := range waits {
-		if w.PathLen > maxPathLen {
-			maxPathLen = w.PathLen
-		}
-	}
-	if prev != nil {
-		for _, ce := range prev.Events {
-			if ce.Type != eventTypeToCode[EventTypeAdminAction] {
-				visible++
-			}
-		}
-	}
-	for i := range events {
-		if !isOperatorAuditRow(&events[i]) {
-			visible++
-		}
-	}
-	return maxPathLen, visible, visible <= maxPathLen
 }

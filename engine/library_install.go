@@ -79,6 +79,16 @@ type InstallLibraryRequest struct {
 	// declares `public` is refused for a tenant that has not opted in, the same way
 	// a deploy of such an artifact is.
 	TenantAllowsPublic bool
+	// RequiredCapabilities derives the call.* ids a member's published bytes require, as the
+	// deploy gate does (cleat#5260): the ids, or a non-empty unmeasuredReason when the set
+	// cannot be judged (a component, unparseable imports), or an error when it cannot be
+	// derived at all. The store runs it on every member's bytes and refuses the whole bundle,
+	// before any write, for an id the pool capability record does not show as served.
+	//
+	// nil is for tests only and runs NO admission; every production caller must set it. The
+	// engine cannot reach the contract registry that derives the set, which lives in the
+	// worker, so the worker passes the function in.
+	RequiredCapabilities func(wasmBytes []byte) (ids []string, unmeasuredReason string, err error)
 }
 
 // InstalledLibraryMember is one definition the install wrote or refreshed.
@@ -95,6 +105,11 @@ type InstallLibraryResult struct {
 	BundleVersion         string                   `json:"bundle_version"`
 	PreviousBundleVersion string                   `json:"previous_bundle_version,omitempty"`
 	Members               []InstalledLibraryMember `json:"members"`
+	// CapabilityCheck is set when a member's required capability set could not be judged
+	// and the member was admitted without that check (the deploy's §9.10 payload).
+	CapabilityCheck *CapabilityCheckPayload `json:"capability_check,omitempty"`
+	// UnmeasuredMembers names those members, for the route's WARN lines. Not on the wire.
+	UnmeasuredMembers []UnmeasuredLibraryMember `json:"-"`
 }
 
 // LibraryInstaller is implemented by a store that can install a library bundle.

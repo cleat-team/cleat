@@ -8,8 +8,8 @@
     "D0.registration"
   ],
   "na": {
-    "N.no-store": "n/a: registering a defer consults no store (engine/durablecalls.go:1105-1118), so there is no store whose absence a case could assert",
-    "V.desc": "n/a: the description is a label the SDK chooses (DurableDeferFunc and defer_func pass it) and the record carries; it is not compared on a replay and the host refuses none (engine/durablecalls.go:1074-1077)"
+    "N.no-store": "n/a: registering a defer consults no store (engine/durablecalls.go:1112-1125), so there is no store whose absence a case could assert",
+    "V.desc": "n/a: the description is a label the SDK chooses (DurableDeferFunc and defer_func pass it) and the record carries; it is not compared on a replay and the host refuses none (engine/durablecalls.go:1081-1084)"
   },
   "codes": {
     "0": {
@@ -25,7 +25,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:601)"
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:608)"
     },
     "7": {
       "na": "n/a: the answer is the short generated id, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
@@ -37,7 +37,7 @@
   "cases": [
     {
       "id": "defer/registers",
-      "why": "registering a defer answers its id, which the host mints from the guest step (`defer-<step>`, engine/durablecalls.go:1108), so the first registration of a run is `defer-0`; the run goes on to the later step. The replay answers the same id from the record and registers the defer again with no new access (R.recorded)",
+      "why": "registering a defer answers its id, which the host mints from the guest step (`defer-<step>`, engine/durablecalls.go:1115), so the first registration of a run is `defer-0`; the run goes on to the later step. The replay answers the same id from the record and registers the defer again with no new access (R.recorded)",
       "steps": [
         {
           "op": "defer"
@@ -106,7 +106,7 @@
     },
     {
       "id": "defer/defer-scaffold",
-      "why": "the defer rule (ABI.md section 2.10c) with a defer registration as X: in a defer segment whose stop is not armed the registration is answered and the guest goes on (D3.answers, engine/durablecalls.go:1086), and on a component, where the host runs the drain, a registration armed as the stop point is the last stoppable call and the first that is refused (D0.registration, engine/stop_at_last_stoppable.go:144-148; a core module returns from that arming at once, so the case is a component's only for that credit)",
+      "why": "the defer rule (ABI.md section 2.10c) with a defer registration as X: in a defer segment whose stop is not armed the registration is answered and the guest goes on (D3.answers, engine/durablecalls.go:1093), and on a component, where the host runs the drain, a registration armed as the stop point is the last stoppable call and the first that is refused (D0.registration, engine/stop_at_last_stoppable.go:144-148; a core module returns from that arming at once, so the case is a component's only for that credit)",
       "scaffold": "defer",
       "steps": [
         {

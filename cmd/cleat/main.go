@@ -1213,6 +1213,8 @@ func runDeploy(args []string) {
 	// cleat#3600 (owner D52): the explicit override of the plugin-dependency check.
 	fs.Bool("allow-missing-plugins", false, "deploy even though a plugin this binary depends on has never been registered by any worker (logged; a run that needs it is released until a worker carrying it registers)")
 	allowMissingCapabilities := fs.Bool("allow-missing-capabilities", false, "allow deployment when required capabilities are missing from the worker pool (worker only, logged and recorded)")
+	// cleat#5315: the explicit override of the worker's entry-point check.
+	allowNoEntryPoint := fs.Bool("allow-no-entry-point", false, "deploy a module whose metadata declares no entry point and which exports no handle_* function, because every start names its entry point (worker only, logged)")
 	force := fs.Bool("force", false, "replace the WASM of a version that has open runs and different bytes (a deliberate hot-fix: those runs will replay their history under the new code, and a running worker can keep the previous bytes for up to about 5 seconds after a replacement of the same length)")
 	fs.Parse(args)
 	if *maxMemoryMB < 0 || *maxMemoryMB > math.MaxInt32 {
@@ -1222,7 +1224,7 @@ func runDeploy(args []string) {
 
 	remainder := fs.Args()
 	if len(remainder) < 1 {
-		fmt.Fprintf(os.Stderr, "Usage: cleat deploy [--db <conn> | --worker-url <url>] [--name <name>] [--task-queue <queue>] [--max-history-length <n>] [--max-memory-mb <n>] [--force] [--allow-missing-plugins] [--allow-missing-capabilities] [--dry-run] <wasm-file>\n")
+		fmt.Fprintf(os.Stderr, "Usage: cleat deploy [--db <conn> | --worker-url <url>] [--name <name>] [--task-queue <queue>] [--max-history-length <n>] [--max-memory-mb <n>] [--force] [--allow-missing-plugins] [--allow-missing-capabilities] [--allow-no-entry-point] [--dry-run] <wasm-file>\n")
 		os.Exit(1)
 	}
 	wasmPath := remainder[0]
@@ -1246,6 +1248,10 @@ func runDeploy(args []string) {
 	} else {
 		if *allowMissingCapabilities {
 			err := unsupportedDeployOption("--allow-missing-capabilities requires a worker target")
+			os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
+		}
+		if *allowNoEntryPoint {
+			err := unsupportedDeployOption("--allow-no-entry-point requires a worker target")
 			os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
 		}
 		connStr = *dbFlag
@@ -2586,11 +2592,11 @@ func runSchedule(args []string) {
 		}
 		printScheduleTable(os.Stdout, schedules)
 		if _, onWorker := backend.(*workerScheduleBackend); onWorker {
-			for _, sch := range schedules {
-				if strings.Contains(sch.Name, "/") {
-					fmt.Fprintf(os.Stderr, "note: schedule %q cannot be enabled, disabled or deleted through the worker: its name contains '/' (#%d); use --db\n", sch.Name, issueSlashNames)
-				}
+			names := make([]string, len(schedules))
+			for i, sch := range schedules {
+				names[i] = sch.Name
 			}
+			scheduleWorkerNotes(os.Stderr, names)
 		}
 
 	case "delete":

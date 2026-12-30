@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
-	"sync"
 	"sync/atomic"
 )
 
@@ -128,10 +127,8 @@ func (b *wasmtimeBackend) acquireComponent(wasmBytes []byte) (*C.wasmtime_compon
 	// Compile once per key. Without this, N workflows resuming at the same moment
 	// on a cold cache would each pay the full compile and then each insert, which
 	// is the stampede compileLocks exists to prevent on the module path.
-	muI, _ := b.compileLocks.LoadOrStore(key, new(sync.Mutex))
-	mu := muI.(*sync.Mutex)
-	mu.Lock()
-	defer mu.Unlock()
+	release := b.compileLocks.acquire(key)
+	defer release()
 	if held, ok := cc.lru.loadHeld(key, cloneHeldComponent); ok {
 		return held.(*C.wasmtime_component_t), nil
 	}

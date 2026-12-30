@@ -146,7 +146,9 @@ func provisionMayReach(method string, u *url.URL) bool {
 	}
 	// The last step of the handshake, and a tenant's suspension, which a drop requires first
 	// (cleat#3552, B3a): POST /api/admin/tenants/<id>/{confirm,suspend}. NOT resume: a provisioner
-	// that could clear the flag could lift a suspension an operator made. The id must be in
+	// that could clear the flag could lift a suspension an operator made. The drained pair,
+	// suspend-drained and drop-drained (S5c-2b), are the guarded forms of suspend and the drop and are
+	// reached by the same keys; resume-drained is deliberately NOT here, for the reason resume is not. The id must be in
 	// the one canonical spelling (lower-case, hyphenated) so that the segment this gate saw is
 	// byte for byte the one the mux and the handler see. The gate says only that the KEY may
 	// reach the route; that it may act on THIS tenant (one its principal created) is the
@@ -170,7 +172,7 @@ func provisionMayReach(method string, u *url.URL) bool {
 	case !hasTail:
 		routeOK = method == http.MethodDelete
 	case method == http.MethodPost:
-		routeOK = tail == "confirm" || tail == "suspend" || tail == "drop-checked"
+		routeOK = tail == "confirm" || tail == "suspend" || tail == "suspend-drained" || tail == "drop-checked" || tail == "drop-drained"
 	case method == http.MethodGet || method == http.MethodPut:
 		resource, quota := strings.CutPrefix(tail, "quotas/")
 		routeOK = (quota && ValidQuotaResource(resource)) || (method == http.MethodGet && tail == "drop-plan")

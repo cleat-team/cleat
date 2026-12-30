@@ -1,7 +1,7 @@
 # Plugin Security Guide for Operators
 
 This guide covers the operational security procedures for running plugins in a
-cleat deployment. It builds on the [plugin security model](../plans/plugin-security-model.md)
+cleat deployment. It builds on the [plugin security model](../../explanation/security-model.md)
 design document and provides day-to-day operational guidance.
 
 > **Scope (2026-12-13, cleat#4940).** Cleat ships in-tree Go drivers compiled
@@ -1004,7 +1004,7 @@ according to your data breach policy. Provide:
    ALTER ROLE cleat_tenant_<uuid> CONNECTION LIMIT 3;
    ```
 
-3. Identify the problematic plugin from worker metrics (see [Monitoring](#9)).
+3. Identify the problematic plugin from worker metrics (see [Monitoring](#9-monitoring)).
 
 4. Deprecate the problematic version or reduce its capabilities.
 
@@ -1219,11 +1219,11 @@ Alert on any plugin-related workflow failures. These are always operator-actiona
 A plugin that implements `plugin.HasHealth` (`Health() error`) is polled every 10 seconds by the worker, off
 the request path, and a plugin that reports an error makes `/livez`, `/readyz` and `/healthz` answer 200
 with `"degraded": true` and the reason code `plugin_unhealthy`. The public bodies never name the plugin or
-quote its message; `GET /api/admin/health` does, when the worker runs with `--enable-admin-api` (any
-authenticated key can then read it; see docs/operations/admin-api.md):
+quote its message; `GET /api/admin/health` does for an operator credential, when the worker runs with `--enable-admin-api` (a
+tenant key gets only the five public facts, cleat#5297; see docs/operations/admin-api.md):
 
 ```
-GET /api/admin/health          (needs --enable-admin-api and an API key)
+GET /api/admin/health          (needs --enable-admin-api and an operator key)
 
 { "live": true, "ready": true, "degraded": ["plugin_unhealthy"],
   "plugins": { "audit-log": "audit-log lost 3 event(s) ..." }, ... }

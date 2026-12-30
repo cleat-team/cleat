@@ -198,6 +198,28 @@ func TestTheCSharpBuilderStampsTheNamesItsSourceUses(t *testing.T) {
 	}
 }
 
+// readCSharpBindings concatenates every packages/cleat-csharp/src/Bindings/HostCalls*.cs, sorted. The C# SDK's plugin-name methods used to
+// live in HostCalls.H.cs alone; the waits (cleat#5202) are in HostCalls.Wait.cs, and a reader fixed to one file would not see them, so its
+// agreement with plugindeps.Methods["csharp"] would be agreement about a file, not about the SDK. It fails if the glob selects nothing.
+func readCSharpBindings(t *testing.T, root string) string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(root, "packages", "cleat-csharp", "src", "Bindings", "HostCalls*.cs"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("cannot find the C# bindings HostCalls*.cs under %s (err=%v): a parse that finds nothing must not pass", root, err)
+	}
+	sort.Strings(files)
+	var sb strings.Builder
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("cannot read the SDK source %s: %v", f, err)
+		}
+		sb.Write(b)
+		sb.WriteString("\n")
+	}
+	return sb.String()
+}
+
 // T2. plugindeps.Methods is a hand-kept list of the SDK methods whose first parameter is the plugin's name.
 // Each SDK is read here, and a method the SDK declares that the list lacks fails the test: a new
 // plugin-call method added to an SDK would otherwise be invisible to the scan, and a call through it would
@@ -237,15 +259,17 @@ func TestPluginMethodTablesMatchTheSDK(t *testing.T) {
 		minimum  []string
 	}{
 		{"rust", read("crates/cleat-sdk/src/host_calls.rs"),
-			// `pub fn name<T..>(` or `pub fn name(`, whose first non-self parameter is named plugin / plugin_name.
-			regexp.MustCompile(`(?s)\bpub fn (\w+)\s*(?:<[^()]*>)?\s*\(\s*&?(?:self|mut self)\s*,\s*plugin(?:_name)?\s*:`),
+			// `pub fn name<T..>(` or `pub fn name(`, whose first non-self parameter is named plugin / plugin_name. A
+			// free function (the `coded_plugin_call` pair, which has no receiver) is read too: it reaches the raw
+			// import and takes the plugin name first, so a workflow can call it.
+			regexp.MustCompile(`(?s)\bpub fn (\w+)\s*(?:<[^()]*>)?\s*\(\s*(?:&?(?:self|mut self)\s*,\s*)?plugin(?:_name)?\s*:`),
 			nil, []string{"plugin_call", "plugin_call_streaming", "plugin_call_typed", "wait_for_event"}},
 		{"java", read("crates/cleat-java/src/main/java/cleat/HostCalls.java"),
 			regexp.MustCompile(`(?s)\bpublic\s+(?:<[^>]*>\s+)?[\w<>\[\], .?]+?\s+(\w+)\s*\(\s*String\s+pluginName\b`),
 			nil, []string{"pluginCall", "pluginCallStreaming", "pluginCallTyped", "waitForEvent"}},
-		{"csharp", read("packages/cleat-csharp/src/Bindings/HostCalls.H.cs"),
+		{"csharp", readCSharpBindings(t, root),
 			regexp.MustCompile(`(?s)\bpublic\s+[\w<>\[\], .?]+?\s+(\w+)\s*(?:<[^()]*>)?\s*\(\s*string\s+pluginName\b`),
-			nil, []string{"PluginCall", "PluginCallStreaming"}},
+			nil, []string{"PluginCall", "PluginCallStreaming", "WaitForEvent", "WaitForEventMs"}},
 		{"ts", read("packages/cleat-ts/groups/plugins.ts"),
 			regexp.MustCompile(`(?s)^\s{2}(\w+)\s*(?:<[^()]*>)?\s*\(\s*plugin\s*:`),
 			nil, []string{"pluginCall", "pluginCallStreaming", "waitForEvent"}},
@@ -427,10 +451,11 @@ func TestPluginMethodTablesMatchWhatReachesTheRawImport(t *testing.T) {
 				func(string) bool { return false })
 		}()},
 		{lang: "csharp", got: func() []string {
-			src := read("packages/cleat-csharp/src/Bindings/HostCalls.H.cs")
+			src := readCSharpBindings(t, root)
 			code := string(csharpCodeOnly([]byte(src)))
 			b := bodies(code, regexp.MustCompile(`\bpublic\s+[\w<>\[\], .?]+?\s+(\w+)\s*(?:<[^()]*>)?\s*\(`))
-			return fixpoint(b, []string{"IPluginImports.PluginCall", "IPluginImports.PluginCallStreaming"}, func(string) bool { return false })
+			return fixpoint(b, []string{"IPluginImports.PluginCall", "IPluginImports.PluginCallStreaming",
+				"IDurableWaitImports.DurableWaitForEvent", "IDurableWaitImports.DurableWaitForEventResumable"}, func(string) bool { return false })
 		}()},
 	} {
 		t.Run(c.lang, func(t *testing.T) {

@@ -11,7 +11,7 @@
   "na": {
     "L.response.over": "n/a: this call's response is a fixed-size id or a bare word, with no host-supplied variable string, so there is nothing that could exceed the response ceiling",
     "S.value": "n/a: this call returns no value (`returns_word`): the engine reports success as a word with no payload, so there is no value to observe",
-    "N.no-store": "n/a: with no signal store selected the engine answers success silently (engine/signaller.go:669-675), so there is no message a case could assert",
+    "N.no-store": "n/a: with no signal store selected the engine answers success silently (engine/signaller.go:681-687), so there is no message a case could assert",
     "V.target-run-id": "n/a: any target id is accepted as a parameter; a target that does not exist is the store's answer, reported as the not-found outcome (errSignalTargetNotFoundInt, engine/memory.go:149), not a refused parameter",
     "V.signal-name": "n/a: any string is a valid signal name; the host delivers it and never refuses it",
     "V.payload": "n/a: a payload is opaque text; the host records and delivers it without parsing it"
@@ -30,7 +30,7 @@
     },
     "5": {},
     "6": {
-      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:601); this call has no policy"
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); this call has no policy"
     },
     "7": {
       "na": "n/a: this call has no response buffer, so it has no output that could truncate"
@@ -167,7 +167,7 @@
     },
     {
       "id": "signal/diverge",
-      "why": "a signal's replay identity compares the signal name (engine/signaller.go:735-748), so the variant sends another name. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
+      "why": "a signal's replay identity compares the signal name (engine/signaller.go:747-760), so the variant sends another name. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
       "host": {
         "stores": [
           "signal"

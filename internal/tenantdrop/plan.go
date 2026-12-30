@@ -3,6 +3,7 @@ package tenantdrop
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // The pieces of a drop plan that are not a table list (cleat#3552, B3b-1b).
@@ -155,6 +156,15 @@ type Plan struct {
 	TenantID    string `json:"tenant_id"`
 	Name        string `json:"name"`
 	Suspended   bool   `json:"suspended"`
+
+	// Fence is the tenant row's drain_fence: a value of one global sequence that every resume moves and no
+	// suspend moves (cleat#3552, S5c-2a). It is reported for every real tenant, so it has no omitempty.
+	Fence int64 `json:"fence"`
+
+	// Now is the database's clock when the plan's header was read: clock_timestamp() on PostgreSQL,
+	// SYSUTCDATETIME() on SQL Server, in UTC and RFC 3339 in the JSON. A caller compares a deadline against
+	// this, never against its own clock.
+	Now time.Time `json:"now"`
 
 	// UnsettledRuns is the number of the tenant's runs that have not reached a terminal status. A
 	// drop requires it to be zero, because dropping removes a run that is still executing.
