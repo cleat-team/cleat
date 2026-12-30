@@ -1957,9 +1957,11 @@ func TestWebhookSecretRotationTakesEffectWithoutARestart(t *testing.T) {
 	handler := buildHandler(t, p, store)
 
 	var receivedSig string
+	var receivedHeader http.Header
 	var receivedPayload []byte
 	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedSig = r.Header.Get("X-Webhook-Signature")
+		receivedHeader = r.Header.Clone()
 		receivedPayload, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -1999,6 +2001,7 @@ func TestWebhookSecretRotationTakesEffectWithoutARestart(t *testing.T) {
 	if want := "sha256=" + hex.EncodeToString(mac.Sum(nil)); receivedSig != want {
 		t.Fatalf("before rotation: signed %q, want %q", receivedSig, want)
 	}
+	assertSignedAttempt(t, "before rotation", "before-rotation", receivedHeader, receivedPayload)
 
 	// Rotate. Same process, same *Plugin, no restart.
 	updateBody := `{"secret":"after-rotation"}`
@@ -2015,6 +2018,8 @@ func TestWebhookSecretRotationTakesEffectWithoutARestart(t *testing.T) {
 	if want := "sha256=" + hex.EncodeToString(mac.Sum(nil)); receivedSig != want {
 		t.Errorf("after rotation: signed %q, want %q -- rotation did not take effect without a restart", receivedSig, want)
 	}
+	// clew#1356 F-4: V2 follows the rotated secret too.
+	assertSignedAttempt(t, "after rotation", "after-rotation", receivedHeader, receivedPayload)
 }
 
 // TestTenantBCannotReadTenantAsWebhookSecretThroughTheRoute is the third

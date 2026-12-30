@@ -844,8 +844,10 @@ webhook's URL, `Content-Type: application/json`, with:
 | Header | Value |
 |---|---|
 | `X-Webhook-Signature` | `sha256=` and the lowercase hex HMAC-SHA256 of the request body, keyed with the webhook's secret |
+| `X-Webhook-Timestamp` | the time of this attempt in Unix seconds, decimal and UTC; new on every attempt, retries and redeliveries included |
+| `X-Webhook-Signature-V2` | `sha256=` and the lowercase hex HMAC-SHA256, keyed with the webhook's secret, of the exact `X-Webhook-Timestamp` value, a `.`, and the request body |
 | `X-Webhook-Event` | the `event_type` the workflow passed; it is the only thing `event_type` does |
-| `X-Webhook-Delivery` | the delivery's id, the same on every retry and redelivery; **not** covered by the signature |
+| `X-Webhook-Delivery` | the delivery's id, the same on every retry and redelivery; **not** covered by either signature |
 | `traceparent` | always set, carrying a trace originated for this delivery |
 
 The body is the `payload` the workflow passed, as the same JSON value. The bytes can differ: the
@@ -875,6 +877,24 @@ func verify(secret string, body []byte, header string) bool {
 
 The shell equivalent is `printf %s "$BODY" | openssl dgst -sha256 -hmac "$SECRET"`, whose hex output
 goes after `sha256=`.
+
+**Refuse replays with `X-Webhook-Signature-V2`.** `X-Webhook-Signature` is unchanged, so a verifier
+written against it keeps working, but it covers the body alone: a captured request verifies for as
+long as the secret is unchanged. To refuse a replay, verify V2 over the string
+`<X-Webhook-Timestamp>` + `.` + `<raw body>` (the header's exact decimal text, one ASCII dot, the
+bytes you received), refuse a timestamp outside a freshness window (±300 seconds, for example), and
+refuse a V2 value you have already accepted inside that window, keeping seen values for at least the
+window. A retry or a redelivery is a new attempt with its own timestamp and its own V2 over the same
+body, so it passes this check; to treat it as the same event, dedupe on `X-Webhook-Delivery`, which
+neither signature covers. Do not key the replay cache on `X-Webhook-Delivery` instead: it is not
+signed, so a replayer can change it and bypass the cache. The shell equivalent of the V2 check is
+`printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET"`.
+
+One limit of the V2 replay cache: V2 covers the timestamp (whole seconds) and the body, and nothing
+that tells two deliveries apart. Two different deliveries with byte-identical bodies attempted in the
+same second carry the same `X-Webhook-Timestamp` and the same V2, so a V2-keyed cache treats the second
+as a replay and drops it. A sender that needs such events kept apart makes the bodies differ, for
+example with an event id or a nonce in the payload.
 
 ## Installing community plugins
 

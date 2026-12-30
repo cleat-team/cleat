@@ -122,10 +122,12 @@ func TestSendWebhookDeliversWithTheConfiguredSecret(t *testing.T) {
 			// way it agrees with itself.
 			var receivedBody []byte
 			var receivedSig string
+			var receivedHeader http.Header
 			receiverDone := make(chan struct{}, 1)
 			receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				receivedBody, _ = io.ReadAll(r.Body)
 				receivedSig = r.Header.Get("X-Webhook-Signature")
+				receivedHeader = r.Header.Clone()
 				w.WriteHeader(http.StatusOK)
 				receiverDone <- struct{}{}
 			}))
@@ -187,7 +189,9 @@ func TestSendWebhookDeliversWithTheConfiguredSecret(t *testing.T) {
 			// clock, so the delivery created a moment ago must already be
 			// due; polling here would mask exactly the regression this
 			// assertion exists to catch.
+			sweepStart := time.Now().Unix()
 			attempted, succeeded, failed, err := p.processDeliveries(sweepCtx, ctx)
+			sweepEnd := time.Now().Unix()
 			if err != nil {
 				t.Fatalf("processDeliveries: %v", err)
 			}
@@ -232,6 +236,13 @@ func TestSendWebhookDeliversWithTheConfiguredSecret(t *testing.T) {
 			if receivedSig != wantSig {
 				t.Errorf("signature %q does not match the secret set via the admin route (want %q)",
 					receivedSig, wantSig)
+			}
+
+			// clew#1356 F-4: V2 signs the attempt time with the body, with the same secret, and V1 is
+			// unchanged. The timestamp is read from the sweep's own clock, so it lies between the two
+			// reads that bracket the sweep.
+			if ts := assertSignedAttempt(t, "delivery", rawSecret, receivedHeader, receivedBody); ts < sweepStart || ts > sweepEnd {
+				t.Errorf("X-Webhook-Timestamp=%d, want within [%d, %d], the clock read before and after the sweep", ts, sweepStart, sweepEnd)
 			}
 
 			// GET /webhooks/{id}/deliveries, through the real route. cleat-review's
