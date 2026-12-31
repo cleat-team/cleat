@@ -902,7 +902,7 @@ otherwise be switched off and leave the worker running with no webhook ingest.
 | `webhook_ingest_max_sources_per_tenant` | int | `100` | no ceiling | `POST /ingest/sources` answers 429 naming the key and the limit |
 | `tenant_history_bytes_ceiling` | int (bytes) | `10737418240` (10 GiB) | no default ceiling | `POST /api/workflows/:name/start` answers 429, or 503 when the size cannot be measured |
 | `tenant_history_bytes_cache_seconds` | int, 0 to 86400 | `592` (`600` on SQL Server) | measure on every start | none |
-| `tenant_history_bytes_measure_timeout_seconds` | int, 1 to 86400 | `89` (`384` on SQL Server) | not allowed | a scan that takes longer is a 503 |
+| `tenant_history_bytes_measure_timeout_seconds` | int, 1 to 86400 | `89` (`384` on SQL Server) | not allowed | a scan that takes longer is a 503; one start waits at most 45 s for it (503 with `Retry-After`) |
 
 **Registered webhooks.** The ceiling counts a tenant's live sources
 (`webhook_sources` rows with `deleted_at` unset). A create at or over it is
@@ -967,7 +967,13 @@ cache time is itself longer) while one background refresh runs. After a query
 fails, that tenant is not queried again for the longer of the cache time and twice
 the timeout. A tenant whose scan takes longer than the timeout is refused with 503
 until the operator raises the timeout or exempts the tenant; the 503 body and the ERROR log name
-`tenant_history_bytes_measure_timeout_seconds`. The two defaults come from timing
+`tenant_history_bytes_measure_timeout_seconds`. A start itself waits for a measurement for at most 45 s, which
+is under the 60 s default of `--http-write-timeout` (a write timeout does not cancel the handler, it only drops
+the reply, so a longer wait would let a start run and then lose its response). When that wait runs out the start
+is refused with 503 and `Retry-After: 45`, and the scan keeps running on its own deadline and caches its result,
+so the retry is served from it; this is not counted as a failed measurement and starts no backoff. A worker run with
+`--http-write-timeout` below 45 s loses that margin for the difference. A panic inside a measurement is recovered
+and treated as a failed one. The two defaults come from timing
 a scan of a tenant at the default ceiling (measured 2026-12-31 on a development host, extrapolated
 from 100,000 and 300,000 rows of about 1 KB): about 13 s on PostgreSQL, at least 30 s on MySQL
 (a floor: the larger sample grew faster than linearly), and 128 s on SQL Server running as an

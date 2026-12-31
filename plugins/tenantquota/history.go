@@ -51,12 +51,21 @@ package tenantquota
 // at historyMeasureSlots concurrent measurements per process so the shared plugin
 // pool is not drained, and backed off after a failed query so a tenant whose scan
 // always times out does not occupy a slot continuously.
+//
+// A start waits for a measurement for at most historyRequestWait (45 s), not for
+// the measurement's own timeout, so that its reply is written before the API
+// server's write timeout (60 s by default) drops it. When the wait runs out the
+// start is refused with 503 and a Retry-After, and the scan carries on and caches
+// its result for the retry. A panic in a measurement is recovered inside it and
+// counts as a failed one.
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -108,6 +117,19 @@ const (
 	// rest.
 	historyMeasureSlots = 2
 
+	// historyRequestWait bounds how long ONE start request waits for a
+	// measurement it is not allowed to skip. It is chosen, not measured: 15 s
+	// under the worker's default 60 s --http-write-timeout (cmd/cleat-worker),
+	// which does not cancel a handler, it only makes the reply fail to send. A
+	// start that waited the whole measurement timeout (89 s, 384 s on SQL Server)
+	// would, for a scan between 60 s and that timeout, run to completion and then
+	// lose its 201 or its 429/503, and a client that retried the dropped
+	// connection would start the workflow twice. The scan itself is not cut
+	// short: it runs on a detached context and caches its result, so the retry
+	// after the 503 below finds it. An operator who LOWERS --http-write-timeout
+	// under this value gets the old behaviour back for the difference.
+	historyRequestWait = 45 * time.Second
+
 	// maxStaleMultiple and maxStaleCap bound how long an old sample is still served
 	// (while one background refresh runs). 5x the TTL, but never more than
 	// maxStaleCap unless the TTL itself is longer: an operator's long TTL does not
@@ -124,6 +146,7 @@ type historyState struct {
 	explicit bool          // the ceiling key was set in the config
 	ttl      time.Duration // how long a sample is fresh
 	timeout  time.Duration // deadline of one measurement
+	wait     time.Duration // how long one request waits for it; 0 means historyRequestWait
 
 	// nowFn is the clock; nil means time.Now. A field so a test can move time.
 	nowFn func() time.Time
@@ -193,8 +216,19 @@ func (h *historyState) entry(tid uuid.UUID) *historyEntry {
 	return e
 }
 
+// requestWait is how long a start waits for a measurement before answering 503.
+func (h *historyState) requestWait() time.Duration {
+	if h.wait > 0 {
+		return h.wait
+	}
+	return historyRequestWait
+}
+
 var (
 	errHistoryBackoff = errors.New("a recent measurement of this tenant failed; not trying again yet")
+	// errHistoryPending is the request's wait running out while the measurement
+	// carries on, not a failed measurement: nothing is backed off.
+	errHistoryPending = errors.New("the measurement is still running; this request stopped waiting for it")
 	errHistoryNoSlot  = errors.New("no measurement slot became free before the deadline")
 )
 
@@ -297,12 +331,16 @@ func (p *Plugin) sampleHistory(ctx context.Context, tid uuid.UUID) (int64, error
 	h.mu.Unlock()
 
 	ch := h.group.DoChan(key, func() (any, error) { return p.measureHistory(base, tid) })
+	timer := time.NewTimer(h.requestWait())
+	defer timer.Stop()
 	select {
 	case res := <-ch:
 		if res.Err != nil {
 			return 0, res.Err
 		}
 		return res.Val.(int64), nil
+	case <-timer.C:
+		return 0, errHistoryPending
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
@@ -311,8 +349,25 @@ func (p *Plugin) sampleHistory(ctx context.Context, tid uuid.UUID) (int64, error
 // measureHistory runs one measurement under a slot and its own deadline, and
 // records the outcome. The backoff starts only when a query actually ran and
 // failed: giving up while waiting for a slot issued no query.
-func (p *Plugin) measureHistory(base context.Context, tid uuid.UUID) (any, error) {
+//
+// A panic in the measurement is recovered HERE and becomes a failed measurement
+// (backoff included). It cannot be left to a recover in the caller:
+// singleflight re-raises a panic on a goroutine of its own, which nothing can
+// recover and which ends the process, whenever a DoChan waiter is attached to
+// the flight, and the foreground path always has one (cleat#1769).
+func (p *Plugin) measureHistory(base context.Context, tid uuid.UUID) (v any, err error) {
 	h := &p.history
+	defer func() {
+		if r := recover(); r != nil {
+			p.logger.Error("tenant-quota: the history measurement panicked; treating it as failed",
+				"tenant_id", tid, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			h.mu.Lock()
+			e := h.entry(tid)
+			e.failed, e.failedAt = true, h.now()
+			h.mu.Unlock()
+			v, err = int64(0), fmt.Errorf("history measurement panicked: %v", r)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(base, h.timeout)
 	defer cancel()
 	select {
@@ -373,6 +428,15 @@ func (p *Plugin) refuseOverHistoryCeiling(w http.ResponseWriter, r *http.Request
 	}
 
 	used, err := p.sampleHistory(ctx, tid)
+	if errors.Is(err, errHistoryPending) {
+		p.logger.WarnContext(ctx, "tenant-quota: the tenant's history is still being measured; refusing "+
+			"this start so the reply is written before the write timeout. A retry finds the result.",
+			"tenant_id", tid, "resource", ResourceHistoryBytes, "waited", h.requestWait())
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(h.requestWait())))
+		writeHistoryError(w, http.StatusServiceUnavailable,
+			"tenant history size is still being measured; retry the start shortly")
+		return true
+	}
 	if err != nil {
 		p.logger.ErrorContext(ctx, "tenant-quota: measuring the tenant's history failed; refusing the start",
 			"tenant_id", tid, "resource", ResourceHistoryBytes, "error", err,
@@ -391,6 +455,12 @@ func (p *Plugin) refuseOverHistoryCeiling(w http.ResponseWriter, r *http.Request
 		return true
 	}
 	return false
+}
+
+// retryAfterSeconds is the Retry-After for a start that stopped waiting: the
+// time it waited, which is what the measurement has had, rounded up.
+func retryAfterSeconds(d time.Duration) int {
+	return int((d + time.Second - 1) / time.Second)
 }
 
 func writeHistoryError(w http.ResponseWriter, status int, msg string) {
