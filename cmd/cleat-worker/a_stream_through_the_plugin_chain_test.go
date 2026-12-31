@@ -16,7 +16,18 @@ import (
 
 // inertDB satisfies plugin.PluginDB and does nothing else: any call panics. The middleware these plugins
 // install must not touch the database to pass a GET through, and a panic here says which one does.
+//
+// One exception: QueryRow answers, because tenant-quota's Init probes that the history table exists
+// (cleat#5299) and an Init-time probe is not the middleware touching the database. The answer is an
+// empty success, so the probe passes; Exec, Query, Begin and Ping still panic, and the serving path
+// below makes no QueryRow call that this stub would hide, because the GET never reaches a start.
 type inertDB struct{ plugin.PluginDB }
+
+func (inertDB) QueryRow(context.Context, string, ...any) plugin.RowScanner { return inertRow{} }
+
+type inertRow struct{}
+
+func (inertRow) Scan(...any) error { return nil }
 
 // GET /api/workflows/{id}/stream THROUGH THE REAL PLUGIN MIDDLEWARE CHAIN. cleat#2254.
 //
