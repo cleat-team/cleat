@@ -190,7 +190,7 @@ runs each entry point on the wasmtime backend with the engine's default memory l
 
 `dotnet msbuild -getProperty:CleatEntryPointsFile` prints the path of the entry-point list
 (`obj/cleat-entry-points.txt`: UTF-8, LF, one name per line, no blank lines) that the build chain reads into
-`cleat.metadata.entry_points`. The same generator pass writes `$(CleatEntrySchemasFile)` (`obj/cleat-entry-schemas.json`), the params schema of every
+`cleat.metadata.entry_points`. The same generator pass writes `$(CleatEntrySchemasFile)` (a JSON file beside that list), the params schema of every
 entry; `cleat build --target csharp` turns it into `<wasm>.schema.json`, so the worker refuses a bad start input before a run exists. A schema says only
 what the build can prove from the entry's input type and the context's System.Text.Json options (`type`, `properties`, `required`, `items`, the keywords the
 worker's validator enforces) and is `{}` for the rest, so it is never stricter than the decoder. A `string` input is `{}` (it is read as the raw text of any
