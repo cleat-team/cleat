@@ -910,6 +910,27 @@ type StaleSetShape struct {
 	// single-worker fleet must never trip suspicion regardless of
 	// NoRecentHeartbeat.
 	DistinctAssignedTo int
+
+	// NothingToSweep is true when the store's scope holds no status='running'
+	// row and no row with pending_terminal_status set -- that is, when none
+	// of the rows ReapStaleInstances, ListStaleHolders,
+	// ReapStaleInstancesExcept or ExpireDeferPhases could ever change
+	// exists. It is read by the same statement as the aggregates above, in
+	// the same transaction, so asking costs no round trip.
+	//
+	// IT DROPS THE TIME CONDITIONS AND KEEPS THE ROW PREDICATES. Those four
+	// statements act on a row only if it is 'running' (and stale), or has a
+	// pending terminal status (and an expired deadline). A scope with no
+	// row of either kind has no row any of them can change, whatever the
+	// clock says, so true here is a superset-safe reason to skip them for
+	// that scope. It does not widen the aggregates: Running, MissedBeat and
+	// the rest still count only status='running'.
+	//
+	// THE ZERO VALUE CLAIMS NOTHING. A store that does not compute it
+	// (MySQL, a test double) leaves it false, and a caller then runs every
+	// statement exactly as it did before the field existed. Never write the
+	// opposite polarity ("HasWork"): its zero value would read as idle.
+	NothingToSweep bool
 }
 
 // DBStallDetector is implemented by a store that can report StaleSetShape,

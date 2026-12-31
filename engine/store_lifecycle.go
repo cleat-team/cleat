@@ -2344,6 +2344,13 @@ func (s *PostgresStore) PingDB(ctx context.Context) error {
 // reports is the shape ReapStaleInstances would actually act on -- see
 // that method's doc for why 'running' is the whole population and why
 // nothing here should widen it.
+//
+// It also reports NothingToSweep (cleat#5390), from the same statement: no
+// running row and no pending_terminal_status row in scope. The extra select
+// item is a NOT EXISTS over the partial index
+// idx_leases_defer_phase_deadline (WHERE pending_terminal_status IS NOT NULL),
+// so it adds no scan of the running set, and the aggregates keep
+// `WHERE status = 'running'`.
 func (s *PostgresStore) StaleSetShape(ctx context.Context, timeout, missedBeatTimeout time.Duration) (StaleSetShape, error) {
 	tx, err := s.beginTxWithRLS(ctx)
 	if err != nil {
@@ -2353,6 +2360,7 @@ func (s *PostgresStore) StaleSetShape(ctx context.Context, timeout, missedBeatTi
 
 	var shape StaleSetShape
 	var oldest, newest sql.NullTime
+	var pendingAbsent bool
 	err = tx.QueryRowContext(ctx, `
 		SELECT
 		    COUNT(*),
@@ -2362,16 +2370,19 @@ func (s *PostgresStore) StaleSetShape(ctx context.Context, timeout, missedBeatTi
 		    MAX(heartbeat_at) FILTER (WHERE heartbeat_at < now() - $1::interval),
 		    COUNT(*) FILTER (WHERE heartbeat_at < now() - $2::interval),
 		    (CASE WHEN MAX(heartbeat_at) < now() - $1::interval THEN true ELSE false END),
-		    COUNT(DISTINCT assigned_to)
+		    COUNT(DISTINCT assigned_to),
+		    NOT EXISTS (SELECT 1 FROM workflow_leases WHERE pending_terminal_status IS NOT NULL)
 		FROM workflow_leases -- cleat#3245 B2: heartbeat_at's only copy
 		WHERE status = 'running'
 	`, fmt.Sprintf("%d milliseconds", missedBeatTimeout.Milliseconds()),
 		fmt.Sprintf("%d milliseconds", timeout.Milliseconds()),
 	).Scan(&shape.Running, &shape.MissedBeat, &shape.MissedBeatDistinctAssignedTo,
-		&oldest, &newest, &shape.Stale, &shape.NoRecentHeartbeat, &shape.DistinctAssignedTo)
+		&oldest, &newest, &shape.Stale, &shape.NoRecentHeartbeat, &shape.DistinctAssignedTo,
+		&pendingAbsent)
 	if err != nil {
 		return StaleSetShape{}, fmt.Errorf("stale set shape: %w", err)
 	}
+	shape.NothingToSweep = shape.Running == 0 && pendingAbsent
 	if oldest.Valid {
 		shape.MissedBeatOldest = oldest.Time
 	}

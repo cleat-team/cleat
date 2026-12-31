@@ -273,3 +273,180 @@ func TestStaleSetShapeMSSQLAgainstARealDatabase(t *testing.T) {
 		running: 3, missedBeat: 3, distinctAssignedTo: 3, noRecentHeartbeat: true, stale: 0,
 	})
 }
+
+// --- NothingToSweep (cleat#5390) -----------------------------------------
+//
+// The reaper skips another tenant's ReapStaleInstances and ExpireDeferPhases
+// when its StaleSetShape says NothingToSweep, so a wrong "true" stops a tenant's
+// runs being reclaimed or its defer phases being ended, with nothing failing.
+// The cases below are per-column known-positives: each seeds exactly one kind of
+// row, and the scope must report it.
+//
+// The scoping case is the one that is easy to get green for the wrong reason: a
+// policy USING clause is a row predicate, so against an EMPTY table it is never
+// evaluated and a read succeeds whether the policy is right, wrong or absent
+// (CLAUDE.md, "a probe written because you already suspected a bug"). Every
+// case therefore seeds the rows the policy must EXCLUDE -- another tenant's
+// running run and another tenant's pending-terminal run -- before the tenant
+// under test is read, and the read must still say idle.
+
+const nothingToSweepOtherTenant = "bbbbbbbb-0000-4000-8000-000000005390"
+
+func assertNothingToSweep(t *testing.T, dialect, label string, store interface {
+	StaleSetShape(context.Context, time.Duration, time.Duration) (StaleSetShape, error)
+}, want bool) {
+	t.Helper()
+	shape, err := store.StaleSetShape(context.Background(), 2*time.Hour, 10*time.Second)
+	if err != nil {
+		t.Fatalf("%s %s: StaleSetShape: %v", dialect, label, err)
+	}
+	if shape.NothingToSweep != want {
+		t.Errorf("%s %s: NothingToSweep = %v, want %v (Running=%d)", dialect, label, shape.NothingToSweep, want, shape.Running)
+	}
+}
+
+func TestStaleSetShapeNothingToSweepPostgresAsTheRLSRole(t *testing.T) {
+	su := testutil.TestDB(t, testutil.DialectPostgres)
+	testutil.SetupFullSchema(t, su, testutil.DialectPostgres)
+	testutil.CleanupPostgresTestData(t, su)
+	defer su.Close()
+	rls := testutil.OpenPostgresRLSTestDB(t, su)
+	defer rls.Close()
+
+	ctx := context.Background()
+	mine := NewPostgresStore(rls)
+	theirs := mine.WithTenant(nothingToSweepOtherTenant)
+	// Definitions go in through the owner connection: the RLS role's job in
+	// this test is to READ, not to be the fixture.
+	for _, st := range []*PostgresStore{NewPostgresStore(su), NewPostgresStore(su).WithTenant(nothingToSweepOtherTenant)} {
+		deployStaleShapeTestDef(t, ctx, st)
+	}
+
+	seed := func(label, tenant, status string) string {
+		id := fmt.Sprintf("nothing-to-sweep-pg-%s-%d", label, time.Now().UnixNano())
+		testutil.SeedRun(t, su, testutil.RunSeed{
+			ID: id, TenantID: tenant, DefName: "stale-shape-def", DefVersion: 1, Status: status, AssignedTo: "worker-a",
+		})
+		return id
+	}
+	setPending := func(id, pending string) {
+		t.Helper()
+		if _, err := su.ExecContext(ctx, `
+			UPDATE workflow_leases SET pending_terminal_status = $2, defer_phase_deadline = now() + interval '5 minutes'
+			WHERE id = $1`, id, pending); err != nil {
+			t.Fatalf("marking %s pending: %v", id, err)
+		}
+	}
+
+	// THE KNOWN-POSITIVE FOR SCOPING: the rows the policy must exclude exist,
+	// and the tenant under test has none.
+	otherRunning := seed("other-running", nothingToSweepOtherTenant, "running")
+	otherPending := seed("other-pending", nothingToSweepOtherTenant, "terminating")
+	setPending(otherPending, "terminated")
+	t.Cleanup(func() {
+		for _, id := range []string{otherRunning, otherPending} {
+			su.Exec(`DELETE FROM workflow_instances WHERE id = $1`, id)
+		}
+	})
+	var visibleToMine int
+	if err := su.QueryRowContext(ctx, `SELECT count(*) FROM workflow_leases WHERE tenant_id = $1::uuid`, nothingToSweepOtherTenant).Scan(&visibleToMine); err != nil || visibleToMine != 2 {
+		t.Fatalf("PREMISE: the other tenant's two rows must exist (got %d, err %v), or the cases below measure nothing", visibleToMine, err)
+	}
+	assertNothingToSweep(t, "postgres", "(a) only another tenant's running and pending rows", mine, true)
+	assertNothingToSweep(t, "postgres", "(a') the other tenant itself, which has both", theirs, false)
+
+	// (d) a completed row is neither running nor pending.
+	done := seed("done", mine.tenantID, "completed")
+	t.Cleanup(func() { su.Exec(`DELETE FROM workflow_instances WHERE id = $1`, done) })
+	assertNothingToSweep(t, "postgres", "(d) own completed row only", mine, true)
+
+	// (c) a terminating row carrying a pending status, and not running.
+	pending := seed("own-pending", mine.tenantID, "terminating")
+	setPending(pending, "terminated")
+	t.Cleanup(func() { su.Exec(`DELETE FROM workflow_instances WHERE id = $1`, pending) })
+	assertNothingToSweep(t, "postgres", "(c) own pending-terminal row, not running", mine, false)
+	if _, err := su.ExecContext(ctx, `UPDATE workflow_leases SET pending_terminal_status = NULL, defer_phase_deadline = NULL WHERE id = $1`, pending); err != nil {
+		t.Fatalf("clearing the pending mark: %v", err)
+	}
+	assertNothingToSweep(t, "postgres", "(c') the same row once its pending mark is cleared", mine, true)
+
+	// (b) a running row.
+	running := seed("own-running", mine.tenantID, "running")
+	t.Cleanup(func() { su.Exec(`DELETE FROM workflow_instances WHERE id = $1`, running) })
+	assertNothingToSweep(t, "postgres", "(b) own running row", mine, false)
+}
+
+func TestStaleSetShapeNothingToSweepMySQLClaimsNothing(t *testing.T) {
+	if os.Getenv("CLEAT_TEST_MYSQL") == "" {
+		t.Skip("CLEAT_TEST_MYSQL not set, skipping MySQL integration test")
+	}
+	if testing.Short() {
+		t.Skip("Skipping MySQL integration test in short mode")
+	}
+	db := openMySQLTestDB(t)
+	testutil.SetupMySQLFullSchema(t, db)
+	testutil.CleanupMySQLTestData(t, db)
+	defer db.Close()
+
+	// An empty scope: the zero value claims nothing, so MySQL's reaper keeps
+	// running every statement exactly as it did before the field existed.
+	assertNothingToSweep(t, "mysql", "(e) empty scope", NewMySQLStore(db), false)
+}
+
+func TestStaleSetShapeNothingToSweepMSSQLAgainstARealDatabase(t *testing.T) {
+	if os.Getenv("CLEAT_TEST_MSSQL") == "" {
+		t.Skip("CLEAT_TEST_MSSQL not set, skipping MSSQL integration test")
+	}
+	if testing.Short() {
+		t.Skip("Skipping MSSQL integration test in short mode")
+	}
+	db := testutil.MSSQLTestDB(t)
+	testutil.SetupMSSQLFullSchema(t, db)
+	applyMSSQLProcedures(t, db)
+	testutil.CleanupMSSQLTestData(t, db)
+	defer db.Close()
+
+	ctx := context.Background()
+	mine := NewMSSQLStore(db)
+	theirs := mine.WithTenant(nothingToSweepOtherTenant)
+	deployStaleShapeTestDef(t, ctx, mine)
+	deployStaleShapeTestDef(t, ctx, theirs)
+	admin := testutil.MSSQLAdminDB(t, db)
+
+	seed := func(label, tenant, status string, pending bool) string {
+		id := fmt.Sprintf("nothing-to-sweep-mssql-%s-%d", label, time.Now().UnixNano())
+		var pend any
+		if pending {
+			pend = "terminated"
+		}
+		if _, err := admin.ExecContext(ctx, `
+			INSERT INTO workflow_instances (id, def_name, def_version, status, input, assigned_to, heartbeat_at, tenant_id,
+			                                pending_terminal_status, defer_phase_deadline)
+			VALUES (@p1, 'stale-shape-def', 1, @p2, '{}', 'worker-a', SYSUTCDATETIME(), @p3,
+			        @p4, CASE WHEN @p4 IS NULL THEN NULL ELSE DATEADD(MINUTE, 5, SYSUTCDATETIME()) END)`,
+			id, status, tenant, pend); err != nil {
+			t.Fatalf("seeding %s: %v", label, err)
+		}
+		t.Cleanup(func() { admin.Exec(`DELETE FROM workflow_instances WHERE id = @p1`, id) })
+		return id
+	}
+
+	// The rows the policy must exclude exist before the tenant under test is read.
+	seed("other-running", nothingToSweepOtherTenant, "running", false)
+	seed("other-pending", nothingToSweepOtherTenant, "terminating", true)
+	assertNothingToSweep(t, "mssql", "(a) only another tenant's running and pending rows", mine, true)
+	assertNothingToSweep(t, "mssql", "(a') the other tenant itself, which has both", theirs, false)
+
+	seed("done", mine.tenantID, "completed", false)
+	assertNothingToSweep(t, "mssql", "(d) own completed row only", mine, true)
+
+	pending := seed("own-pending", mine.tenantID, "terminating", true)
+	assertNothingToSweep(t, "mssql", "(c) own pending-terminal row, not running", mine, false)
+	if _, err := admin.ExecContext(ctx, `UPDATE workflow_instances SET pending_terminal_status = NULL, defer_phase_deadline = NULL WHERE id = @p1`, pending); err != nil {
+		t.Fatalf("clearing the pending mark: %v", err)
+	}
+	assertNothingToSweep(t, "mssql", "(c') the same row once its pending mark is cleared", mine, true)
+
+	seed("own-running", mine.tenantID, "running", false)
+	assertNothingToSweep(t, "mssql", "(b) own running row", mine, false)
+}
