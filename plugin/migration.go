@@ -688,24 +688,23 @@ func RunMigrations(ctx context.Context, db *sql.DB, dialect Dialect, coreMigrati
 			// and it records the version as applied, so it never gets another
 			// chance. The only trace is the log line.
 			//
-			// That is reachable in principle and not in practice today, and the
-			// difference is worth stating rather than trusting. Exactly one
-			// migration in the tree has the shape (SQL, a TenantScoped
+			// Exactly one migration in the tree has the shape (SQL, a TenantScoped
 			// declaration, and a missing dialect arm): pgvector's v1, declaring
-			// pgvector_embeddings with an Up arm only. pgvector is deliberately
-			// not linked into cleat-worker -- see the import block in
-			// cmd/cleat-worker/main.go, which explains that its
-			// `embedding vector(1536)` column is fatal on a PostgreSQL without
-			// the extension -- so it runs on no dialect there at all.
+			// pgvector_embeddings with an Up arm only. It was reachable in
+			// principle and not in practice while pgvector was not linked into
+			// cleat-worker, and cleat#3890 linked it, so the shape is live.
 			//
-			// And the entry to the hazard is guarded rather than merely
-			// unoccupied. TestEveryLinkedPluginSupportsEveryDialectTheWorker-
-			// RunsOn reports a LINKED plugin whose migration lacks UpMySQL or
-			// UpMSSQL, naming the plugin and version -- and its two exemptions
-			// (a declaration-only migration, and one marked DialectSpecific)
-			// BOTH require an empty Up, which this shape by definition does not
-			// have. So linking pgvector, or any plugin reaching this shape,
-			// goes red before it can lose a policy silently.
+			// It is safe for the reason the loss above is not: there is no table.
+			// pgvector has NO arm for MySQL or SQL Server, so on them the whole
+			// migration is skipped -- the table and its policy -- and nothing
+			// exists for the missing policy to protect. What keeps it safe is that
+			// the plugin then does nothing there (Init issues no statement and
+			// every host function refuses), and that is proven rather than
+			// stated: TestEveryLinkedPluginSupportsEveryDialectTheWorkerRunsOn
+			// accepts a missing arm alongside DialectSpecific only when
+			// pluginRefusesDialect shows the plugin refusing that dialect. A plugin
+			// reaching this shape without that proof goes red before it can lose a
+			// policy silently.
 			//
 			// Note what that does and does not cover: a plugin nobody links is
 			// checked by nothing here, which is exactly why the population

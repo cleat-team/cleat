@@ -469,3 +469,59 @@ func TestRunDownMigrationsRollsBackAPartiallyFailedMultiStatementDownOnMSSQL(t *
 			"tracked as applied so it can be retried")
 	}
 }
+
+// cleat#3890: a migration with SQL for another dialect and none for this one is
+// recorded as applied WITHOUT running (RunMigrations' "no ... migration --
+// skipping" path), so on this dialect it created nothing. RunDownMigrations used
+// to run its Down anyway, because downFor falls back to the generic Down, which
+// is written for the dialect whose Up DID run. pgvector's version 2 is an ALTER
+// TABLE of a table that exists only on PostgreSQL; run on MySQL or SQL Server,
+// that Down failed the whole uninstall.
+//
+// This is the same shape on PostgreSQL, mirrored: version 2 carries UpMySQL
+// only, so PostgreSQL skips it, and its Down names a table that does not exist.
+// The three-dialect proof for pgvector itself is
+// TestUninstallDownChainIsClassifiedOnEveryDialect.
+func TestRunDownMigrationsDoesNotRunADownWhereItsUpDidNothing(t *testing.T) {
+	db := downTestDB(t, "cleat_down_updidnothing")
+	defer db.Close()
+	ctx := context.Background()
+
+	p := loaded("down-skipped",
+		Migration{Version: 1, Up: `CREATE TABLE down_skip_one (id INT)`, Down: `DROP TABLE down_skip_one`},
+		Migration{Version: 2,
+			UpMySQL: `ALTER TABLE down_skip_one ADD COLUMN only_on_mysql INT`,
+			// The Down for the dialect that ran the Up. It names a relation that does
+			// not exist here, so running it fails: that failure is the finding.
+			Down: `ALTER TABLE down_skip_missing DROP COLUMN only_on_mysql`,
+		},
+	)
+
+	if err := RunMigrations(ctx, db, DialectPostgres, nil, []*LoadedPlugin{p}); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if !tableExists(t, db, "down_skip_one") {
+		t.Fatal("PRECONDITION FAILED: version 1 did not create its table, so the reversal below would report success against nothing")
+	}
+	var tracked int
+	if err := db.QueryRow(`SELECT count(*) FROM plugin_migrations WHERE plugin_name = $1`, "down-skipped").Scan(&tracked); err != nil || tracked != 2 {
+		t.Fatalf("PRECONDITION FAILED: %d tracking rows (err %v), want both versions recorded, the skipped one included", tracked, err)
+	}
+
+	res, err := RunDownMigrations(ctx, db, DialectPostgres, p, []*LoadedPlugin{p})
+	if err != nil {
+		t.Fatalf("reverse: %v", err)
+	}
+	if len(res.Reversed) != 2 || res.Reversed[0] != 2 || res.Reversed[1] != 1 {
+		t.Errorf("reversed %v, want [2 1]", res.Reversed)
+	}
+	if len(res.TenantScopedTables) != 0 {
+		t.Errorf("TenantScopedTables = %v: the skipped Up scoped nothing, so there is nothing to report", res.TenantScopedTables)
+	}
+	if tableExists(t, db, "down_skip_one") {
+		t.Error("version 1's table survived the reversal")
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM plugin_migrations WHERE plugin_name = $1`, "down-skipped").Scan(&tracked); err != nil || tracked != 0 {
+		t.Errorf("%d tracking rows survive (err %v); the skipped version must be untracked too", tracked, err)
+	}
+}

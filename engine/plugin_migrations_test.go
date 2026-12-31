@@ -27,8 +27,10 @@ import (
 	_ "github.com/cleat-team/cleat/plugins/notifications"
 	_ "github.com/cleat-team/cleat/plugins/oauthprovider"
 	_ "github.com/cleat-team/cleat/plugins/pagerdutyalert"
-	// pgvector is imported but explicitly excluded from migration testing:
-	// it requires the pgvector PostgreSQL extension and cannot run on MySQL/MSSQL.
+	// pgvector is imported and migrated on PostgreSQL. On MySQL and SQL Server its
+	// migrations are recorded without running (it is PostgreSQL-only by design),
+	// so it is left out of those two. Until cleat#3890 it was left out of every
+	// dialect, because its first migration declared a vector(1536) column.
 	_ "github.com/cleat-team/cleat/plugins/pgvector"
 	_ "github.com/cleat-team/cleat/plugins/ratelimiter"
 	_ "github.com/cleat-team/cleat/plugins/scheduledbackup"
@@ -202,7 +204,7 @@ func TestPluginMigrations_AllDialects(t *testing.T) {
 			}
 
 			// Filter: only healthy plugins implementing HasMigrations.
-			// pgvector is PostgreSQL-only and must be excluded.
+			// pgvector is PostgreSQL-only and is excluded elsewhere.
 			var migratable []*plugin.LoadedPlugin
 			for _, lp := range plugins {
 				if !lp.Healthy {
@@ -211,7 +213,7 @@ func TestPluginMigrations_AllDialects(t *testing.T) {
 				if _, ok := lp.Plugin.(plugin.HasMigrations); !ok {
 					continue
 				}
-				if lp.Plugin.Info().Name == "pgvector" {
+				if lp.Plugin.Info().Name == "pgvector" && backend.dialect != plugin.DialectPostgres {
 					continue
 				}
 				migratable = append(migratable, lp)

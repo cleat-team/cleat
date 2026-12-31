@@ -106,17 +106,20 @@ import (
 	_ "github.com/cleat-team/cleat/plugins/tenantlifecycle"
 	_ "github.com/cleat-team/cleat/plugins/tenantquota"
 	_ "github.com/cleat-team/cleat/plugins/webhookingest"
+	// pgvector was left out of this block until cleat#3890, because its
+	// migration created `embedding vector(1536)` and plugin.RunMigrations is
+	// FATAL at boot, so linking it would have stopped cleat-worker starting on
+	// any PostgreSQL without the vector extension. The migrations are
+	// extension-free now (the column is REAL[]), Init never fails for want of the
+	// extension, and every call refuses readably instead, so linking it costs a
+	// worker nothing it did not have.
 	//
-	// pgvector is deliberately NOT here, and the reason is stronger than the
-	// "requires pgvector extension" note it replaces. Its Migrations() creates
-	// an `embedding vector(1536)` column, which is the FATAL path -- so on any
-	// PostgreSQL without the vector extension available, linking it would stop
-	// cleat-worker booting. Its Init() does run `CREATE EXTENSION IF NOT
-	// EXISTS vector`, and an Init failure is non-fatal (InitAll marks the
-	// plugin unhealthy and continues), but that only helps on a server where
-	// the extension is installable. Linking pgvector needs its migration to
-	// degrade instead, which is a change to the plugin, not to this list.
-	// _ "github.com/cleat-team/cleat/plugins/pgvector"
+	// On MySQL and SQL Server it is linked too and does nothing: Init issues no
+	// statement and every call refuses, the proof
+	// TestEveryLinkedPluginSupportsEveryDialectTheWorkerRunsOn demands of a
+	// plugin with no dialect arm. TestThePluginCatalogueListsExactlyTheLinkedPlugins
+	// keeps plugins/index.yaml and this block in agreement.
+	_ "github.com/cleat-team/cleat/plugins/pgvector"
 )
 
 // migrationsOverrideFS returns the embedded migration tree, unless

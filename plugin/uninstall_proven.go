@@ -89,6 +89,12 @@ var provenPluginDialects = map[string]map[Dialect]bool{
 	// TestUninstallDownChainIsClassifiedOnEveryDialect's own subtests proving
 	// it, per this file's own rule.
 	"tenant-lifecycle": {DialectMySQL: true, DialectMSSQL: true},
+	// cleat#3890: pgvector has no MySQL or SQL Server arm (its migrations are
+	// DialectSpecific), so on those dialects both versions are recorded without
+	// running and the down chain only untracks them. That is
+	// RunDownMigrations' "did nothing here, so nothing to reverse" branch, and
+	// the harness proves it end to end against a real database on each.
+	"pgvector": {DialectMySQL: true, DialectMSSQL: true},
 }
 
 // UninstallProvenOnDialect reports whether pluginName's Down chain is

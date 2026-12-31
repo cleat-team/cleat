@@ -2,9 +2,12 @@ package pgvector
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 
 	"github.com/cleat-team/cleat/plugin"
 )
@@ -25,11 +28,40 @@ func New() plugin.Plugin {
 
 // Plugin implements vector similarity search using the pgvector PostgreSQL
 // extension. Workflows can store and query embedding vectors with metadata.
+//
+// It is linked into cmd/cleat-worker and therefore runs Init on every worker,
+// whatever its database: on a PostgreSQL without the extension the plugin
+// registers and its vector calls refuse readably; on MySQL or SQL Server every
+// call refuses. See vector_schema.go.
 type Plugin struct {
-	db     plugin.PluginDB
-	mux    plugin.Dispatcher
-	logger *slog.Logger
-	config Config
+	db      plugin.PluginDB
+	mux     plugin.Dispatcher
+	logger  *slog.Logger
+	config  Config
+	dialect plugin.Dialect // "" means PostgreSQL: tests build &Plugin{db: ...} directly
+
+	// vecMu guards vec and conflicts.
+	vecMu sync.Mutex
+	vec   vectorState
+	// conflicts maps a collection name to why it is refused until restart: a
+	// configured dimension that differs from the stored one, or stored rows that
+	// cannot hold the configured dimension.
+	conflicts map[string]string
+
+	// indexesDone is closed when the background index build finishes. Nil when
+	// no build was started. Tests wait on it.
+	indexesDone chan struct{}
+	// iterativeScanOff is a TEST field: it leaves hnsw.iterative_scan unset so a
+	// test can measure what the setting buys.
+	iterativeScanOff bool
+}
+
+// CollectionConfig is one collection an operator configures.
+type CollectionConfig struct {
+	Name              string `json:"name"`
+	Dimensions        int    `json:"dimensions,omitempty"`         // 0 means Config.Dimensions
+	EmbeddingProvider string `json:"embedding_provider,omitempty"` // "" means Config.EmbeddingProvider
+	EmbeddingModel    string `json:"embedding_model,omitempty"`    // "" means Config.EmbeddingModel
 }
 
 // Config controls pgvector plugin behavior.
@@ -38,6 +70,41 @@ type Config struct {
 	EmbeddingModel    string `json:"embedding_model"`    // embedding model name (e.g., "text-embedding-3-small")
 	Dimensions        int    `json:"dimensions"`         // vector dimensions (default 1536)
 	DefaultCollection string `json:"default_collection"` // default collection to create on init (optional)
+	// Collections are further collections to create on init, each with its own
+	// dimensions. DefaultCollection, when set, is one more entry using the
+	// top-level Dimensions. Collections are operator configuration, not a host
+	// call: they are global to the deployment and each needs an index (DDL).
+	Collections []CollectionConfig `json:"collections,omitempty"`
+}
+
+// configured reports whether an operator asked for pgvector, which is what
+// permits Init to create the extension.
+func (c Config) configured() bool {
+	return c.DefaultCollection != "" || len(c.Collections) > 0
+}
+
+// collectionConfigs is every collection the config names, defaults applied.
+func (c Config) collectionConfigs() []CollectionConfig {
+	var out []CollectionConfig
+	add := func(cc CollectionConfig) {
+		if cc.Dimensions == 0 {
+			cc.Dimensions = c.Dimensions
+		}
+		if cc.EmbeddingProvider == "" {
+			cc.EmbeddingProvider = c.EmbeddingProvider
+		}
+		if cc.EmbeddingModel == "" {
+			cc.EmbeddingModel = c.EmbeddingModel
+		}
+		out = append(out, cc)
+	}
+	if c.DefaultCollection != "" {
+		add(CollectionConfig{Name: c.DefaultCollection})
+	}
+	for _, cc := range c.Collections {
+		add(cc)
+	}
+	return out
 }
 
 // Info returns plugin metadata for discovery and documentation.
@@ -51,8 +118,10 @@ func (p *Plugin) Info() plugin.PluginInfo {
 }
 
 // Init initializes the plugin with the given environment. It parses optional
-// configuration, ensures the pgvector extension is installed, and optionally
-// creates a default collection.
+// configuration, detects the pgvector extension (creating it only when the
+// operator configured a collection), records the configured collections, and
+// starts the background index build. It never fails because the extension is
+// missing: the worker must boot, and the vector calls refuse readably instead.
 func (p *Plugin) Init(ctx context.Context, env *plugin.Environment) error {
 	if env.Logger != nil {
 		p.logger = env.Logger
@@ -62,6 +131,7 @@ func (p *Plugin) Init(ctx context.Context, env *plugin.Environment) error {
 
 	p.db = env.DB
 	p.mux = env.Mux
+	p.dialect = env.Dialect
 
 	// Set defaults.
 	p.config.Dimensions = 1536
@@ -72,22 +142,35 @@ func (p *Plugin) Init(ctx context.Context, env *plugin.Environment) error {
 			return fmt.Errorf("pgvector: invalid config: %w", err)
 		}
 	}
-
-	// Ensure the pgvector extension is installed.
-	if _, err := p.db.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS vector`); err != nil {
-		return fmt.Errorf("pgvector: create extension: %w", err)
+	if err := p.validateConfig(); err != nil {
+		return err
 	}
 
-	// Create default collection if configured.
-	if p.config.DefaultCollection != "" {
-		_, err := p.db.Exec(ctx, `
-			INSERT INTO pgvector_collections (name, dimensions, embedding_provider, embedding_model)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (name) DO NOTHING
-		`, p.config.DefaultCollection, p.config.Dimensions, p.config.EmbeddingProvider, p.config.EmbeddingModel)
-		if err != nil {
-			return fmt.Errorf("pgvector: create default collection: %w", err)
+	// pgvector is PostgreSQL only. The plugin is linked into every worker, so on
+	// MySQL and SQL Server Init issues NO statement (its migrations were
+	// recorded without running, plugin/migration.go) and every call refuses.
+	if err := p.refuseDialect(); err != nil {
+		p.logger.Info("pgvector: not available on this database", "dialect", string(p.dialect))
+		return nil
+	}
+	if p.db == nil {
+		return fmt.Errorf("pgvector: no database handle (Environment.DB is nil); pgvector needs a PostgreSQL database")
+	}
+
+	p.refreshVector(ctx, p.config.configured())
+
+	// Collections need no extension: embeddings are REAL[].
+	for _, cc := range p.config.collectionConfigs() {
+		if err := p.ensureCollection(ctx, cc); err != nil {
+			return err
 		}
+	}
+
+	if p.vectorPresent() {
+		p.startIndexBuild(env.Done)
+	} else {
+		p.logger.Info("pgvector: the vector extension is not available; vector search and embedding writes will refuse until it is installed",
+			"reason", p.vectorReason())
 	}
 
 	p.logger.Info("pgvector: initialized",
@@ -95,70 +178,99 @@ func (p *Plugin) Init(ctx context.Context, env *plugin.Environment) error {
 		"embedding_provider", p.config.EmbeddingProvider,
 		"embedding_model", p.config.EmbeddingModel,
 		"default_collection", p.config.DefaultCollection,
+		"collections", len(p.config.Collections),
+		"vector_extension", p.vectorPresent(),
 	)
 	return nil
 }
 
-// Migrations returns the database schema for pgvector collections and
-// embeddings. Tables are idempotent (IF NOT EXISTS) and safe to run
-// multiple times.
-func (p *Plugin) Migrations() []plugin.Migration {
-	return []plugin.Migration{
-		{
-			Version: 1,
-			Up: `
-				CREATE TABLE IF NOT EXISTS pgvector_collections (
-					id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-					name               TEXT NOT NULL UNIQUE,
-					dimensions         INTEGER NOT NULL DEFAULT 1536,
-					embedding_provider TEXT NOT NULL DEFAULT '',
-					embedding_model    TEXT NOT NULL DEFAULT '',
-					created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-					updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
-				);
-
-				CREATE TABLE IF NOT EXISTS pgvector_embeddings (
-					id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-					tenant_id       UUID NOT NULL,
-					collection_id   UUID NOT NULL REFERENCES pgvector_collections(id) ON DELETE CASCADE,
-					external_id     TEXT NOT NULL DEFAULT '',
-					content         TEXT NOT NULL DEFAULT '',
-					metadata        JSONB NOT NULL DEFAULT '{}',
-					embedding       vector(1536),
-					created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-					updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-					UNIQUE (tenant_id, collection_id, external_id)
-				);
-
-				CREATE INDEX IF NOT EXISTS idx_pgvector_embeddings_tenant_collection
-					ON pgvector_embeddings (tenant_id, collection_id);
-
-				CREATE INDEX IF NOT EXISTS idx_pgvector_embeddings_external_id
-					ON pgvector_embeddings (tenant_id, collection_id, external_id);
-			`,
-			Down: `
-				DROP TABLE IF EXISTS pgvector_embeddings;
-				DROP TABLE IF EXISTS pgvector_collections;
-			`,
-			// pgvector_collections is NOT here: it carries no tenant_id, so a
-			// policy on cleat.tenant_row_is_visible(tenant_id) would fail the
-			// migration on "column tenant_id does not exist". Collections are
-			// global by construction -- `name TEXT NOT NULL UNIQUE` is unique
-			// across the deployment, not per tenant -- and the per-tenant
-			// thing is the embedding.
-			//
-			// pgvector_embeddings qualifies: every statement this plugin
-			// issues against it already names tenant_id, and it runs no
-			// background sweep, which is the condition the field's own doc
-			// sets. The policy is a backstop behind those WHERE clauses
-			// rather than a replacement for them.
-			//
-			// This does nothing at runtime today -- cmd/cleat-worker does not
-			// link pgvector (see the comment above its commented-out import in
-			// main.go) -- and that is the reason to write it now rather than
-			// later: whoever links it gets the policy, instead of discovering
-			// it is the one plugin table without one. cleat#1277, cleat#1512.
-			TenantScoped: []string{"pgvector_embeddings"},
-		},
+func (p *Plugin) validateConfig() error {
+	if d := p.config.Dimensions; d < 1 || d > maxDimensions {
+		return fmt.Errorf("pgvector: invalid config: dimensions %d is outside 1..%d", d, maxDimensions)
 	}
+	seen := map[string]bool{}
+	if p.config.DefaultCollection != "" {
+		seen[p.config.DefaultCollection] = true
+	}
+	for i, cc := range p.config.Collections {
+		if cc.Name == "" {
+			return fmt.Errorf("pgvector: invalid config: collections[%d] has no name", i)
+		}
+		if seen[cc.Name] {
+			return fmt.Errorf("pgvector: invalid config: collection %q is named twice", cc.Name)
+		}
+		seen[cc.Name] = true
+		if cc.Dimensions != 0 && (cc.Dimensions < 1 || cc.Dimensions > maxDimensions) {
+			return fmt.Errorf("pgvector: invalid config: collection %q dimensions %d is outside 1..%d",
+				cc.Name, cc.Dimensions, maxDimensions)
+		}
+	}
+	return nil
+}
+
+// ensureCollection inserts the collection if absent and compares what is
+// stored with what the config says. A difference is recorded as a conflict
+// that refuses the collection, not the worker: the INSERT's ON CONFLICT DO
+// NOTHING used to ignore the configured value silently.
+func (p *Plugin) ensureCollection(ctx context.Context, cc CollectionConfig) error {
+	if _, err := p.db.Exec(ctx, `
+		INSERT INTO pgvector_collections (name, dimensions, embedding_provider, embedding_model)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (name) DO NOTHING
+	`, cc.Name, cc.Dimensions, cc.EmbeddingProvider, cc.EmbeddingModel); err != nil {
+		return fmt.Errorf("pgvector: create collection %q: %w", cc.Name, err)
+	}
+	var stored int
+	err := plugin.ScanRow(p.db.QueryRow(ctx,
+		`SELECT dimensions FROM pgvector_collections WHERE name = $1`, cc.Name), &stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("pgvector: read collection %q: %w", cc.Name, err)
+	}
+	switch {
+	case stored < 1 || stored > maxDimensions:
+		p.setConflict(cc.Name, fmt.Sprintf("its stored dimensions are %d, outside 1..%d", stored, maxDimensions))
+	case stored != cc.Dimensions:
+		p.setConflict(cc.Name, fmt.Sprintf("the configuration says %d dimensions but the stored collection has %d; "+
+			"change the configuration back to %d, or drop the collection's rows and the collection to start again",
+			cc.Dimensions, stored, stored))
+	}
+	return nil
+}
+
+func (p *Plugin) setConflict(name, why string) {
+	p.vecMu.Lock()
+	if p.conflicts == nil {
+		p.conflicts = map[string]string{}
+	}
+	p.conflicts[name] = why
+	p.vecMu.Unlock()
+	p.log().Warn("pgvector: collection refused until restart", "collection", name, "reason", why)
+}
+
+func (p *Plugin) conflictFor(name string) (string, bool) {
+	p.vecMu.Lock()
+	defer p.vecMu.Unlock()
+	why, ok := p.conflicts[name]
+	return why, ok
+}
+
+// log returns the plugin's logger, tolerating a Plugin built without Init.
+func (p *Plugin) log() *slog.Logger {
+	if p.logger != nil {
+		return p.logger
+	}
+	return slog.Default()
+}
+
+// refuseDialect returns the refusal every host function starts with. "" is
+// PostgreSQL, the dialect this plugin is written for.
+func (p *Plugin) refuseDialect() error {
+	switch p.dialect {
+	case "", plugin.DialectPostgres:
+		return nil
+	}
+	return fmt.Errorf("pgvector: requires PostgreSQL; this worker's database is %s", p.dialect)
 }

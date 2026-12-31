@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +29,20 @@ type fakeConnector struct {
 	// in order, so a test can assert on the SQL the plugin sent (cleat#3889).
 	queries   []string
 	queryArgs [][]driver.NamedValue
+
+	// extVersion is the installed `vector` extension's version; "" means the
+	// extension is not installed (cleat#3890). newFakeConnector installs 0.8.1.
+	extVersion string
+	// extSchema is the schema it is in; "" means one on the search_path.
+	extSchema string
+	// execs records every statement that reached ExecContext.
+	execs []string
+	// commits counts committed transactions.
+	commits int
+	// onQuery and onExec, when set, see a statement first and may answer it:
+	// handled=false falls through to the fake's own answers.
+	onQuery func(q string, args []driver.NamedValue) (rows *fakeRows, err error, handled bool)
+	onExec  func(q string, args []driver.NamedValue) (err error, handled bool)
 }
 
 type fakeCollection struct {
@@ -50,6 +65,7 @@ func newFakeConnector() *fakeConnector {
 	return &fakeConnector{
 		collections: make(map[string]*fakeCollection),
 		embeddings:  make(map[uuid.UUID]*fakeEmbedding),
+		extVersion:  "0.8.1",
 	}
 }
 
@@ -87,11 +103,16 @@ func (c *fakeConn) Prepare(query string) (driver.Stmt, error) {
 }
 
 func (c *fakeConn) Close() error              { return nil }
-func (c *fakeConn) Begin() (driver.Tx, error) { return &fakeTx{}, nil }
+func (c *fakeConn) Begin() (driver.Tx, error) { return &fakeTx{fc: c.fc}, nil }
 
-type fakeTx struct{}
+type fakeTx struct{ fc *fakeConnector }
 
-func (t *fakeTx) Commit() error   { return nil }
+func (t *fakeTx) Commit() error {
+	t.fc.mu.Lock()
+	defer t.fc.mu.Unlock()
+	t.fc.commits++
+	return nil
+}
 func (t *fakeTx) Rollback() error { return nil }
 
 type fakeStmt struct {
@@ -130,6 +151,12 @@ func (s *fakeStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (d
 	fc := s.fc
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
+	fc.execs = append(fc.execs, q)
+	if fc.onExec != nil {
+		if err, handled := fc.onExec(q, args); handled {
+			return fakeResult{}, err
+		}
+	}
 
 	if sqlMatch(q, "CREATE EXTENSION") {
 		return fakeResult{}, nil
@@ -205,6 +232,53 @@ func (s *fakeStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (
 	defer fc.mu.Unlock()
 	fc.queries = append(fc.queries, q)
 	fc.queryArgs = append(fc.queryArgs, args)
+	if fc.onQuery != nil {
+		if rows, err, handled := fc.onQuery(q, args); handled {
+			return rows, err
+		}
+	}
+
+	if sqlMatch(q, "FROM pg_extension") {
+		cols := []string{"extversion", "nspname", "on_path"}
+		if fc.extVersion == "" {
+			return &fakeRows{cols: cols}, nil
+		}
+		schema := fc.extSchema
+		onPath := schema == ""
+		if onPath {
+			schema = "public"
+		}
+		return &fakeRows{cols: cols, data: [][]driver.Value{{fc.extVersion, schema, onPath}}}, nil
+	}
+	if sqlMatch(q, "FROM pg_index") {
+		return &fakeRows{cols: []string{"indisvalid"}}, nil
+	}
+	if sqlMatch(q, "FROM pg_stat_progress_create_index") {
+		return &fakeRows{cols: []string{"count"}, data: [][]driver.Value{{int64(0)}}}, nil
+	}
+	if sqlMatch(q, "SELECT id, name, dimensions FROM pgvector_collections") {
+		var names []string
+		for n := range fc.collections {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		var data [][]driver.Value
+		for _, n := range names {
+			c := fc.collections[n]
+			data = append(data, []driver.Value{c.id.String(), c.name, int64(c.dimensions)})
+		}
+		return &fakeRows{cols: []string{"id", "name", "dimensions"}, data: data}, nil
+	}
+	if sqlMatch(q, "FROM pg_available_extensions") {
+		return &fakeRows{cols: []string{"one"}, data: [][]driver.Value{{int64(1)}}}, nil
+	}
+	if sqlMatch(q, "SELECT dimensions FROM pgvector_collections") {
+		coll, ok := fc.collections[stringArg(args, 0)]
+		if !ok {
+			return &fakeRows{cols: []string{"dimensions"}}, nil
+		}
+		return &fakeRows{cols: []string{"dimensions"}, data: [][]driver.Value{{int64(coll.dimensions)}}}, nil
+	}
 
 	if sqlMatch(q, "SELECT id, dimensions FROM pgvector_collections") {
 		name := stringArg(args, 0)
@@ -368,6 +442,8 @@ func uuidArg(args []driver.NamedValue, idx int) uuid.UUID {
 func parseVector(s string) []float64 {
 	s = strings.TrimPrefix(s, "[")
 	s = strings.TrimSuffix(s, "]")
+	s = strings.TrimPrefix(s, "{")
+	s = strings.TrimSuffix(s, "}")
 	if s == "" {
 		return nil
 	}
@@ -464,8 +540,8 @@ func TestInitInvalidConfig(t *testing.T) {
 func TestMigrations(t *testing.T) {
 	p := &Plugin{}
 	migrations := p.Migrations()
-	if len(migrations) != 1 {
-		t.Fatalf("expected 1 migration, got %d", len(migrations))
+	if len(migrations) != 2 {
+		t.Fatalf("expected 2 migrations, got %d", len(migrations))
 	}
 	if migrations[0].Version != 1 {
 		t.Errorf("expected version 1, got %d", migrations[0].Version)
@@ -596,7 +672,7 @@ func TestSearchNonexistentCollection(t *testing.T) {
 
 func TestSearchDefaultTopK(t *testing.T) {
 	db, fc := fakeDB(t)
-	collID := fc.addCollection("docs", 1536)
+	collID := fc.addCollection("docs", 3)
 	// Add an embedding to search.
 	fc.embeddings[uuid.New()] = &fakeEmbedding{
 		id: uuid.New(), tenantID: tenantID(), collectionID: collID,
@@ -651,7 +727,7 @@ func TestSearchNoVector(t *testing.T) {
 
 func TestSearchWithMetadata(t *testing.T) {
 	db, fc := fakeDB(t)
-	collID := fc.addCollection("docs", 1536)
+	collID := fc.addCollection("docs", 2)
 	meta := map[string]any{"source": "test", "page": float64(1)}
 	metaJSON, _ := json.Marshal(meta)
 	fc.embeddings[uuid.New()] = &fakeEmbedding{
@@ -714,7 +790,7 @@ func TestUpsertNonexistentCollection(t *testing.T) {
 
 func TestUpsertWithExternalID(t *testing.T) {
 	db, fc := fakeDB(t)
-	fc.addCollection("docs", 1536)
+	fc.addCollection("docs", 3)
 
 	p := &Plugin{db: &engine.SQLDBAdapter{DB: db}}
 	input, _ := json.Marshal(upsertInput{
@@ -835,7 +911,7 @@ func TestVectorLiteral(t *testing.T) {
 
 func TestSearchNoResults(t *testing.T) {
 	db, fc := fakeDB(t)
-	fc.addCollection("empty", 1536)
+	fc.addCollection("empty", 2)
 
 	p := &Plugin{db: &engine.SQLDBAdapter{DB: db}}
 	input, _ := json.Marshal(searchInput{
@@ -902,7 +978,7 @@ func TestUpsertWithExternalIDWithoutEmbedding(t *testing.T) {
 
 func TestUpsertWithoutExternalIDWithEmbedding(t *testing.T) {
 	db, fc := fakeDB(t)
-	fc.addCollection("docs", 1536)
+	fc.addCollection("docs", 3)
 
 	p := &Plugin{db: &engine.SQLDBAdapter{DB: db}}
 	input, _ := json.Marshal(upsertInput{

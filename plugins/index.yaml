@@ -9,7 +9,7 @@ plugins:
         description: Ships with cleat-worker binary
 
   - name: pgvector
-    description: Vector search on PostgreSQL
+    description: Vector similarity search on PostgreSQL (needs the pgvector extension; refuses readably without it)
     author: cleat
     repository: https://github.com/cleat-team/cleat
     versions:
@@ -28,6 +28,177 @@ plugins:
 
   - name: kvstore
     description: Versioned JSONB key-value store with optimistic concurrency
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: audit-log
+    description: Comprehensive audit trail of all API access
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: dag
+    description: DAG composition model -- execute workflows as directed acyclic graphs built on child workflow primitives
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: datadog-export
+    description: Export workflow metrics to Datadog
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: email-notify
+    description: Send transactional email via SendGrid
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: event-triggers
+    description: Event-driven workflow triggers — subscribe workflows to domain events
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: eventstore
+    description: Append-only event streams with SSE
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: feature-flags
+    description: Feature flag evaluation with rules and gradual rollout
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: jobqueue
+    description: Standalone job queue
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: notifications
+    description: Webhook delivery with retry and delivery tracking
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: oauth-provider
+    description: OAuth2/OIDC authentication provider
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: pagerduty-alert
+    description: Create PagerDuty incidents from workflow failures
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: rate-limiter
+    description: Per-tenant rate limiting middleware
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: scheduled-backup
+    description: Scheduled PostgreSQL backups to local disk
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: scheduler
+    description: User-managed cron schedules for workflow execution
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: slack-notify
+    description: Send Slack messages from workflows
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: tenant-lifecycle
+    description: Suspend a tenant whose trial has expired
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: tenant-quota
+    description: Per-tenant consumption quotas over a rolling window
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: kafka-connect
+    description: Publish and consume Kafka messages
+    author: cleat
+    repository: https://github.com/cleat-team/cleat
+    versions:
+      - version: 1.0.0
+        bundled: true
+        description: Ships with cleat-worker binary
+
+  - name: webhook-ingest
+    description: Receive inbound webhooks for a workflow to claim
     author: cleat
     repository: https://github.com/cleat-team/cleat
     versions:

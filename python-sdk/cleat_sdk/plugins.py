@@ -301,6 +301,14 @@ class PgVectorSearchResult:
 
 
 @dataclass
+class PgVectorUpsertBatchResult:
+    """Result of a :meth:`Plugins.pgvector_upsert_batch` call."""
+
+    ids: list = field(default_factory=list)
+    """The row ids, in the order of the items passed in."""
+
+
+@dataclass
 class PgVectorUpsertResult:
     """Result of a :meth:`Plugins.pgvector_upsert` call."""
 
@@ -1132,6 +1140,57 @@ class Plugins:
             inp["metadata"] = metadata
         # Call plugin directly; ignore the response ID on success.
         self._h.plugin_call("pgvector", "upsert", inp)
+
+    def pgvector_upsert_batch(
+        self,
+        table: str,
+        items: list[dict],
+    ) -> list[str]:
+        """Insert or update many embeddings in one plugin call.
+
+        One call and one history event for a document's chunks, where
+        :meth:`pgvector_upsert` is one per chunk (cleat#3890).
+
+        Parameters
+        ----------
+        table : str
+            The collection name.
+        items : list[dict]
+            One dict per embedding, with ``id`` (the external ID, required and
+            unique within the call), and optionally ``vector``, ``metadata`` and
+            ``content``. An item without a ``vector`` keeps the embedding already
+            stored under its ``id``.
+
+            **Chunk the call.** A plugin call's input is capped at 2 MiB, which is
+            about 60 items of 1536 dimensions (a ``json.dumps`` float is about 22
+            bytes) or 120 of 768. The plugin accepts up to 1000 items, and refuses
+            more; a larger batch fails on the request limit first.
+
+        Returns
+        -------
+        list[str]
+            The row ids, in the order of ``items``.
+
+        Raises
+        ------
+        RuntimeError
+            If the plugin call fails, for example a vector of the wrong length for
+            the collection, or the database has no ``vector`` extension.
+        """
+        wire = []
+        for item in items:
+            entry: dict = {"external_id": item["id"]}
+            if item.get("vector") is not None:
+                entry["embedding"] = item["vector"]
+            if item.get("metadata") is not None:
+                entry["metadata"] = item["metadata"]
+            if item.get("content") is not None:
+                entry["content"] = item["content"]
+            wire.append(entry)
+        result = self._call(
+            self._h, "pgvector", "upsert_batch", {"collection": table, "items": wire}, PgVectorUpsertBatchResult
+        )
+        return result.ids
 
     def pgvector_delete(
         self,

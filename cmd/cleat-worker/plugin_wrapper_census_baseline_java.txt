@@ -23,3 +23,10 @@ email-notify/send
 email-notify/send_template
 llm/chat_stream
 llm/list_models
+# pgvector was linked into the worker by cleat#3890. Only the Python SDK has typed
+# pgvector wrappers; this SDK has none, and writing them is not part of that
+# change. The four pairs below leave this list when a wrapper names them.
+pgvector/delete
+pgvector/search
+pgvector/upsert
+pgvector/upsert_batch

@@ -39,17 +39,19 @@ import (
 // # Why the file set is not pluginMigrationFiles
 //
 // TestPluginDialectArmsDeclareTheSameColumns scans `plugins/*/migrations.go`.
-// plugins/pgvector keeps its Migration literal in plugin.go, so it is outside
-// that set entirely -- and it is the one plugin whose table would be easiest to
-// forget, being the only one that is deliberately PostgreSQL-only.
+// plugins/pgvector kept its Migration literal in plugin.go until cleat#3890
+// moved it to migrations.go, so it was outside that set entirely -- and it is
+// the one plugin whose table would be easiest to forget, being the only one that
+// is deliberately PostgreSQL-only.
 //
-// That costs the older guard nothing today, checked rather than assumed:
-// pgvector declares only an `Up` arm, and that guard compares a table only when
-// two or more arms declare it, so there is nothing there for it to miss. It
-// would cost THIS guard its most likely finding, so the set here is every
-// non-test .go file under plugins/, and TestTheTenantScopedScanReachesEveryPlugin
-// below asserts the set actually reaches each declaring directory rather than
-// leaving that to the glob.
+// That cost the older guard nothing, checked rather than assumed: pgvector
+// declares only an `Up` arm, and that guard compares a table only when two or
+// more arms declare it, so there was nothing there for it to miss. It would have
+// cost THIS guard its most likely finding, so the set here is every non-test .go
+// file under plugins/, and TestTheTenantScopedScanReachesEveryPlugin below
+// asserts the set actually reaches each declaring directory rather than leaving
+// that to the glob. The widening stays: the next plugin to keep its migrations
+// elsewhere is not found by a glob either.
 func TestEveryPluginTableWithATenantColumnIsDeclaredTenantScoped(t *testing.T) {
 	byPlugin := tenantScopedSurvey(t, pluginSourceFiles(t))
 
@@ -136,7 +138,8 @@ func TestTheTenantScopedScanReachesEveryPlugin(t *testing.T) {
 		t.Errorf("%v declare TenantScoped and are not reachable by pluginSourceFiles, so "+
 			"TestEveryPluginTableWithATenantColumnIsDeclaredTenantScoped cannot see them.\n\n"+
 			"This is the failure mode the file set was widened for: "+
-			"plugins/*/migrations.go misses plugins/pgvector/plugin.go.", missing)
+			"plugins/*/migrations.go misses a plugin that declares its migrations in another "+
+			"file (pgvector did, in plugin.go, until cleat#3890).", missing)
 	}
 	t.Logf("%d plugin directories declare TenantScoped and all are in the scan's %d files",
 		len(declaring), len(files))

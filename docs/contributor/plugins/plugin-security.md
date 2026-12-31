@@ -5,8 +5,8 @@ cleat deployment. It builds on the [plugin security model](../../explanation/sec
 design document and provides day-to-day operational guidance.
 
 > **Scope (2026-12-13, cleat#4940).** Cleat ships in-tree Go drivers compiled
-> into the worker. The `pgvector` driver is currently excluded from that build
-> (IMPROVEMENT-PLAN §3.315). The driver Go API is internal by intent and carries
+> into the worker. The `pgvector` driver was excluded from that build until
+> cleat#3890 linked it (IMPROVEMENT-PLAN §3.315 records the exclusion). The driver Go API is internal by intent and carries
 > no stability promise. The plugin index and installation procedures below
 > describe the WASM plugin design. The worker does not load installed modules
 > (IMPROVEMENT-PLAN §3.315). See the [plugin developer guide](plugin-developer-guide.md#plugins-are-part-of-the-os)

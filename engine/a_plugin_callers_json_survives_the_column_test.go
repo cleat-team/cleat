@@ -59,7 +59,7 @@ func TestAPluginCallersJSONSurvivesTheColumn(t *testing.T) {
 			continue
 		}
 		if lp.Plugin.Info().Name == "pgvector" {
-			continue // PostgreSQL-only, as in TestPluginMigrations_AllDialects
+			continue // PostgreSQL-only by design; this test runs on MySQL
 		}
 		migratable = append(migratable, lp)
 	}

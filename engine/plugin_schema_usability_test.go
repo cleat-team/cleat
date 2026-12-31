@@ -83,7 +83,7 @@ func TestEveryDialectAgreesWhichColumnsAWriterMustSupply(t *testing.T) {
 			continue
 		}
 		if lp.Plugin.Info().Name == "pgvector" {
-			continue // PostgreSQL-only by design; excluded by the sibling test too
+			continue // PostgreSQL-only by design: this test compares dialects, and pgvector has one
 		}
 		migratable = append(migratable, lp)
 		tablesOf[lp.Plugin.Info().Name] = extractTableNames(pm.Migrations())
