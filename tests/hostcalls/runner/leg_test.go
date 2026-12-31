@@ -837,19 +837,33 @@ func TestUnsupportedStepsNeedsNoToolchain(t *testing.T) {
 
 // TestUnsupportedStepsComponentNoArm pins the component half of the same rule (cleat#5206): a component leg has no import set (Imports is nil), so a
 // defer-body step of an op the SDK has no arm for is named from NoArm, and only for an SDK that lists the op. Synthetic observation, no toolchain.
-// The op is `defer_phase`, a permanent drain-bracket entry; `fetch` was the example until cleat#5223 gave C# an arm for it.
+// No component SDK lists an op today (C# listed `defer_phase` until cleat#5206 gave it an arm, and `fetch` before cleat#5223), so the mechanism is
+// pinned on an INJECTED C# entry, restored by t.Cleanup; the runner package has no t.Parallel(), so the injection is not seen by another test.
 //
-//   - C# `defer_phase` in a defer body that opened is named;
+//   - the real table: C# `defer_phase` in a defer body that opened is NOT named, because C# has an arm (this row runs before the injection);
+//   - with `defer_phase` injected: that step is named;
 //   - the same step that never opened is not;
-//   - an op the SDK has an arm for (`log`) is not, and neither is `defer_phase` on an SDK whose NoArm does not list it.
+//   - an op the SDK has an arm for (`log`) is not, and neither is the injected op on an SDK whose NoArm does not list it.
 func TestUnsupportedStepsComponentNoArm(t *testing.T) {
 	tree := loadTree(t)
 	env := &Env{Tree: tree, SDK: "csharp"}
 	steps := []guard.ScriptStep{{Path: "1", Op: "defer_phase"}, {Path: "2", Op: "defer_phase"}, {Path: "3", Op: "log"}}
 	opened := guard.TokenResult{Inside: map[string][]guard.Dispatch{"1": {}, "3": {}}}
+	if got := env.unsupportedSteps(guard.Tuple{}, guard.Case{}, observation{steps: steps, tokens: opened}); len(got) != 0 {
+		t.Errorf("C# has a defer_phase arm, so nothing is named on the real table: got %q", got)
+	}
+	prev, had := NoArm["csharp"]
+	t.Cleanup(func() {
+		if had {
+			NoArm["csharp"] = prev
+		} else {
+			delete(NoArm, "csharp")
+		}
+	})
+	NoArm["csharp"] = []string{"defer_phase"}
 	got := env.unsupportedSteps(guard.Tuple{}, guard.Case{}, observation{steps: steps, tokens: opened})
 	if len(got) != 1 || !strings.Contains(got[0], "op defer_phase step 1 ") {
-		t.Errorf("C# defer_phase that opened, no outcome, nil Imports: got %q, want exactly step 1 (step 2 never opened, log has an arm)", got)
+		t.Errorf("an injected C# defer_phase that opened, no outcome, nil Imports: got %q, want exactly step 1 (step 2 never opened, log has an arm)", got)
 	}
 	env.SDK = "python"
 	if got := env.unsupportedSteps(guard.Tuple{}, guard.Case{}, observation{steps: steps, tokens: opened}); len(got) != 0 {

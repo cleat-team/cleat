@@ -97,6 +97,10 @@ public static partial class ConformanceScript
                 // The direct write, the string overload and never the Func<string> one (that is side_effect_recorded): the value was
                 // computed before the host was asked, and the host answers the recorded one on replay (cleat#5243).
                 return Ok(h.SideEffect(Str(state, step, "value", "v")));
+            case "defer_phase":
+                // The public binding, which tells the host only (cleat#5206). The drain's own bracket lands after the return, outside every step.
+                h.DeferPhase(Bool(state, step, "on", false));
+                return Ok();
             case "side_effect_recorded":
             {
                 // The op under test is the lookup SideEffect makes first (cleat#4113); the closure's value is only what a fresh run records.

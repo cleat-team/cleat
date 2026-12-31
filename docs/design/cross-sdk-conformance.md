@@ -544,7 +544,7 @@ SDK's binding source**, with the command in the reason, and never copied from a 
   with tuples cannot hide a binding (the stale rule above fails a tuple of a declared identity whose status is not `unsupported`). `fetch` has
   tuples since its case file (cleat#5166), so Go's permanent `core:cleat_fetch` is under that rule: deleting the record turns Go's fetch tuples into
   `unexpected unsupported`, measured when the row was flipped. `defer_phase` had no tuples until cleat#5192 gave Go and Python a public binding (`DeferPhase`, `defer_phase`) and its row a case file;
-  C# declares its identity in `expected_unsupported` until #5206 binds it (amended by cleat#5192).
+  Rust and Java followed in cleat#5242, and C# in cleat#5206 (`HostCalls.DeferPhase`), so no SDK declares the identity in `expected_unsupported` for want of a binding now; TypeScript's is a `permanent:` record (cleat#5239) (amended by cleat#5192 and cleat#5206).
 
 **Go's are read already, and the tree records them.** `notDeclaredForGo` (`wasm/hostfunctions_completeness_test.go:18`) lists the host
 calls the engine registers that no Go `HostCalls` method reaches, each with its reason, and a test there fails if an entry goes stale.

@@ -36,6 +36,17 @@ public sealed partial class HostCalls
     /// <summary>The host half of <see cref="DeferTable"/>'s phase bracket.</summary>
     internal static void SetDeferPhase(bool on) => IDurableLifecycleImports.DurableDeferPhase(on);
 
+    /// <summary>
+    /// Tells the host that a deferred body is starting (<paramref name="on"/> true) or has finished (false): the low-level bracket the
+    /// drain makes around each deferred body, for a program that makes it itself. It dispatches <c>durable-defer-phase</c> and nothing else
+    /// (cleat#5206), as Go's <c>DeferPhase</c> and Python's <c>defer_phase</c> do.
+    /// <para>
+    /// It tells the host only: it does not touch the SDK's own guard flag (<c>DeferTable.InDeferPhase</c>), so the window in which
+    /// <see cref="ContinueAsNew(string)"/> is refused is unchanged. The drain is unchanged too, and still brackets every deferred body itself.
+    /// </para>
+    /// </summary>
+    public void DeferPhase(bool on) => SetDeferPhase(on);
+
     // ---- durable-call -----------------------------------------------------------------------------------------
 
     /// <summary>

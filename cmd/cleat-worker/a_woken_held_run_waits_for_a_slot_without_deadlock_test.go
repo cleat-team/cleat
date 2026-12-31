@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -103,35 +102,47 @@ func TestWokenRunsWithNoExecutingRunAllProceed(t *testing.T) {
 	const capacity, woken = 3, 6
 	g := newGateFixture(t, capacity)
 	res := make(chan error, woken)
-	var maxRunning atomic.Int32
-	var mu sync.Mutex
-	for i := 0; i < woken; i++ {
-		wf := g.add(i)
-		g.w.holdAdmittedFor(wf)()
+	// Every run is in flight AND held before any is woken. Started inside the same loop, an early waiter's measurement could land between g.add and the run's
+	// holdAdmittedFor, when the run being added is in flight but not yet held, and read it as a fourth executing run (a measurement artifact, not the gate).
+	wfs := make([]*engine.WorkflowInstance, woken)
+	for i := range wfs {
+		wfs[i] = g.add(i)
+		g.w.holdAdmittedFor(wfs[i])()
+	}
+	// An admitted run stays executing until release, so the count is taken at one settled instant: every run is either admitted and executing or blocked at the gate.
+	// A gate that ignored the cap would admit all six and none would be waiting.
+	release := make(chan struct{})
+	var admitted atomic.Int32
+	for _, wf := range wfs {
 		go func() {
 			err := g.w.holdEndedFor(wf)(context.Background(), true)
 			if err == nil {
-				h := &g.w.heldSlots
-				h.mu.Lock()
-				running := int32(g.w.inflightCount() - h.held - h.waiting)
-				h.mu.Unlock()
-				mu.Lock()
-				if running > maxRunning.Load() {
-					maxRunning.Store(running)
-				}
-				mu.Unlock()
+				admitted.Add(1)
+				<-release
 				g.w.deregisterExecution(wf, nil)
 			}
 			res <- err
 		}()
 	}
+	deadline := time.Now().Add(30 * time.Second)
+	for int(admitted.Load())+g.waitingCount() < woken {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d admitted + %d waiting of %d woken runs after 30s: the gate is wedged\n%s", admitted.Load(), g.waitingCount(), woken, dumpGoroutines())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	h := &g.w.heldSlots
+	h.mu.Lock()
+	running := g.w.inflightCount() - h.held - h.waiting
+	h.mu.Unlock()
+	close(release)
+	if running > capacity {
+		t.Errorf("%d runs were executing at once, want at most %d", running, capacity)
+	}
 	for _, err := range collectGateResults(t, res, woken) {
 		if err != nil {
 			t.Fatalf("a woken run was refused: %v", err)
 		}
-	}
-	if got := maxRunning.Load(); got > capacity {
-		t.Errorf("%d runs were executing at once, want at most %d", got, capacity)
 	}
 }
 
