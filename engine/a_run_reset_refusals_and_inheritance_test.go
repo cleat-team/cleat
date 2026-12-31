@@ -265,9 +265,10 @@ func TestAResetCarriesWhatTheRunWasStartedWith(t *testing.T) {
 	}
 }
 
-// SQL Server's retry takes the run's row before its successor gate, because under READ_COMMITTED_SNAPSHOT (which database-backends.md recommends) a
-// subquery does not wait for a reset's uncommitted successor row. The shared test database has the setting off, where a plain read blocks on that row and
-// the lock could not be shown to matter, so the race runs in a private database with it on.
+// SQL Server's retry (MSSQLStore.RetryWorkflow) takes no lock of its own before its successor gate: it is the one UPDATE, which waits on the run's row
+// while a reset holds it. This test shows the outcome of racing that statement against a reset, that the old run is not reopened, under
+// READ_COMMITTED_SNAPSHOT (which database-backends.md recommends). It does not establish which mechanism refuses the retry, and a retry that took a
+// lock first was not shown to behave differently here. The shared test database has the setting off, so the race runs in a private database with it on.
 func TestARetryRacingAResetUnderSnapshotIsolationDoesNotReopenTheOldRun(t *testing.T) {
 	var mssql StoreBackend
 	for _, b := range registeredBackends {
