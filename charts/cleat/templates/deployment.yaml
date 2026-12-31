@@ -10,6 +10,8 @@ spec:
     Rendering it too makes Helm and the autoscaler both write it, and under Helm 4's default server-side apply
     the next `helm upgrade` after the autoscaler changes the count fails with a field-ownership conflict on
     .spec.replicas. See the replicaCount note in values.yaml for what that does to the starting count.
+    Rendered while it is off (cleat#3768): the chart then owns the count, and a non-zero `kubectl scale` conflicts
+    with it the same way; docs/operations/upgrading.md has the rule and the workaround.
   */ -}}
   {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
