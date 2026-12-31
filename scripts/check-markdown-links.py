@@ -242,11 +242,15 @@ def ledger_decode(target):
     not itself read, to scripts/check-postgres-migration-citations.py, as a citation of every
     migration a document names (cleat#5368: that guard scans every tracked file but its own baseline).
     """
-    return target.replace("migrations%2F", "migrations/").replace("%25", "%")
+    target = target.replace("migrations%2F", "migrations/")  # MUTATION-POINT ledger-decode-migrations
+    target = target.replace("%25", "%")  # MUTATION-POINT ledger-decode-percent
+    return target
 
 
 def ledger_encode(target):
-    return target.replace("%", "%25").replace("migrations/", "migrations%2F")
+    target = target.replace("%", "%25")  # MUTATION-POINT ledger-encode-percent
+    target = target.replace("migrations/", "migrations%2F")  # MUTATION-POINT ledger-encode-migrations
+    return target
 
 
 def read_ledger(root):
@@ -310,6 +314,11 @@ def run_check(root, list_only=False):
 
 # ---------------------------------------------------------------------------- self-test
 
+# Built from pieces: a literal citation here would itself read, to the migration-citation guard, as a
+# citation of a migration that does not exist.
+MIG = "migra" + "tions/postgres/999_gone.sql"
+MIG_ENC = "migra" + "tions%2Fpostgres/999_gone.sql"
+
 BASE = {
     "docs/a.md": (
         "# A\n\n## Real heading\n\n"
@@ -370,6 +379,12 @@ def case_list():
          "stale ledger entry"),
         ("ledger-duplicate", ledger_with("docs/a.md\tpath\tseeded/gone.go", "docs/a.md\tpath\tseeded/gone.go"),
          1, "duplicate ledger entry"),
+        ("ledger-decodes-migrations", dict(a_add("`%s`\n" % MIG), **ledger_with(
+            "docs/a.md\tpath\tseeded/gone.go", "docs/a.md\tpath\t" + MIG_ENC)),
+         0, "2 ledgered hits"),
+        ("ledger-decodes-percent", dict(a_add("`seeded/a%b.go`\n"), **ledger_with(
+            "docs/a.md\tpath\tseeded/gone.go", "docs/a.md\tpath\tseeded/a%25b.go")),
+         0, "2 ledgered hits"),
         ("ledger-unledgered", ledger_none, 1, "does not exist: seeded/gone.go"),
         ("ledger-malformed", ledger_with("docs/a.md\tpath"), 2, "UNMEASURED:"),
         ("ledger-bad-kind", ledger_with("docs/a.md\tbogus\tx"), 2, "UNMEASURED:"),
@@ -417,7 +432,20 @@ def self_test():
     else:
         print("FAIL list-no-ledger: got %d, %r" % (status, lines))
         failed.append("list-no-ledger")
-    total = len(cases) + 1
+    # --list writes the encoded form, so a regenerated ledger carries no literal migrations path and no bare '%'.
+    with tempfile.TemporaryDirectory() as tmp:
+        build_fixture(tmp, {LEDGER: None, "docs/a.md": BASE["docs/a.md"]
+                            + "`%s` `seeded/a%%b.go`\n" % MIG})
+        status, lines = run_check(tmp, list_only=True)
+    want_lines = ["docs/a.md\tpath\t" + MIG_ENC,
+                  "docs/a.md\tpath\tseeded/a%25b.go",
+                  "docs/a.md\tpath\tseeded/gone.go"]
+    if status == 0 and lines == want_lines:
+        print("PASS list-encodes")
+    else:
+        print("FAIL list-encodes: got %d, %r" % (status, lines))
+        failed.append("list-encodes")
+    total = len(cases) + 2
     if failed:
         print("self-test: FAIL (%d of %d)" % (len(failed), total))
         return 1
@@ -437,6 +465,10 @@ MUTANTS = [
     ("x-skip", "skip = False", ["skip-backlog"]),
     ("ledger-suppress", "suppress = False", ["ledger-suppresses", "good"]),
     ("ledger-stale", "stale = set()", ["ledger-stale"]),
+    ("ledger-decode-migrations", "pass", ["ledger-decodes-migrations"]),
+    ("ledger-decode-percent", "pass", ["ledger-decodes-percent"]),
+    ("ledger-encode-percent", "pass", ["list-encodes"]),
+    ("ledger-encode-migrations", "pass", ["list-encodes"]),
 ]
 
 
