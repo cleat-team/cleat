@@ -68,7 +68,7 @@ Host functions registered as of 2026-09-14, re-derivable with the command above:
 | Plugin | Workflow-callable functions |
 |---|---|
 | `llm` | `chat`, `chat_stream`, `embed`, `list_models` |
-| `pgvector` | `search`, `upsert`, `delete` |
+| `pgvector` | `search`, `upsert`, `upsert_batch`, `delete` |
 | `blobstore` | `get`, `put` |
 | `email` | `send`, `send_template`, `check_status` |
 | `slacknotify` | `send_message` |

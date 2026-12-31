@@ -357,7 +357,7 @@ The project includes these built-in plugins:
 | Plugin | Package | Description |
 |--------|---------|-------------|
 | LLM | `plugins/llm` | LLM inference host functions for AI agent workflows |
-| pgvector | `plugins/pgvector` | Vector store operations via pgvector PostgreSQL extension |
+| pgvector | `plugins/pgvector` | Vector store operations via the pgvector PostgreSQL extension; stores embeddings as `REAL[]` and refuses vector calls readably, without stopping the worker, where the extension is missing (cleat#3890) |
 
 ## Calling Plugins from Workflows
 

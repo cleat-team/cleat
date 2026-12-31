@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -13,22 +15,22 @@ import (
 // normally and every query fails against tables that were never created.
 //
 // THIS GUARD MAKES THE DECLARATION CONSULTED, at build time, for the set that
-// actually ships. It does not change what happens at runtime, because on the
-// measured evidence the runtime case cannot currently arise:
+// actually ships. It does not change what happens at runtime for a plugin that
+// is missing an arm by accident.
 //
-//   - Exactly ONE of 18 plugins with migrations declares a restriction --
-//     pgvector, which provides neither dialect arm. The other 17 provide both.
-//   - pgvector is deliberately NOT linked into this binary. The import block in
-//     main.go has it commented out, for a stronger reason than #1157's: its
-//     migration creates `embedding vector(1536)`, which is fatal on any
-//     PostgreSQL without the vector extension.
+// Until cleat#3890 exactly one plugin with migrations declared a restriction --
+// pgvector -- and it was deliberately NOT linked, so the defect was latent and
+// the cheapest honest response was to fail loudly the moment it stopped being.
+// pgvector is linked now. What lets it be, and what this guard accepts in place
+// of a dialect arm, is a PROOF rather than a sentence: the migration says
+// DialectSpecific, and pluginRefusesDialect then shows, per missing dialect,
+// that a fresh instance of the plugin issues no statement from Init and refuses
+// every host function it registers. A plugin that only wrote the sentence still
+// trips the guard.
 //
-// So the defect is latent rather than live, and the cheapest honest response is
-// to make it fail LOUDLY the moment it stops being latent, rather than to add
-// runtime machinery for a state no shipped configuration reaches.
-//
-// Linking a dialect-restricted plugin -- pgvector, or any future one that omits
-// an arm -- turns that silent runtime failure into this test failing by name.
+// A dialect-restricted plugin that does neither -- supply the arm, or make
+// itself refuse the dialect -- turns that silent runtime failure into this test
+// failing by name.
 func TestEveryLinkedPluginSupportsEveryDialectTheWorkerRunsOn(t *testing.T) {
 	loaded, err := plugin.Discover()
 	if err != nil {
@@ -49,6 +51,7 @@ func TestEveryLinkedPluginSupportsEveryDialectTheWorkerRunsOn(t *testing.T) {
 		plugin  string
 		version int
 		missing string
+		proof   string // why the DialectSpecific exemption did not apply, when it was tried
 	}
 	var gaps []gap
 
@@ -109,11 +112,26 @@ func TestEveryLinkedPluginSupportsEveryDialectTheWorkerRunsOn(t *testing.T) {
 
 			// Up is the PostgreSQL arm and the fallback; a migration with no Up
 			// at all is a different defect and not this test's subject.
+			//
+			// A migration with an Up, no arm for a dialect AND a DialectSpecific
+			// reason is exempt for that dialect only when the plugin PROVES it
+			// refuses it (cleat#3890): the stated reason alone is a sentence,
+			// and the runner records the version done on that dialect without
+			// running it, so the plugin must be the one that does nothing there.
+			missing := func(arm string, d plugin.Dialect) {
+				if strings.TrimSpace(m.DialectSpecific) == "" {
+					gaps = append(gaps, gap{name, m.Version, arm, ""})
+					return
+				}
+				if why := pluginRefusesDialect(name, d); why != "" {
+					gaps = append(gaps, gap{name, m.Version, arm, why})
+				}
+			}
 			if m.UpMySQL == "" {
-				gaps = append(gaps, gap{name, m.Version, "UpMySQL"})
+				missing("UpMySQL", plugin.DialectMySQL)
 			}
 			if m.UpMSSQL == "" {
-				gaps = append(gaps, gap{name, m.Version, "UpMSSQL"})
+				missing("UpMSSQL", plugin.DialectMSSQL)
 			}
 		}
 	}
@@ -125,13 +143,115 @@ func TestEveryLinkedPluginSupportsEveryDialectTheWorkerRunsOn(t *testing.T) {
 	}
 
 	for _, g := range gaps {
+		proof := "  The migration carries no DialectSpecific reason."
+		if g.proof != "" {
+			proof = "  The migration says DialectSpecific, but the plugin did not prove it refuses the dialect: " + g.proof
+		}
 		t.Errorf("plugin %q migration v%d has no %s, so on that dialect the "+
 			"migration is SKIPPED, the version is recorded as done, and the plugin "+
 			"initialises anyway against tables that were never created (cleat#1157).\n\n"+
-			"  If this plugin genuinely cannot run on that dialect, it must not be "+
-			"linked into cleat-worker -- the import block in main.go is where that "+
-			"is decided, and pgvector is the worked example.\n"+
-			"  If it can, supply the dialect arm.",
-			g.plugin, g.version, g.missing)
+			"%s\n"+
+			"  Either supply the dialect arm, or set DialectSpecific and make the plugin "+
+			"refuse the dialect: Init issues no statement and every host function "+
+			"errors naming the dialect (pgvector is the worked example).",
+			g.plugin, g.version, g.missing, proof)
 	}
+}
+
+// countingDB is a PluginDB that fails the test's premise if anything reaches
+// it: it counts every statement and answers none.
+type countingDB struct{ statements int }
+
+var errCounted = fmt.Errorf("countingDB: a statement reached the database")
+
+func (c *countingDB) Begin(context.Context) (plugin.PluginTx, error) {
+	c.statements++
+	return nil, errCounted
+}
+func (c *countingDB) Exec(context.Context, string, ...any) (int64, error) {
+	c.statements++
+	return 0, errCounted
+}
+func (c *countingDB) Query(context.Context, string, ...any) (plugin.Rows, error) {
+	c.statements++
+	return nil, errCounted
+}
+func (c *countingDB) QueryRow(context.Context, string, ...any) plugin.RowScanner {
+	c.statements++
+	return countedRow{}
+}
+func (c *countingDB) Ping(context.Context) error { c.statements++; return errCounted }
+
+type countedRow struct{}
+
+func (countedRow) Scan(...any) error { return errCounted }
+
+// funcCollector gathers the host functions a plugin registers.
+type funcCollector struct {
+	names []string
+	fns   []plugin.PluginFunc
+}
+
+func (f *funcCollector) Register(o plugin.FuncOptions, fn plugin.PluginFunc) error {
+	f.names = append(f.names, o.Name)
+	f.fns = append(f.fns, fn)
+	return nil
+}
+
+// pluginRefusesDialect returns "" when a FRESH instance of the named plugin does
+// nothing on dialect d, and otherwise the reason it was not shown to:
+//   - Init, given a database handle that counts statements, returns nil and
+//     issues none;
+//   - every host function it registers, called with a tenant context, returns an
+//     error that names the dialect and issues none.
+//
+// A fresh instance (plugin.Discover builds one per call) so a refusal recorded
+// by an earlier test cannot stand in for this one.
+func pluginRefusesDialect(name string, d plugin.Dialect) string {
+	loaded, err := plugin.Discover()
+	if err != nil {
+		return "discovering plugins: " + err.Error()
+	}
+	var p plugin.Plugin
+	for _, lp := range loaded {
+		if lp.Plugin.Info().Name == name {
+			p = lp.Plugin
+		}
+	}
+	if p == nil {
+		return "no plugin of that name is registered"
+	}
+
+	db := &countingDB{}
+	// No Config: a refusal that depended on one would not be a refusal.
+	if err := p.Init(context.Background(), &plugin.Environment{Dialect: d, DB: db}); err != nil {
+		return fmt.Sprintf("Init on %s returned an error (%v); the worker must still boot", d, err)
+	}
+	if db.statements != 0 {
+		return fmt.Sprintf("Init on %s issued %d statement(s)", d, db.statements)
+	}
+
+	hf, ok := p.(plugin.HasHostFunctions)
+	if !ok {
+		// No host functions: nothing to refuse, and Init already did nothing.
+		return ""
+	}
+	var fc funcCollector
+	if err := hf.RegisterHostFunctions(&fc); err != nil {
+		return "RegisterHostFunctions: " + err.Error()
+	}
+	if len(fc.fns) == 0 {
+		return "the plugin registers no host functions, so there is nothing to show refusing"
+	}
+	ctx := plugin.WithCallContext(context.Background(), &plugin.CallContext{TenantID: "00000000-0000-0000-0000-000000000001", WorkflowID: "w"})
+	for i, fn := range fc.fns {
+		_, err := fn(ctx, `{"collection":"c","id":"x","external_id":"x","items":[{"external_id":"x"}]}`)
+		if err == nil || !strings.Contains(err.Error(), string(d)) {
+			return fmt.Sprintf("%s on %s returned %v, want an error naming %q", fc.names[i], d, err, d)
+		}
+	}
+	if db.statements != 0 {
+		return fmt.Sprintf("a host function on %s issued %d statement(s)", d, db.statements)
+	}
+	return ""
 }

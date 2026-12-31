@@ -302,6 +302,35 @@ func RunDownMigrations(ctx context.Context, db *sql.DB, dialect Dialect, target 
 			res.TenantScopedTables = append(res.TenantScopedTables, m.TenantScoped...)
 			continue
 		}
+		// A migration with SQL for another dialect and none for THIS one did
+		// nothing here: RunMigrations recorded it as applied without running it,
+		// applied no tenant scoping and registered no table (the "no ... migration
+		// -- skipping" path above). So there is nothing to reverse, and downFor
+		// would be wrong to try: it falls back to Down, which is written for the
+		// dialect that DID run the Up. pgvector's version 2 is
+		// `ALTER TABLE pgvector_collections ...`, and run on MySQL or SQL Server,
+		// where that table never existed, it fails the whole uninstall
+		// (cleat#3890). Untrack only, as for a migration with no DDL at all, but
+		// without un-scoping: unlike a declaration-only migration, the skipped
+		// Up applied none.
+		//
+		// AFTER the declaresDDL branch, not folded into it: a declaration-only
+		// migration (kvstore v2) has no Up on ANY dialect and must still un-scope.
+		//
+		// PostgreSQL never takes RunMigrations' skip branch, so there an empty Up
+		// with a TenantScoped declaration DID apply its policy, and falls through
+		// to the un-scoping path below rather than being untracked here.
+		if strings.TrimSpace(upFor(m, dialect)) == "" && !(dialect == DialectPostgres && len(m.TenantScoped) > 0) {
+			if _, err := tx.ExecContext(ctx, deletePluginMigrationSQL(dialect), name, m.Version); err != nil {
+				_ = tx.Rollback()
+				return res, fmt.Errorf("plugin %s: untracking %d: %w", name, m.Version, err)
+			}
+			if err := tx.Commit(); err != nil {
+				return res, fmt.Errorf("plugin %s: untracking %d: commit: %w", name, m.Version, err)
+			}
+			res.Reversed = append(res.Reversed, m.Version)
+			continue
+		}
 		// Down and its untracking go through the TRANSACTION on the pinned
 		// SESSION, not the session directly: a pool transaction would resolve
 		// unqualified names against a different search_path and drop nothing,

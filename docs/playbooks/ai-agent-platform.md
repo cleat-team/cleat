@@ -68,7 +68,7 @@ model provider and your vector index to the cleat, and they come with the boat.
 | Concern | Component | Hitch point |
 |---|---|---|
 | Model calls | `llm`: `chat`, `chat_stream`, `embed`, `list_models` | host functions |
-| Retrieval | **nothing shipped** — see below; `pgvector` has the functions but is not in the worker | host functions |
+| Retrieval | `pgvector`: `search`, `upsert`, `upsert_batch`, `delete` (PostgreSQL with the `vector` extension; see below) | host functions |
 | Documents and artifacts | `blobstore`: `get`, `put` (S3-backed) | host functions |
 | Model / prompt rollout | `featureflags`: `evaluate_flag` | host function |
 | Human approval | workflow signals, or `eventtriggers`: `await_event` | host function |
@@ -77,17 +77,16 @@ model provider and your vector index to the cleat, and they come with the boat.
 | Who-did-what | `auditlog` | edge middleware |
 | Long-run notification | `email`, `slacknotify`, `notifications` | host functions |
 
-**THE RETRIEVAL ROW IS THE ONE THAT DOES NOT RESOLVE.** This table listed `pgvector` as though it
-were a component you could reach, and it is not: **`plugins/pgvector` is deliberately absent from
-`cleat-worker`'s blank-import block** (`cmd/cleat-worker/main.go`). Its `Migrations()` creates an
-`embedding vector(1536)` column, and `plugin.RunMigrations` is **FATAL at boot** — so linking it
-would stop the worker starting on any PostgreSQL without the extension. The comment there is
-explicit that the repair is to make that migration degrade, and that it is a change to the plugin
-rather than to the import list.
-
-So if you are building this and reach the retrieval step, **there is no bundled store to call.** Your
-options are a plugin of your own (which the egress allowlist can reach a private host for, unlike a
-workflow's own fetch), a hosted vector database over `DurableFetch`, or retrieval in-process.
+**THE RETRIEVAL ROW NEEDS A SERVER SETTING.** `pgvector` is linked into `cleat-worker` (cleat#3890; it
+was not before, because its migration needed the `vector` extension and was fatal without it). It is
+PostgreSQL only, and it works only if the worker's database has the extension: install pgvector on the
+server and have a superuser run `CREATE EXTENSION vector;` in the worker's database, or let the worker
+create it when `default_collection` or `collections` is configured and its role may. Without it the
+worker still starts and `search` and embedding writes refuse with a message naming the extension. The
+collections, their per-collection `dimensions`, the HNSW index and `upsert_batch` are in
+[How to use plugins from workflows](../how-to/use-plugins.md#pgvector-store-and-search-embeddings).
+A hosted vector database over `DurableFetch`, or retrieval in-process, remain options where the
+database cannot carry the extension.
 `examples/ai-agent-platform/` takes the third and says why. (Found while building it, cleat#2535.)
 
 ---
@@ -160,9 +159,9 @@ Look at how the shipped plugins actually declare themselves:
 | `pgvector.search` | true | false | Not re-invoked: the index is mutable, so a later insert would change the result set |
 | `pgvector.upsert` | false | false | Not re-invoked — it is a write |
 
-**The two `pgvector` rows describe a plugin that is not in the shipped worker** — see the note under
-[The assembly](#the-assembly). They are kept because the *declarations* are the lesson: those are
-the two properties a retrieval step must get right, and the argument below applies to whichever
+**The two `pgvector` rows describe a plugin that is in the shipped worker since cleat#3890** — see the
+note under [The assembly](#the-assembly) (it was not before). The *declarations* are the lesson: those
+are the two properties a retrieval step must get right, and the argument below applies to whichever
 store you end up calling. Read them as a design question you will answer, not as a component you
 have.
 
@@ -429,7 +428,8 @@ Line citations were replaced with symbol names throughout — `FuncOptions` was 
 **Corrected since drafting (2026-09-28, cleat#2535).** One thing, and it was the retrieval row of
 the assembly table:
 
-- **`plugins/pgvector` is not in the shipped worker**, so the table's retrieval row named a
+- **`plugins/pgvector` was not in the shipped worker** (it is since cleat#3890, so this item is
+  history), so the table's retrieval row named a
   component a reader could not reach, and the replay section discussed `pgvector.search`'s
   declarations as though the plugin were callable. The reason is a FATAL migration, not an
   oversight — see the note under [The assembly](#the-assembly). Found while building

@@ -34,8 +34,8 @@ therefore does not stand alone: every LIMIT occurrence is checked, whether
 or not it sits inside a Query{} literal.
 
 ONE PLUGIN IS ALLOWLISTED: pgvector. It has no MSSQL migration at all
-(plugins/pgvector/plugin.go's Migrations() declares only a PostgreSQL Up
-arm) and pgvector_embeddings' search query uses PostgreSQL-only syntax
+(plugins/pgvector/migrations.go's Migrations() declares only a PostgreSQL Up
+arm; they were in plugin.go until cleat#3890) and pgvector_embeddings' search query uses PostgreSQL-only syntax
 (<=>, ::vector) unconditionally -- there is no dialect to branch for. A
 literal LIMIT there cannot reach MSSQL because nothing about the plugin can.
 

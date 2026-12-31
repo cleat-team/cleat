@@ -18,10 +18,11 @@ Plugins a workflow is most likely to call:
 | `slack-notify`      | Slack messaging    | `send_message`                   |
 | `pagerduty-alert`   | Incident management| `trigger_incident`               |
 | `webhook-ingest`    | Webhook sourcing   | `await_webhook`                  |
+| `pgvector`          | Vector search      | `search`, `upsert`, `upsert_batch`, `delete` |
 
 > This table used to be headed *"Available built-in plugins"*, which reads as
-> the complete set. It is four of them: the worker links **22**. What the four
-> have in common is that this guide uses them, not that they are all there are.
+> the complete set. It is a handful of them: the worker links many more. What
+> these have in common is that this guide uses them, not that they are all there are.
 > For the set the binary in front of you actually carries, ask it --
 > `cleat-worker --list-plugins` -- because that is a build-time fact and a number
 > written here would be a census that drifts.
@@ -79,8 +80,8 @@ The worker picks up the config at startup.
 > Corrected (cleat#3027): this said *"a subset of plugins (like `llm`) are
 > bundled ... others (like `slack-notify`) are installed via `cleat plugin
 > install`"*, and the example chosen for the second half is bundled. Measured on
-> a tree build, `cleat-worker --list-plugins` reports 22 linked plugins and
-> `slack-notify` is one of them -- along with all four in the table above. So
+> a tree build then, `cleat-worker --list-plugins` reported 22 linked plugins and
+> `slack-notify` was one of them -- along with all four in the table above. So
 > nothing in this guide requires an install.
 
 ## Calling a plugin
@@ -294,6 +295,104 @@ event is waiting, so a workflow that has to wait calls it in a loop with a durab
 sleep between attempts. Creating the source, the signing secret and the master key
 the worker needs for it, delivering an event, and that loop are in
 [How to wait for an inbound webhook](wait-for-a-webhook.md).
+
+### pgvector: store and search embeddings
+
+`pgvector` stores embeddings in PostgreSQL and finds the nearest ones by cosine
+similarity. It is PostgreSQL only: on MySQL and SQL Server the worker still starts and
+every call refuses with `pgvector: requires PostgreSQL; this worker's database is mysql`.
+
+**Declare the collections you use, in the plugin config.** A collection is operator
+configuration, not a host call, because each one is global to the deployment and needs an
+index:
+
+```json
+{
+  "pgvector": {
+    "embedding_provider": "openai",
+    "embedding_model": "text-embedding-3-small",
+    "dimensions": 1536,
+    "default_collection": "docs",
+    "collections": [
+      {"name": "faq", "dimensions": 768},
+      {"name": "code", "dimensions": 1024}
+    ]
+  }
+}
+```
+
+`dimensions` is per collection (a collection that does not name one uses the top-level
+value, 1536 by default), from 1 to 16000. Every embedding written to or searched in a
+collection must have exactly that length, and a call that does not is refused naming both
+lengths. Changing a collection's `dimensions` in the config after it has been created does
+not change it: the worker starts, refuses calls that name that collection, and says which
+two values disagree. **The `vector` extension is created only when `default_collection` or
+`collections` is configured**, so linking the plugin adds nothing to a database that does
+not use it.
+
+**The `vector` extension must be usable by the worker's database.** Install pgvector
+(0.5.0 or later; 0.8.0 or later for the small-tenant behaviour below) on the server. If
+the worker's role may not create extensions, a superuser runs `CREATE EXTENSION vector;`
+once, in the worker's database. Without the extension the worker starts and the plugin
+registers: `search` with a query vector, and `upsert` and `upsert_batch` with an
+embedding, refuse with a message naming the extension and that statement. `delete`, an
+`upsert` without an embedding, and a `search` without a query vector still work. A refused
+call looks at the server again at most every 30 seconds, so installing the extension needs
+no restart, but the indexes are built at the next worker start.
+
+```go
+req, _ := json.Marshal(map[string]any{
+    "collection": "docs",
+    "items": []map[string]any{
+        {"external_id": "doc1#0", "content": "first chunk", "embedding": vec0, "metadata": map[string]any{"doc": "doc1"}},
+        {"external_id": "doc1#1", "content": "second chunk", "embedding": vec1},
+    },
+})
+resp, err := h.PluginCall("pgvector", "upsert_batch", string(req))
+// resp is {"ids": ["<id of item 0>", "<id of item 1>"]}, in item order.
+```
+
+`upsert_batch` writes a document's chunks in one statement, one plugin call and one history
+event. Every item needs an `external_id`, unique within the call, and an item without an
+`embedding` keeps the one already stored under its `external_id`. **Chunk the call**: a
+plugin call's input is capped at 2 MiB, which is about 60 items of 1536 dimensions or 120
+of 768 (a JSON float is about 22 bytes). The plugin itself accepts 1 to 1000 items. The
+Python SDK has `pgvector_upsert_batch`; there is no Go SDK client, so a Go workflow calls
+`h.PluginCall` as above.
+
+`search` takes `top_k` up to **1000** and refuses more (it used to be unbounded). Results are
+cosine similarity scores, most similar first, and rows with no embedding are never returned.
+
+**Indexes.** The worker builds one HNSW cosine index per collection of 2000 dimensions or
+fewer (`pgvector_hnsw_<collection id>`), in the background, after it has started, without
+blocking writes. A collection of more than 2000 dimensions has no index and every search
+scans it. The role that builds the index must own the table. Under role separation, where
+the runtime role does not, each such worker start logs one WARN per collection carrying the
+statement to run as the table's owner:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS pgvector_hnsw_<collection id without dashes>
+  ON pgvector_embeddings USING hnsw ((embedding::vector(<dimensions>)) vector_cosine_ops)
+  WHERE collection_id = '<collection id>';
+```
+
+Run that yourself, too, for a large collection: the worker's build waits for every older
+transaction and an interrupted build starts again from scratch, so one longer than the time
+between deploys never finishes. Until an index exists, searches are correct and slower.
+
+**A tenant with few rows in a collection a larger tenant fills** still gets its `top_k`
+rows on pgvector 0.8.0 or later: the search sets `hnsw.iterative_scan` and `hnsw.ef_search`
+for its own transaction. Measured on 0.8.1 with 5000 rows for one tenant and 5 for another,
+the small tenant got 0 rows with the setting off and the requested rows with it on, and the
+same at 25000. HNSW does not promise that every row is reachable, so a tenant asking for
+every one of a handful of rows may still get fewer. Before 0.8.0 there is no such setting
+and that tenant can get fewer than it asked for; this is UNMEASURED there.
+
+**Upgrading a database whose pgvector plugin ran before this change** (only a custom
+binary could have run it): migration version 2 converts the `embedding` column from
+`vector(1536)` to `REAL[]`, rows intact. It fails if you created your own `hnsw` or
+`ivfflat` index on that column, because the type change rebuilds every index on it: drop
+yours first.
 
 ## Durable storage from a workflow
 

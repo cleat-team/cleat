@@ -139,8 +139,9 @@ def tracked_plugin_sources() -> dict[str, str]:
     getting MORE likely to misfire as the working tree gets messier, which is
     backwards. CLAUDE.md records that under permissive guards.
 
-    NOT just */migrations.go, and this is not hypothetical: pgvector declares
-    its migrations inline in plugin.go, so a filename-keyed scan misses
+    NOT just */migrations.go, and this is not hypothetical: pgvector declared
+    its migrations inline in plugin.go (until cleat#3890 moved them to
+    migrations.go), so a filename-keyed scan missed
     pgvector_collections and pgvector_embeddings. The issue's census said 27 for
     exactly that reason; it is 29. Anchor to where the DDL lives, not to what
     the file is called.

@@ -49,11 +49,11 @@ func TestSearchVectorBranchCarriesTheFilter(t *testing.T) {
 		if !strings.Contains(q, "e.metadata @> $4::jsonb") {
 			t.Errorf("the vector branch has no containment predicate:\n%s", q)
 		}
-		if !strings.Contains(q, "e.embedding <=>") {
+		if !strings.Contains(q, "<=>") {
 			t.Errorf("this is not the vector branch:\n%s", q)
 		}
 		if len(args) != 4 {
-			t.Fatalf("got %d args, want 4 (tenant, collection, limit, filter): %v", len(args), args)
+			t.Fatalf("got %d args, want 4 (tenant, limit, query vector, filter): %v", len(args), args)
 		}
 		if got, want := args[3], `{"source":"a","n":12345678901234567890}`; got != want {
 			t.Errorf("filter arg = %#v, want the caller's own text %q (digits unchanged)", got, want)

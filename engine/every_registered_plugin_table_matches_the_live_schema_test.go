@@ -40,17 +40,15 @@ func TestEveryPluginTablesRegistrationMatchesTheLiveSchema(t *testing.T) {
 	}
 
 	// Same filter as TestPluginMigrations_AllDialects (plugin_migrations_test.go):
-	// healthy, has migrations, and not pgvector, which requires a PostgreSQL
-	// extension this scratch database does not have installed.
+	// healthy and has migrations. This is PostgreSQL, so pgvector is in: its
+	// migrations are extension-free since cleat#3890 (they were excluded here
+	// while version 1 declared a vector(1536) column).
 	var migratable []*plugin.LoadedPlugin
 	for _, lp := range plugins {
 		if !lp.Healthy {
 			continue
 		}
 		if _, ok := lp.Plugin.(plugin.HasMigrations); !ok {
-			continue
-		}
-		if lp.Plugin.Info().Name == "pgvector" {
 			continue
 		}
 		migratable = append(migratable, lp)

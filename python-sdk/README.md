@@ -462,9 +462,10 @@ For small JSON state across runs, use `kvstore`; for an ordered JSON log, use
 (READ: `plugins/kvstore/host_functions.go:67`; `plugins/eventstore/host_functions.go:68`.)
 
 See [How to use plugins from workflows](../docs/how-to/use-plugins.md). The `llm` wrappers
-work once a provider is configured for the `llm` plugin. The `pgvector_*` wrappers exist, but
-the stock `cleat-worker` does not link the `pgvector` plugin. `h.plugin_call(name, function, input)`
-is the untyped form, for a plugin your worker actually links. There is no SQL plugin.
+work once a provider is configured for the `llm` plugin. The `pgvector_*` wrappers work against a
+PostgreSQL database that has the `vector` extension (`cleat-worker` links the plugin since
+cleat#3890; without the extension its calls refuse naming it). `h.plugin_call(name, function, input)`
+is the untyped form. There is no SQL plugin.
 
 **5. `h.fetch` for public endpoints only.** `body, status = h.fetch("https://api.example.com/orders/123")`
 goes through the built-in `http.fetch` service. The `--enable-workflow-fetch` flag governs the raw

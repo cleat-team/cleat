@@ -336,7 +336,7 @@ A deploy-time check needs the pairs recorded in the artifact: a new `cleat.metad
 needs no Go source at the user's build. **It must warn, not refuse**, for these reasons (each READ or MEASURED above):
 
 1. **CLI and worker version skew.** An operation added to a plugin after the CLI was built reads as misspelt; the other direction reads as fine. (READ; a catalog is a copy.)
-2. **A third-party plugin that reuses a built-in's name** with different operations. In one worker this cannot happen: `plugin.Register` panics `plugin %q registered twice` (`plugin/registry.go:24-32`) (READ). It remains possible in a custom worker that does not link the built-in (the worker links them by blank import, `cmd/cleat-worker/main.go:84-108`, with `pgvector` deliberately not linked, `:110-119`), and for a workflow built against the catalog and deployed to such a worker (READ).
+2. **A third-party plugin that reuses a built-in's name** with different operations. In one worker this cannot happen: `plugin.Register` panics `plugin %q registered twice` (`plugin/registry.go:24-32`) (READ). It remains possible in a custom worker that does not link the built-in (the worker links them by blank import, `cmd/cleat-worker/main.go:84-108`, with `pgvector` deliberately not linked at the time of that measurement; cleat#3890 linked it), and for a workflow built against the catalog and deployed to such a worker (READ).
 3. **Test doubles and fixtures that reuse a built-in name with arbitrary operations**: 12 of 127 built-in-named pairs in the whole tree (section 3).
 4. **Python:** the catalog must be a second artefact, and the script that reads it can be from a different release than the CLI (section 5).
 

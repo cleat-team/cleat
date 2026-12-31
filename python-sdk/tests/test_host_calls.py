@@ -1097,6 +1097,7 @@ class TestPluginMethodExistence:
         "llm_chat_streaming",
         "pgvector_search",
         "pgvector_upsert",
+        "pgvector_upsert_batch",
         "pgvector_delete",
         "audit_record_event",
     }
@@ -1271,6 +1272,35 @@ class TestPluginAIMethods:
             assert len(results) == 1
             assert results[0]["id"] == "abc"
             assert results[0]["score"] == 0.95
+
+    # --- pgvector_upsert_batch ---
+
+    def test_pgvector_upsert_batch(self, plugins):
+        """``pgvector_upsert_batch`` maps its items to the wire shape and returns the ids."""
+        with mock.patch.object(
+            plugins._h,
+            "plugin_call",
+            return_value='{"ids": ["id-a", "id-b"]}',
+        ) as mock_call:
+            ids = plugins.pgvector_upsert_batch(
+                "docs",
+                [
+                    {"id": "a", "vector": [0.1, 0.2], "metadata": {"k": 1}, "content": "A"},
+                    {"id": "b", "content": "B"},
+                ],
+            )
+            mock_call.assert_called_once_with(
+                "pgvector",
+                "upsert_batch",
+                {
+                    "collection": "docs",
+                    "items": [
+                        {"external_id": "a", "embedding": [0.1, 0.2], "metadata": {"k": 1}, "content": "A"},
+                        {"external_id": "b", "content": "B"},
+                    ],
+                },
+            )
+            assert ids == ["id-a", "id-b"]
 
     def test_pgvector_search_with_filter(self, plugins):
         """``pgvector_search`` passes metadata filter to the backend."""

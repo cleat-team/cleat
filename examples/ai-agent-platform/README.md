@@ -66,21 +66,14 @@ configured with `base_url` at the stub. Replacing it with OpenAI, Anthropic or a
 self-hosted vLLM is a line in `plugin-config.json`, not a rewrite. This is the
 same shape as `examples/integration-hub`'s `sink`, and for the same reason.
 
-**The retrieval store is canned documents inside `agent.go`**, and it is worth
-knowing why it is not a local HTTP stub like the model:
-**`plugins/pgvector` is not linked into `cleat-worker`**. It exists, with
-`search`/`upsert`/`delete`, and it is deliberately absent from the worker's
-blank-import block (`cmd/cleat-worker/main.go`) — its `Migrations()` creates an
-`embedding vector(1536)` column, and `plugin.RunMigrations` is **FATAL at
-boot**, so linking it would stop the worker starting on any PostgreSQL without
-the extension. The comment there says the repair is to make that migration
-degrade, and that it is a change to the plugin rather than to the list.
-
-> **The playbook's assembly table lists `pgvector` as the retrieval row with no
-> such warning**, and discusses `pgvector.search`'s replay properties at
-> length. A reader who follows that table will look for a plugin the shipped
-> worker does not contain. Reported; the table is the thing that should change,
-> not this example.
+**The retrieval store is canned documents inside `agent.go`**, and it was written
+that way because **`plugins/pgvector` was not linked into `cleat-worker`** when
+this example was built: its `Migrations()` created an `embedding vector(1536)`
+column and `plugin.RunMigrations` was **FATAL at boot** without the extension.
+cleat#3890 made the migration extension-free and linked the plugin (it needs the
+`vector` extension in the worker's database to search; see
+[How to use plugins from workflows](../../docs/how-to/use-plugins.md#pgvector-store-and-search-embeddings)).
+This example was not changed to call it, so its retrieval is still canned.
 
 So the retrieval seam is a function. Replacing its body is the whole job, and
 the playbook's "a paused run resumes against stale retrieval" applies the

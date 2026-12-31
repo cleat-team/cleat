@@ -13,9 +13,10 @@ plugin.
 
 Plugins are part of cleat itself, the way device drivers are part of an
 operating-system kernel. They live in this repository (`plugins/`) and ship
-compiled into the worker binary. The `pgvector` driver is currently excluded
-from that build (IMPROVEMENT-PLAN §3.315). This guide is for contributors adding
-or changing an in-tree driver.
+compiled into the worker binary. The `pgvector` driver was excluded from that
+build until cleat#3890 made its migrations extension-free and linked it
+(IMPROVEMENT-PLAN §3.315 records the exclusion). This guide is for contributors
+adding or changing an in-tree driver.
 
 The Go surface this guide describes — `plugin.Plugin`, `PluginDB`, `Migration`,
 `DatabaseAccess`, `Environment` and the host helpers — is **internal by intent**

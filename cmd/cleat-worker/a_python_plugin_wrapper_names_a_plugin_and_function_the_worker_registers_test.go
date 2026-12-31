@@ -59,11 +59,11 @@ func (r *recordingRegistry) RegisterStream(opts plugin.FuncOptions, _ plugin.Plu
 
 // notLinkedOnPurpose names plugins a wrapper may call although the worker does
 // not link them. A grant like this covers one thing and says why.
-var notLinkedOnPurpose = map[string]string{
-	"pgvector": "plugins/pgvector exists but is deliberately not imported by cmd/cleat-worker/main.go " +
-		"(its migration needs the pgvector extension; see the comment there), so its wrappers can only " +
-		"work on a worker built with that import added",
-}
+//
+// Empty since cleat#3890: pgvector, its only entry, is linked now. The mechanism
+// stays so the next plugin a wrapper calls ahead of its import has somewhere to
+// say why.
+var notLinkedOnPurpose = map[string]string{}
 
 func registeredPluginFunctions(t *testing.T) map[string]map[string]bool {
 	t.Helper()
