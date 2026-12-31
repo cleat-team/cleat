@@ -550,7 +550,8 @@ func normaliseWorkflowVersion(wasmBytes []byte) []byte {
 // so requiring it is the only option that does not add a second convention.
 func deployPlugin(ctx context.Context, db *sql.DB, args []string) {
 	// Refused BEFORE the arguments are read and long before any statement: the point is that a
-	// MySQL or SQL Server user learns which half of `deploy` works (cleat#3994).
+	// user on a dialect the loader has no statements for learns which half of `deploy` works
+	// (cleat#3994).
 	requireDeployPluginPorted(currentDialect)
 
 	if len(args) < 3 {
@@ -590,12 +591,27 @@ func deployPlugin(ctx context.Context, db *sql.DB, args []string) {
 	// bytes is a no-op, and with different bytes is refused, naming both
 	// checksums. There is no override for that refusal -- publish a new
 	// version instead.
-	if err := engine.NewPluginLoader(db, nil).DeployPlugin(ctx, name, version, wasmBytes, nil); err != nil {
+	loader, err := engine.NewPluginLoaderForDialect(db, nil, deployPluginDialect())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error deploying plugin %s v%s: %v\n", name, version, err)
+		osExit(1)
+	}
+	if err := loader.DeployPlugin(ctx, name, version, wasmBytes, nil); err != nil {
 		fmt.Fprintf(os.Stderr, "error deploying plugin %s v%s: %v\n", name, version, err)
 		osExit(1)
 	}
 
 	fmt.Printf("Deployed plugin %s v%s (%d bytes, SHA256=%x)\n", name, version, len(wasmBytes), hash[:8])
+}
+
+// deployPluginDialect is the dialect the plugin loader is built for: the one main resolved, or
+// PostgreSQL on a path that did not go through main (a test, for one), which is what the loader
+// was before it took a dialect.
+func deployPluginDialect() engine.Dialect {
+	if currentDialect == "" {
+		return engine.DialectPostgres
+	}
+	return currentDialect
 }
 
 // ensureSemverVPrefix mirrors engine's ensureVPrefix, which is unexported.

@@ -18,41 +18,46 @@ import (
 )
 
 // cleat#3994: `cleatctl deploy` was declared PostgreSQL-only as ONE key covering TWO commands, and
-// they are not equally portable. `deploy workflow` and `versions` go entirely through the store and
-// engine.PluginNameRegistry, both of which take a dialect; `deploy plugin` goes to
-// engine.PluginLoader, whose `ON CONFLICT` is PostgreSQL-shaped and which fails on MySQL with
+// they were not equally portable. `deploy workflow` and `versions` go entirely through the store and
+// engine.PluginNameRegistry, both of which take a dialect; `deploy plugin` went to
+// engine.PluginLoader, whose `ON CONFLICT` was PostgreSQL-shaped and which failed on MySQL with
 // Error 1064. Measured 2026-11-17 against real MySQL 8.4 and SQL Server 2022 databases.
 //
-// These tests hold both halves of that split: the workflow half runs on every dialect a DSN is
-// provided for, and the plugin half refuses with a message that names what does work.
+// cleat#4005 gave the loader statements per dialect, so both halves now run on all three. These tests
+// hold the workflow half on every dialect a DSN is provided for, and the declaration of the plugin half
+// (the plugin half's behaviour is deploy_plugin_on_every_dialect_test.go).
 
-// TestDeployPluginRefusesOutsidePostgresForADialectReason pins the REFUSAL, which is the half that
-// sends a MySQL user somewhere useful. The message must name `deploy workflow`; without that a
-// reader concludes the whole command is unavailable and reaches for a lower-level tool.
-func TestDeployPluginRefusesOutsidePostgresForADialectReason(t *testing.T) {
+// TestDeployPluginIsDeclaredForEveryDialect pins the DECLARATION: reverting deployPluginOn to
+// {"postgres"} leaves every other test green, because they call the functions directly and
+// requireDeployPluginPorted is what the command calls first. Asserted on the MESSAGE rather than on an
+// exit code, because the message is the whole contract of a refusal: withExitPanicOutput turns osExit
+// into a panic it recovers, so a refusal returns its text like any other run.
+//
+// An unlisted dialect still refuses, and the refusal still says that `deploy workflow` does work, so
+// the structure that sent a user somewhere useful survives the day a dialect is added to the engine
+// before the loader.
+func TestDeployPluginIsDeclaredForEveryDialect(t *testing.T) {
 	for _, tc := range []struct {
 		dialect engine.Dialect
 		refused bool
 	}{
 		{engine.DialectPostgres, false},
-		{engine.DialectMySQL, true},
-		{engine.DialectMSSQL, true},
+		{engine.DialectMySQL, false},
+		{engine.DialectMSSQL, false},
+		{engine.Dialect("sqlite"), true},
 	} {
 		t.Run(string(tc.dialect), func(t *testing.T) {
-			// Asserted on the MESSAGE rather than on an exit code, because the message is the whole
-			// contract here: an exit a user cannot read sends them nowhere. withExitPanicOutput turns
-			// osExit into a panic it recovers, so a refusal returns its text like any other run.
 			_, stderr := withExitPanicOutput(t, func() { requireDeployPluginPorted(tc.dialect) })
 
 			if !tc.refused {
 				if strings.Contains(stderr, "has not been ported") {
-					t.Fatalf("deploy plugin refused on %s, which it is written for; stderr:\n%s", tc.dialect, stderr)
+					t.Fatalf("deploy plugin refused on %s, which the plugin loader has statements for; stderr:\n%s",
+						tc.dialect, stderr)
 				}
 				return
 			}
 			if !strings.Contains(stderr, "has not been ported") {
-				t.Fatalf("deploy plugin did not refuse on %s. The plugin loader's SQL is PostgreSQL-only: "+
-					"reaching it there fails at `ON CONFLICT (name, version)` with Error 1064", tc.dialect)
+				t.Fatalf("deploy plugin did not refuse on %s, a dialect the plugin loader has no statements for", tc.dialect)
 			}
 			for _, want := range []string{"deploy plugin", "deploy workflow", string(tc.dialect)} {
 				if !strings.Contains(stderr, want) {
@@ -75,24 +80,15 @@ func TestDeployPluginRefusesOutsidePostgresForADialectReason(t *testing.T) {
 // defect, so a later rewording that reintroduces a dangling line fails even if someone updates the
 // pin to match it.
 func TestDeployPluginRefusalHasNoBrokenSentence(t *testing.T) {
-	const tail = "in a state no one asked for.\n\n"
 	for _, tc := range []struct {
 		d    engine.Dialect
 		want string
 	}{
-		{engine.DialectMySQL, "error: `cleatctl deploy plugin` has not been ported to mysql.\n\n" +
-			"It is written for: postgres.\n\n" +
-			"The plugin loader it uses issues SQL that is not re-bound or upserted for mysql\n" +
-			"(`ON CONFLICT (name, version)`), so failing partway through would leave the database\n" +
-			tail +
-			"`cleatctl deploy workflow` and `cleatctl versions` DO work on mysql.\n" +
-			"Use those, or run this command against PostgreSQL.\n"},
-		{engine.DialectMSSQL, "error: `cleatctl deploy plugin` has not been ported to mssql.\n\n" +
-			"It is written for: postgres.\n\n" +
-			"The plugin loader it uses issues SQL that is not re-bound or upserted for mssql\n" +
-			"(`ON CONFLICT (name, version)`), so failing partway through would leave the database\n" +
-			tail +
-			"`cleatctl deploy workflow` and `cleatctl versions` DO work on mssql.\n" +
+		{engine.Dialect("sqlite"), "error: `cleatctl deploy plugin` has not been ported to sqlite.\n\n" +
+			"It is written for: postgres, mysql, mssql.\n\n" +
+			"The plugin loader it uses has no statements for sqlite, so failing partway through\n" +
+			"would leave the database in a state no one asked for.\n\n" +
+			"`cleatctl deploy workflow` and `cleatctl versions` DO work on sqlite.\n" +
 			"Use those, or run this command against PostgreSQL.\n"},
 	} {
 		t.Run(string(tc.d), func(t *testing.T) {
@@ -446,8 +442,7 @@ func TestDeployAndVersionsAreNotDeclaredPostgresOnly(t *testing.T) {
 					t.Fatalf("`cleatctl %s` still refuses on %s.\n\nstderr:\n%s\n\n"+
 						"deploy workflow and versions were measured working on MySQL 8.4 and SQL Server "+
 						"2022 (cleat#3994); their SQL is the store's and engine.PluginNameRegistry's, both "+
-						"dialect-aware. Only `deploy plugin` remains PostgreSQL-only, and it is restricted "+
-						"separately.", cmd, d.name, stderr)
+						"dialect-aware.", cmd, d.name, stderr)
 				}
 			})
 		}
