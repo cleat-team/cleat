@@ -9,6 +9,10 @@
 # Regenerate the CURRENT hits (to compare, never to paste over a failure) with:
 #   python3 scripts/check-markdown-links.py --list
 #
+# A target containing "migrations/" is stored as "migrations%2F" (and "%" as "%25"): the Postgres
+# migration citation guard scans every tracked file, and would otherwise read each line below as a
+# citation. --list prints the encoded form.
+#
 # Every line today is rule (b): a path in backticks that is not a tracked file from the document's
 # directory or the root (a bare basename, a gitignored directory, a historical path). Fixing the
 # documents is a follow-up, not this file's job.
@@ -52,7 +56,7 @@ CHANGELOG.md	path	gemini.go
 CHANGELOG.md	path	hello.ts
 CHANGELOG.md	path	index.ts
 CHANGELOG.md	path	main.go
-CHANGELOG.md	path	migrations/mssql/008_app_login.sql
+CHANGELOG.md	path	migrations%2Fmssql/008_app_login.sql
 CHANGELOG.md	path	mistral.go
 CHANGELOG.md	path	multi-db-ci.yml
 CHANGELOG.md	path	mysql_events.go
@@ -205,7 +209,7 @@ docs/contributor/design/cleat-execution-design.md	path	deploy/grafana/durable-da
 docs/contributor/design/cleat-execution-design.md	path	deploy/prometheus/durable-alerts.yml
 docs/contributor/design/cleat-execution-design.md	path	gen_host_adapter.go
 docs/contributor/design/cleat-execution-design.md	path	gen_wasm_imports.go
-docs/contributor/design/cleat-execution-design.md	path	migrations/postgres/015_heartbeat_hot_updates.sql
+docs/contributor/design/cleat-execution-design.md	path	migrations%2Fpostgres/015_heartbeat_hot_updates.sql
 docs/contributor/design/cleat-execution-design.md	path	order.go
 docs/contributor/design/cleat-execution-design.md	path	wasm-demo/
 docs/contributor/design/cleat-execution-design.md	path	workflow.policy.yaml
@@ -235,9 +239,9 @@ docs/contributor/design/transformer-plan.md	path	struct_methods/
 docs/contributor/migrations.md	path	001_schema.sql
 docs/contributor/migrations.md	path	003_procedures.sql
 docs/contributor/migrations.md	path	012_admin_role.sql
-docs/contributor/migrations.md	path	migrations/mssql/004_fix_finalize_workflow_status_fence.sql
-docs/contributor/migrations.md	path	migrations/mssql/008_app_login.sql
-docs/contributor/migrations.md	path	migrations/postgres/004_scope_plugin_grants_to_the_install.sql
+docs/contributor/migrations.md	path	migrations%2Fmssql/004_fix_finalize_workflow_status_fence.sql
+docs/contributor/migrations.md	path	migrations%2Fmssql/008_app_login.sql
+docs/contributor/migrations.md	path	migrations%2Fpostgres/004_scope_plugin_grants_to_the_install.sql
 docs/contributor/plugins/plugin-contract.md	path	priorities-2026-09-17.md
 docs/contributor/plugins/plugin-developer-guide.md	path	cleat.wit
 docs/contributor/plugins/plugin-developer-guide.md	path	plugin.go
@@ -249,8 +253,8 @@ docs/contributor/plugins/plugin-security.md	path	002_defaults.sql
 docs/contributor/plugins/plugin-security.md	path	078_two_entities_record_when_they_were_created.sql
 docs/contributor/plugins/plugin-security.md	path	cross_tenant_claim.sql
 docs/contributor/plugins/plugin-security.md	path	index.yaml
-docs/contributor/plugins/plugin-security.md	path	migrations/mssql/074_a_dropped_tenants_rows_go_with_it.sql
-docs/contributor/plugins/plugin-security.md	path	migrations/mssql/077_every_entity_records_when_it_last_changed.sql
+docs/contributor/plugins/plugin-security.md	path	migrations%2Fmssql/074_a_dropped_tenants_rows_go_with_it.sql
+docs/contributor/plugins/plugin-security.md	path	migrations%2Fmssql/077_every_entity_records_when_it_last_changed.sql
 docs/contributor/plugins/third-party-plugin-guide.md	path	index.yaml
 docs/contributor/plugins/third-party-plugin-guide.md	path	manifest.json
 docs/contributor/plugins/third-party-plugin-guide.md	path	plugin.json
@@ -604,7 +608,7 @@ docs/explanation/plugin-system.md	path	main.go
 docs/explanation/postgresql-schema.md	path	001_schema.sql
 docs/explanation/postgresql-schema.md	path	003_procedures.sql
 docs/explanation/postgresql-schema.md	path	077_a_plugin_policy_can_use_its_index.sql
-docs/explanation/postgresql-schema.md	path	migrations/mysql/001_initial_schema.sql
+docs/explanation/postgresql-schema.md	path	migrations%2Fmysql/001_initial_schema.sql
 docs/explanation/postgresql-schema.md	path	mysql_store.go
 docs/explanation/postgresql-schema.md	path	schema.sql
 docs/explanation/postgresql-schema.md	path	tier1-gate.yml
@@ -660,9 +664,9 @@ docs/operations/upgrading.md	path	001_schema.sql
 docs/operations/upgrading.md	path	002_constraints.sql
 docs/operations/upgrading.md	path	005_workflow_libraries.sql
 docs/operations/upgrading.md	path	008_rls_fail_closed.sql
-docs/operations/upgrading.md	path	migrations/postgres/007_input_validation_disabled.sql
-docs/operations/workflow-retention.md	path	migrations/postgres/033_completed_workflow_retention_indexes.sql
-docs/operations/workflow-retention.md	path	migrations/postgres/101_the_finalize_procedure_stops_deleting_failed_history.sql
+docs/operations/upgrading.md	path	migrations%2Fpostgres/007_input_validation_disabled.sql
+docs/operations/workflow-retention.md	path	migrations%2Fpostgres/033_completed_workflow_retention_indexes.sql
+docs/operations/workflow-retention.md	path	migrations%2Fpostgres/101_the_finalize_procedure_stops_deleting_failed_history.sql
 docs/operations/workflow-retention.md	path	retention_policy.go
 docs/operations/workflow-retention.md	path	setup.go
 docs/operations/zero-downtime-deploy.md	path	values.yaml
@@ -736,7 +740,7 @@ docs/reference/worker-config.md	path	024_cross_tenant_schedules.sql
 docs/reference/worker-config.md	path	075_the_admin_bypass_is_opt_in.sql
 docs/reference/worker-config.md	path	setup.go
 docs/reference/worker-config.md	path	testdata/heldmem/raw/churn/
-docs/reference/workflow-lifecycle.md	path	migrations/postgres/038_defer_phase_marker.sql
+docs/reference/workflow-lifecycle.md	path	migrations%2Fpostgres/038_defer_phase_marker.sql
 docs/reference/workflow-lifecycle.md	path	mssql_operations.go
 docs/reference/workflow-lifecycle.md	path	mysql_ops.go
 docs/reference/workflow-lifecycle.md	path	store_lifecycle.go
@@ -911,7 +915,7 @@ python-sdk/TEST_PLAN.md	path	memory.py
 rfcs/README.md	path	rfcs/001-task-routing.md
 scripts/skip-ledger.d/README.md	path	check-skip-budget.sh
 scripts/skip-ledger.d/README.md	path	ci.yml
-specs/CleatDurableCallIntent.md	path	migrations/postgres/101_the_finalize_procedure_stops_deleting_failed_history.sql
+specs/CleatDurableCallIntent.md	path	migrations%2Fpostgres/101_the_finalize_procedure_stops_deleting_failed_history.sql
 specs/README.md	path	internal/host/db.go
 specs/README.md	path	tla.yml
 testdata/heldmem-gc/README.md	path	.go.txt

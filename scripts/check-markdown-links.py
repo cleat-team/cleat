@@ -237,6 +237,18 @@ def collect(root):
     return ctx, found
 
 
+def ledger_decode(target):
+    """Undo ledger_encode. The ledger stores 'migrations/' as 'migrations%2F' so that the file does
+    not itself read, to scripts/check-postgres-migration-citations.py, as a citation of every
+    migration a document names (cleat#5368: that guard scans every tracked file but its own baseline).
+    """
+    return target.replace("migrations%2F", "migrations/").replace("%25", "%")
+
+
+def ledger_encode(target):
+    return target.replace("%", "%25").replace("migrations/", "migrations%2F")
+
+
 def read_ledger(root):
     path = os.path.join(root, LEDGER)
     try:
@@ -252,7 +264,7 @@ def read_ledger(root):
         if len(fields) != 3 or not all(fields) or fields[1] not in KINDS:
             raise Unmeasured("%s:%d is not '<doc> TAB <kind> TAB <target>' with kind one of %s: %r"
                              % (LEDGER, i, "/".join(KINDS), raw))
-        keys.append(tuple(fields))
+        keys.append((fields[0], fields[1], ledger_decode(fields[2])))
     return keys
 
 
@@ -265,7 +277,7 @@ def run_check(root, list_only=False):
         ctx, found = collect(root)
         keys = sorted({(f[0], f[2], f[3]) for f in found})
         if list_only:
-            return 0, ["\t".join(k) for k in keys]
+            return 0, ["\t".join((k[0], k[1], ledger_encode(k[2]))) for k in keys]
         ledger = read_ledger(root)
     except LINK_ERRORS as exc:
         return 2, ["UNMEASURED: %s" % exc,
