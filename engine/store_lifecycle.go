@@ -1611,6 +1611,13 @@ func (s *PostgresStore) RetryWorkflow(ctx context.Context, workflowID string) er
 	}
 	defer tx.Rollback()
 
+	// The instance row first, as AdminReReplay and the reset take it. The successor gate below reads under the statement's own snapshot, and a
+	// reset of this run holds the lease row without writing it (a settled run gets no write), so a retry that only waited on that lock would
+	// proceed on a gate evaluated before the successor existed. Waiting here instead means the UPDATE below starts after the reset commits.
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM workflow_instances WHERE id = $1 AND tenant_id = $2 FOR NO KEY UPDATE`, workflowID, s.tenantID); err != nil {
+		return fmt.Errorf("retry workflow: lock instance: %w", err)
+	}
+
 	// A no-op, nil-returning call on a non-dead_lettered or absent id. The
 	// row count only decides whether the payload's error columns are
 	// cleared, never the function's own return value. Since cleat#3245 B3c
@@ -1619,7 +1626,8 @@ func (s *PostgresStore) RetryWorkflow(ctx context.Context, workflowID string) er
 		UPDATE workflow_leases
 		SET status = 'ready', completed_by = assigned_to, assigned_to = NULL, heartbeat_at = NULL, next_wake_at = now()
 		WHERE id = $1 AND status = 'dead_lettered'
-	`, workflowID)
+		  AND NOT EXISTS (SELECT 1 FROM workflow_leases s WHERE s.continued_from = $1 AND s.tenant_id = $2)
+	`, workflowID, s.tenantID)
 	if err != nil {
 		return fmt.Errorf("retry workflow: lease: %w", err)
 	}

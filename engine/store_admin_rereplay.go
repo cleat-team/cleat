@@ -30,12 +30,19 @@ import (
 // can fail with the generation matching, and reporting that as a generation
 // mismatch would send an operator looking for a concurrent writer that does not
 // exist.
-func adminReReplayMiss(status string, stored, requested int64, workflowID string, found bool) error {
+func adminReReplayMiss(status string, stored, requested int64, workflowID string, found bool, successor string) error {
 	if !found {
 		return adminNotFound(adminActionReReplay, workflowID)
 	}
 	if stored != requested {
 		return adminGenerationMismatch(adminActionReReplay, workflowID, stored, requested)
+	}
+	// cleat#1985: a run that has a successor is final, whatever its status. The statement refuses it in SQL, so a reset that lands between the
+	// engine's pre-check and this statement is refused here, and says why.
+	if successor != "" {
+		return adminErrorf(ErrAdminStateConflict,
+			"admin %s: workflow %s already has a successor run %s (it continued as new or was reset); re-replay that run instead",
+			adminActionReReplay, workflowID, successor)
 	}
 	return adminErrorf(ErrAdminStateConflict,
 		"admin %s: workflow %s is %s, and only %v can be re-replayed",
@@ -82,6 +89,7 @@ func (s *PostgresStore) AdminReReplay(ctx context.Context, workflowID string, ge
 		    next_wake_at = now(), generation = generation + 1
 		WHERE id = $1 AND tenant_id = $2 AND generation = $3
 		  AND status = ANY($4)
+		  AND NOT EXISTS (SELECT 1 FROM workflow_leases s WHERE s.continued_from = $1 AND s.tenant_id = $2)
 	`, workflowID, s.tenantID, generation, pq.Array(reReplayableStatuses))
 	if err != nil {
 		return fmt.Errorf("admin %s: %w", adminActionReReplay, err)
@@ -103,12 +111,16 @@ func (s *PostgresStore) AdminReReplay(ctx context.Context, workflowID string, ge
 			`SELECT status, generation FROM workflow_leases WHERE id = $1 AND tenant_id = $2`,
 			workflowID, s.tenantID).Scan(&status, &stored)
 		if errors.Is(err, sql.ErrNoRows) {
-			return adminReReplayMiss("", 0, generation, workflowID, false)
+			return adminReReplayMiss("", 0, generation, workflowID, false, "")
 		}
 		if err != nil {
 			return fmt.Errorf("admin %s: resolve miss for workflow %s: %w", adminActionReReplay, workflowID, err)
 		}
-		return adminReReplayMiss(status, stored, generation, workflowID, true)
+		succ, err := pgSuccessorInTx(ctx, tx, s.tenantID, workflowID)
+		if err != nil {
+			return fmt.Errorf("admin %s: resolve miss for workflow %s: %w", adminActionReReplay, workflowID, err)
+		}
+		return adminReReplayMiss(status, stored, generation, workflowID, true, succ)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -142,12 +154,14 @@ func (s *MySQLStore) AdminReReplay(ctx context.Context, workflowID string, gener
 	// three dialects cannot drift on which statuses are re-replayable.
 	//nolint:gosec // G202: the only concatenated fragment is sqlPlaceholders(), which emits "?" or "@pN" and nothing else. The statuses themselves are bound as arguments.
 	res, err := tx.ExecContext(ctx, `
-		UPDATE workflow_instances
-		SET status = 'ready', assigned_to = NULL, heartbeat_at = NULL,
-		    completed_at = NULL, error_msg = NULL, error_code = NULL, error_op = NULL,
-		    next_wake_at = NOW(6), generation = generation + 1
-		WHERE id = ? AND tenant_id = ? AND generation = ?
-		  AND status IN (`+sqlPlaceholders(len(reReplayableStatuses), "?")+`)
+		UPDATE workflow_instances w
+		LEFT JOIN workflow_instances s ON s.continued_from = w.id AND s.tenant_id = w.tenant_id
+		SET w.status = 'ready', w.assigned_to = NULL, w.heartbeat_at = NULL,
+		    w.completed_at = NULL, w.error_msg = NULL, w.error_code = NULL, w.error_op = NULL,
+		    w.next_wake_at = NOW(6), w.generation = w.generation + 1
+		WHERE w.id = ? AND w.tenant_id = ? AND w.generation = ?
+		  AND w.status IN (`+sqlPlaceholders(len(reReplayableStatuses), "?")+`)
+		  AND s.id IS NULL
 	`, append([]any{workflowID, s.tenantID, generation}, statusArgs()...)...)
 	if err != nil {
 		return fmt.Errorf("admin %s: %w", adminActionReReplay, err)
@@ -163,12 +177,16 @@ func (s *MySQLStore) AdminReReplay(ctx context.Context, workflowID string, gener
 			`SELECT status, generation FROM workflow_instances WHERE id = ? AND tenant_id = ?`,
 			workflowID, s.tenantID).Scan(&status, &stored)
 		if errors.Is(err, sql.ErrNoRows) {
-			return adminReReplayMiss("", 0, generation, workflowID, false)
+			return adminReReplayMiss("", 0, generation, workflowID, false, "")
 		}
 		if err != nil {
 			return fmt.Errorf("admin %s: resolve miss for workflow %s: %w", adminActionReReplay, workflowID, err)
 		}
-		return adminReReplayMiss(status, stored, generation, workflowID, true)
+		var succ sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM workflow_instances WHERE continued_from = ? AND tenant_id = ? LIMIT 1`, workflowID, s.tenantID).Scan(&succ); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("admin %s: resolve miss for workflow %s: %w", adminActionReReplay, workflowID, err)
+		}
+		return adminReReplayMiss(status, stored, generation, workflowID, true, succ.String)
 	}
 
 	if err := s.adminAppendAudit(ctx, tx, workflowID, reReplayAudit(operator, replaced)); err != nil {
@@ -207,6 +225,7 @@ func (s *MSSQLStore) adminReReplayOnce(ctx context.Context, workflowID string, g
 		    next_wake_at = SYSUTCDATETIME(), generation = generation + 1
 		WHERE id = @p1 AND tenant_id = @p2 AND generation = @p3
 		  AND status IN (`+sqlPlaceholders(len(reReplayableStatuses), "@p")+`)
+		  AND NOT EXISTS (SELECT 1 FROM workflow_instances s WHERE s.continued_from = @p1 AND s.tenant_id = @p2)
 	`, append([]any{workflowID, s.tenantID, generation}, statusArgs()...)...)
 	if err != nil {
 		return fmt.Errorf("admin %s: %w", adminActionReReplay, err)
@@ -222,12 +241,16 @@ func (s *MSSQLStore) adminReReplayOnce(ctx context.Context, workflowID string, g
 			`SELECT status, generation FROM workflow_instances WHERE id = @p1 AND tenant_id = @p2`,
 			workflowID, s.tenantID).Scan(&status, &stored)
 		if errors.Is(err, sql.ErrNoRows) {
-			return adminReReplayMiss("", 0, generation, workflowID, false)
+			return adminReReplayMiss("", 0, generation, workflowID, false, "")
 		}
 		if err != nil {
 			return fmt.Errorf("admin %s: resolve miss for workflow %s: %w", adminActionReReplay, workflowID, err)
 		}
-		return adminReReplayMiss(status, stored, generation, workflowID, true)
+		var succ sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT TOP 1 id FROM workflow_instances WHERE continued_from = @p1 AND tenant_id = @p2`, workflowID, s.tenantID).Scan(&succ); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("admin %s: resolve miss for workflow %s: %w", adminActionReReplay, workflowID, err)
+		}
+		return adminReReplayMiss(status, stored, generation, workflowID, true, succ.String)
 	}
 
 	if err := s.adminAppendAudit(ctx, tx, workflowID, reReplayAudit(operator, replaced)); err != nil {
@@ -261,4 +284,10 @@ func sqlPlaceholders(n int, style string) string {
 		}
 	}
 	return out
+}
+
+// pgSuccessorInTx reads, in the caller's transaction, the run that continued FROM run (a continue-as-new or a reset), or "" when there is none.
+// successorOfRun opens a transaction of its own, so it cannot be used inside one.
+func pgSuccessorInTx(ctx context.Context, tx *sql.Tx, tenantID, run string) (string, error) {
+	return successorScan(tx.QueryRowContext(ctx, `SELECT id FROM workflow_leases WHERE continued_from = $1 AND tenant_id = $2`, run, tenantID))
 }

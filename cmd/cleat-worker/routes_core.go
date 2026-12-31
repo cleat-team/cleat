@@ -687,7 +687,7 @@ func tenantQuotaOperation(method, summary string) *apiOperation {
 	}
 }
 
-// adminInstanceOperations builds the four instance operations both admin route
+// adminInstanceOperations builds the five instance operations both admin route
 // families share. prefix is the family's documented path stem, so the two
 // routes' templates are distinct (and the operations are distinct entries).
 //
@@ -725,6 +725,15 @@ func adminInstanceOperations(prefix, examplePrefix string) []*apiOperation {
 			match: matchRoute(http.MethodPost, "", "re-replay"),
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleAdminReReplay(c.w, c.r, c.args[0], c.store)
+			},
+		},
+		{
+			method: http.MethodPost, template: prefix + "/{id}/reset", handlerName: "handleAdminReset",
+			examplePath: examplePrefix + "/wf-1/reset", auth: authTenantOrOperator, admin: true,
+			tags: []string{"admin"}, summary: "Reset a run to a step as a new run",
+			match: matchRoute(http.MethodPost, "", "reset"),
+			serve: func(s *apiServer, c *routeCall) {
+				s.handleAdminReset(c.w, c.r, c.args[0], c.store)
 			},
 		},
 		{

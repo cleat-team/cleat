@@ -333,6 +333,15 @@ func adminActions() []adminAction {
 			},
 		},
 		{
+			path: "reset", confirm: "reset", body: `{"generation":1,"step":2}`,
+			arm: func(ms *mockStore, reached *bool) {
+				ms.resetRunFn = func(_ context.Context, req engine.ResetRunRequest) (engine.ResetRunResult, error) {
+					*reached = true
+					return engine.ResetRunResult{NewRunID: "wf-new", Step: req.Step}, nil
+				}
+			},
+		},
+		{
 			path: "re-replay", confirm: "re-replay", body: `{"generation":1}`,
 			arm: func(ms *mockStore, reached *bool) {
 				ms.adminReReplayFn = func(context.Context, string, int64, string) error {

@@ -24,6 +24,12 @@ func (s *MSSQLStore) LoadEventHistory(ctx context.Context, workflowID string) ([
 	}
 	defer tx.Rollback()
 
+	return s.readEventHistoryTx(ctx, tx, workflowID)
+}
+
+// readEventHistoryTx is LoadEventHistory's read on a transaction the caller owns (cleat#1985: the reset reads the prefix inside the transaction
+// that copies it). It is the body LoadEventHistory had, moved unchanged.
+func (s *MSSQLStore) readEventHistoryTx(ctx context.Context, tx *sql.Tx, workflowID string) ([]EventRecord, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT step, event_type, service, operation, request, response, error,
 		       duration_ms, signal_names, timeout_ms, signal_name, signal_payload,

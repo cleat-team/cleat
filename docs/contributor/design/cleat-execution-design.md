@@ -1308,7 +1308,7 @@ h.SetQueryState("charged_amount_cents", resp2)
 | Workflow detail / event history viewer | Timeline visualization | Raw JSON from `event_history` | High |
 | Current execution position | Stack trace, line number | None (WASM opaque) | High |
 | Operational controls (cancel/signal/terminate) | UI buttons | Host API (curl only) | High |
-| Workflow reset/replay | UI with event picker | Mechanism exists, no tooling | Medium |
+| Workflow reset/replay | UI with event picker | Mechanism exists, no tooling (the reset verb, `POST /api/admin/instances/{id}/reset`, superseded this row for the API in cleat#1985; the picker is still open) | Medium |
 | Query running workflows | Typed query handlers | `SetQueryState` snapshot (section 8.2) | High |
 | Alerting on workflow state | Pre-built alerts | Prometheus metrics (wire yourself) | Medium |
 | Workflow version dashboard | Version adoption view | SQL query | Low |

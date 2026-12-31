@@ -288,6 +288,20 @@ func (s *MySQLStore) CompleteUpdateRequest(ctx context.Context, workflowID, requ
 // AcquireConcurrencyKey tries to acquire a concurrency key for a workflow.
 // Returns true if acquired, false if already held by another workflow.
 func (s *MySQLStore) AcquireConcurrencyKey(ctx context.Context, key, workflowID string, ttl time.Duration) (bool, error) {
+	return s.acquireConcurrencyKeyOn(ctx, s.db, key, workflowID, ttl)
+}
+
+// mysqlExecer is what *sql.DB and *sql.Tx share.
+type mysqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// acquireConcurrencyKeyInTx is AcquireConcurrencyKey on a transaction the caller owns (cleat#1985).
+func (s *MySQLStore) acquireConcurrencyKeyInTx(ctx context.Context, tx *sql.Tx, key, workflowID string, ttl time.Duration) (bool, error) {
+	return s.acquireConcurrencyKeyOn(ctx, tx, key, workflowID, ttl)
+}
+
+func (s *MySQLStore) acquireConcurrencyKeyOn(ctx context.Context, db mysqlExecer, key, workflowID string, ttl time.Duration) (bool, error) {
 	hash := sha256.Sum256([]byte(key))
 	keyHash := hash[:]
 	// Microseconds against NOW(6), not time.Now().Add(ttl).
@@ -304,7 +318,7 @@ func (s *MySQLStore) AcquireConcurrencyKey(ctx context.Context, key, workflowID 
 	// too. Measured on MySQL 8.4. The mutual exclusion silently stops excluding.
 
 	// Step 1: delete any expired key for this hash (tenant-scoped).
-	_, err := s.db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		DELETE FROM concurrency_keys WHERE key_hash = ? AND expires_at <= NOW(6) AND tenant_id = ?
 	`, keyHash, s.tenantID)
 	if err != nil {
@@ -313,7 +327,7 @@ func (s *MySQLStore) AcquireConcurrencyKey(ctx context.Context, key, workflowID 
 
 	// Step 2: try to insert. If the key_hash already exists -- held by anyone,
 	// including this same workflow -- INSERT IGNORE is a silent no-op.
-	res, err := s.db.ExecContext(ctx, `
+	res, err := db.ExecContext(ctx, `
 		INSERT IGNORE INTO concurrency_keys (key_hash, key_text, workflow_id, expires_at, tenant_id)
 		VALUES (?, ?, ?, LEAST(DATE_ADD(NOW(6), INTERVAL ? MICROSECOND), FROM_UNIXTIME(?)), ?)
 	`, keyHash, key, workflowID, ttlMicros, mysqlMaxWakeTime.Unix(), s.tenantID)

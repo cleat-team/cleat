@@ -49,10 +49,12 @@ func receiptFor(addressed, deliveredTo string) SignalReceipt {
 // every run is checked again under its lock. lockStatus takes the run's lease row for update and reports its status (found=false when the caller's tenant has no such run); successorInTx reads, in
 // the delivery's own transaction, the run that continued from a given one.
 //
-// A run that is `done` and has a successor is a continued run: the walk moves to the successor and locks it. A run that is `done` with none really finished, and is returned as the end, so the
-// gated insert that follows refuses it. Any other status is an open or redrivable run, and is the end.
+// A run that has a successor is a superseded run, whatever its status: the walk moves to the successor and locks it. A run continued as new is `done`; a run that was reset to a step
+// (cleat#1985) is `terminated` or settled in some other way, and its successor is the live run. Until that reset existed no run that was not `done` had a successor, and this stopped at the first one
+// that was not, so a signal addressed to a reset run would have stranded on the old id. A run with no successor is the end: a `done` one really finished, and the gated insert that follows refuses
+// it, and any other status is an open or redrivable run.
 //
-// It locks every `done` run on the way, which costs nothing (nothing writes a done run's lease row) and keeps the rule one line long. Walkers lock in chain order, so two of them
+// It locks every run on the way, which costs nothing for a settled one (nothing writes its lease row) and keeps the rule one line long. Walkers lock in chain order, so two of them
 // cannot deadlock on each other.
 func lockChainEnd(
 	addressed, hint string,
@@ -64,11 +66,11 @@ func lockChainEnd(
 		cur = hint
 	}
 	for hops := 0; hops < maxContinueAsNewChainWalk; hops++ {
-		status, found, err := lockStatus(cur)
+		_, found, err := lockStatus(cur)
 		if err != nil {
 			return "", err
 		}
-		if !found || status != statusDone {
+		if !found {
 			return cur, nil
 		}
 		next, err := successorInTx(cur)

@@ -1297,11 +1297,12 @@ func (s *MySQLStore) moveToDeadLetterQueueOnce(ctx context.Context, workflowID, 
 // RetryWorkflow moves a dead_lettered workflow back to a runnable state.
 func (s *MySQLStore) RetryWorkflow(ctx context.Context, workflowID string) error {
 	_, err := s.db.ExecContext(ctx, `
-		UPDATE workflow_instances
-		SET status = 'ready', completed_by = assigned_to, assigned_to = NULL, heartbeat_at = NULL,
-		    error_msg = NULL, error_code = NULL, error_op = NULL,
-		    next_wake_at = NOW(6)
-		WHERE id = ? AND status = 'dead_lettered' AND tenant_id = ?
+		UPDATE workflow_instances w
+		LEFT JOIN workflow_instances s ON s.continued_from = w.id AND s.tenant_id = w.tenant_id
+		SET w.status = 'ready', w.completed_by = w.assigned_to, w.assigned_to = NULL, w.heartbeat_at = NULL,
+		    w.error_msg = NULL, w.error_code = NULL, w.error_op = NULL,
+		    w.next_wake_at = NOW(6)
+		WHERE w.id = ? AND w.status = 'dead_lettered' AND w.tenant_id = ? AND s.id IS NULL
 	`, workflowID, s.tenantID)
 	return err
 }

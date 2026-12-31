@@ -1309,10 +1309,12 @@ func TestTheAdminOperationsCarryTheirAuthClass(t *testing.T) {
 		"POST /api/admin/instances/{id}/force-complete":                        authTenantOrOperator,
 		"POST /api/admin/instances/{id}/force-fail":                            authTenantOrOperator,
 		"POST /api/admin/instances/{id}/re-replay":                             authTenantOrOperator,
+		"POST /api/admin/instances/{id}/reset":                                 authTenantOrOperator,
 		"POST /api/admin/instances/{id}/steps/{step}/resolve":                  authTenantOrOperator,
 		"POST /api/admin/tenants/{tenant}/instances/{id}/force-complete":       authTenantOrOperator,
 		"POST /api/admin/tenants/{tenant}/instances/{id}/force-fail":           authTenantOrOperator,
 		"POST /api/admin/tenants/{tenant}/instances/{id}/re-replay":            authTenantOrOperator,
+		"POST /api/admin/tenants/{tenant}/instances/{id}/reset":                authTenantOrOperator,
 		"POST /api/admin/tenants/{tenant}/instances/{id}/steps/{step}/resolve": authTenantOrOperator,
 	}
 	got := map[string]authKind{}

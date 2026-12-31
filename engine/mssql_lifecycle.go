@@ -1259,6 +1259,7 @@ func (s *MSSQLStore) RetryWorkflow(ctx context.Context, workflowID string) error
 		    error_msg = NULL, error_code = NULL, error_op = NULL,
 		    next_wake_at = SYSUTCDATETIME()
 		WHERE id = @p1 AND status = 'dead_lettered' AND tenant_id = @p2
+		  AND NOT EXISTS (SELECT 1 FROM workflow_instances s WHERE s.continued_from = @p1 AND s.tenant_id = @p2)
 	`, workflowID, s.tenantID); err != nil {
 		return err
 	}

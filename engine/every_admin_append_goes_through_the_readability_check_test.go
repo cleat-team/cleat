@@ -87,6 +87,21 @@ var adminAppendSites = map[string]adminAppendSite{
 		reason: "SQL Server encrypts nothing at rest, so there is no readability check",
 	},
 
+	// cleat#1985. A reset's own appendEventsInTx writes the NEW run's copy of the prefix, never the old run's history; the old run's audit event goes through adminAppendAudit above.
+	// The prefix is read through readEventHistoryTx first, which fails a history this worker cannot decrypt, and the reset answers adminHistoryUnreadable before it writes anything.
+	"run_reset_postgres.go:PostgresStore.resetRunOnce": {
+		status: adminSiteExempt,
+		reason: "reset copies a readable prefix into a NEW run; readEventHistoryTx refuses an unreadable one before any write",
+	},
+	"run_reset_mysql.go:MySQLStore.resetRunOnce": {
+		status: adminSiteExempt,
+		reason: "reset copies a prefix into a NEW run; MySQL encrypts nothing at rest, so there is no readability check",
+	},
+	"run_reset_mssql.go:MSSQLStore.resetRunOnce": {
+		status: adminSiteExempt,
+		reason: "reset copies a prefix into a NEW run; SQL Server encrypts nothing at rest, so there is no readability check",
+	},
+
 	"store_lifecycle.go:PostgresStore.continueAsNewOnce": {
 		status: adminSiteExempt,
 		reason: "engine continue-as-new write, not an admin verb",

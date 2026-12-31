@@ -60,11 +60,11 @@ const (
 )
 
 // routeStage distinguishes the two ordered stages of the tenant-named admin
-// route. That route has eleven operations behind one registration, and they are
-// matched in two places: the seven tenant-level operations (six lifecycle tails
+// route. That route has many operations behind one registration, and they are
+// matched in two places: the tenant-level operations (the lifecycle tails
 // and the bare-tenant DELETE) are matched on the raw tail BEFORE the tenant UUID
-// is parsed, and the four instance operations are matched on the remainder after
-// "instances/". Without the marker the tenant-level walk could match an instance
+// is parsed, and the instance operations (force-complete, force-fail, re-replay,
+// reset, resolve) are matched on the remainder after "instances/". Without the marker the tenant-level walk could match an instance
 // operation (a tail of "x/force-complete" is two parts, which an instance
 // matcher would accept) and route it with no store -- a behaviour change.
 type routeStage int

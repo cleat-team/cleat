@@ -124,6 +124,10 @@ func ReReplay(ctx context.Context, store WorkflowStore, workflowID string, gener
 		operator = "unknown"
 	}
 
+	if err := refuseRedriveOfASupersededRun(ctx, store, workflowID, "re-replay"); err != nil {
+		return err
+	}
+
 	// Refuse to re-replay into an unresolved ambiguity. A history whose last
 	// call was left mid-flight by a crash replays straight back into
 	// [AMBIGUOUS] -- the workflow stops again, in the same place, for the same
@@ -214,6 +218,10 @@ func ReReplay(ctx context.Context, store WorkflowStore, workflowID string, gener
 func RetryWorkflow(ctx context.Context, store WorkflowStore, workflowID string) error {
 	if workflowID == "" {
 		return adminErrorf(ErrAdminBadRequest, "retry: workflow ID is required")
+	}
+
+	if err := refuseRedriveOfASupersededRun(ctx, store, workflowID, "retry"); err != nil {
+		return err
 	}
 
 	history, herr := store.LoadEventHistory(ctx, workflowID)
@@ -317,4 +325,20 @@ func refuseRedriveAfterADeferSegment(ctx context.Context, store WorkflowStore, w
 			verb, workflowID, wf.Status, unmarkedPhase.Step)
 	}
 	return nil
+}
+
+// refuseRedriveOfASupersededRun refuses to redrive (ReReplay, RetryWorkflow) a run that has a successor (cleat#1985). A reset leaves its old run
+// settled and starts a new one; reopening the old one would put two live runs of one workflow side by side. The store statements refuse it in SQL
+// as well, and that is what closes the race; this is the early, readable answer. On PostgreSQL the statement's gate reads a snapshot taken before a
+// reset in flight has written its successor, so RetryWorkflow takes the instance row first, as the reset does. MySQL and SQL Server wait on the row
+// inside the statement (TestARunThatWasResetCannotBeRedriven; SQL Server also under READ_COMMITTED_SNAPSHOT, TestARetryRacingAResetUnderSnapshotIsolation...).
+// A failed lookup is not fatal, for the reason the history load beside it is not: the store call that follows is the one that must succeed.
+func refuseRedriveOfASupersededRun(ctx context.Context, store WorkflowStore, workflowID, verb string) error {
+	end, err := store.GetTerminalRun(ctx, workflowID)
+	if err != nil || end == nil || end.ID == workflowID {
+		return nil
+	}
+	return adminErrorf(ErrAdminStateConflict,
+		"%s: workflow %s already has a successor run %s (it continued as new or was reset to a step); %s that run instead",
+		verb, workflowID, end.ID, verb)
 }

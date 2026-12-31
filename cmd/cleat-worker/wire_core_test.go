@@ -131,6 +131,7 @@ func coreOperations() []coreOpRow {
 			coreOpRow{method: http.MethodPost, template: prefix + "/{id}/force-complete", schema: status(), request: "ForceCompleteRequest", requestRequired: true},
 			coreOpRow{method: http.MethodPost, template: prefix + "/{id}/force-fail", schema: status(), request: "ForceFailRequest", requestRequired: true},
 			coreOpRow{method: http.MethodPost, template: prefix + "/{id}/re-replay", schema: status(), request: "ReReplayRequest", requestRequired: true},
+			coreOpRow{method: http.MethodPost, template: prefix + "/{id}/reset", schema: ref("ResetRunReplyWire"), request: "ResetRunRequest", requestRequired: true},
 			coreOpRow{method: http.MethodPost, template: prefix + "/{id}/steps/{step}/resolve", schema: ref("ResolveStepReplyWire"), request: "ResolveStepRequest", requestRequired: true},
 		)
 	}
@@ -325,6 +326,7 @@ func TestTheCoreRequestMirrorsRequireExactlyWhatTheEndpointEnforces(t *testing.T
 		"ForceFailRequest":       {},
 		"ReReplayRequest":        {},
 		"ResolveStepRequest":     {},
+		"ResetRunRequest":        {"step"},
 	}
 
 	if len(want) == 0 {
@@ -379,10 +381,10 @@ func TestTheRequestBodyRequirednessIsWhatTheEndpointEnforces(t *testing.T) {
 		}
 	}
 
-	// The arithmetic, stated once: nineteen required (fifteen, the
-	// suspend-drained, drop-drained and resume-drained routes, and set-enabled-guarded) and two tolerated.
-	if bodyOps != 21 {
-		t.Errorf("the operation table has %d body-taking operations, want 21", bodyOps)
+	// The arithmetic, stated once: twenty-one required (fifteen, the
+	// suspend-drained, drop-drained and resume-drained routes, set-enabled-guarded, and the reset in each of its two families) and two tolerated.
+	if bodyOps != 23 {
+		t.Errorf("the operation table has %d body-taking operations, want 23", bodyOps)
 	}
 }
 
@@ -424,6 +426,9 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		"DrainStatusWire":            {"complete", "draining", "in_flight"},
 		"WorkflowDefSummaryWire":     {"abi_version", "active_instances", "created_at", "deprecated", "memory", "min_version", "name", "version"},
 		"ResolveStepReplyWire":       {"resolved_by", "status", "step"},
+		"ResetStepRefWire":           {"event_type", "op", "service", "step"},
+		"ResetDroppedWire":           {"children", "pending_signals_left", "promises", "signals"},
+		"ResetRunReplyWire":          {"cancel_request_dropped", "dropped", "new_run_id", "old_closed", "old_run_id", "old_status", "reexecutes_from", "status", "step"},
 		"ConfirmTenantReplyWire":     {"already_confirmed", "confirmed", "key_id", "tenant_id"},
 		"SuspendTenantReplyWire":     {"suspended", "tenant_id"},
 		"RecoveryKeyReplyWire":       {"expires_at", "key_id", "next", "provisional", "secret", "tenant_id", "valid_for_seconds"},
@@ -474,6 +479,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		"ForceFailRequest":                 {"error_code", "error_message", "generation"},
 		"ReReplayRequest":                  {"generation"},
 		"ResolveStepRequest":               {"response"},
+		"ResetRunRequest":                  {"generation", "step"},
 	}
 	required := map[string][]string{
 		"DropPlan":                {"fence", "name", "now", "retained", "suspended", "tables", "tenant_id", "total_rows", "unsettled_runs"},
@@ -502,6 +508,9 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		"DrainStatusWire":            {"draining", "in_flight"},
 		"WorkflowDefSummaryWire":     {"abi_version", "active_instances", "created_at", "deprecated", "min_version", "name", "version"},
 		"ResolveStepReplyWire":       {"resolved_by", "status", "step"},
+		"ResetStepRefWire":           {"event_type", "step"},
+		"ResetDroppedWire":           {"children", "pending_signals_left", "promises", "signals"},
+		"ResetRunReplyWire":          {"cancel_request_dropped", "dropped", "new_run_id", "old_closed", "old_run_id", "old_status", "status", "step"},
 		"ConfirmTenantReplyWire":     {"already_confirmed", "confirmed", "key_id", "tenant_id"},
 		"SuspendTenantReplyWire":     {"suspended", "tenant_id"},
 		"RecoveryKeyReplyWire":       {"expires_at", "key_id", "next", "provisional", "secret", "tenant_id", "valid_for_seconds"},

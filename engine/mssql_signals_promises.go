@@ -971,17 +971,27 @@ func splitTTLForDateAdd(ttl time.Duration) (days, seconds, micros int) {
 }
 
 func (s *MSSQLStore) AcquireConcurrencyKey(ctx context.Context, key, workflowID string, ttl time.Duration) (bool, error) {
-	keyHash := sha256.Sum256([]byte(key))
-	ttlDays, ttlSeconds, ttlMicros := splitTTLForDateAdd(ttl)
-
 	tx, err := s.beginTxWithContext(ctx)
 	if err != nil {
 		return false, fmt.Errorf("acquire concurrency key: begin: %w", err)
 	}
 	defer tx.Rollback()
 
+	acquired, err := s.acquireConcurrencyKeyInTx(ctx, tx, key, workflowID, ttl)
+	if err != nil {
+		return false, err
+	}
+	return acquired, tx.Commit()
+}
+
+// acquireConcurrencyKeyInTx is AcquireConcurrencyKey's body on a transaction the caller owns (cleat#1985): delete this key's expired row, then
+// insert unless a live one exists. It does not commit.
+func (s *MSSQLStore) acquireConcurrencyKeyInTx(ctx context.Context, tx *sql.Tx, key, workflowID string, ttl time.Duration) (bool, error) {
+	keyHash := sha256.Sum256([]byte(key))
+	ttlDays, ttlSeconds, ttlMicros := splitTTLForDateAdd(ttl)
+
 	// Release expired keys for this tenant during acquisition.
-	_, err = tx.ExecContext(ctx, `
+	_, err := tx.ExecContext(ctx, `
 		DELETE FROM concurrency_keys WHERE key_hash = @p1 AND expires_at < SYSUTCDATETIME() AND tenant_id = @p2
 	`, keyHash[:], s.tenantID)
 	if err != nil {
@@ -1024,7 +1034,7 @@ func (s *MSSQLStore) AcquireConcurrencyKey(ctx context.Context, key, workflowID 
 		return false, fmt.Errorf("acquire concurrency key: %w", err)
 	}
 	n, _ := result.RowsAffected()
-	return n > 0, tx.Commit()
+	return n > 0, nil
 }
 
 func (s *MSSQLStore) ReleaseConcurrencyKey(ctx context.Context, key, workflowID string) (bool, error) {
