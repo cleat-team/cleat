@@ -14,9 +14,10 @@ import (
 )
 
 // cleat#4101: what a Python guest sees when the call under test is the FIRST call of a defer segment's body, one row per mode, and
-// what the store behind it holds afterwards. Go-side real-store rows are in a_defer_segment_body_promise_and_cron_calls_test.go; the stores
-// here are in-memory fakes that record what the engine was asked, because a Python component run needs the componentize-py toolchain and the
-// jobs that have it set no database DSN. The question this test answers is the Python one: does the SDK stop the guest where the host
+// what an in-memory fake store was asked afterwards. Go-side real-store rows are in a_defer_segment_body_promise_and_cron_calls_test.go; the stores
+// here are in-memory fakes that record what the engine was asked. They are fakes by choice, not because a real store is unavailable (the
+// Tier 1 engine job has componentize-py and all three DSNs): the store effect is already measured on real stores by the Go file, and this
+// test measures only the SDK's side. The question this test answers is the Python one: does the SDK stop the guest where the host
 // refuses, and let it run on where the host answers? The defer body's operation name says how far the guest got (`saw-` is "stopped at
 // the call"; `saw-returned` is "ran on past it"), so a check on the suspension alone, which passes for a guest that ignored the stop, is not
 // what decides.
@@ -96,6 +97,8 @@ func firstCallRows() []firstCallRow {
 	settle := func() ([]EngineOption, func() string) {
 		st := &settleCountingPromiseStore{}
 		return []EngineOption{WithPromiseStore(st)}, func() string {
+			st.mu.Lock()
+			defer st.mu.Unlock()
 			return fmt.Sprintf("resolves=%d rejects=%d", st.resolves, st.rejects)
 		}
 	}
@@ -181,7 +184,10 @@ func TestPythonDeferSegmentBodyFirstCallStopsOrAnswersAsTheHostDecides(t *testin
 				if inSegment {
 					opts = append(opts, WithDeferPhase())
 				}
-				input, _ := json.Marshal(map[string]string{"mode": row.mode, "arg": row.arg})
+				input, err := json.Marshal(map[string]string{"mode": row.mode, "arg": row.arg})
+				if err != nil {
+					t.Fatalf("marshal input: %v", err)
+				}
 				eng := NewEngine(rt, caller, opts...)
 				_, _, suspended, _, _, err := eng.Execute(t.Context(), wasmBytes, "first_call", input)
 				if err != nil {

@@ -182,10 +182,10 @@ fills its fields before testing the sentinel.
 | host call | result layout | bit 31 lands in |
 |---|---|---|
 | `cleat_call`, `cleat_call_retry`, `cleat_call_heartbeat`, `plugin_call`, `plugin_call_streaming`, `cleat_wait_for_event`, `cleat_wait_for_event_resumable` | `responseLen` 40-63, `callErrorCode` 8-39, `errCode` 0-7 | `callErrorCode` |
-| `cleat_child_workflow`, `cleat_child_workflow_with_options`, `cleat_side_effect`, `cleat_side_effect_recorded`, `cleat_fetch`, `cleat_schedule_cron`, `cleat_start_detached`, `cleat_create_promise`, `cleat_set_scope`, `cleat_resolve_promise`, `cleat_reject_promise` | upper field 32-63, `errCode` 0-31 | `errCode` (top bit) |
+| `cleat_child_workflow`, `cleat_child_workflow_with_options`, `cleat_side_effect`, `cleat_side_effect_recorded`, `cleat_fetch`, `cleat_schedule_cron`, `cleat_start_detached`, `cleat_create_promise`, `cleat_set_scope` | upper field 32-63, `errCode` 0-31 | `errCode` (top bit) |
 | `cleat_await_signals` | `sigNameLen` 48-63, `payloadLen` 32-47, `timedOut` 16-31, `errCode` 0-15 | `timedOut` |
 | `cleat_await_promise` | `resultLen` 32-63, `timedOut` 16-31, `errCode` 0-15 | `timedOut` |
-| `cleat_send`, `cleat_schedule_invoke`, `cleat_signal_workflow`, `cleat_run_detached`, `cleat_complete_update`, `cleat_delete_cron`, `cleat_continue_as_new`, `cleat_continue_as_new_versioned` | `errCode` 0-31 | `errCode` (top bit) |
+| `cleat_send`, `cleat_schedule_invoke`, `cleat_signal_workflow`, `cleat_run_detached`, `cleat_complete_update`, `cleat_delete_cron`, `cleat_continue_as_new`, `cleat_continue_as_new_versioned`, `cleat_resolve_promise`, `cleat_reject_promise` | `errCode` 0-31 | `errCode` (top bit) |
 | `cleat_poll_update` | `written` 32-63, `found` bit 8, `errCode` 0-7 | no field |
 | `cleat_acquire_lock` | `acquired` bit 8, `errCode` 0-7 | no field |
 
@@ -236,7 +236,7 @@ import (see the changelog row for this date):
             print(e.group(1))
     EOF
 
-`cleat_sleep` is the negative control and must not appear; `cleat_call_heartbeat` is the
+`cleat_sleep` is the negative control and must not appear (UNRELIABLE as of 2026-12-31: the closure now reaches `(*execSession).step`, so the block prints 39 imports including `cleat_sleep`, and this table was extended by hand for cleat#4101); `cleat_call_heartbeat` is the
 known-positive, and deleting the sentinel from `DurableCallWithHeartbeat` must remove it from the output.
 
 The transitive closure is what puts `cleat_start_detached` on the list (cleat#1154): its
@@ -2179,7 +2179,7 @@ The Rust implementation at `examples/rust-workflow/src/` serves as a reference f
 
 | Version | Date | Changes |
 |---|---|---|
-| — | 2026-12-31 | **`cleat_resolve_promise` and `cleat_reject_promise` added to the stop-sentinel table in §2** (cleat#4101). Both have refused in a defer segment's body since cleat#4079 part 3, by the dispatcher default (neither step declares a `Refuse`), so the table's re-derive query, which greps method bodies for `callSuspendSentinel`, could not see them and the table omitted both. Measured against a real store on PostgreSQL, MySQL and SQL Server: a segment body's call returns `0x80000000`, the promise row still reads pending and no `promise_resolved` or `promise_rejected` event is recorded, while the ordinary-session control settles the row. They return `packSimpleResult(1, 0)`, so bit 31 is the top bit of `errCode`, as for `cleat_create_promise`. No behaviour changed. |
+| — | 2026-12-31 | **`cleat_resolve_promise` and `cleat_reject_promise` added to the stop-sentinel table in §2** (cleat#4101). Both have refused in a defer segment's body since cleat#4079 part 3, by the dispatcher default (neither step declares a `Refuse`), and the table, last re-derived on 2026-09-07, was not re-run after that change and omitted both. Measured against a real store on PostgreSQL, MySQL and SQL Server: a segment body's call returns `0x80000000`, the promise row still reads pending and no `promise_resolved` or `promise_rejected` event is recorded, while the ordinary-session control settles the row. They return `packSimpleResult(1, 0)`, so bit 31 is the top bit of `errCode` (bits 0-31, no upper field; see 2.36 and 2.37). No behaviour changed. |
 | — | 2026-12-31 | **`cleat_signal_workflow` code 5, and an in-workflow send is effectively-once** (cleat#4135, cleat#4136). An engine with no signal store used to record a send and report 0 while delivering nothing; a fresh send now returns `0xFFFFFFFF_00000005` (terminal), and a send already in the history still replays as recorded. A send from a run now carries a key from its run, guest step, target and name, so a replay after a crash between the delivery and its event is absorbed and reads 0; a replay after the key's TTL (720 hours by default) delivers again. |
 | — | 2026-12-05 | **`cleat_poll_update`'s envelope carries the caller.** The buffer is `{"name","payload","request_id"}` plus an optional `"caller"` key, always last, present only when the update has a recorded caller (cleat#4514). Additive and optional: a guest that ignores it is unaffected, and `CurrentABIVersion` is unchanged. The Go and Python SDKs gain `UpdateCaller()` / `update_caller()`; the other SDKs' accessors are not in this release. |
 | — | 2026-11-19 | **`cleat_signal_workflow` now reports a refused delivery** (cleat#4102). The signal store's error used to be logged and dropped and the call returned 0. It now returns `errCode` 3 (delivery failed, retryable) or 4 (target not found, terminal, identical for a foreign and a nonexistent target) in the existing result word, delivers BEFORE recording, and records the outcome so replay returns it; the authorization refusal (`errCode` 2) is recorded the same way. Delivery is at-least-once. No signature changes. |

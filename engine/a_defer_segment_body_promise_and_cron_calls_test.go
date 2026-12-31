@@ -13,8 +13,8 @@ package engine
 //
 //	resolve_promise, reject_promise   a segment body must NOT settle a promise (cleat#4079 part 3): it is an effect another run may be waiting on.
 //	                                  Refused by the dispatcher default (no Refuse field), which stops before anything is recorded.
-//	await_promise                     Refuse: neverRefuse (promises.go). It answers in a segment body, and a promise that is not settled suspends.
-//	list_crons                        Refuse: neverRefuse (schedules.go). It lists in a segment body, and changes nothing.
+//	await_promise                     Refuse: neverRefuse (promises.go). It answers in a segment body, writes no promise row, and records one `await_promise` event (a promise that is not settled suspends).
+//	list_crons                        Refuse: neverRefuse (schedules.go). It lists in a segment body, writes no schedule row, and records one `list_crons` event (which FinalizeDeferPhase persists).
 //
 // The last two are pinned as MEASURED behaviour, not as a decision that they should answer: whether they should be refused is a separate
 // question with a cost (every SDK would have to check bit 31 after them), and a test that failed on the answer would be a decision made here.
