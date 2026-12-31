@@ -254,7 +254,7 @@ jobs:
       CLEAT_CRASH_DB: postgres://cleat:cleat@localhost:5432/cleat?sslmode=disable
       CHAOS_SEED: ${{ github.event.inputs.seed || '1' }}
       CHAOS_MODE: ${{ github.event.inputs.mode || 'full' }}
-      # A COPY of tier1-gate.yml's pin, for the Python component row below. The provenance note and the bump procedure are written there; bump both together.
+      # A COPY of tier1-gate.yml's pin, for the Python component row below. The provenance note and the bump procedure are written there; a bump moves every site together (cleat#3923).
       WASM_TOOLS_VERSION: "1.255.0"
       WASM_TOOLS_SHA256: "a62237f4731c45f665f1115cad39acaeec02963cbc848c9473ab033eed837072"
       # Read by tests/chaos startWorker (residencyFlags). Empty means "pass nothing", so a scheduled run is unchanged.

@@ -160,17 +160,29 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # alone still leaves them skipping, just with a different message. It ships as a
 # prebuilt binary; `cargo install wasm-tools` (what the skip message suggests) would
 # drag a whole Rust toolchain into this image for one executable.
+#
+# The version and both digests are the SAME pin the workflows carry, and they move
+# together with it (cleat#3923): the x86_64 digest is tier1-gate.yml's
+# WASM_TOOLS_SHA256, and both digests are subjects of one SLSA attestation for the
+# release (re-verified 2026-12-30; the command and the record of it are in
+# tier1-gate.yml's top-level env comment). The download is checked offline against
+# the digest for this machine's arch before it is unpacked, so a changed or
+# truncated tarball fails the build rather than installing. Overriding only
+# WASM_TOOLS_VERSION with --build-arg therefore fails the check, on purpose.
 ARG WASM_TOOLS_VERSION=1.255.0
+ARG WASM_TOOLS_SHA256_X86_64=a62237f4731c45f665f1115cad39acaeec02963cbc848c9473ab033eed837072
+ARG WASM_TOOLS_SHA256_AARCH64=b51adcd4b7e2b85c689af3a1800534e7de192fdf47b1b6b6a8b5bcb0f449c392
 RUN set -eux; \
     case "$(uname -m)" in \
-      aarch64) arch=aarch64 ;; \
-      x86_64)  arch=x86_64 ;; \
+      aarch64) arch=aarch64; sha="${WASM_TOOLS_SHA256_AARCH64}" ;; \
+      x86_64)  arch=x86_64;  sha="${WASM_TOOLS_SHA256_X86_64}" ;; \
       *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;; \
     esac; \
-    curl -sSLf "https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/wasm-tools-${WASM_TOOLS_VERSION}-${arch}-linux.tar.gz" \
-      | tar xz -C /tmp; \
+    curl -sSLf -o /tmp/wasm-tools.tar.gz "https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/wasm-tools-${WASM_TOOLS_VERSION}-${arch}-linux.tar.gz"; \
+    echo "${sha}  /tmp/wasm-tools.tar.gz" | sha256sum -c -; \
+    tar xzf /tmp/wasm-tools.tar.gz -C /tmp; \
     mv /tmp/wasm-tools-*/wasm-tools /usr/local/bin/wasm-tools; \
-    rm -rf /tmp/wasm-tools-*; \
+    rm -rf /tmp/wasm-tools-* /tmp/wasm-tools.tar.gz; \
     wasm-tools --version
 
 # A venv, because bookworm's python is externally-managed (PEP 668) and pip refuses

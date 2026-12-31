@@ -401,8 +401,8 @@ jobs:
       # ------------------------------------------------------------------
       - name: Install Python WASM toolchain
         env:
-          WASM_TOOLS_VERSION: "1.263.0"
-          WASM_TOOLS_SHA256: "21c036c1740a0552124c79c6e2170cb61c5b016005671a6d5bc06cf642165431"
+          WASM_TOOLS_VERSION: "1.255.0"
+          WASM_TOOLS_SHA256: "a62237f4731c45f665f1115cad39acaeec02963cbc848c9473ab033eed837072"
         run: |
           pip install --upgrade pip
           bash scripts/install-componentize-py.sh
@@ -429,24 +429,18 @@ jobs:
           # not run on a develop push, so no run would save an entry that a
           # later merge group could restore (a cache is scoped to its ref).
           #
-          # PINNED, and 1.263.0 is the version `cargo install wasm-tools`
-          # resolved on 2026-11-15. Unpinned, every shard recompiles whatever
-          # crates.io served that morning; pinned, a version bump is a
-          # reviewable edit and four shards cannot disagree about which
-          # toolchain they tested. tier1-gate.yml and
-          # scripts/docker/python-toolchain.Dockerfile pin 1.255.0 -- unifying
-          # the three sites is a separate change, deliberately not folded in
-          # here where it would move the toolchain version of a required check
-          # and a shard at the same time.
+          # PINNED, to the same version and digest as tier1-gate.yml, whose
+          # top-level env block holds the provenance of record (the
+          # `gh attestation verify` command and its subject). cleat#3923
+          # unified this step with the other sites after the subcommands this
+          # tree uses and their outputs on a fixture were measured identical
+          # across the two versions in use then. Unpinned, every shard
+          # recompiles whatever crates.io served that morning; pinned, a
+          # version bump is a reviewable edit and four shards cannot disagree
+          # about which toolchain they tested. A bump moves every site
+          # together: `git grep -n 'WASM_TOOLS_VERSION\|WASM_TOOLS_SHA256'`.
           #
-          # Provenance: verified 2026-11-15 against the SLSA attestation for
-          # wasm-tools-1.263.0-x86_64-linux.tar.gz with
-          #
-          #   gh attestation verify wasm-tools-1.263.0-x86_64-linux.tar.gz \
-          #     --repo bytecodealliance/wasm-tools
-          #
-          # builder .../bytecodealliance/wasm-tools/.github/workflows/publish.yml@refs/heads/main,
-          # subject sha256 21c036c1...5431. CI then enforces it offline: a
+          # CI then enforces it offline: a
           # required check has already been failed once by a transient 503
           # from this fetch (tier1-gate.yml records it), and a repeat network
           # call would be a new way to flake. The script checks the digest on

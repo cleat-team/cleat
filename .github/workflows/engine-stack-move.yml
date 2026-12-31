@@ -34,6 +34,7 @@ jobs:
         run: bash scripts/install-componentize-py.sh
       - name: Install wasm-tools
         env:
+          # A COPY of tier1-gate.yml's pin; the provenance note and the bump procedure are written there. A bump moves every site together (cleat#3923).
           WASM_TOOLS_VERSION: "1.255.0"
           WASM_TOOLS_SHA256: "a62237f4731c45f665f1115cad39acaeec02963cbc848c9473ab033eed837072"
         run: |
