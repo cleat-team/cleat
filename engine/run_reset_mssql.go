@@ -239,10 +239,10 @@ func (s *MSSQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 	move := func(key string, ttl time.Duration) (int64, error) {
 		h := sha256.Sum256([]byte(key))
 		d, sec, us := splitTTLForDateAdd(ttl)
-		r, err := tx.ExecContext(ctx, `
-			UPDATE concurrency_keys SET workflow_id = @p3, expires_at = `+mssqlTTLAdd("@p5", "@p6", "@p7")+`
+		r, err := tx.ExecContext(ctx, fmt.Sprintf(`
+			UPDATE concurrency_keys SET workflow_id = @p3, expires_at = %s
 			WHERE key_hash = @p1 AND workflow_id = @p2 AND tenant_id = @p4
-		`, h[:], id, newID, s.tenantID, d, sec, us)
+		`, mssqlTTLAdd("@p5", "@p6", "@p7")), h[:], id, newID, s.tenantID, d, sec, us)
 		if err != nil {
 			return 0, err
 		}
@@ -282,10 +282,10 @@ func (s *MSSQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 		}
 		// The queue slot moves, unowned (worker_id NULL), so the claim's Move branch admits the new run without counting it against the limit.
 		d, sec, us := splitTTLForDateAdd(claimedKeyTTL)
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE queue_holders SET workflow_id = @p2, worker_id = NULL, expires_at = `+mssqlTTLAdd("@p4", "@p5", "@p6")+`
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
+			UPDATE queue_holders SET workflow_id = @p2, worker_id = NULL, expires_at = %s
 			WHERE workflow_id = @p1 AND tenant_id = @p3
-		`, id, newID, s.tenantID, d, sec, us); err != nil {
+		`, mssqlTTLAdd("@p4", "@p5", "@p6")), id, newID, s.tenantID, d, sec, us); err != nil {
 			return res, fmt.Errorf("admin %s: move the queue slot: %w", action, err)
 		}
 	}
