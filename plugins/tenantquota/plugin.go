@@ -157,11 +157,12 @@ func (p *Plugin) initHistory(ctx context.Context, raw []byte) error {
 		h.ceiling = *c.HistoryBytesCeiling
 		h.explicit = true
 	}
-	ttl, err := secondsKey(keyHistoryCacheSeconds, c.HistoryCacheSeconds, defaultHistoryCacheSeconds, 0)
+	defTTL, defTimeout := historyDefaults(p.dialect)
+	ttl, err := secondsKey(keyHistoryCacheSeconds, c.HistoryCacheSeconds, defTTL, 0)
 	if err != nil {
 		return err
 	}
-	timeout, err := secondsKey(keyHistoryMeasureTimeout, c.HistoryMeasureTimeoutSeconds, defaultHistoryMeasureTimeoutSeconds, 1)
+	timeout, err := secondsKey(keyHistoryMeasureTimeout, c.HistoryMeasureTimeoutSeconds, defTimeout, 1)
 	if err != nil {
 		return err
 	}

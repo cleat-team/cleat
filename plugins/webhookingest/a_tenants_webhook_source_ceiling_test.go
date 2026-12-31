@@ -30,6 +30,7 @@ func TestWebhookIngestInitReadsTheSourceCeiling(t *testing.T) {
 		{"explicit", `{"webhook_ingest_max_sources_per_tenant":7}`, 7, false},
 		{"zero is off", `{"webhook_ingest_max_sources_per_tenant":0}`, 0, false},
 		{"negative", `{"webhook_ingest_max_sources_per_tenant":-1}`, 0, true},
+		{"ill-typed", `{"webhook_ingest_max_sources_per_tenant":"100"}`, 0, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -42,6 +43,12 @@ func TestWebhookIngestInitReadsTheSourceCeiling(t *testing.T) {
 			if c.wantErr {
 				if err == nil || !strings.Contains(err.Error(), maxSourcesConfigKey) {
 					t.Fatalf("Init() = %v, want an error naming %s", err, maxSourcesConfigKey)
+				}
+				// Fatal, not "disable the plugin": cmd/cleat-worker's
+				// classifyPluginInitError starts the worker without webhook ingest
+				// for any other error, the opposite of what setting a ceiling meant.
+				if !errors.Is(err, plugin.ErrFatalMisconfiguration) {
+					t.Fatalf("Init() = %v, want it to wrap plugin.ErrFatalMisconfiguration", err)
 				}
 				return
 			}

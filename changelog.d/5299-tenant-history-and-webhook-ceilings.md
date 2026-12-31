@@ -13,5 +13,5 @@ section: upgrade
   refused with 503, unlike the start-rate quota, which still fails open. It bounds starting more workflows, not writing: running workflows, schedules,
   triggers, child workflows and re-runs are not stopped. With `--plugin-db` the plugin database has no `event_history`, so the default history ceiling
   is switched off for that process with an ERROR log, and a worker that sets `tenant_history_bytes_ceiling` explicitly there refuses to start. A
-  `--shards-file` worker counts only the admin shard; set the key to `0` there. See `docs/reference/worker-config.md`, "Keys read by bundled
+  `--shards-file` worker counts only the admin shard; set the key to `0` there. A malformed value for either key stops the worker. The history scan's time limit defaults to 89 s (384 s on SQL Server, where the measured scan is slower); a tenant whose scan runs past it is refused with 503 until the operator raises `tenant_history_bytes_measure_timeout_seconds`. See `docs/reference/worker-config.md`, "Keys read by bundled
   plugins".

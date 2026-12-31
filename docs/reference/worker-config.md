@@ -893,14 +893,16 @@ The file contents are expanded with `os.ExpandEnv` before parsing.
 
 One JSON object serves every plugin, so these keys are prefixed. They are
 `--plugin-config` keys, not worker flags. A malformed value stops the worker
-(`plugin.ErrFatalMisconfiguration`) rather than falling back to a default.
+(`plugin.ErrFatalMisconfiguration`) rather than falling back to a default; this
+holds for every key in the table, including the webhook one, whose plugin would
+otherwise be switched off and leave the worker running with no webhook ingest.
 
 | Key | Type | Default | `0` means | Refusal |
 |-----|------|---------|-----------|---------|
 | `webhook_ingest_max_sources_per_tenant` | int | `100` | no ceiling | `POST /ingest/sources` answers 429 naming the key and the limit |
 | `tenant_history_bytes_ceiling` | int (bytes) | `10737418240` (10 GiB) | no default ceiling | `POST /api/workflows/:name/start` answers 429, or 503 when the size cannot be measured |
-| `tenant_history_bytes_cache_seconds` | int, 0 to 86400 | `592` | measure on every start | none |
-| `tenant_history_bytes_measure_timeout_seconds` | int, 1 to 86400 | `89` | not allowed | a scan that takes longer is a 503 |
+| `tenant_history_bytes_cache_seconds` | int, 0 to 86400 | `592` (`600` on SQL Server) | measure on every start | none |
+| `tenant_history_bytes_measure_timeout_seconds` | int, 1 to 86400 | `89` (`384` on SQL Server) | not allowed | a scan that takes longer is a 503 |
 
 **Registered webhooks.** The ceiling counts a tenant's live sources
 (`webhook_sources` rows with `deleted_at` unset). A create at or over it is
@@ -964,13 +966,17 @@ sample is served for up to five times the cache time (at most 3000 s, unless the
 cache time is itself longer) while one background refresh runs. After a query
 fails, that tenant is not queried again for the longer of the cache time and twice
 the timeout. A tenant whose scan takes longer than the timeout is refused with 503
-until the operator raises the timeout or exempts the tenant. The two defaults come from timing
+until the operator raises the timeout or exempts the tenant; the 503 body and the ERROR log name
+`tenant_history_bytes_measure_timeout_seconds`. The two defaults come from timing
 a scan of a tenant at the default ceiling (measured 2026-12-31 on a development host, extrapolated
-from 100,000 and 300,000 rows of about 1 KB): about 13 s on PostgreSQL, 30 s on MySQL, and
-128 s on SQL Server running as an emulated amd64 image, which is an upper bound and was not
-measured on native hardware. On SQL Server, raise
-`tenant_history_bytes_measure_timeout_seconds` if starts for a large tenant are refused with 503
-naming it.
+from 100,000 and 300,000 rows of about 1 KB): about 13 s on PostgreSQL, at least 30 s on MySQL
+(a floor: the larger sample grew faster than linearly), and 128 s on SQL Server running as an
+emulated amd64 image, which is an upper bound and was not measured on native hardware. The defaults
+are per dialect for that reason: SQL Server's timeout is 384 s and its cache time 600 s; the other two
+dialects use 89 s and 592 s. A scan that is still longer than the timeout on your hardware is
+refused with 503 until you raise it. The default ceiling reads `tenant_quota`, and an unreadable
+`history_bytes` row therefore refuses the start (503) while the default ceiling is in effect; the
+start-rate check's own fail-open rule is unchanged.
 
 *A sharded worker under-counts.* Without `--plugin-db`, a `--shards-file` worker's
 plugin database is the admin shard, so other shards' history is not counted and the

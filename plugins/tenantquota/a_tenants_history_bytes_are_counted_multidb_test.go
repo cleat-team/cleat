@@ -214,6 +214,17 @@ func TestAStartOverTheHistoryCeilingIsRefusedOnEveryDialect(t *testing.T) {
 			f := newHistoryFixture(t, be)
 			a, _, total := f.seed()
 
+			// The DEFAULT key first: Init probes the real event_history table on this
+			// dialect (probeHistoryTable skips the probe at key 0), and an existing
+			// table must leave the ceiling on and Init clean.
+			probeEnv := &plugin.Environment{DB: f.p.db, Dialect: f.dialect, Logger: f.p.logger}
+			if err := f.p.Init(context.Background(), probeEnv); err != nil {
+				t.Fatalf("Init with the default key: %v", err)
+			}
+			if f.p.history.ceiling != defaultHistoryBytesCeiling {
+				t.Fatalf("the probe against the existing event_history turned the default ceiling off: %d", f.p.history.ceiling)
+			}
+
 			// Key 0: only a tenant_quota row can refuse.
 			env := &plugin.Environment{DB: f.p.db, Dialect: f.dialect,
 				Logger: f.p.logger, Config: []byte(`{"tenant_history_bytes_ceiling":0}`)}

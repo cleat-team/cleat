@@ -293,6 +293,7 @@ func (f *fakeDB) measure(ctx context.Context) plugin.RowScanner {
 		f.maxInFlight = f.inFlight
 	}
 	gate := f.histGate
+	histErr, histBytes := f.histErr, f.histBytes
 	f.mu.Unlock()
 	defer func() {
 		f.mu.Lock()
@@ -306,10 +307,10 @@ func (f *fakeDB) measure(ctx context.Context) plugin.RowScanner {
 			return &fakeRow{err: ctx.Err()}
 		}
 	}
-	if f.histErr != nil {
-		return &fakeRow{err: f.histErr}
+	if histErr != nil {
+		return &fakeRow{err: histErr}
 	}
-	return &fakeRow{vals: []any{f.histBytes}}
+	return &fakeRow{vals: []any{histBytes}}
 }
 
 func (f *fakeDB) queries() int {

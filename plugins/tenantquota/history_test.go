@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -142,6 +143,9 @@ func TestAnUnmeasurableHistoryRefusesTheStart(t *testing.T) {
 	}
 	if body(t, r)["resource"] != ResourceHistoryBytes {
 		t.Errorf("the 503 body does not name %s: %s", ResourceHistoryBytes, r.rec.Body.String())
+	}
+	if !strings.Contains(r.rec.Body.String(), keyHistoryMeasureTimeout) {
+		t.Errorf("the 503 body does not name %s: %s", keyHistoryMeasureTimeout, r.rec.Body.String())
 	}
 }
 
@@ -367,6 +371,33 @@ func initWith(t *testing.T, db *fakeDB, cfg string) (*Plugin, error) {
 		env.Config = []byte(cfg)
 	}
 	return p, p.Init(context.Background(), env)
+}
+
+// TestSQLServerDefaultsComeFromItsOwnScanTime pins the per-dialect defaults: the
+// timeout must exceed the time to scan a tenant at the ceiling on SQL Server
+// (127.9 s measured, emulated), not take PostgreSQL's and MySQL's 29.6 s.
+func TestSQLServerDefaultsComeFromItsOwnScanTime(t *testing.T) {
+	for _, c := range []struct {
+		d       plugin.Dialect
+		ttl, to time.Duration
+	}{
+		{plugin.DialectPostgres, 592 * time.Second, 89 * time.Second},
+		{plugin.DialectMySQL, 592 * time.Second, 89 * time.Second},
+		{plugin.DialectMSSQL, 600 * time.Second, 384 * time.Second},
+	} {
+		p := &Plugin{}
+		env := &plugin.Environment{DB: &fakeDB{}, Dialect: c.d, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		if err := p.Init(context.Background(), env); err != nil {
+			t.Fatalf("%v: Init: %v", c.d, err)
+		}
+		if p.history.ttl != c.ttl || p.history.timeout != c.to {
+			t.Errorf("%v: ttl %v timeout %v, want %v and %v", c.d, p.history.ttl, p.history.timeout, c.ttl, c.to)
+		}
+	}
+	const sqlServerCeilingScan = 128 * time.Second // 127.9 s, rounded up
+	if defaultHistoryMeasureTimeoutSecondsMSSQL < int64(sqlServerCeilingScan/time.Second) {
+		t.Errorf("the SQL Server timeout %d s is below its ceiling-sized scan %v", defaultHistoryMeasureTimeoutSecondsMSSQL, sqlServerCeilingScan)
+	}
 }
 
 func TestTenantQuotaInitReadsTheHistoryKeys(t *testing.T) {

@@ -85,13 +85,22 @@ const (
 	// linear fit; the second size ran 3.8x the first, so this is a floor), SQL Server
 	// 2022 127.9 s (an amd64 image EMULATED on arm64, so an upper bound of unknown
 	// looseness; UNMEASURED natively). The rule also says that a t above 30 s means
-	// the design is reopened, and SQL Server's does: the values below use the
-	// natively run dialects' t = 29.6 s (timeout 89, TTL 592) and the PR records the
-	// SQL Server figure instead of letting it set a default no one measured on real
-	// hardware. A scan longer than the timeout is refused (503) until the operator
-	// raises it. Re-measure before changing either number.
+	// the design is reopened. The review of that PR found the first answer, which
+	// took PostgreSQL's and MySQL's t for every dialect, put SQL Server's timeout
+	// (89 s) below the time to scan a tenant at about 70% of the ceiling, so every
+	// start for that tenant was a 503 well under the ceiling. The defaults are
+	// therefore PER DIALECT: SQL Server takes its own t (timeout 384 s, TTL 600 s,
+	// the cap), the others take t = 29.6 s (timeout 89 s, TTL 592 s). A scan longer
+	// than the timeout is still refused (503) until the operator raises it. Whether
+	// these defaults are accepted is an owner decision; a native SQL Server timing
+	// is the open item. Re-measure before changing any of these numbers.
 	defaultHistoryCacheSeconds          int64 = 592
 	defaultHistoryMeasureTimeoutSeconds int64 = 89
+
+	// The SQL Server pair, from t = 127.9 s: max(30, ceil(3 x 127.9)) and
+	// min(600, max(60, ceil(20 x 127.9))).
+	defaultHistoryCacheSecondsMSSQL          int64 = 600
+	defaultHistoryMeasureTimeoutSecondsMSSQL int64 = 384
 
 	// historyMeasureSlots caps concurrent measurements per process. Each holds a
 	// pooled connection for its run, and --max-plugin-connections defaults to 10
@@ -133,6 +142,14 @@ type historyEntry struct {
 	failedAt   time.Time
 	failed     bool
 	refreshing bool
+}
+
+// historyDefaults returns the dialect's default cache and timeout seconds.
+func historyDefaults(d plugin.Dialect) (cacheSeconds, timeoutSeconds int64) {
+	if d == plugin.DialectMSSQL {
+		return defaultHistoryCacheSecondsMSSQL, defaultHistoryMeasureTimeoutSecondsMSSQL
+	}
+	return defaultHistoryCacheSeconds, defaultHistoryMeasureTimeoutSeconds
 }
 
 func (h *historyState) init() {
@@ -353,7 +370,7 @@ func (p *Plugin) refuseOverHistoryCeiling(w http.ResponseWriter, r *http.Request
 			"tenant_id", tid, "resource", ResourceHistoryBytes, "error", err,
 			"timeout_key", keyHistoryMeasureTimeout)
 		writeHistoryError(w, http.StatusServiceUnavailable,
-			"tenant history size could not be measured; refusing the start")
+			"tenant history size could not be measured within "+keyHistoryMeasureTimeout+"; refusing the start")
 		return true
 	}
 	if used >= ceiling {

@@ -96,15 +96,15 @@ func (p *Plugin) Init(ctx context.Context, env *plugin.Environment) error {
 	// Parse optional config.
 	if len(env.Config) > 0 {
 		if err := json.Unmarshal(env.Config, &p.config); err != nil {
-			return fmt.Errorf("webhook-ingest: invalid config: %w", err)
+			return fmt.Errorf("webhook-ingest: invalid config: %v: %w", err, plugin.ErrFatalMisconfiguration)
 		}
 	}
 
 	p.maxSourcesPerTenant = defaultMaxSourcesPerTenant
 	if m := p.config.MaxSourcesPerTenant; m != nil {
 		if *m < 0 {
-			return fmt.Errorf("webhook-ingest: invalid config: %s is %d, want 0 (no ceiling) or more",
-				maxSourcesConfigKey, *m)
+			return fmt.Errorf("webhook-ingest: invalid config: %s is %d, want 0 (no ceiling) or more: %w",
+				maxSourcesConfigKey, *m, plugin.ErrFatalMisconfiguration)
 		}
 		p.maxSourcesPerTenant = *m
 	}
