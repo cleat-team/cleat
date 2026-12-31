@@ -4988,7 +4988,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	// The comment here used to read "use tenant-scoped database connection for
 	// plugin host functions", and that is worth correcting loudly rather than
 	// quietly: two sessions independently built an architecture argument on it
-	// and both were wrong for hours. It describes a wire that exists and is
+	// and both were wrong for hours. It described a wire that existed and was
 	// dead.
 	//
 	// WHAT THIS ACTUALLY SCOPES. WithDB sets engine.db. That is the handle the
@@ -5004,16 +5004,17 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	// and background loops runs on that owner-privileged handle regardless of
 	// this block.
 	//
-	// THE DEAD WIRE, because "it cannot reach plugins" is the tempting summary
-	// and is not true either. execSession.pluginCallContext copies engine.db
-	// into plugin.CallContext.DB, so a plugin invoked over a HOST CALL is
-	// handed this tenant pool. No plugin reads that field: across plugins/,
-	// CallContext is read 48 times for TenantID and 6 for WorkflowID, and
-	// zero times for DB. So the path is built and unused rather than absent,
-	// which is the distinction that makes the original comment aspirational
-	// rather than simply false -- and the reason to state it here, since a
-	// plugin author who starts reading cc.DB silently changes which pool
-	// their statements run on.
+	// THE DEAD WIRE, which was real until cleat#4879 S1 (#4989) and is gone.
+	// "It cannot reach plugins" was the tempting summary and was not true
+	// either: execSession.pluginCallContext copied engine.db into
+	// plugin.CallContext.DB, so a plugin invoked over a HOST CALL was handed
+	// this tenant pool. No plugin read that field, so the path was built and
+	// unused rather than absent, which made the original comment aspirational
+	// rather than simply false. #4989 removed the field and the copy.
+	// pluginCallContext (engine/plugin_call_context.go) now sets TenantID,
+	// WorkflowID, RunID, Step and TraceID and carries no database handle, so
+	// nothing a plugin is handed here can change which pool its statements
+	// run on.
 	//
 	// WHAT ISOLATES PLUGIN TABLES INSTEAD is row-level security plus
 	// cleat.tenant_id set per transaction by engine/plugindb_tenant.go's

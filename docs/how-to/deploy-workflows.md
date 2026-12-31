@@ -469,9 +469,10 @@ released at claim time by the worker that cannot serve it. Before this check exi
 the run failed at runtime; the difference is that the refusal now comes at deploy time for a pool that has never
 served the call.
 
-**Met is advisory until the claim-time backstop lands.** "Met" means some worker has served the id at least once.
-It does not say a worker serving it is up now, and it says nothing about versions. Until the claim-time check
-ships, a met deploy is not a promise that a run will start.
+**Met is advisory, and the claim-time check decides.** "Met" means some worker has served the id at least once.
+It does not say a worker serving it is up now, and it says nothing about versions. A met deploy is not a promise
+that a run will start: the claiming worker re-derives the run's required ids against its own served set, and
+releases the run when it cannot serve them.
 
 ## Locking child workflow versions
 

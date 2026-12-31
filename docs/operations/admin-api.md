@@ -63,7 +63,7 @@ summarised on 2026-12-29 from their sections below, and checked against `routes_
 
 | Operation or family | Scope and operational constraints |
 |---|---|
-| Drain | **Worker-level, operator credential only.** `POST` refuses a tenant key with `403`; `GET` (read-only status) is still open to any admitted key. See [the drain lifecycle](#get-apiadmindrain-is-read-only-and-post-is-a-cordon). |
+| Drain | **Worker-level.** `POST` needs an operator credential and refuses a tenant key with `403`; `GET` (read-only status) is open to any authenticated tenant key or admin-scoped operator key. See [the drain lifecycle](#get-apiadmindrain-is-read-only-and-post-is-a-cordon). |
 | Admin health | **Worker-level.** An operator credential gets the full detail. A tenant key gets only `live`, `ready`, `not_ready`, `degraded` and `draining`. During a database outage, key lookup prevents access. |
 | Admin capabilities | **Worker-level, operator credential only.** A tenant key gets `403`. On an unsharded PostgreSQL worker, failure to read the change-feed switch returns `501`. The worker reads the switch per request, so changes take effect without a restart. |
 | Retention sweep | **Worker-level, operator credential only.** A tenant key gets `403`. With the application login the sweep operates on the worker's own tenant data. |
@@ -119,7 +119,19 @@ cleatctl operator-key create --scope provision --principal clew-service --descri
 ```
 
 The `principal` is a name you choose. Rotating the key keeps authority over the tenants it created.
-The lifecycle sections below describe which other operations that scope permits.
+
+A provision-scoped key reaches only these routes, and the handler further limits it to tenants its principal created:
+
+- `POST /api/admin/tenants`
+- `POST /api/admin/tenants/{id}/confirm`, `suspend`, `suspend-drained`, `drop-checked` and `drop-drained`
+- `GET /api/admin/tenants/{id}/drop-plan`
+- `GET` and `PUT /api/admin/tenants/{id}/quotas/{resource}`
+- `DELETE /api/admin/tenants/{id}`
+
+Every other `/api/admin/` route answers it `403` at the scope gate, before the handler runs: drain, health,
+capabilities, the retention sweep, both instance-action families, `recovery-key`, `resume`, `resume-drained` and
+`DELETE /api/admin/tenants/{id}/tombstone`. The tenant id in the path must be in the canonical lower-case, hyphenated
+spelling.
 
 ```bash
 curl -X POST -H "Authorization: Bearer $PROVISION_KEY" -H 'Content-Type: application/json' \
@@ -212,12 +224,13 @@ The operation names below orient the status, limit, and ordering rules.
 
 | Request | Result |
 |---|---|
-| Mint a key | `201`. The secret is shown once. `expires_at` must be in the future and at or before **2038-01-01T00:00:00Z**. A `400` names the limit, which applies to all databases because MySQL's timestamp columns end in January 2038. The key is permanent immediately. |
-| List keys | `200`, newest first. The list omits secrets and hashes. |
+| Mint a key | `201`. The secret is shown once. `expires_at`, when given, must be an RFC 3339 timestamp (for example `2027-01-02T15:04:05Z`), in the future, and at or before **2038-01-01T00:00:00Z**. A `400` names the rule it broke; the 2038 limit applies to all databases because MySQL's timestamp columns end in January 2038. The key is permanent immediately. |
+| List keys | `200`, newest first. The list omits secrets and hashes. The history listing is the 200 most recently created keys, revoked and expired ones included, so an older key can fall outside it. |
+| List the live keys: `GET /api/keys?live=true` | `200` with `live_only: true`: every enabled, unexpired key, provisional ones included, with no row limit, so keys outside the 200-row history window are listed too. Any other value, or none, keeps the history listing. The database clock selects the rows and the worker clock computes each key's `status`. |
 | Revoke a key | `404` for a key outside the caller's tenant. Revoking an already revoked key returns `200` with `already_revoked`. |
 | a revoke that would leave the tenant with **no live key** | `409 last_key`. Repeat with `?force=true` to do it anyway. |
 | a mint when the tenant holds 25 live keys | `409 key_limit`: revoke one first. |
-| a malformed body, an unknown field, trailing data, a past `expires_at`, an `expires_at` past 2038-01-01, a `key_id` that is not a UUID, a `force` that is not a boolean | `400`; a body over 16 KiB is `413`. |
+| a malformed body, an unknown field, trailing data, an `expires_at` that is not an RFC 3339 timestamp, a past `expires_at`, an `expires_at` past 2038-01-01, a `key_id` that is not a UUID, a `force` that is not a boolean | `400`; a body over 16 KiB is `413`. |
 
 To rotate: mint the replacement **with the old key**, store it, check it works, then revoke the old key **with
 the new one**. The old key stops authenticating at once. The tenant is always the one the credential proves; there
