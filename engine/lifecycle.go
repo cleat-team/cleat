@@ -13,11 +13,6 @@ import (
 	"github.com/tetratelabs/wazero/api"
 )
 
-// continueAsNewSuspendReason is the SuspendError.Reason of a continue-as-new suspension, set by ContinueAsNew, ContinueAsNewWithVersion and their replay halves,
-// and read by suspendedForContinueAsNew, on which guestDrainIsExempt depends: a drain is exempt from the post-suspension refusal only for this reason. One name for
-// all of them makes a typo at any site a compile error instead of a silent change to which drains are exempt (cleat#4304). Named like shutdownSuspendReason.
-const continueAsNewSuspendReason = "continue_as_new"
-
 // suspendedForContinueAsNew reports whether this execution is suspending because the workflow continued as new (the guest's ContinueAsNew, its
 // versioned form, or the event-cap auto-continuation: all set the same reason). That suspension is the END of the run, not a wait: the workflow
 // is exiting, so its registered defers belong to this execution and must run, exactly as they do for a Go guest and for a guest that returns
