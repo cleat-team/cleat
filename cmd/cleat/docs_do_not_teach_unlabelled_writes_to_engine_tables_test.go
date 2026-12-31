@@ -91,8 +91,11 @@ var sqlDocListItem = regexp.MustCompile(`^\s{0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)`)
 
 // sqlDocListItemAny is sqlDocListItem without the three-space limit, with the
 // marker and the whitespace after it captured. It is applied only in list
-// context, where a nested item may be indented further than three spaces.
-var sqlDocListItemAny = regexp.MustCompile(`^(\s*)([-*+]|\d{1,9}[.)])(\s*)`)
+// context, where a nested item may be indented further than three spaces. As
+// in sqlDocListItem the marker must be followed by whitespace or the end of the
+// line: a column-0 line such as `---`, `**bold**` or `1.5 is` is not an item
+// and must end the list.
+var sqlDocListItemAny = regexp.MustCompile(`^(\s*)([-*+]|\d{1,9}[.)])(\s+|$)`)
 
 // sqlDocWidth is a line's leading whitespace in columns, a tab advancing to the
 // next multiple of four.
@@ -297,6 +300,12 @@ func TestDocsDoNotTeachWriteScanner(t *testing.T) {
 		{"nested list item is not code", "- item\n\n    - nested\n\n        " + write + "\n", 0, 0, 0},
 		{"nested list code block", "- item\n\n    - nested\n\n          " + write + "\n", 1, 5, 5},
 		{"list code block read", "- item\n\n      " + read + "\n", 0, 0, 0},
+		// A marker with no whitespace after it is not a list item, so it must not
+		// keep list context alive: the block below is a plain indented code block.
+		{"thematic break ends the list", "- item\n\n---\n\n    " + write + "\n", 1, 5, 5},
+		{"bold at column 0 ends the list", "- item\n\n**note**\n\n    " + write + "\n", 1, 5, 5},
+		{"decimal at column 0 ends the list", "- item\n\n1.5 is the limit\n\n    " + write + "\n", 1, 5, 5},
+		{"bare marker is still an item", "-\n\n      " + write + "\n", 1, 3, 3},
 		{"list ended by a heading", "- item\n\n## H\n\n    " + write + "\n", 1, 5, 5},
 		{"inside a fence", fence("    " + write), 1, 1, 2},
 		{"one finding per block", "text\n\n    " + write + "\n    DELETE FROM event_history\n", 1, 3, 3},
