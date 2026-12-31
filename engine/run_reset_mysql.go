@@ -36,10 +36,10 @@ func (s *MySQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 	defer tx.Rollback()
 
 	var old resetOldRun
-	var concKey, parent sql.NullString
+	var concKey, parent, pending sql.NullString
 	var swept sql.NullTime
 	err = tx.QueryRowContext(ctx, `
-		SELECT status, generation, concurrency_key, cancellation_requested, cancellation_reason, parent_workflow_id,
+		SELECT status, generation, pending_terminal_status, concurrency_key, cancellation_requested, cancellation_reason, parent_workflow_id,
 		       task_queue, priority,
 		       run_wasm_instance_timeout_ms, run_wasm_wall_clock_ceiling_ms, run_host_retry_budget_ms, run_max_workflow_duration_ms,
 		       input, def_name, def_version, (compaction_state IS NOT NULL),
@@ -47,7 +47,7 @@ func (s *MySQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 		FROM workflow_instances
 		WHERE id = ? AND tenant_id = ?
 		FOR UPDATE
-	`, id, s.tenantID).Scan(&old.status, &old.generation, &concKey, &old.cancelReq, &old.cancelReason, &parent,
+	`, id, s.tenantID).Scan(&old.status, &old.generation, &pending, &concKey, &old.cancelReq, &old.cancelReason, &parent,
 		&old.taskQueue, &old.priority,
 		&old.runTimeouts[0], &old.runTimeouts[1], &old.runTimeouts[2], &old.runTimeouts[3],
 		&old.sealedInput, &old.defName, &old.defVersion, &old.compacted,
@@ -58,10 +58,10 @@ func (s *MySQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 	if err != nil {
 		return res, fmt.Errorf("admin %s: read: %w", action, err)
 	}
-	old.concKey, old.parent, old.historySwept = concKey.String, parent.String, swept.Valid
+	old.concKey, old.parent, old.historySwept, old.pendingTerminal = concKey.String, parent.String, swept.Valid, pending.String
 	res.OldStatus, res.Step = old.status, n
 
-	if err := resetStatusRefusal(id, old.status); err != nil {
+	if err := resetStatusRefusal(id, old.status, old.pendingTerminal); err != nil {
 		return res, err
 	}
 	if old.generation != req.Generation {
@@ -91,8 +91,11 @@ func (s *MySQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 	if err != nil {
 		return res, fmt.Errorf("admin %s: read history: %w", action, err)
 	}
-	if len(history) == 0 && old.historySwept {
-		return res, resetHistoryRemovedRefusal(id)
+	if len(history) == 0 {
+		if old.historySwept {
+			return res, resetHistoryRemovedRefusal(id)
+		}
+		return res, resetNoHistoryRefusal(id, old.status)
 	}
 	stored := map[int]string{}
 	rows, err := tx.QueryContext(ctx, `SELECT step, COALESCE(checksum, '') FROM event_history WHERE workflow_id = ? AND tenant_id = ? AND step < ?`, id, s.tenantID, n)
@@ -227,15 +230,22 @@ func (s *MySQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 	}
 
 	// Keys: every moved or taken hold gets a fresh expiry (the cap is AcquireConcurrencyKey's, for the same reason).
+	resetBeforeKeyMove(ctx)
 	for _, k := range moves {
 		h := sha256.Sum256([]byte(k.Key))
 		ttl := resetLockTTL(prefix, k)
-		if _, err := tx.ExecContext(ctx, `
+		r, err := tx.ExecContext(ctx, `
 			UPDATE concurrency_keys
 			SET workflow_id = ?, expires_at = LEAST(DATE_ADD(NOW(6), INTERVAL ? MICROSECOND), FROM_UNIXTIME(?))
 			WHERE key_hash = ? AND workflow_id = ? AND tenant_id = ?
-		`, newID, ttl.Microseconds(), mysqlMaxWakeTime.Unix(), h[:], id, s.tenantID); err != nil {
+		`, newID, ttl.Microseconds(), mysqlMaxWakeTime.Unix(), h[:], id, s.tenantID)
+		if err != nil {
 			return res, fmt.Errorf("admin %s: move key: %w", action, err)
+		}
+		// The row may have been released or reaped since the ownership read (see the PostgreSQL reset): take the lock or refuse. The move changes
+		// workflow_id, so MySQL's changed-row count is the matched-row count here.
+		if c, _ := r.RowsAffected(); c == 0 {
+			retakes = append(retakes, k)
 		}
 	}
 	for _, k := range retakes {
@@ -244,8 +254,7 @@ func (s *MySQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 			return res, fmt.Errorf("admin %s: take key: %w", action, err)
 		}
 		if !got {
-			return res, resetClassified(ErrAdminStateConflict, errResetKeyHeldElsewhere,
-				"reset: workflow %s held lock %q at step %d and another workflow holds it now, so the new run could not take it. Nothing was changed", id, k.Key, k.Step)
+			return res, resetKeyHeldElsewhere(id, k)
 		}
 	}
 	if old.concKey != "" {

@@ -692,7 +692,7 @@ func init() {
 	registerRequest("ResolveStepRequest", ResolveStepRequest{})
 	registerRequest("ResetRunRequest", ResetRunRequest{})
 
-	// The 15 operations built by the two route constructors carry no slot
+	// The operations built by the two route constructors carry no slot
 	// parameter, so their fills happen here rather than in a literal.
 	applyConstructedCoreSlots()
 }
@@ -774,7 +774,7 @@ func statusOnlyResponse(description string) map[string]any {
 // applyConstructedCoreSlots fills the responses/requestBody of the operations
 // adminInstanceOperations and tenantTailOperation build. They are keyed by
 // (method, template) exactly like the literal fills, so the slot-coverage table
-// can cover all 48 operations uniformly.
+// can cover every operation uniformly.
 func applyConstructedCoreSlots() {
 	fill := func(route *apiRoute, method, template string, responses map[string]any, requestBody map[string]any) {
 		for _, op := range route.ops {

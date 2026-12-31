@@ -1418,8 +1418,18 @@ func (s *PostgresStore) AcquireConcurrencyKey(ctx context.Context, key, workflow
 	}
 	defer tx.Rollback()
 
+	got, err := s.acquireConcurrencyKeyInTx(ctx, tx, key, workflowID, ttl)
+	if err != nil || !got {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// acquireConcurrencyKeyInTx is AcquireConcurrencyKey's body on a transaction the caller owns (the reset takes a lock in its own transaction,
+// cleat#1985): delete this key's expired row, then insert. It reports false when another workflow holds the key.
+func (s *PostgresStore) acquireConcurrencyKeyInTx(ctx context.Context, tx *sql.Tx, key, workflowID string, ttl time.Duration) (bool, error) {
 	// Delete expired keys for this key hash within the current tenant.
-	_, err = tx.ExecContext(ctx, `DELETE FROM concurrency_keys WHERE key_hash = digest($1, 'sha256') AND expires_at < now() AND tenant_id = $2`, key, s.tenantID)
+	_, err := tx.ExecContext(ctx, `DELETE FROM concurrency_keys WHERE key_hash = digest($1, 'sha256') AND expires_at < now() AND tenant_id = $2`, key, s.tenantID)
 	if err != nil {
 		return false, fmt.Errorf("acquire concurrency key: delete expired: %w", err)
 	}
@@ -1450,7 +1460,7 @@ func (s *PostgresStore) AcquireConcurrencyKey(ctx context.Context, key, workflow
 	if err != nil {
 		return false, fmt.Errorf("acquire concurrency key: %w", err)
 	}
-	return true, tx.Commit()
+	return true, nil
 }
 
 // ReleaseConcurrencyKey releases a concurrency key held by workflowID.

@@ -258,6 +258,10 @@ func TestAResetOfAnOpenRunClosesItAndStartsARunThatReplaysThePrefix(t *testing.T
 					if wf.Status != statusTerminated || wf.Generation != gen+1 || wf.ErrorOp != "reset" || wf.AssignedTo != "" {
 						t.Errorf("old run = status %q generation %d (want %d) error_op %q assigned_to %q", wf.Status, wf.Generation, gen+1, wf.ErrorOp, wf.AssignedTo)
 					}
+					// The reason is what an operator reads on the closed run: who reset it, to which step, and the run that took over.
+					if want := resetOldRunMessage(3, res.NewRunID, "tester"); wf.Error != want || wf.ErrorCode != ErrOperator.String() {
+						t.Errorf("old run error = (%q, code %q), want (%q, code %q)", wf.Error, wf.ErrorCode, want, ErrOperator.String())
+					}
 					hist, err := store.LoadEventHistory(ctx, old)
 					if err != nil || len(hist) != 6 {
 						t.Fatalf("old history = %d events, err %v, want the 5 calls and one audit", len(hist), err)
@@ -403,13 +407,8 @@ func TestAResetOfASettledRunNeverWritesTheOldRow(t *testing.T) {
 					beforeHist, _ := store.LoadEventHistory(ctx, id)
 					t.Logf("%s run keeps %d history events", settle, len(beforeHist))
 					if len(beforeHist) == 0 {
-						// A done run whose history was removed at finalize has nothing to reset: it is refused as swept or out of range, which is the
-						// refusal this arm asserts instead.
-						_, err := resetDo(t, ctx, store, id, 1)
-						if err == nil {
-							t.Fatalf("a reset of a run with no history was accepted")
-						}
-						return
+						t.Fatalf("a %s run settled through the store has no history, so this arm has nothing to copy (a done run FINALIZED by the worker is the case that has none: "+
+							"TestAResetOfARunWithNoHistoryToCopyIsRefusedAndSaysWhy)", settle)
 					}
 					res, err := resetDo(t, ctx, store, id, 2)
 					if err != nil {
@@ -868,11 +867,14 @@ func TestARunThatWasResetCannotBeRedriven(t *testing.T) {
 			err = RetryWorkflow(ctx, store, dl)
 			resetRefused(t, err, ErrAdminStateConflict, nil, "successor")
 			if err := store.RetryWorkflow(ctx, dl); err != nil {
-				t.Logf("store.RetryWorkflow = %v (a refusal or a silent no-op are both acceptable here)", err)
+				t.Fatalf("store.RetryWorkflow on a reset run = %v, want a silent no-op (the gate is in the statement, so a malformed one fails here)", err)
 			}
 			if got := statusOf(t, ctx, store, dl); got != statusDeadLettered {
 				t.Errorf("the reset dead-lettered run is %q after a retry, want it left dead_lettered", got)
 			}
+
+			// A retry that starts WHILE a reset of the dead-lettered run is in flight (SQL Server under snapshot isolation has a test of its own below).
+			resetRetryRaceArm(t, ctx, store, "default")
 
 			// CONTROL: a failed run that was NOT reset is re-replayable, so the refusals above are the successor and not the verb.
 			plain := resetFailedRun(t, ctx, store, "reset-redrive-control", 3)
@@ -1567,13 +1569,18 @@ func TestEveryMultiRecordStepIsKnownToTheResetCut(t *testing.T) {
 // U4. D5's switch is closed: an open status and a settled one go on, a run in its defer phase and a status nobody has decided about are refused.
 func TestAResetOnlyActsOnAStatusItHasADecisionFor(t *testing.T) {
 	for _, status := range []string{"ready", "running", "suspended", statusDone, statusFailed, statusDeadLettered, statusTerminated, statusCancelled} {
-		if err := resetStatusRefusal("wf", status); err != nil {
+		if err := resetStatusRefusal("wf", status, ""); err != nil {
 			t.Errorf("status %q was refused: %v", status, err)
 		}
 	}
 	for _, status := range []string{statusTerminating, "a-status-added-later", ""} {
-		err := resetStatusRefusal("wf", status)
+		err := resetStatusRefusal("wf", status, "")
 		resetRefused(t, err, ErrAdminStateConflict, errResetStatusNotResettable, "wf")
+	}
+	// A claimed defer segment reads running and keeps its pending outcome: refused. An ordinary running run, with none, goes on.
+	resetRefused(t, resetStatusRefusal("wf", "running", "done"), ErrAdminStateConflict, errResetStatusNotResettable, "defer phase")
+	if err := resetStatusRefusal("wf", "running", ""); err != nil {
+		t.Errorf("an ordinary running run was refused: %v", err)
 	}
 	// Every settled status the engine knows is one this switch has decided about: a new one fails here until someone decides what a reset does with it.
 	for _, status := range []string{statusDone, statusFailed, statusDeadLettered, statusTerminated, statusCancelled} {
@@ -1581,4 +1588,61 @@ func TestAResetOnlyActsOnAStatusItHasADecisionFor(t *testing.T) {
 			t.Errorf("%q is not settled", status)
 		}
 	}
+}
+
+// resetRetryRaceArm starts a retry of a dead-lettered run while a reset of it is in flight. The reset holds the run's rows but writes nothing to a
+// settled run, so a retry that only waited on a row lock would run its successor gate against a snapshot taken before the successor existed. The
+// hook starts the retry (straight at the store, past the engine's pre-check) and gives it time to reach its statement.
+func resetRetryRaceArm(t *testing.T, ctx context.Context, store WorkflowStore, label string) {
+	t.Helper()
+	race, rworker, rgen := resetRunWith(t, ctx, store, "reset-redrive-race-"+label, resetCalls2(3), false)
+	if err := store.MoveToDeadLetterQueue(ctx, race, rworker, rgen, "dlq", ErrUnknown.String(), "call", nil); err != nil {
+		t.Fatalf("MoveToDeadLetterQueue: %v", err)
+	}
+	retried := make(chan error, 1)
+	hook := func() {
+		go func() { retried <- store.RetryWorkflow(ctx, race) }()
+		resetWaitForALockWait(t, store)
+	}
+	rres, err := ResetRun(withResetBeforeKeyMove(ctx, hook), store, ResetRunRequest{WorkflowID: race, Generation: resetGen(t, ctx, store, race), Step: 2, Operator: "tester"})
+	if err != nil {
+		t.Fatalf("%s: ResetRun (racing a retry): %v", label, err)
+	}
+	select {
+	case err := <-retried:
+		if err != nil {
+			t.Errorf("%s: the racing retry = %v, want a silent no-op", label, err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("%s: the racing retry never returned", label)
+	}
+	if got := statusOf(t, ctx, store, race); got != statusDeadLettered {
+		t.Errorf("%s: a retry that raced the reset reopened the old run: it is %q beside the new run %s", label, got, rres.NewRunID)
+	}
+}
+
+// resetWaitForALockWait returns once some session of the test database is waiting on a lock, which is the retry reaching the row the reset holds, or
+// after a fixed pause where the server will not say (a login without the monitoring view). A timing assumption that cannot be checked is logged, not hidden.
+func resetWaitForALockWait(t *testing.T, store WorkflowStore) {
+	t.Helper()
+	db, d, _ := resetDB(t, store)
+	q := map[Dialect]string{
+		DialectPostgres: `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`,
+		DialectMySQL:    `SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_state = 'LOCK WAIT'`,
+		DialectMSSQL:    `SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()`,
+	}[d]
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		var n int
+		if err := db.QueryRow(q).Scan(&n); err != nil {
+			t.Logf("cannot read lock waits (%v): pausing instead, so this arm rests on timing", err)
+			time.Sleep(1500 * time.Millisecond)
+			return
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("UNMEASURED: no session waited on a lock within 15s, so the retry never met the reset")
 }

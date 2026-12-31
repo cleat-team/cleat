@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 )
 
 // ResetRun is the PostgreSQL reset (cleat#1985); the rules it applies are in run_reset.go. One transaction does all of it, so a refusal or
@@ -37,6 +36,8 @@ type resetOldRun struct {
 	compacted    bool
 	closePolicy  sql.NullString
 	historySwept bool
+	// pendingTerminal is set while a run is in its defer phase. A claimed defer segment reads "running" with it still set.
+	pendingTerminal string
 }
 
 func (o *resetOldRun) open() bool { return resetOpenStatus(o.status) }
@@ -59,9 +60,13 @@ func int64Ptr(n sql.NullInt64) *int64 {
 	return &v
 }
 
-// resetStatusRefusal decides, from the status alone, whether a reset may go on. It returns nil for an open status and a settled one.
-func resetStatusRefusal(workflowID, status string) error {
+// resetStatusRefusal decides, from the status and the pending terminal status, whether a reset may go on. It returns nil for an open status and a settled one.
+func resetStatusRefusal(workflowID, status, pendingTerminal string) error {
 	switch {
+	case status == "running" && pendingTerminal != "":
+		// ClaimWorkflows moves a terminating run to running and leaves pending_terminal_status set, so this is a run whose cleanup is executing.
+		return resetClassified(ErrAdminStateConflict, errResetStatusNotResettable,
+			"reset: workflow %s is running its defer phase (cleanup after %s); wait for it to settle, then reset it", workflowID, pendingTerminal)
 	case resetOpenStatus(status), isSettledStatus(status):
 		return nil
 	case status == statusTerminating:
@@ -102,10 +107,10 @@ func (s *PostgresStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (
 
 	// Read after both locks, in a statement of its own (see pgRunStateUnderLock).
 	var old resetOldRun
-	var concKey, parent sql.NullString
+	var concKey, parent, pending sql.NullString
 	var swept sql.NullTime
 	err = tx.QueryRowContext(ctx, `
-		SELECT l.status, l.generation, l.concurrency_key, l.cancellation_requested, l.cancellation_reason, l.parent_workflow_id,
+		SELECT l.status, l.generation, l.pending_terminal_status, l.concurrency_key, l.cancellation_requested, l.cancellation_reason, l.parent_workflow_id,
 		       l.task_queue, l.priority,
 		       l.run_wasm_instance_timeout_ms, l.run_wasm_wall_clock_ceiling_ms, l.run_host_retry_budget_ms, l.run_max_workflow_duration_ms,
 		       p.input::text, p.def_name, p.def_version, (p.compaction_state IS NOT NULL),
@@ -114,7 +119,7 @@ func (s *PostgresStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (
 		JOIN workflow_payloads p ON p.id = l.id AND p.tenant_id = l.tenant_id
 		JOIN workflow_instances i ON i.id = l.id AND i.tenant_id = l.tenant_id
 		WHERE l.id = $1 AND l.tenant_id = $2
-	`, id, s.tenantID).Scan(&old.status, &old.generation, &concKey, &old.cancelReq, &old.cancelReason, &parent,
+	`, id, s.tenantID).Scan(&old.status, &old.generation, &pending, &concKey, &old.cancelReq, &old.cancelReason, &parent,
 		&old.taskQueue, &old.priority,
 		&old.runTimeouts[0], &old.runTimeouts[1], &old.runTimeouts[2], &old.runTimeouts[3],
 		&old.sealedInput, &old.defName, &old.defVersion, &old.compacted,
@@ -125,10 +130,10 @@ func (s *PostgresStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (
 	if err != nil {
 		return res, fmt.Errorf("admin %s: read: %w", action, err)
 	}
-	old.concKey, old.parent, old.historySwept = concKey.String, parent.String, swept.Valid
+	old.concKey, old.parent, old.historySwept, old.pendingTerminal = concKey.String, parent.String, swept.Valid, pending.String
 	res.OldStatus, res.Step = old.status, n
 
-	if err := resetStatusRefusal(id, old.status); err != nil {
+	if err := resetStatusRefusal(id, old.status, old.pendingTerminal); err != nil {
 		return res, err
 	}
 	if old.generation != req.Generation {
@@ -153,8 +158,11 @@ func (s *PostgresStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (
 	if err != nil {
 		return res, fmt.Errorf("admin %s: read history: %w", action, err)
 	}
-	if len(history) == 0 && old.historySwept {
-		return res, resetHistoryRemovedRefusal(id)
+	if len(history) == 0 {
+		if old.historySwept {
+			return res, resetHistoryRemovedRefusal(id)
+		}
+		return res, resetNoHistoryRefusal(id, old.status)
 	}
 	stored := map[int]string{}
 	rows, err := tx.QueryContext(ctx, `SELECT step, COALESCE(checksum, '') FROM event_history WHERE workflow_id = $1 AND tenant_id = $2 AND step < $3`, id, s.tenantID, n)
@@ -308,13 +316,20 @@ func (s *PostgresStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (
 	}
 
 	// Keys. The ttl rule: every moved or taken hold gets a fresh expiry, whether its row was live, expired but unreaped, or gone.
+	resetBeforeKeyMove(ctx)
 	for _, k := range moves {
 		ttl := resetLockTTL(prefix, k)
-		if _, err := tx.ExecContext(ctx, `
+		r, err := tx.ExecContext(ctx, `
 			UPDATE concurrency_keys SET workflow_id = $3, expires_at = now() + make_interval(secs => $5)
 			WHERE key_hash = digest($1, 'sha256') AND workflow_id = $2 AND tenant_id = $4
-		`, k.Key, id, newID, s.tenantID, ttl.Seconds()); err != nil {
+		`, k.Key, id, newID, s.tenantID, ttl.Seconds())
+		if err != nil {
 			return res, fmt.Errorf("admin %s: move key: %w", action, err)
+		}
+		// The ownership read was early and nothing orders a release or the expiry reaper against this transaction, so the row may be gone by now:
+		// the new run replays an acquire it must still hold, so take the lock (or refuse) rather than carry on without it.
+		if c, _ := r.RowsAffected(); c == 0 {
+			retakes = append(retakes, k)
 		}
 	}
 	for _, k := range retakes {
@@ -323,8 +338,7 @@ func (s *PostgresStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (
 			return res, fmt.Errorf("admin %s: take key: %w", action, err)
 		}
 		if !got {
-			return res, resetClassified(ErrAdminStateConflict, errResetKeyHeldElsewhere,
-				"reset: workflow %s held lock %q at step %d and another workflow holds it now, so the new run could not take it. Nothing was changed", id, k.Key, k.Step)
+			return res, resetKeyHeldElsewhere(id, k)
 		}
 	}
 	// The bare concurrency key, move-only, with a fresh lease: only the claim ever inserts it, and the claim admits a run that already holds it.
@@ -362,28 +376,6 @@ func (s *PostgresStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (
 		s.enforceParentClosePolicy(context.Background(), id, fmt.Sprintf("parent reset to step %d as run %s", n, newID))
 	}
 	return res, nil
-}
-
-// acquireConcurrencyKeyInTx is AcquireConcurrencyKey's body on a transaction the caller owns (cleat#1985): delete this key's expired row, then
-// insert. It reports false when another workflow holds the key.
-func (s *PostgresStore) acquireConcurrencyKeyInTx(ctx context.Context, tx *sql.Tx, key, workflowID string, ttl time.Duration) (bool, error) {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM concurrency_keys WHERE key_hash = digest($1, 'sha256') AND expires_at < now() AND tenant_id = $2`, key, s.tenantID); err != nil {
-		return false, fmt.Errorf("acquire concurrency key: delete expired: %w", err)
-	}
-	var got string
-	err := tx.QueryRowContext(ctx, `
-		INSERT INTO concurrency_keys (key_hash, key_text, workflow_id, expires_at, tenant_id)
-		VALUES (digest($1, 'sha256'), $1, $2, now() + make_interval(secs => $3), $4)
-		ON CONFLICT (key_hash, tenant_id) DO NOTHING
-		RETURNING workflow_id
-	`, key, workflowID, ttl.Seconds(), s.tenantID).Scan(&got)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("acquire concurrency key: %w", err)
-	}
-	return true, nil
 }
 
 // resetCompactedFirstStep names the first retained step of a compacted run, or 0 when the state cannot be read (the message then omits it).

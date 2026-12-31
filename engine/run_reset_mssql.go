@@ -43,18 +43,18 @@ func (s *MSSQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 
 	// Lock and read the run in one statement. UPDLOCK/HOLDLOCK is SQL Server's FOR UPDATE, as adminForceResolveOnce takes it.
 	var old resetOldRun
-	var concKey, parent, compactionState sql.NullString
+	var concKey, parent, compactionState, pending sql.NullString
 	var swept sql.NullTime
 	var priority int
 	err = tx.QueryRowContext(ctx, `
-		SELECT w.status, w.generation, w.concurrency_key, w.cancellation_requested, w.cancellation_reason, w.parent_workflow_id,
+		SELECT w.status, w.generation, w.pending_terminal_status, w.concurrency_key, w.cancellation_requested, w.cancellation_reason, w.parent_workflow_id,
 		       w.task_queue, w.priority,
 		       w.run_wasm_instance_timeout_ms, w.run_wasm_wall_clock_ceiling_ms, w.run_host_retry_budget_ms, w.run_max_workflow_duration_ms,
 		       w.input, w.def_name, w.def_version, w.compaction_state,
 		       w.parent_close_policy, w.history_swept_at
 		FROM workflow_instances w WITH (UPDLOCK, HOLDLOCK)
 		WHERE w.id = @p1 AND w.tenant_id = @p2
-	`, id, s.tenantID).Scan(&old.status, &old.generation, &concKey, &old.cancelReq, &old.cancelReason, &parent,
+	`, id, s.tenantID).Scan(&old.status, &old.generation, &pending, &concKey, &old.cancelReq, &old.cancelReason, &parent,
 		&old.taskQueue, &priority,
 		&old.runTimeouts[0], &old.runTimeouts[1], &old.runTimeouts[2], &old.runTimeouts[3],
 		&old.sealedInput, &old.defName, &old.defVersion, &compactionState,
@@ -66,11 +66,11 @@ func (s *MSSQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 		return res, fmt.Errorf("admin %s: read: %w", action, err)
 	}
 	old.priority = priority
-	old.concKey, old.parent, old.historySwept = concKey.String, parent.String, swept.Valid
+	old.concKey, old.parent, old.historySwept, old.pendingTerminal = concKey.String, parent.String, swept.Valid, pending.String
 	old.compacted = compactionState.Valid
 	res.OldStatus, res.Step = old.status, n
 
-	if err := resetStatusRefusal(id, old.status); err != nil {
+	if err := resetStatusRefusal(id, old.status, old.pendingTerminal); err != nil {
 		return res, err
 	}
 	if old.generation != req.Generation {
@@ -94,8 +94,11 @@ func (s *MSSQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 	if err != nil {
 		return res, fmt.Errorf("admin %s: read history: %w", action, err)
 	}
-	if len(history) == 0 && old.historySwept {
-		return res, resetHistoryRemovedRefusal(id)
+	if len(history) == 0 {
+		if old.historySwept {
+			return res, resetHistoryRemovedRefusal(id)
+		}
+		return res, resetNoHistoryRefusal(id, old.status)
 	}
 	stored := map[int]string{}
 	rows, err := tx.QueryContext(ctx, `SELECT step, ISNULL(checksum, '') FROM event_history WHERE workflow_id = @p1 AND tenant_id = @p2 AND step < @p3`, id, s.tenantID, n)
@@ -233,18 +236,28 @@ func (s *MSSQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 	}
 
 	// Keys: every moved or taken hold gets a fresh expiry, whether its row was live, expired but unreaped, or gone.
-	move := func(key string, ttl time.Duration) error {
+	move := func(key string, ttl time.Duration) (int64, error) {
 		h := sha256.Sum256([]byte(key))
 		d, sec, us := splitTTLForDateAdd(ttl)
-		_, err := tx.ExecContext(ctx, `
+		r, err := tx.ExecContext(ctx, `
 			UPDATE concurrency_keys SET workflow_id = @p3, expires_at = `+mssqlTTLAdd("@p5", "@p6", "@p7")+`
 			WHERE key_hash = @p1 AND workflow_id = @p2 AND tenant_id = @p4
 		`, h[:], id, newID, s.tenantID, d, sec, us)
-		return err
+		if err != nil {
+			return 0, err
+		}
+		c, _ := r.RowsAffected()
+		return c, nil
 	}
+	resetBeforeKeyMove(ctx)
 	for _, k := range moves {
-		if err := move(k.Key, resetLockTTL(prefix, k)); err != nil {
+		c, err := move(k.Key, resetLockTTL(prefix, k))
+		if err != nil {
 			return res, fmt.Errorf("admin %s: move key: %w", action, err)
+		}
+		// The row may have been released or reaped since the ownership read (see the PostgreSQL reset): take the lock or refuse.
+		if c == 0 {
+			retakes = append(retakes, k)
 		}
 	}
 	for _, k := range retakes {
@@ -253,13 +266,12 @@ func (s *MSSQLStore) resetRunOnce(ctx context.Context, req ResetRunRequest) (Res
 			return res, fmt.Errorf("admin %s: take key: %w", action, err)
 		}
 		if !got {
-			return res, resetClassified(ErrAdminStateConflict, errResetKeyHeldElsewhere,
-				"reset: workflow %s held lock %q at step %d and another workflow holds it now, so the new run could not take it. Nothing was changed", id, k.Key, k.Step)
+			return res, resetKeyHeldElsewhere(id, k)
 		}
 	}
 	// The bare concurrency key, move-only, with a fresh lease: only the claim ever inserts it, and the claim admits a run that already holds it.
 	if old.concKey != "" {
-		if err := move(old.concKey, claimedKeyTTL); err != nil {
+		if _, err := move(old.concKey, claimedKeyTTL); err != nil {
 			return res, fmt.Errorf("admin %s: move the concurrency key: %w", action, err)
 		}
 	}

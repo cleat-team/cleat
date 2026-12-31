@@ -1061,8 +1061,12 @@ and its retry) is `400` and names the step the call began at: reset to that step
 **What happens to the old run.** An **open** run (`ready`, `running`) is closed as `terminated` with
 `error_op = reset` and an `admin_action` audit event, and its generation is bumped, so a worker that still holds it
 is fenced out and its next write is refused. There is no defer phase: its cleanup would undo the new run's work. A
-**settled** run (`failed`, `terminated`, `dead_lettered`, `cancelled`, `done`) is left exactly as it is; nothing is
-written to it. A run in its defer phase (`terminating`) is `409`: reset it once it settles.
+**settled** run (`failed`, `terminated`, `dead_lettered`, `cancelled`) is left exactly as it is; nothing is
+written to it. A run in its defer phase is `409`, whether it is waiting for a worker (`terminating`) or a worker has
+claimed the segment and it reads `running` with cleanup still to finish: reset it once it settles. **A `done` run that
+a worker completed cannot be reset:** the worker deletes a completed run's event history when it finishes it, so there
+is nothing to copy, and the reply says so (`409`) rather than blaming the step. Start a new run from the workflow's
+input instead.
 
 The new run is linked to the old one with `continued_from`, the same link continue-as-new uses, so a signal, a cancel
 or a terminate sent to the old id is delivered to the new run, and `GET` on the old id's terminal run finds it. The
@@ -1077,13 +1081,18 @@ and the reply says `cancel_request_dropped: true`.
 **What is dropped, and reported.** Everything the old run recorded at or after step N is not carried:
 `dropped.signals` counts the `signal_received` events the new run will not see, `dropped.promises` and
 `dropped.children` count the promises and child workflows created after N. Signals still *unconsumed* on the old run
-stay there (`pending_signals_left`); signals sent from now on go to the new run. **Update requests recorded after N
+are not carried: they stay on the old run, which is closed or settled, so nothing will read them and they are effectively
+dropped (`pending_signals_left` counts them). Signals sent from now on go to the new run. **Update requests recorded after N
 are dropped and not counted.** Carrying any of this over is not supported yet.
 
 **Locks, scopes and queue slots.** The new run holds exactly what the first N events say it holds, decided in the
 same transaction as the reset. A lock the prefix took and did not release is moved from the old run, or taken fresh
 if the old run no longer holds it (a settled run has released it), with a new lease; if another workflow holds it now
-the reset is `409` and changes nothing. Anything the old run took at or after N is released. A scope is moved only
+the reset is `409` and changes nothing, and a lock whose row disappears while the reset runs (released, or
+expired and reaped) is taken the same way. Anything an **open** old run took at or after N is released with it. A
+settled run's leftover rows are not touched, and on a **sharded** store a lock or scope the old run took at or after
+N lives on the shard its key hashes to, out of the reset's reach, so it stays until it expires and the new run's
+re-executed acquire answers false until then. A scope is moved only
 if the old run is open and still holds it and took no scope at or after N; releasing a scope records no event, so
 otherwise the reset is `409` naming the step to reset to (a settled run whose last scope in the prefix succeeded can
 only be reset to a step before that scope). A queue slot, and the run's own concurrency key, move to the new run, which
@@ -1096,7 +1105,9 @@ copying the compaction state is not supported; the worker compacts a run past `-
 default); a prefix holding an unresolved ambiguous call (resolve it first), a defer-phase event, a child workflow, a
 promise or an update request (reset to a step before it); a stored checksum chain that does not verify (the copy is
 re-chained under the new run's id, and a tampered source is refused rather than laundered into a chain that verifies);
-a stale generation; a run that already has a successor; `400` for a step out of range or inside a call.
+a run with no event history to copy (a `done` run a worker completed, or a run that has recorded nothing); a run
+in its defer phase; a stale generation; a run that already has a successor; `400` for a step out of range or inside a
+call.
 
 **A step that failed after its side effect.** The new run's calls after step N get fresh idempotency keys (they are
 derived from the workflow, the run and the step), so a call that had already taken effect before the old run failed is
@@ -1104,8 +1115,8 @@ made again by the new one. Check the external system before you reset to a step 
 
 ## Acting on another tenant
 
-`/api/admin/tenants/{tenant}/instances/{id}/…` is the same four operations addressed at an explicit tenant.
-That form is what an operator credential is for:
+`/api/admin/tenants/{tenant}/instances/{id}/…` addresses the same instance operations (force-complete, force-fail,
+re-replay, reset, resolve) at an explicit tenant. That form is what an operator credential is for:
 
 | Caller | May name | Result |
 |---|---|---|

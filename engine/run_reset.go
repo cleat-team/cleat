@@ -126,6 +126,21 @@ func resetFailAfterMove(ctx context.Context) error {
 	return err
 }
 
+// resetBeforeKeyMoveKey carries a test's hook: a function run after the old run is closed and before any held key is moved, which is where a
+// concurrent release or the expiry reaper can take a row the early ownership read saw.
+type resetBeforeKeyMoveKey struct{}
+
+func withResetBeforeKeyMove(ctx context.Context, f func()) context.Context {
+	return context.WithValue(ctx, resetBeforeKeyMoveKey{}, f)
+}
+
+// resetBeforeKeyMove runs the test's hook, if any.
+func resetBeforeKeyMove(ctx context.Context) {
+	if f, _ := ctx.Value(resetBeforeKeyMoveKey{}).(func()); f != nil {
+		f()
+	}
+}
+
 // The refusals. Each is wrapped in a classifiedError at its use, so the HTTP layer reads the class and a test reads the sentinel.
 var (
 	errResetChainBroken         = errors.New("the stored checksum chain does not verify")
@@ -134,6 +149,7 @@ var (
 	errResetMultiShardKey       = errors.New("a lock or scope would have to move between shards")
 	errResetCompacted           = errors.New("the run's history is compacted")
 	errResetHistoryRemoved      = errors.New("the run's history was removed by retention")
+	errResetNoHistory           = errors.New("the run has no history to copy")
 	errResetHasSuccessor        = errors.New("the run already has a successor")
 	errResetUnreplayable        = errors.New("the prefix holds an event a reset cannot carry")
 	errResetCutsACall           = errors.New("the step falls inside a multi-record call")
@@ -388,6 +404,23 @@ func resetHistoryRemovedRefusal(workflowID string) error {
 	return resetClassified(ErrAdminStateConflict, errResetHistoryRemoved,
 		"reset: workflow %s's event history was already removed by the retention sweep (--retention-days), so there is nothing to copy. "+
 			"Start a new run from the workflow's input instead", workflowID)
+}
+
+// resetNoHistoryRefusal is the refusal for a run with no events and no retention sweep. The common case is a run that finished: the worker's
+// finalize deletes a completed run's event history (FinalizeWorkflowSegment, "done"), so there is nothing to replay at any step.
+func resetNoHistoryRefusal(workflowID, status string) error {
+	why := "it has no recorded events"
+	if status == statusDone {
+		why = "a completed run's event history is removed when it finishes"
+	}
+	return resetClassified(ErrAdminStateConflict, errResetNoHistory,
+		"reset: workflow %s has no event history to copy (%s), so no step can be reset to. Start a new run from the workflow's input instead", workflowID, why)
+}
+
+// resetKeyHeldElsewhere is the refusal for a lock the new run could not take.
+func resetKeyHeldElsewhere(workflowID string, k resetKey) error {
+	return resetClassified(ErrAdminStateConflict, errResetKeyHeldElsewhere,
+		"reset: workflow %s held lock %q at step %d and another workflow holds it now, so the new run could not take it. Nothing was changed", workflowID, k.Key, k.Step)
 }
 
 // resetLockTTL is the lease a moved or re-taken hold gets: the ttl its acquiring event recorded for a lock (the guest's own, bounded as

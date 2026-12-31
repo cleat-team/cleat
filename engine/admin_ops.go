@@ -329,8 +329,10 @@ func refuseRedriveAfterADeferSegment(ctx context.Context, store WorkflowStore, w
 
 // refuseRedriveOfASupersededRun refuses to redrive (ReReplay, RetryWorkflow) a run that has a successor (cleat#1985). A reset leaves its old run
 // settled and starts a new one; reopening the old one would put two live runs of one workflow side by side. The store statements refuse it in SQL
-// as well, which is what closes the race; this is the early, readable answer. A failed lookup is not fatal, for the reason the history load
-// beside it is not: the store call that follows is the one that must succeed.
+// as well, and that is what closes the race; this is the early, readable answer. On PostgreSQL the statement's gate reads a snapshot taken before a
+// reset in flight has written its successor, so RetryWorkflow takes the instance row first, as the reset does. MySQL and SQL Server wait on the row
+// inside the statement (TestARunThatWasResetCannotBeRedriven; SQL Server also under READ_COMMITTED_SNAPSHOT, TestARetryRacingAResetUnderSnapshotIsolation...).
+// A failed lookup is not fatal, for the reason the history load beside it is not: the store call that follows is the one that must succeed.
 func refuseRedriveOfASupersededRun(ctx context.Context, store WorkflowStore, workflowID, verb string) error {
 	end, err := store.GetTerminalRun(ctx, workflowID)
 	if err != nil || end == nil || end.ID == workflowID {
