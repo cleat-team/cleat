@@ -464,6 +464,13 @@ func TestEverySDKReachesEveryHostExport(t *testing.T) {
 	if len(exports) < 40 {
 		t.Fatalf("found only %d .Export( registrations in engine/imports.go", len(exports))
 	}
+	// An exemption for an export the engine no longer registers is a grant covering
+	// nothing (cleat#4108 left one behind that nothing noticed).
+	for name := range notWorkflowFacing {
+		if _, ok := exports[name]; !ok {
+			t.Errorf("notWorkflowFacing names %q, which engine/imports.go no longer exports: delete the entry", name)
+		}
+	}
 
 	for _, sdk := range sdkImportSources {
 		t.Run(sdk.name, func(t *testing.T) {
