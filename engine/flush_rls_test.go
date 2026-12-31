@@ -277,6 +277,9 @@ func TestApplyingTheAppRoleMigrationLeavesThePoolAlone(t *testing.T) {
 	// One connection, so the check cannot pass by being handed a different,
 	// untouched member of the pool.
 	owner.SetMaxOpenConns(1)
+	// A reaped idle connection would be replaced by a fresh one with the default search_path, and the
+	// before/after comparison would pass without looking at anything (TestDB bounds idle time, cleat#5307).
+	owner.SetConnMaxIdleTime(0)
 
 	var before string
 	if err := owner.QueryRow(`SHOW search_path`).Scan(&before); err != nil {

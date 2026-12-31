@@ -198,6 +198,9 @@ func TestPostgresSortableStateWritersUseReadCommitted(t *testing.T) {
 	// A single connection makes the session default apply to every transaction
 	// begun by the writer, while each writer still goes through its real store.
 	db.SetMaxOpenConns(1)
+	// The session default and the pg_temp objects below live on this one connection, so it must not be
+	// reaped for idleness (TestDB bounds idle time, cleat#5307): a new connection would lose them silently.
+	db.SetConnMaxIdleTime(0)
 	t.Cleanup(func() {
 		if _, err := db.Exec(`RESET default_transaction_isolation`); err != nil {
 			t.Error(err)

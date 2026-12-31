@@ -546,7 +546,8 @@ func TestDB(t *testing.T, dialect Dialect) *sql.DB {
 		unavailable(reason, dialect, redactDSN(dsn), err)
 		return nil
 	}
-	// Nothing closes this pool, and 244 callers use it, so bound what it may hold idle (cleat#5307).
+	// Many callers never close this pool, so bound what it may hold idle (cleat#5307). A test that keeps
+	// connection-scoped state on the pool itself must opt out with db.SetConnMaxIdleTime(0).
 	boundTestPool(db)
 	SetupMinimalSchema(t, db, dialect)
 	SampleForeignSessionsAtStart(dialect)

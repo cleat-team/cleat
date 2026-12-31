@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// cleat#5307: TestDB hands back a pool no caller closes (244 of them, measured by the scan in the PR),
-// and a scheduled `-race` run accumulated 72 of them -- 78 idle connections -- until PostgreSQL refused
-// a restricted login with 53300. These pin that such a pool gives its idle connections back.
+// cleat#5307: some callers of TestDB never close the pool it hands back, and a scheduled `-race` run
+// accumulated 72 such pools -- 78 idle connections -- until PostgreSQL refused a restricted login with
+// 53300. These pin that such a pool gives its idle connections back.
 
 // fakeConnector opens connections that do nothing, so a pool's idle bookkeeping can be watched
 // without a database.
