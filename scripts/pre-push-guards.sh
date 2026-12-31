@@ -255,7 +255,7 @@ guard_run() {
 SEL_ID=()
 SEL_TRIG=()
 SEL_MORE=()
-WARN_UNTRACKED=0
+UNTR=()
 
 emit() { # ID PATH
   local id=$1 path=$2 i=0
@@ -303,6 +303,28 @@ added_lines() { # PATH BASE
 
 is_tracked() { git ls-files --error-unmatch -- "$1" >/dev/null 2>&1; }
 
+# Several guards read `git ls-files` (check-migration-versions.sh,
+# check_migration_numbers.py, the outbound-call trace test, ...), so a NEW file git
+# does not know yet is invisible to them: measured 2026-12-30, a second migration
+# at an existing version passed all three migration guards while untracked and
+# failed two of them after `git add -N`. A pass over it is not a pass.
+note_untracked() { # PATH: an untracked path that triggered a guard
+  local x
+  if [ "${#UNTR[@]}" -gt 0 ]; then
+    for x in "${UNTR[@]}"; do [ "$x" = "$1" ] && return 0; done
+  fi
+  UNTR[${#UNTR[@]}]=$1
+}
+
+untracked_warning() {
+  local x
+  [ "${#UNTR[@]}" -gt 0 ] || return 0
+  echo "WARNING: ${#UNTR[@]} untracked file(s) triggered guards, and guards that read 'git ls-files'"
+  echo "  cannot see them, so a pass over them proves less than it says. Run 'git add -N <file>'"
+  echo "  (intent-to-add) or 'git add' first:"
+  for x in "${UNTR[@]}"; do echo "    $x"; done
+}
+
 select_guards() { # BASE
   local base=$1 p kind glob ids id rules_text add
   rules_text=$(rules)
@@ -320,9 +342,9 @@ select_guards() { # BASE
         added-line)
           case "$p" in *_test.go) continue ;; esac
           add=$(added_lines "$p" "$base")
-          grep -Eq -- "$TRACE_RE" <<<"$add" || continue
-          is_tracked "$p" || WARN_UNTRACKED=1 ;;
+          grep -Eq -- "$TRACE_RE" <<<"$add" || continue ;;
       esac
+      is_tracked "$p" || note_untracked "$p"
       for id in $ids; do emit "$id" "$p"; done
     done <<<"$rules_text"
   done < <(changed_paths "$base")
@@ -409,6 +431,7 @@ summary() { # returns the exit status
   echo
   echo "---- summary ----"
   echo "passed: $PASSED"
+  untracked_warning
   if [ "${#FAILED[@]}" -gt 0 ]; then
     for x in "${FAILED[@]}"; do echo "FAIL: $x"; done
   fi
@@ -444,10 +467,7 @@ reminders() {
     echo "  dialect's DSN set, read the skip NAMES (not the count), and add a"
     echo "  scripts/skip-ledger.d/ fragment for any test that can skip (CLAUDE.md rule 1)."
   fi
-  if [ "$WARN_UNTRACKED" -eq 1 ]; then
-    echo "WARNING: an untracked .go file adds an outbound call. TestEveryOutboundCallJoinsTheTrace"
-    echo "  scans 'git ls-files', so it cannot see it: run 'git add -N <file>' first."
-  fi
+  untracked_warning
   if sel_index reattach >/dev/null && [ "$DIRTY" -eq 1 ]; then
     echo "NOTE: uncommitted changes present. check-doc-comment-reattachment.py compares"
     echo "  $MB..HEAD, so it cannot see them: commit first for it to cover them."
@@ -689,7 +709,12 @@ self_test() {
   set_is "8b the same line in a _test.go does not" "$GO_IDS"
   edit 'printf "package x\nvar _ = http.NewRequest(m)\n" > plugins/x/new.go'; runcase --base HEAD --dry-run
   set_is "17a an UNTRACKED .go adding http.NewRequest selects the trace guard" "$GO_IDS trace-test"
-  expect "17b ... and warns that the guard scans git ls-files" 'has "git add -N"'
+  expect "17b ... and warns that guards reading git ls-files cannot see it" 'has "git add -N" && has "plugins/x/new.go"'
+  edit 'echo "select 3;" > migrations/postgres/z.sql'; runcase --base HEAD
+  expect "17c an untracked migration warns (in the run and again in the summary), exit 0" \
+    '[ "$rc" -eq 0 ] && has "migrations/postgres/z.sql" && [ "$(grep -c "WARNING: 1 untracked" <<<"$OUT")" -eq 2 ]'
+  edit 'echo "select 3;" > migrations/postgres/z.sql && git add -N migrations/postgres/z.sql'; runcase --base HEAD
+  expect "17d the same file after git add -N does not warn" '[ "$rc" -eq 0 ] && ! has "WARNING"'
   # 9 an unknown path and a path with a space trigger nothing
   edit 'echo b >> "docs/a b.txt"; echo z > foo.unknown'; runcase --base HEAD
   expect "9 unknown and spaced paths trigger nothing: exit 0, 'no guards triggered', no guard ran" \
