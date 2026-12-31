@@ -636,6 +636,10 @@ jobs:
           done
           echo "OK: all four packages reported"
 
+      - name: Stage the base commit's skip-budget script
+        if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.shard_paths.outputs.mode != 'skipped' }}
+        uses: ./.github/actions/skip-budget-from-base
+
       # Over the union for the same reason #3934 moves the other jobs' budgets: a
       # ledger line declares how many skips `multi-db/mysql` may see, and each
       # shard sees only part of them. Line-delimited `go test -json` with disjoint
@@ -1109,6 +1113,10 @@ jobs:
           done
           echo "OK: all four packages reported"
 
+      - name: Stage the base commit's skip-budget script
+        if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.shard_paths.outputs.mode != 'skipped' }}
+        uses: ./.github/actions/skip-budget-from-base
+
       # Over the union for the same reason #3934 moves the other jobs' budgets:
       # a ledger line declares how many skips `multi-db/mssql` may see, and each
       # shard sees only part of them. Line-delimited `go test -json` with
@@ -1328,6 +1336,10 @@ jobs:
           set -o pipefail
           go test -count=1 -p 1 -timeout=600s -json -run TestPluginMigrations ./engine/... 2>&1 | tee migration-test-report.json
 
+      - name: Stage the base commit's skip-budget script
+        if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
+        uses: ./.github/actions/skip-budget-from-base
+
       # cleat#2444: this job sets all three DSNs, so a passing budget here
       # means the filtered step above genuinely exercised every dialect
       # rather than a dialect's arm quietly skipping under an unfiltered "ok".
@@ -1543,6 +1555,10 @@ jobs:
           set -o pipefail
           go test -count=1 -timeout=900s -json ./tests/crash/ -run TestShutdownScenariosOnMySQLAndMSSQL 2>&1 | tee test-report.json
 
+      - name: Stage the base commit's skip-budget script
+        if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
+        uses: ./.github/actions/skip-budget-from-base
+
       # cleat#2444: both dialect DSNs are set here (CLEAT_CRASH_MYSQL,
       # CLEAT_CRASH_MSSQL), so the four selected subtests should never skip in
       # this job -- unlike test-go/crash's ledger entry for the SAME test
@@ -1671,6 +1687,10 @@ jobs:
         run: |
           set -o pipefail
           go test -count=1 -p 1 -timeout=900s -json -v ./tests/contractsuite 2>&1 | tee contract-report.json
+
+      - name: Stage the base commit's skip-budget script
+        if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
+        uses: ./.github/actions/skip-budget-from-base
 
       - name: Skip budget
         if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}

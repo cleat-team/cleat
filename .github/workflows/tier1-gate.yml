@@ -1886,6 +1886,21 @@ jobs:
             echo "::error title=Skip budget UNMEASURED::the union report is empty -- this is a failure of the check, not a finding about the tree"
             exit 2
           fi
+          # cleat#5345: judged by the BASE commit's script, which `trusted/` already holds (the
+          # verdict step's checkout above). It is copied over the PR's path rather than run from
+          # trusted/, because the script finds its ledger from its own location: run from there it
+          # would read the base ledger, not this PR's. The `|| exit 2` is load-bearing -- this block
+          # has no `set -e`, so a failed copy would otherwise fall through to the PR's own script.
+          # The PR's copy is self-tested in Lint (ci.yml), which is where a change to it is judged.
+          if [ ! -f trusted/scripts/check-skip-budget.sh ]; then
+            echo "::error title=Skip budget UNMEASURED::the base commit's skip-budget script is not in trusted/ -- this is a failure of the check, not a finding about the tree"
+            exit 2
+          fi
+          rm -f scripts/check-skip-budget.sh
+          install -m 0755 trusted/scripts/check-skip-budget.sh scripts/check-skip-budget.sh || {
+            echo "::error title=Skip budget UNMEASURED::could not stage the base commit's skip-budget script -- this is a failure of the check, not a finding about the tree"
+            exit 2
+          }
           scripts/check-skip-budget.sh test-go/engine-tier1 tier-gate-union.json
 
 

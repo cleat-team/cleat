@@ -344,6 +344,10 @@ jobs:
           echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
           [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
 
+      - name: Stage the base commit's skip-budget script
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: "Skip budget (zero, because the toolchain was declared)"
         if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/check-skip-budget.sh typescript-tier2 typescript-tier2-report.json
@@ -626,6 +630,10 @@ jobs:
           echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
           [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
 
+      - name: Stage the base commit's skip-budget script
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: "Skip budget (zero, because the toolchain and the database were declared)"
         if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/check-skip-budget.sh typescript-tier2-mysql typescript-tier2-mysql-report.json
@@ -893,6 +901,10 @@ jobs:
           [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/typescript passed; every one that exists must run" >&2; exit 1; }
           echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
           [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
+
+      - name: Stage the base commit's skip-budget script
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
+        uses: ./.github/actions/skip-budget-from-base
 
       - name: "Skip budget (zero, because the toolchain and the database were declared)"
         if: ${{ steps.ci_paths.outputs.run != 'false' }}

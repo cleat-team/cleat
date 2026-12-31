@@ -584,6 +584,9 @@ jobs:
       run: |
         set -o pipefail
         go test -count=1 -p 1 -timeout=600s -json -run TestPluginMigrations ./engine/... 2>&1 | tee migration-test-report.json
+    - name: Stage the base commit's skip-budget script
+      if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
+      uses: ./.github/actions/skip-budget-from-base
     - name: Skip budget (plugin migration tests)
       if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
       run: scripts/check-skip-budget.sh multi-db/plugin-migrations migration-test-report.json
@@ -680,6 +683,9 @@ jobs:
       run: |
         set -o pipefail
         go test -count=1 -p 1 -timeout=900s -json -v ./tests/contractsuite 2>&1 | tee contract-report.json
+    - name: Stage the base commit's skip-budget script
+      if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
+      uses: ./.github/actions/skip-budget-from-base
     - name: Skip budget
       if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
       run: scripts/check-skip-budget.sh multi-db/contract contract-report.json
@@ -928,6 +934,9 @@ jobs:
       run: |
         set -o pipefail
         go test -count=1 -timeout=900s -json ./tests/crash/ -run TestShutdownScenariosOnMySQLAndMSSQL 2>&1 | tee test-report.json
+    - name: Stage the base commit's skip-budget script
+      if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
+      uses: ./.github/actions/skip-budget-from-base
     - name: Skip budget
       if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
       run: scripts/check-skip-budget.sh multi-db/crash-shutdown test-report.json
@@ -984,6 +993,9 @@ jobs:
     - name: Collect wasm test report
       if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
       run: go test -json -count=1 ./wasm/... > fuzz-report.json 2>&1
+    - name: Stage the base commit's skip-budget script
+      if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
+      uses: ./.github/actions/skip-budget-from-base
     - name: Skip budget
       if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
       run: scripts/check-skip-budget.sh fuzz fuzz-report.json
@@ -2022,6 +2034,9 @@ jobs:
         [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/typescript passed; every one that exists must run" >&2; exit 1; }
         echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
         [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
+    - name: Stage the base commit's skip-budget script
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: ./.github/actions/skip-budget-from-base
     - name: Skip budget (zero, because the toolchain was declared)
       if: ${{ steps.ci_paths.outputs.run != 'false' }}
       run: scripts/check-skip-budget.sh typescript-tier2 typescript-tier2-report.json
@@ -2245,6 +2260,9 @@ jobs:
         [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/typescript passed; every one that exists must run" >&2; exit 1; }
         echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
         [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
+    - name: Stage the base commit's skip-budget script
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: ./.github/actions/skip-budget-from-base
     - name: Skip budget (zero, because the toolchain and the database were declared)
       if: ${{ steps.ci_paths.outputs.run != 'false' }}
       run: scripts/check-skip-budget.sh typescript-tier2-mysql typescript-tier2-mysql-report.json
@@ -2443,6 +2461,9 @@ jobs:
         [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/typescript passed; every one that exists must run" >&2; exit 1; }
         echo "top-level tests listed: $listed, passed: $top (every listed test passed)"
         [ -s "$TS_NUMBERS_OUT" ] || { echo "the numbers test passed but wrote no $TS_NUMBERS_OUT" >&2; exit 1; }
+    - name: Stage the base commit's skip-budget script
+      if: ${{ steps.ci_paths.outputs.run != 'false' }}
+      uses: ./.github/actions/skip-budget-from-base
     - name: Skip budget (zero, because the toolchain and the database were declared)
       if: ${{ steps.ci_paths.outputs.run != 'false' }}
       run: scripts/check-skip-budget.sh typescript-tier2-mssql typescript-tier2-mssql-report.json
@@ -2540,6 +2561,9 @@ jobs:
           fi
         done
         echo "OK: all four packages reported"
+    - name: Stage the base commit's skip-budget script
+      if: ${{ (always()) && steps.shard_paths.outputs.mode != 'skipped' }}
+      uses: ./.github/actions/skip-budget-from-base
     - name: Skip budget
       if: ${{ (always()) && steps.shard_paths.outputs.mode != 'skipped' }}
       run: |
@@ -2644,6 +2668,9 @@ jobs:
           fi
         done
         echo "OK: all four packages reported"
+    - name: Stage the base commit's skip-budget script
+      if: ${{ (always()) && steps.shard_paths.outputs.mode != 'skipped' }}
+      uses: ./.github/actions/skip-budget-from-base
     - name: Skip budget
       if: ${{ (always()) && steps.shard_paths.outputs.mode != 'skipped' }}
       run: |
@@ -2737,6 +2764,9 @@ jobs:
           exit 1
         fi
         echo "OK: $(grep -c . assigned.txt) tests, each run by exactly one shard"
+    - name: Stage the base commit's skip-budget script
+      if: ${{ (always()) && steps.shard_paths.outputs.mode != 'skipped' }}
+      uses: ./.github/actions/skip-budget-from-base
     - name: Skip budget
       if: ${{ (always()) && steps.shard_paths.outputs.mode != 'skipped' }}
       run: |
@@ -2819,6 +2849,8 @@ jobs:
         listed=$(go test -list '^Test' ./tests/csharp/... | grep -c '^Test' || true)
         [ "$listed" -ge 5 ] || { echo "go test -list found only $listed top-level tests (at least 7 exist); the listing is broken, so the count below would be 0 >= 0" >&2; exit 1; }
         [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/csharp passed; every one that exists must run" >&2; exit 1; }
+    - name: Stage the base commit's skip-budget script
+      uses: ./.github/actions/skip-budget-from-base
     - name: 'Skip budget (one: the arm64 leg, which this runner cannot execute)'
       run: scripts/check-skip-budget.sh csharp-tier2 csharp-tier2-report.json
   csharp-tier2-arm64:
@@ -2864,5 +2896,7 @@ jobs:
         for t in 'TestCSharpLockResolvesOnEveryPlatform/linux_arm64' 'TestCSharpBuildProducesAStampedComponent'; do
           grep '"Action":"pass"' "$f" | grep -qF "\"Test\":\"$t\"" || { echo "$t did not pass on this arm64 runner" >&2; exit 1; }
         done
+    - name: Stage the base commit's skip-budget script
+      uses: ./.github/actions/skip-budget-from-base
     - name: 'Skip budget (zero: only the arm64 leg is selected, and csharp-arm64 is declared)'
       run: scripts/check-skip-budget.sh csharp-tier2-arm64 csharp-tier2-arm64-report.json

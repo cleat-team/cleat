@@ -144,6 +144,9 @@ jobs:
           [ "$listed" -ge 5 ] || { echo "go test -list found only $listed top-level tests (at least 7 exist); the listing is broken, so the count below would be 0 >= 0" >&2; exit 1; }
           [ "$top" -ge "$listed" ] || { echo "only $top of the $listed top-level tests in tests/csharp passed; every one that exists must run" >&2; exit 1; }
 
+      - name: Stage the base commit's skip-budget script
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: "Skip budget (one: the arm64 leg, which this runner cannot execute)"
         run: scripts/check-skip-budget.sh csharp-tier2 csharp-tier2-report.json
 
@@ -201,6 +204,9 @@ jobs:
           for t in 'TestCSharpLockResolvesOnEveryPlatform/linux_arm64' 'TestCSharpBuildProducesAStampedComponent'; do
             grep '"Action":"pass"' "$f" | grep -qF "\"Test\":\"$t\"" || { echo "$t did not pass on this arm64 runner" >&2; exit 1; }
           done
+
+      - name: Stage the base commit's skip-budget script
+        uses: ./.github/actions/skip-budget-from-base
 
       - name: "Skip budget (zero: only the arm64 leg is selected, and csharp-arm64 is declared)"
         run: scripts/check-skip-budget.sh csharp-tier2-arm64 csharp-tier2-arm64-report.json

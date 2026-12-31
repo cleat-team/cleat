@@ -111,6 +111,10 @@ jobs:
             -timeout="$timeout" \
             ./tests/soak/... 2>&1 | tee soak-report.json
 
+      - name: Stage the base commit's skip-budget script
+        if: always()
+        uses: ./.github/actions/skip-budget-from-base
+
       # 0: this job provisions the one thing the suite needs. A skip means the
       # PostgreSQL service did not arrive, or the build tag stopped selecting
       # the package -- either way the job ran for an hour and tested nothing.

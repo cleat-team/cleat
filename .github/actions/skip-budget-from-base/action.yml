@@ -1,0 +1,79 @@
+name: Stage the base commit's skip-budget script
+description: >-
+  Puts the BASE commit's scripts/check-skip-budget.sh at scripts/check-skip-budget.sh in the
+  workspace, so a following `scripts/check-skip-budget.sh ...` step judges with the base commit's
+  CODE and reads the PR tree's DATA (ledger, ledger fragments, report). cleat#5345.
+
+# WHY IT STAGES OVER THE PR'S PATH INSTEAD OF RUNNING trusted/scripts/...
+#   check-skip-budget.sh finds its ledger from its OWN location (REPO_ROOT is derived from
+#   BASH_SOURCE). Run from trusted/, it would read the BASE ledger, and a PR adding a ledger
+#   line for its own new skip would be judged against a ledger that lacks it. Placed at the PR
+#   tree's scripts/ path, the base code reads every data file in place. A data-root flag was
+#   rejected because the base copy that judges the PR introducing it would not have the flag.
+#
+# THE ORDER OF THE THREE STEPS IS THE FAIL-CLOSED PROPERTY.
+#   1. overwrite the PR's copy with a stub that exits 2 (UNMEASURED);
+#   2. check out the base commit;
+#   3. overwrite the stub with the base commit's script.
+#   If 2 or 3 fails, the stub is what the next step runs, so the judging step exits 2 instead of
+#   judging with the PR's own copy. Exit 2 is "the check could not run", not "the tree is wrong".
+#
+# The checkout is the same one tier1-gate.yml's verdict step makes (cleat#5254): a pull_request
+# or merge_group runs against its base commit; a push, schedule or dispatch has no base and uses
+# github.sha, the run's own commit. `github.event` inside a composite action is the CALLER's.
+#
+# WHAT IT DOES NOT COVER: the workflow files and this action are the PR's own, so a PR can edit
+# them. That is the workflow-diff read's job, as for every other step in these files.
+
+runs:
+  using: composite
+  steps:
+    - name: Replace the PR's copy with a stub that fails closed
+      shell: bash
+      run: |
+        set -euo pipefail
+        dest="$GITHUB_WORKSPACE/scripts/check-skip-budget.sh"
+        mkdir -p "$GITHUB_WORKSPACE/scripts"
+        rm -f "$dest"
+        cat > "$dest" <<'STUB'
+        #!/usr/bin/env bash
+        echo "::error title=Skip budget UNMEASURED::the base commit's skip-budget script could not be staged -- this is a failure of the check, not a finding about the tree"
+        exit 2
+        STUB
+        chmod 0755 "$dest"
+
+    - name: Check out the base commit's scripts
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+        path: trusted
+        persist-credentials: false
+        sparse-checkout: scripts
+
+    - name: Stage the base commit's script
+      shell: bash
+      run: |
+        set -euo pipefail
+        src="$GITHUB_WORKSPACE/trusted/scripts/check-skip-budget.sh"
+        dest="$GITHUB_WORKSPACE/scripts/check-skip-budget.sh"
+        if [ ! -f "$src" ]; then
+          echo "::error title=Skip budget UNMEASURED::the base commit has no skip-budget script to stage -- this is a failure of the check, not a finding about the tree"
+          exit 2
+        fi
+        # The PR's own copy was overwritten by the stub above, so read it from the commit.
+        pr_hash=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD:scripts/check-skip-budget.sh 2>/dev/null || echo absent)
+        base_hash=$(git hash-object "$src")
+        # rm first: a PR that made the script a symlink must not have the copy written through it.
+        # install sets the mode, so it does not depend on what the PR set on its copy.
+        rm -f "$dest"
+        install -m 0755 "$src" "$dest"
+        base_sha=$(git -C "$GITHUB_WORKSPACE/trusted" rev-parse HEAD)
+        if [ "$pr_hash" = "$base_hash" ]; then
+          echo "::notice title=Skip budget script::judging with the base commit ${base_sha}; the PR's copy is identical"
+        else
+          echo "::notice title=Skip budget script::judging with the base commit ${base_sha}; the PR's copy DIFFERS and is not what judges this run"
+        fi
+        # Leave .git in place: the checkout action's post step reads trusted/.git/config to clean
+        # up after itself. Everything else goes, so a later whole-tree scan or `go test ./...`
+        # cannot see a second copy of scripts/.
+        find "$GITHUB_WORKSPACE/trusted" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +

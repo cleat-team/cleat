@@ -494,6 +494,10 @@ jobs:
             exit 1
           fi
 
+      - name: Stage the base commit's skip-budget script
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: Skip budget
         if: always() && (needs.edit-gate.outputs.skip != 'true')
         run: scripts/check-skip-budget.sh plugin-harness/wasm wasm-integration-report.json
@@ -626,6 +630,10 @@ jobs:
         working-directory: tests/plugin-harness
         env:
           CGO_ENABLED: "1"
+
+      - name: Stage the base commit's skip-budget script
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        uses: ./.github/actions/skip-budget-from-base
 
       - name: Skip budget
         if: always() && (needs.edit-gate.outputs.skip != 'true')

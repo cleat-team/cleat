@@ -381,6 +381,10 @@ jobs:
           set -o pipefail
           go test -count=1 -json -run '^TestALegacyAwaiterReplayLeavesAtMostTwoRowsAndUnregisterRemovesBoth$' ./plugins/eventtriggers/... 2>&1 | tee eventtriggers-legacy-replay-report.json
 
+      - name: Stage the base commit's skip-budget script
+        if: always()
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: Skip budget (eventtriggers legacy-replay dialect test)
         if: always()
         run: scripts/check-skip-budget.sh tier2/eventtriggers-legacy-replay eventtriggers-legacy-replay-report.json
