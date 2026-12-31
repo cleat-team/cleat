@@ -172,11 +172,11 @@ var portedOn = map[string][]string{
 	// both of which take a dialect. The entry said postgres before because nothing had exercised it,
 	// not because anything refused it.
 	//
-	// The other half of `deploy` is NOT covered by this line and must not be read as if it were:
-	// `deploy plugin` goes to engine.PluginLoader, whose `ON CONFLICT` is PostgreSQL-shaped, and it
-	// failed on MySQL with `Error 1064 (42000)` at that clause. Its restriction lives beside this map
-	// (deployPluginOn) because this one is keyed by DISPATCHED subcommands, and
-	// TestEverySubcommandDeclaresItsDialects refuses a key main.go does not dispatch.
+	// The other half of `deploy` is NOT covered by this line, and must not be read as if it were:
+	// `deploy plugin` goes to engine.PluginLoader, which failed on MySQL with `Error 1064 (42000)` at
+	// its `ON CONFLICT` clause until cleat#4005 gave the loader statements per dialect. Its
+	// declaration lives beside this map (deployPluginOn) because this one is keyed by DISPATCHED
+	// subcommands, and TestEverySubcommandDeclaresItsDialects refuses a key main.go does not dispatch.
 	"deploy":   {"postgres", "mysql", "mssql"},
 	"versions": {"postgres", "mysql", "mssql"},
 
@@ -249,22 +249,22 @@ func requirePortedFor(cmd string, d dialect) {
 // It is NOT an entry in portedOn, and that is a structural choice rather than an oversight: portedOn
 // is keyed by the subcommands main.go dispatches, and TestEverySubcommandDeclaresItsDialects refuses
 // a key the switch does not contain -- correctly, because such an entry reads as coverage for a
-// command that does not exist. `deploy` dispatches TWO commands whose portability differs, so the
-// finer restriction lives here, next to the map it cannot join, instead of quietly widening that map.
+// command that does not exist. `deploy` dispatches TWO commands whose portability once differed, so
+// this finer table stayed next to the map it cannot join instead of quietly widening that map.
 //
-// MEASURED 2026-11-17, which is what separates the two: `deploy workflow` and `versions` succeed on
-// MySQL 8.4 and SQL Server 2022 with only this table changed. `deploy plugin` fails on MySQL at once,
-// in engine.PluginLoader's `ON CONFLICT (name, version) DO NOTHING` (Error 1064 (42000)), because
-// that loader's statements are PostgreSQL-shaped and its own comment says a caller reaching it on
-// another dialect needs a Rebind pass first. Porting it is its own job with its own tests.
-var deployPluginOn = []string{"postgres"}
+// All three dialects since cleat#4005. Until then this said postgres only, because
+// engine.PluginLoader's statements were PostgreSQL-shaped (MEASURED 2026-11-17: Error 1064 at
+// `ON CONFLICT (name, version) DO NOTHING` on MySQL). The loader now builds its statements per
+// dialect, and TestDeployPluginOnEveryDialect drives the command against a real database of each.
+var deployPluginOn = []string{"postgres", "mysql", "mssql"}
 
-// requireDeployPluginPorted refuses `cleatctl deploy plugin` on a dialect the plugin loader is not
-// written for, and names the half of `deploy` that DOES work there.
+// requireDeployPluginPorted refuses `cleatctl deploy plugin` on a dialect the plugin loader has no
+// statements for, and names the half of `deploy` that DOES work there.
 //
-// The naming is the point. Before this, the refusal came from requirePortedFor("deploy") and said the
-// whole command was unported, which sent a MySQL user away from `deploy workflow` -- a command that
-// works, and is what the how-to now tells them to run (cleat#3994).
+// The naming is the point. Before cleat#3994 the refusal came from requirePortedFor("deploy") and said
+// the whole command was unported, which sent a MySQL user away from `deploy workflow` -- a command
+// that works. No dialect reaches this refusal today (the table lists all three); it is kept for a
+// dialect added to the engine before it is added to the loader.
 func requireDeployPluginPorted(d engine.Dialect) {
 	name := string(d)
 	if name == "" {
@@ -280,9 +280,8 @@ func requireDeployPluginPorted(d engine.Dialect) {
 	fmt.Fprintf(os.Stderr,
 		"error: `cleatctl deploy plugin` has not been ported to %s.\n\n"+
 			"It is written for: %s.\n\n"+
-			"The plugin loader it uses issues SQL that is not re-bound or upserted for %s\n"+
-			"(`ON CONFLICT (name, version)`), so failing partway through would leave the database\n"+
-			"in a state no one asked for.\n\n"+
+			"The plugin loader it uses has no statements for %s, so failing partway through\n"+
+			"would leave the database in a state no one asked for.\n\n"+
 			"`cleatctl deploy workflow` and `cleatctl versions` DO work on %s.\n"+
 			"Use those, or run this command against PostgreSQL.\n",
 		name, strings.Join(deployPluginOn, ", "), name, name)

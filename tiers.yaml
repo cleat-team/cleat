@@ -514,8 +514,8 @@ tier1:
   #   * the differential sweep (cleat#4184) is part of the suite, but "not closed" in the
   #     sense DIVERGENCES.md section 'The differential sweep (cleat#4184)' states: read what
   #     it does not cover there.
-  #   * cleatctl deploy plugin stays PostgreSQL-only (cleat#4005); deploy workflow works on
-  #     all three dialects since cleat#4004.
+  #   * cleatctl deploy plugin was PostgreSQL-only until cleat#4005; it and deploy workflow
+  #     (cleat#4004) work on all three dialects.
   #   * No TypeScript template under skills/, and no TypeScript client in tests/crash's
   #     agent-loop acceptance. Neither is a tier-1 requirement.
   languages: [go, python, typescript]

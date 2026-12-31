@@ -64,6 +64,12 @@ type PluginLoader struct {
 	db *sql.DB
 	rt *Runtime
 
+	// dialect is the database the loader's statements are written for, and q holds those
+	// statements, built once from it by pluginLoaderStatements. NewPluginLoader sets
+	// DialectPostgres; NewPluginLoaderForDialect sets the others.
+	dialect Dialect
+	q       pluginLoaderSQL
+
 	// LRU cache for compiled plugin modules (keyed by name+version).
 	mu      sync.Mutex
 	cache   map[pluginCacheKey]*pluginCacheEntry
@@ -79,7 +85,29 @@ type PluginLoader struct {
 // NewPluginLoader creates a PluginLoader backed by the given database
 // connection and wazero runtime. maxSize is the maximum number of compiled
 // plugin modules to cache (defaults to 50 if <= 0).
+//
+// The loader's statements are written for PostgreSQL. Use
+// NewPluginLoaderForDialect for MySQL or SQL Server.
 func NewPluginLoader(db *sql.DB, rt *Runtime, maxSize ...int) *PluginLoader {
+	return newPluginLoader(db, rt, DialectPostgres, maxSize)
+}
+
+// NewPluginLoaderForDialect is NewPluginLoader for a database of the given
+// dialect. It returns an error, and never panics, for a dialect the loader has
+// no statements for -- including the empty one, so a caller that has not
+// resolved its dialect supplies the default itself rather than getting one it
+// did not choose (cleat#4005).
+func NewPluginLoaderForDialect(db *sql.DB, rt *Runtime, d Dialect, maxSize ...int) (*PluginLoader, error) {
+	switch d {
+	case DialectPostgres, DialectMySQL, DialectMSSQL:
+	default:
+		return nil, fmt.Errorf("plugin loader: no statements for dialect %q (supported: %s, %s, %s)",
+			string(d), DialectPostgres, DialectMySQL, DialectMSSQL)
+	}
+	return newPluginLoader(db, rt, d, maxSize), nil
+}
+
+func newPluginLoader(db *sql.DB, rt *Runtime, d Dialect, maxSize []int) *PluginLoader {
 	sz := 50
 	if len(maxSize) > 0 && maxSize[0] > 0 {
 		sz = maxSize[0]
@@ -87,9 +115,136 @@ func NewPluginLoader(db *sql.DB, rt *Runtime, maxSize ...int) *PluginLoader {
 	return &PluginLoader{
 		db:      db,
 		rt:      rt,
+		dialect: d,
+		q:       pluginLoaderStatements(d),
 		cache:   make(map[pluginCacheKey]*pluginCacheEntry),
 		lruList: list.New(),
 		maxSize: sz,
+	}
+}
+
+// pluginLoaderSQL is every statement the loader issues, for one dialect.
+//
+// The loader runs no statement that is not a field of this struct
+// (TestPluginLoaderIssuesOnlyTableStatements), so a statement cannot be added
+// for one dialect and forgotten for the others.
+type pluginLoaderSQL struct {
+	resolve      string // args: name, deprecated=false
+	load         string // args: name, version, deprecated=false
+	insert       string // args: name, version, wasm_bytes, config
+	readExisting string // args: name, version
+	deprecate    string // args: deprecated=true, name, version
+	exists       string // args: name, version
+	list         string // args: name
+}
+
+// pluginLoaderStatements builds the loader's statements for d.
+//
+// Every placeholder comes from d.placeholder and is numbered in the order it
+// APPEARS, because MySQL binds `?` by appearance rather than by number and a
+// statement whose numbering disagrees with its text order binds correctly on
+// two dialects and swaps arguments on the third.
+//
+// The boolean `deprecated` is bound as a parameter instead of being written as
+// SQL: `NOT deprecated` and `= true` are both invalid T-SQL on a `bit` column,
+// and a bound Go bool is accepted by all three drivers.
+//
+// It panics on a dialect placeholder does not know; NewPluginLoaderForDialect
+// checks first.
+func pluginLoaderStatements(d Dialect) pluginLoaderSQL {
+	p := d.placeholder
+	const cols = "name, version, wasm_bytes, config, created_at, deprecated"
+	insert := "INSERT INTO plugin_defs (name, version, wasm_bytes, config) VALUES (" +
+		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ")"
+	if d == DialectPostgres {
+		// PostgreSQL reports "nothing inserted" as zero rows affected, which
+		// DeployPlugin reads. The other dialects use a plain INSERT: see
+		// deployInsertOutcome for why they do not upsert.
+		insert += " ON CONFLICT (name, version) DO NOTHING"
+	}
+	return pluginLoaderSQL{
+		resolve: "SELECT " + cols + " FROM plugin_defs WHERE name = " + p(1) +
+			" AND deprecated = " + p(2) + " ORDER BY version",
+		load: "SELECT wasm_bytes FROM plugin_defs WHERE name = " + p(1) +
+			" AND version = " + p(2) + " AND deprecated = " + p(3),
+		insert:       insert,
+		readExisting: "SELECT wasm_bytes FROM plugin_defs WHERE name = " + p(1) + " AND version = " + p(2),
+		deprecate: "UPDATE plugin_defs SET deprecated = " + p(1) +
+			" WHERE name = " + p(2) + " AND version = " + p(3),
+		exists: "SELECT 1 FROM plugin_defs WHERE name = " + p(1) + " AND version = " + p(2),
+		list:   "SELECT " + cols + " FROM plugin_defs WHERE name = " + p(1) + " ORDER BY version DESC",
+	}
+}
+
+// configArg is the value bound for the config column.
+//
+// PostgreSQL and MySQL get the marshalled bytes, exactly as the loader always
+// bound them. MEASURED 2026-12-31 against MySQL 8.4: a []byte binds into the
+// JSON column and a nil map's `null` is accepted, so neither dialect needs
+// anything else. SQL Server does, on both counts, and both were measured red
+// with the normalisation removed: a []byte reaches the nvarchar(max) column as
+// varbinary and fails ck_plugin_defs_config (isjson), and so does `null`. It
+// therefore gets a string, and `{}` for a nil map.
+func (l *PluginLoader) configArg(config map[string]any) (any, error) {
+	if l.dialect != DialectMSSQL {
+		return json.Marshal(config)
+	}
+	if config == nil {
+		return "{}", nil
+	}
+	b, err := json.Marshal(config)
+	if err != nil {
+		return nil, err
+	}
+	return string(b), nil
+}
+
+// deployInsertOutcome says whether the INSERT wrote a row, and is the whole of
+// how DeployPlugin keeps versions immutable on every dialect.
+//
+// PostgreSQL: ON CONFLICT DO NOTHING, and zero rows affected means the
+// (name, version) was already there.
+//
+// MySQL and SQL Server: a plain INSERT, and the primary key (name, version)
+// decides. A duplicate-key error means "already there" and is NOT an error;
+// nil means a row was written, and rows-affected is never consulted. That is
+// deliberate. The shapes the issue suggested decide "inserted or existed" from
+// an affected-row count, and MySQL's count is rows CHANGED -- 1 for an existing
+// row under clientFoundRows=true -- so a redeploy with different bytes would be
+// reported as a deploy and the checksum comparison skipped: the refusal from
+// cleat#2135 would vanish while the old bytes stayed stored. INSERT IGNORE turns
+// unrelated errors into warnings, and a SQL Server MERGE without HOLDLOCK still
+// raises the duplicate error under concurrency, so it needs the same catch.
+//
+// Either way the insert writes a new row or touches nothing; only the checksum
+// comparison in DeployPlugin decides between a no-op and a refusal.
+func deployInsertOutcome(d Dialect, execErr error, rowsAffected func() (int64, error)) (inserted bool, err error) {
+	switch d {
+	case DialectMySQL:
+		if execErr != nil {
+			if isDuplicateKeyError(execErr) {
+				return false, nil
+			}
+			return false, execErr
+		}
+		return true, nil
+	case DialectMSSQL:
+		if execErr != nil {
+			if isMSSQLDuplicateKey(execErr) {
+				return false, nil
+			}
+			return false, execErr
+		}
+		return true, nil
+	default:
+		if execErr != nil {
+			return false, execErr
+		}
+		n, err := rowsAffected()
+		if err != nil {
+			return false, fmt.Errorf("rows affected: %w", err)
+		}
+		return n > 0, nil
 	}
 }
 
@@ -242,8 +397,13 @@ func splitSemver(v string) (major, minor, patch int) {
 //
 //	sql: SELECT name, version, wasm_bytes, config, created_at, deprecated
 //	     FROM plugin_defs
-//	     WHERE name = $1 AND NOT deprecated
+//	     WHERE name = <name> AND deprecated = <false>
 //	     ORDER BY version
+//
+// (the placeholders per dialect are built by pluginLoaderStatements).
+//
+// On MySQL the created_at scan needs parseTime=true in the DSN, as the
+// engine's MySQL store already assumes.
 //
 // Resolution is done in Go using semver comparison after filtering by the
 // constraint range.
@@ -255,12 +415,7 @@ func (l *PluginLoader) ResolvePlugin(ctx context.Context, name string, constrain
 	}
 
 	// Query all non-deprecated versions.
-	rows, err := l.db.QueryContext(ctx, `
-		SELECT name, version, wasm_bytes, config, created_at, deprecated
-		FROM plugin_defs
-		WHERE name = $1 AND NOT deprecated
-		ORDER BY version
-	`, name)
+	rows, err := l.db.QueryContext(ctx, l.q.resolve, name, false)
 	if err != nil {
 		return "", nil, fmt.Errorf("resolve plugin %s: query: %w", name, err)
 	}
@@ -268,9 +423,8 @@ func (l *PluginLoader) ResolvePlugin(ctx context.Context, name string, constrain
 
 	var candidates []PluginDef
 	for rows.Next() {
-		var p PluginDef
-		if err := rows.Scan(&p.Name, &p.Version, &p.WASMBytes,
-			&p.Config, &p.CreatedAt, &p.Deprecated); err != nil {
+		p, err := scanPluginDef(rows)
+		if err != nil {
 			return "", nil, fmt.Errorf("resolve plugin %s: scan: %w", name, err)
 		}
 		candidates = append(candidates, p)
@@ -309,7 +463,7 @@ func (l *PluginLoader) ResolvePlugin(ctx context.Context, name string, constrain
 // Results are cached in an LRU cache keyed by (name, version).
 //
 //	sql: SELECT wasm_bytes FROM plugin_defs
-//	     WHERE name = $1 AND version = $2 AND NOT deprecated
+//	     WHERE name = <name> AND version = <version> AND deprecated = <false>
 func (l *PluginLoader) LoadPlugin(ctx context.Context, name string, version string) (wazero.CompiledModule, error) {
 	key := pluginCacheKey{Name: name, Version: version}
 
@@ -320,10 +474,7 @@ func (l *PluginLoader) LoadPlugin(ctx context.Context, name string, version stri
 
 	// Slow path: query database.
 	var wasmBytes []byte
-	err := l.db.QueryRowContext(ctx, `
-		SELECT wasm_bytes FROM plugin_defs
-		WHERE name = $1 AND version = $2 AND NOT deprecated
-	`, name, version).Scan(&wasmBytes)
+	err := l.db.QueryRowContext(ctx, l.q.load, name, version, false).Scan(&wasmBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("plugin not found or deprecated: %s v%s", name, version)
 	}
@@ -373,43 +524,37 @@ func (l *PluginLoader) SetLimits(limits plugin.CapabilityLimits) {
 // docs/contributor/plugins/plugin-security.md used to promise the opposite
 // of (fixed doc in #2074, behaviour fixed here).
 //
-// Today this only ever runs against PostgreSQL. cmd/cleat's DB-touching
-// subcommands -- including `plugin install`/`uninstall`, the only other
-// caller of DeployPlugin besides cleatctl -- refuse every non-Postgres DSN
-// (cmd/cleat/db.go's openPostgresDB), and cmd/cleatctl's `deploy` subcommand
-// is restricted to postgres in its own portedOn map
-// (cmd/cleatctl/ported.go). Nothing else in the tree constructs a
-// PluginLoader (`grep -rn NewPluginLoader --include="*.go" .`). If a future
-// caller reaches this on another dialect, the $N placeholders and the
-// ON CONFLICT clause below need a Rebind pass first -- their presence here
-// is not evidence this was ever ported.
+// The statements are built per dialect (pluginLoaderStatements), so this runs
+// on PostgreSQL, MySQL and SQL Server. Until cleat#4005 it was written for
+// PostgreSQL only -- $N placeholders and ON CONFLICT -- and `cleatctl deploy
+// plugin` refused the other two. The immutability rule above is kept on all
+// three by deployInsertOutcome, not by an upsert that could update.
 //
-//	sql: INSERT INTO plugin_defs (name, version, wasm_bytes, config)
-//	     VALUES ($1, $2, $3, $4)
-//	     ON CONFLICT (name, version) DO NOTHING
-//	 -- 0 rows affected means (name, version) already exists; then:
-//	     SELECT wasm_bytes FROM plugin_defs WHERE name = $1 AND version = $2
+// (name, version) is compared under the column's own collation, so on MySQL
+// and SQL Server, whose default collations ignore case, deploying "Foo" at a
+// version that "foo" already holds is the same key: a no-op for the same
+// bytes, a refusal for different ones. PostgreSQL treats them as two rows.
+//
+//	sql (PostgreSQL): INSERT INTO plugin_defs (name, version, wasm_bytes, config)
+//	                  VALUES ($1, $2, $3, $4)
+//	                  ON CONFLICT (name, version) DO NOTHING
+//	 -- 0 rows affected means (name, version) already exists. MySQL and SQL Server
+//	 -- run the same INSERT without the ON CONFLICT clause, and a duplicate-key
+//	 -- error means the same thing. Then, on all three:
+//	     SELECT wasm_bytes FROM plugin_defs WHERE name = <name> AND version = <version>
 //	 -- and compare its checksum to the bytes just offered.
 func (l *PluginLoader) DeployPlugin(ctx context.Context, name string, version string, wasmBytes []byte, config map[string]any) error {
-	configJSON, err := json.Marshal(config)
+	configArg, err := l.configArg(config)
 	if err != nil {
 		return fmt.Errorf("deploy plugin %s v%s: marshal config: %w", name, version, err)
 	}
 
-	res, err := l.db.ExecContext(ctx, `
-		INSERT INTO plugin_defs (name, version, wasm_bytes, config)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (name, version) DO NOTHING
-	`, name, version, wasmBytes, configJSON)
+	res, execErr := l.db.ExecContext(ctx, l.q.insert, name, version, wasmBytes, configArg)
+	inserted, err := deployInsertOutcome(l.dialect, execErr, func() (int64, error) { return res.RowsAffected() })
 	if err != nil {
 		return fmt.Errorf("deploy plugin %s v%s: %w", name, version, err)
 	}
-
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("deploy plugin %s v%s: rows affected: %w", name, version, err)
-	}
-	if n > 0 {
+	if inserted {
 		slog.InfoContext(ctx, "plugin deployed", "name", name, "version", version, "size_bytes", len(wasmBytes))
 		return nil
 	}
@@ -418,9 +563,7 @@ func (l *PluginLoader) DeployPlugin(ctx context.Context, name string, version st
 	// no-op if the stored bytes checksum identically to what was offered,
 	// refuse otherwise.
 	var existing []byte
-	err = l.db.QueryRowContext(ctx, `
-		SELECT wasm_bytes FROM plugin_defs WHERE name = $1 AND version = $2
-	`, name, version).Scan(&existing)
+	err = l.db.QueryRowContext(ctx, l.q.readExisting, name, version).Scan(&existing)
 	if err != nil {
 		return fmt.Errorf("deploy plugin %s v%s: read existing version to compare checksums: %w", name, version, err)
 	}
@@ -467,17 +610,27 @@ func (l *PluginLoader) DeployPluginWithCapabilities(ctx context.Context, name st
 
 // DeprecatePlugin marks a plugin version as deprecated.
 //
-//	sql: UPDATE plugin_defs SET deprecated = true WHERE name = $1 AND version = $2
+//	sql: UPDATE plugin_defs SET deprecated = <true> WHERE name = <name> AND version = <version>
+//
+// Deprecating a version that is already deprecated succeeds on every dialect.
+// The UPDATE changes no row then, and MySQL reports rows CHANGED rather than
+// rows matched, so zero affected rows is not taken to mean "no such version":
+// the loader asks with a SELECT instead.
 func (l *PluginLoader) DeprecatePlugin(ctx context.Context, name string, version string) error {
-	result, err := l.db.ExecContext(ctx, `
-		UPDATE plugin_defs SET deprecated = true WHERE name = $1 AND version = $2
-	`, name, version)
+	result, err := l.db.ExecContext(ctx, l.q.deprecate, true, name, version)
 	if err != nil {
 		return fmt.Errorf("deprecate plugin %s v%s: %w", name, version, err)
 	}
 	n, _ := result.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("plugin not found: %s v%s", name, version)
+		var one int
+		err := l.db.QueryRowContext(ctx, l.q.exists, name, version).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("plugin not found: %s v%s", name, version)
+		}
+		if err != nil {
+			return fmt.Errorf("deprecate plugin %s v%s: check the version exists: %w", name, version, err)
+		}
 	}
 
 	// Remove from cache.
@@ -491,14 +644,9 @@ func (l *PluginLoader) DeprecatePlugin(ctx context.Context, name string, version
 // ordered by semver descending.
 //
 //	sql: SELECT name, version, wasm_bytes, config, created_at, deprecated
-//	     FROM plugin_defs WHERE name = $1 ORDER BY version DESC
+//	     FROM plugin_defs WHERE name = <name> ORDER BY version DESC
 func (l *PluginLoader) ListPluginVersions(ctx context.Context, name string) ([]PluginDef, error) {
-	rows, err := l.db.QueryContext(ctx, `
-		SELECT name, version, wasm_bytes, config, created_at, deprecated
-		FROM plugin_defs
-		WHERE name = $1
-		ORDER BY version DESC
-	`, name)
+	rows, err := l.db.QueryContext(ctx, l.q.list, name)
 	if err != nil {
 		return nil, fmt.Errorf("list plugin versions for %s: %w", name, err)
 	}
@@ -506,9 +654,8 @@ func (l *PluginLoader) ListPluginVersions(ctx context.Context, name string) ([]P
 
 	var plugins []PluginDef
 	for rows.Next() {
-		var p PluginDef
-		if err := rows.Scan(&p.Name, &p.Version, &p.WASMBytes,
-			&p.Config, &p.CreatedAt, &p.Deprecated); err != nil {
+		p, err := scanPluginDef(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan plugin def for %s: %w", name, err)
 		}
 		plugins = append(plugins, p)
@@ -523,6 +670,23 @@ func (l *PluginLoader) ListPluginVersions(ctx context.Context, name string) ([]P
 	})
 
 	return plugins, nil
+}
+
+// scanPluginDef scans one row of the six-column plugin_defs SELECT.
+//
+// config is read through a []byte and then assigned: go-mssqldb returns an
+// nvarchar(max) column as a Go string, and database/sql cannot store a string
+// into a *json.RawMessage, so scanning straight into the field failed on SQL
+// Server. A string scans into a *[]byte on every driver, and PostgreSQL and
+// MySQL are unchanged by it.
+func scanPluginDef(rows *sql.Rows) (PluginDef, error) {
+	var p PluginDef
+	var cfg []byte
+	if err := rows.Scan(&p.Name, &p.Version, &p.WASMBytes, &cfg, &p.CreatedAt, &p.Deprecated); err != nil {
+		return PluginDef{}, err
+	}
+	p.Config = json.RawMessage(cfg)
+	return p, nil
 }
 
 // ---------------------------------------------------------------------------

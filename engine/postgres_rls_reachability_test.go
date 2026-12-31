@@ -473,6 +473,28 @@ var knownUnreadableStatements = map[string]string{
 	// reading the named helper function, which carries no tenant_id column and no RLS
 	// policy for the same reason the other seven are exempt.
 	"DeploymentSecretStore.CheckKeyRingCandidate: s.db.QueryContext(ctx, deploymentSecretKeyVersionCountsStmt(s.dialect))": "deploymentSecretKeyVersionCountsStmt(s.dialect): SELECT FROM deployment_secrets, no tenant_id column, not an RLS table",
+
+	// plugin_loader.go (cleat#4005), all seven: PluginLoader's query text is built once
+	// per dialect by pluginLoaderStatements and held in the fields of l.q, which the
+	// calls below pass as the query argument. Before the loader was ported these were
+	// literals at the call sites and the guard read them; a struct field is not a form
+	// sqlTextOf resolves, and teaching it to evaluate pluginLoaderStatements would mean
+	// choosing or unioning a dialect's branch, the "partial resolution reintroduces the
+	// failure as a convenience" argument the OpenStore entry makes.
+	//
+	// Each statement's only table is plugin_defs, verifiable by reading
+	// pluginLoaderStatements -- no field names any other table -- and plugin_defs carries
+	// no tenant_id column and no RLS policy at all (migrations/postgres/001_schema.sql,
+	// "plugin_defs is deliberately absent" from admin.drop_tenant: it is not tenant-owned
+	// data). So even a full resolution would clear all seven via namesRLSTable finding no
+	// match, not exempt them via this map.
+	"PluginLoader.DeployPlugin: l.db.ExecContext(ctx, l.q.insert, name, version, wasmBytes, configArg)": "l.q.insert: INSERT INTO plugin_defs, no tenant_id column, not an RLS table",
+	"PluginLoader.DeployPlugin: l.db.QueryRowContext(ctx, l.q.readExisting, name, version)":             "l.q.readExisting: SELECT FROM plugin_defs, no tenant_id column, not an RLS table",
+	"PluginLoader.DeprecatePlugin: l.db.ExecContext(ctx, l.q.deprecate, true, name, version)":           "l.q.deprecate: UPDATE plugin_defs, no tenant_id column, not an RLS table",
+	"PluginLoader.DeprecatePlugin: l.db.QueryRowContext(ctx, l.q.exists, name, version)":                "l.q.exists: SELECT FROM plugin_defs, no tenant_id column, not an RLS table",
+	"PluginLoader.ListPluginVersions: l.db.QueryContext(ctx, l.q.list, name)":                           "l.q.list: SELECT FROM plugin_defs, no tenant_id column, not an RLS table",
+	"PluginLoader.LoadPlugin: l.db.QueryRowContext(ctx, l.q.load, name, version, false)":                "l.q.load: SELECT FROM plugin_defs, no tenant_id column, not an RLS table",
+	"PluginLoader.ResolvePlugin: l.db.QueryContext(ctx, l.q.resolve, name, false)":                      "l.q.resolve: SELECT FROM plugin_defs, no tenant_id column, not an RLS table",
 }
 
 // receiversWithoutRLS are store types whose backends have no row-level

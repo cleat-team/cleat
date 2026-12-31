@@ -293,8 +293,8 @@ start. What it cannot do or has not been shown to do, each with its issue:
   package rather than the database-backed tests alone (cleat#4181). They run twice per pull request: in the Tier 1 Gate's three
   `--typescript` jobs, and in the three `TypeScript Tier 2` jobs, which also run the node harness tests. Those three keep their
   names and are required status checks that `tiers.yaml` now classifies `covers: tier1`; re-read `required_contexts` rather than
-  this sentence. **Deploying a *plugin* is PostgreSQL-only** (cleat#4005); `cleatctl deploy workflow` works on all three
-  (cleat#4004).
+  this sentence. Deploying a *plugin* was PostgreSQL-only until cleat#4005; it and `cleatctl deploy workflow`
+  (cleat#4004) work on all three.
 - **No TypeScript application template and no TypeScript client in the crash suite's agent-loop acceptance.** Go and Python have
   both; the other SDKs have neither (`skills/cleat-app-design/templates/`, `tests/crash`).
 

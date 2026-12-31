@@ -117,7 +117,8 @@ cleatctl -driver mssql -db "$CLEAT_DATABASE_URL" deploy workflow place_order ./o
 ```
 
 `cleatctl deploy workflow` and `cleatctl versions` support all three dialects
-(cleat#3994). `cleatctl deploy plugin` requires PostgreSQL.
+(cleat#3994), and so does `cleatctl deploy plugin` (cleat#4005; it was refused on MySQL
+and SQL Server before).
 
 ### Deploying with `cleat deploy`
 

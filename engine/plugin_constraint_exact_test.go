@@ -126,7 +126,7 @@ func TestResolvePluginReturnsTheVersionAnExactConstraintNames(t *testing.T) {
 			{"llm", "1.0.0", []byte{0}, []byte("{}"), time.Now(), false},
 			{"llm", "2.0.0", []byte{0}, []byte("{}"), time.Now(), false},
 		}, nil)
-		l := &PluginLoader{db: db}
+		l := NewPluginLoader(db, nil)
 
 		version, def, err := l.ResolvePlugin(context.Background(), "llm", constraint)
 		if err != nil {
