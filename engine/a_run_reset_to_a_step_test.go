@@ -1258,7 +1258,7 @@ func TestAResetHoldsExactlyTheKeysThePrefixHolds(t *testing.T) {
 				}
 			})
 
-			t.Run("a_bare_key_the_old_run_owns_moves_with_a_fresh_expiry", func(t *testing.T) {
+			t.Run("an_expired_unreaped_bare_key_the_old_run_owns_moves_with_a_fresh_expiry", func(t *testing.T) {
 				store, teardown := backend.Setup(t)
 				defer teardown()
 				setupTestData(t, store)
@@ -1277,13 +1277,20 @@ func TestAResetHoldsExactlyTheKeysThePrefixHolds(t *testing.T) {
 				if owner, _, ok := resetKeyRow(t, store, key); !ok || owner != id {
 					t.Fatalf("the claim did not take the bare key: (%q, %v)", owner, ok)
 				}
+				// Expired but unreaped: the row's expiry is put an hour in the past before the reset, so a reset that moved the row and kept its expiry would hand
+				// the new run a key the next acquire (or the reaper) deletes while the run is live.
+				db, d, _ := resetDB(t, store)
+				past := map[Dialect]string{DialectPostgres: "now() - interval '1 hour'", DialectMySQL: "NOW(6) - INTERVAL 1 HOUR", DialectMSSQL: "DATEADD(HOUR, -1, SYSUTCDATETIME())"}[d]
+				if _, err := db.Exec(resetQ(d, `UPDATE concurrency_keys SET expires_at = `+past+` WHERE key_text = ?`), key); err != nil {
+					t.Fatalf("expire the bare key: %v", err)
+				}
 				res, err := resetDo(t, ctx, store, id, 2)
 				if err != nil {
 					t.Fatalf("ResetRun: %v", err)
 				}
 				owner, expires, ok := resetKeyRow(t, store, key)
 				if !ok || owner != res.NewRunID || !resetExpiryNear(t, store, expires, claimedKeyTTL) {
-					t.Errorf("bare key = (owner %q, expires %v, row %v), want the new run with a fresh claimedKeyTTL lease", owner, expires, ok)
+					t.Errorf("bare key = (owner %q, expires %v, row %v), want the new run with a fresh claimedKeyTTL lease, not the expired one", owner, expires, ok)
 				}
 			})
 
