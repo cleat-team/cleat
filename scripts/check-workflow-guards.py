@@ -2539,6 +2539,41 @@ runs:
         "  b:\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          path: trusted\n"), ["S4", "empties"])
     skipjudge("KNOWN-POSITIVE S4: the action in a job that self-tests the budget script", good_skip.replace(
         "          echo hi\n", "          scripts/check-skip-budget.sh --self-test\n"), ["S4", "self-tests"])
+    # Every way of writing a command position is a run (review round 1): each form below is a budget step with no
+    # stage before it, and each must be refused. The first column is what the author typed.
+    unstaged = "jobs:\n  j:\n    steps:\n      - uses: actions/checkout@v7\n      - name: Skip budget\n        run: |\n{body}\n"
+    for form in ("if scripts/check-skip-budget.sh k r.json; then echo ok; fi",
+                 "./scripts/check-skip-budget.sh k r.json",
+                 "FOO=1 scripts/check-skip-budget.sh k r.json",
+                 'FOO="a b" scripts/check-skip-budget.sh k r.json',
+                 '"$GITHUB_WORKSPACE/scripts/check-skip-budget.sh" k r.json',
+                 "${GITHUB_WORKSPACE}/scripts/check-skip-budget.sh k r.json",
+                 "timeout 600 scripts/check-skip-budget.sh k r.json",
+                 "sh scripts/check-skip-budget.sh k r.json",
+                 "bash -e scripts/check-skip-budget.sh k r.json",
+                 "! scripts/check-skip-budget.sh k r.json",
+                 "(scripts/check-skip-budget.sh k r.json)",
+                 "time scripts/check-skip-budget.sh k r.json",
+                 "echo x && scripts/check-skip-budget.sh k r.json",
+                 "if true\n          then\n            scripts/check-skip-budget.sh k r.json\n          fi"):
+        skipjudge(f"KNOWN-POSITIVE S1: unstaged, written as `{form.splitlines()[0]}`",
+                  unstaged.replace("{body}", "          " + form), ["S1", "nothing before it"])
+    for form in ("[ -f scripts/check-skip-budget.sh ] && echo here",
+                 "git diff --quiet HEAD -- scripts/check-skip-budget.sh",
+                 "staged=(scripts/check-skip-budget.sh scripts/other)",
+                 "staged=(a scripts/check-skip-budget.sh)",
+                 "SCRIPT=scripts/check-skip-budget.sh",
+                 "scripts/check-skip-budget.sh --self-test",
+                 'echo "run scripts/check-skip-budget.sh next"'):
+        skipjudge(f"KNOWN-NEGATIVE (S1): names the script without running it, `{form}`",
+                  unstaged.replace("{body}", "          " + form), [])
+    lint_body = good_lint.split("scripts/check-skips.sh --self-test")[0]
+    for form in ("./scripts/check-skips.sh", '"$GITHUB_WORKSPACE/scripts/check-skips.sh"', "if scripts/check-skips.sh; then :; fi",
+                 "FOO=1 scripts/check-skips.sh", "timeout 60 scripts/check-skips.sh"):
+        skipjudge(f"KNOWN-POSITIVE S2: unjudged by the base copy, written as `{form}`",
+                  lint_body.replace("path: trusted", "path: other") + "          " + form + "\n", ["S2", "trusted"])
+    skipjudge("KNOWN-POSITIVE S4: the budget self-test written `./scripts/...` in a job that uses the stage", good_skip.replace(
+        "          echo hi\n", "          ./scripts/check-skip-budget.sh --self-test\n"), ["S4", "self-tests"])
     skipaction("KNOWN-NEGATIVE (S3): the action as shipped", good_action, [])
     skipaction("KNOWN-POSITIVE S3: the checkout's ref is the run's own commit", good_action.replace(
         "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}", "${{ github.sha }}"), ["S3", "stage the PR's own script"])
@@ -2858,13 +2893,54 @@ def guard_edit_gate_trust(errors) -> None:
 #      self-tests the budget script (the self-test belongs on the PR's copy, which the stage replaces).
 SKIP_STAGE_ACTION = "./.github/actions/skip-budget-from-base"
 SKIP_STAGE_ACTION_FILE = ".github/actions/skip-budget-from-base/action.yml"
-# A command position: start of line, after `;`/`&`/`|`, after `$(`, or after `bash`. Anything else -- an argument of
-# `cp`/`rm`/`install`, text inside an `echo` -- names the script without running it.
-_SKIP_CMD = r"(?:^[ \t]*|[;&|]\s*|\$\(\s*|\bbash\s+)(?:\$\{\{\s*github\.workspace\s*\}\}/)?"
-_SKIP_BUDGET_CALL_RE = re.compile(_SKIP_CMD + r"scripts/check-skip-budget\.sh\b(?![ \t]+--self-test)", re.M)
-_SKIPS_CALL_RE = re.compile(_SKIP_CMD + r"scripts/check-skips\.sh\b(?![ \t]+--(?:self-test|list|update))", re.M)
-_SKIPS_SELFTEST_RE = re.compile(_SKIP_CMD + r"scripts/check-skips\.sh[ \t]+--self-test\b", re.M)
-_SKIP_BUDGET_SELFTEST_RE = re.compile(_SKIP_CMD + r"scripts/check-skip-budget\.sh[ \t]+--self-test\b", re.M)
+# WHERE A SKIP SCRIPT IS RUN (cleat#5345, review round 1). A matcher that lists the command positions it knows --
+# line start, after `;`, after `bash` -- passes every position it does not list: `if scripts/x; then`, `./scripts/x`,
+# `FOO=1 scripts/x`, `"$GITHUB_WORKSPACE/scripts/x"`, `timeout 600 scripts/x`, `sh scripts/x`. So the question is
+# inverted: EVERY occurrence of the path is a run, unless the command it is an operand of is one that cannot execute
+# it (`cp`, `rm`, `echo`, `[`, `git diff -- ...`), or the occurrence is data (`staged=(scripts/x ...)`). A command
+# this does not know is therefore a run, and a false finding is the cheap direction.
+_SKIP_NONEXEC = frozenset({
+    "cp", "install", "rm", "mv", "ln", "chmod", "echo", "printf", "cat", "diff", "cmp", "ls", "stat", "test", "[", "[[",
+    "grep", "git", "sha256sum", "shasum", "wc", "head", "tail", "touch", "mkdir", "for", "export", "local", "declare",
+    "readonly"})
+_SKIP_LEAD = frozenset({"if", "then", "do", "else", "elif", "while", "until", "!", "time", "exec", "command"})
+_SKIP_SEP_RE = re.compile(r"[;&|\n`)]|\$\(|(?<!\$)\{|(?<!=)\(")
+_SKIP_EXPR_RE = re.compile(r"\$\{\{.*?\}\}", re.S)
+
+
+def _skip_is_run(text: str, pos: int) -> bool:
+    """Is the occurrence of a skip script's path at `text[pos:]` the command word of a simple command, or an operand
+    of one that may run it? `text` has its `${{ }}` expressions blanked to underscores, offsets preserved."""
+    start = 0
+    for sep in _SKIP_SEP_RE.finditer(text, 0, pos):
+        start = sep.end()
+    seg = text[start:pos]
+    tokens = seg.split()
+    if seg and not seg[-1].isspace() and tokens:
+        if re.match(r"\w+=\(?", tokens.pop()):
+            return False  # `X=scripts/...` / `X=(scripts/...`: the path is a value
+    while tokens and (tokens[0] in _SKIP_LEAD or re.match(r"\w+=", tokens[0])):
+        if re.match(r"\w+=\(", tokens[0]):
+            return False  # an array assignment still open at the occurrence: the path is an element
+        tokens.pop(0)
+    if not tokens:
+        return True
+    return tokens[0].strip("\"'").rsplit("/", 1)[-1] not in _SKIP_NONEXEC
+
+
+def _skip_script_calls(text: str, script: str, *, flag: str | None = None, ignore: tuple[str, ...] = ()) -> list[int]:
+    """Offsets of every run of `script` in a shell text: those followed by `flag`, or (no `flag`) those NOT followed
+    by any of `ignore`. The offset is the start of the path, so `text[:offset]` is what ran before it."""
+    blanked = _SKIP_EXPR_RE.sub(lambda m: "_" * len(m.group()), text)
+    found: list[int] = []
+    for m in re.finditer(re.escape(script) + r"(?![\w-])", blanked):
+        nxt = re.match(r"[\"']?[ \t]+(--[a-z-]+)", blanked[m.end():])
+        got = nxt.group(1) if nxt else None
+        if (got == flag if flag else got not in ignore) and _skip_is_run(blanked, m.start()):
+            found.append(m.start())
+    return found
+
+
 _SKIP_COPY_RE = re.compile(r"\b(?:cp|install)\b[^\n]*\btrusted/")
 _SKIP_BUDGET_COPY_RE = re.compile(
     r"\b(?:cp|install)\b[^\n]*\btrusted/scripts/check-skip-budget\.sh\s+scripts/check-skip-budget\.sh\s*\|\|\s*\{[^}]*\bexit\b")
@@ -2898,8 +2974,9 @@ def find_skip_script_violations(path: str, doc: dict) -> list[str]:
         for k, st in enumerate(steps):
             where = f"{path}: job '{job_id}' step {k} ({st.get('name') or 'unnamed'})"
             text = texts[k]
-            m = _SKIP_BUDGET_CALL_RE.search(text)
-            if m:
+            budget_calls = _skip_script_calls(text, "scripts/check-skip-budget.sh", ignore=("--self-test",))
+            if budget_calls:
+                at = budget_calls[0]
                 covered, why = False, "nothing before it stages the base commit's script"
                 for i in range(k):
                     if steps[i].get("uses") != SKIP_STAGE_ACTION:
@@ -2912,15 +2989,15 @@ def find_skip_script_violations(path: str, doc: dict) -> list[str]:
                     else:
                         covered = True
                         break
-                if not covered and _SKIP_BUDGET_COPY_RE.search(text[:m.start()]) and _has_trusted_base_checkout(steps, k):
+                if not covered and _SKIP_BUDGET_COPY_RE.search(text[:at]) and _has_trusted_base_checkout(steps, k):
                     covered = True
                 if not covered:
                     errors.append(f"{where} runs the skip-budget script from the PR's tree: {why}. Judge with the base "
                                   f"commit's copy: `uses: {SKIP_STAGE_ACTION}` before it with the same `if`, or, in a job "
                                   f"holding a `trusted` checkout of the base, a copy into scripts/ ending `|| {{ ...; exit 2; }}` (cleat#5345, S1)")
-            m = _SKIPS_CALL_RE.search(text)
-            if m:
-                before = text[:m.start()]
+            skips_calls = _skip_script_calls(text, "scripts/check-skips.sh", ignore=("--self-test", "--list", "--update"))
+            if skips_calls:
+                before = text[:skips_calls[0]]
                 problems = []
                 if not _has_trusted_base_checkout(steps, k):
                     problems.append("no earlier checkout at path `trusted` of the base commit")
@@ -2932,8 +3009,8 @@ def find_skip_script_violations(path: str, doc: dict) -> list[str]:
                         problems.append(f"{f} is not among the files copied before the call")
                 if "git diff --quiet HEAD --" not in text:
                     problems.append("nothing verifies the PR's copies were restored (`git diff --quiet HEAD --`)")
-                for st_m in _SKIPS_SELFTEST_RE.finditer(text):
-                    if not copy or st_m.start() > copy.start():
+                for st_at in _skip_script_calls(text, "scripts/check-skips.sh", flag="--self-test"):
+                    if not copy or st_at > copy.start():
                         problems.append("its --self-test runs after the copy, so it tests the base commit's script, not the PR's")
                 if problems:
                     errors.append(f"{where} runs check-skips.sh without judging by the base commit's copy: "
@@ -2943,7 +3020,7 @@ def find_skip_script_violations(path: str, doc: dict) -> list[str]:
                 if _is_checkout(st) and _checkout_path(st) == "trusted":
                     errors.append(f"{path}: job '{job_id}' uses the skip-budget stage action and has its own `trusted` "
                                   f"checkout at step {k}: the action empties that directory (cleat#5345, S4)")
-                if _SKIP_BUDGET_SELFTEST_RE.search(texts[k]):
+                if _skip_script_calls(texts[k], "scripts/check-skip-budget.sh", flag="--self-test"):
                     errors.append(f"{path}: job '{job_id}' uses the skip-budget stage action and self-tests the budget "
                                   f"script at step {k}: the stage replaces the PR's copy that self-test is for (cleat#5345, S4)")
     return errors
