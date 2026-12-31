@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -737,6 +738,87 @@ func TestVersionOperationsMatchTheEngineDispatch(t *testing.T) {
 			t.Errorf("the inventory carries %q, which engine/version_handler.go does not dispatch", k)
 		}
 	}
+
+	// The REGISTRATION half (cleat#4986): versionsRoute.patterns is what the
+	// router installs the versions handler at, and it was typed by hand. A
+	// pattern the engine registers that the inventory omits is a prefix the
+	// router serves undocumented; one the inventory carries that the engine does
+	// not register documents a prefix nobody serves.
+	registered, err := deriveVersionRegistrations(string(src))
+	if err != nil {
+		t.Fatalf("derive version registrations: %v", err)
+	}
+	patterns := map[string]bool{}
+	for _, p := range versionsRoute.patterns {
+		patterns[p] = true
+	}
+	for p := range registered {
+		if !patterns[p] {
+			t.Errorf("engine.RegisterVersionHandler registers %q, which versionsRoute.patterns does not carry", p)
+		}
+	}
+	for p := range patterns {
+		if !registered[p] {
+			t.Errorf("versionsRoute.patterns carries %q, which engine.RegisterVersionHandler does not register", p)
+		}
+	}
+}
+
+var versionRegistrationRe = regexp.MustCompile(`mux\.HandleFunc\("([^"]+)"`)
+
+// deriveVersionRegistrations returns the mux patterns RegisterVersionHandler's
+// BODY registers, read from comment-stripped source. It is scoped to that one
+// function: a HandleFunc elsewhere in the file (or in a comment, or in a string
+// the stripper keeps) is not a registration of the versions handler. An empty
+// result is an error, not a pass.
+func deriveVersionRegistrations(src string) (map[string]bool, error) {
+	stripped := stripGoComments(src)
+	start := strings.Index(stripped, "func RegisterVersionHandler(")
+	if start < 0 {
+		return nil, &guardError{"func RegisterVersionHandler not found"}
+	}
+	body := stripped[start:]
+	if end := strings.Index(body, "\n}\n"); end >= 0 {
+		body = body[:end]
+	}
+	out := map[string]bool{}
+	for _, m := range versionRegistrationRe.FindAllStringSubmatch(body, -1) {
+		out[m[1]] = true
+	}
+	if len(out) == 0 {
+		return nil, &guardError{"RegisterVersionHandler registers no mux pattern"}
+	}
+	return out, nil
+}
+
+// TestTheVersionRegistrationParseSeesOnlyTheRegistrations gives
+// deriveVersionRegistrations a known-positive and its negative cases: a
+// registration in a comment, one outside RegisterVersionHandler, and an empty
+// body. Without them a parse that over- or under-matched would still pass the
+// real-tree comparison above.
+func TestTheVersionRegistrationParseSeesOnlyTheRegistrations(t *testing.T) {
+	src := "package engine\n\n" +
+		"func RegisterVersionHandler(mux *http.ServeMux, r R) {\n" +
+		"\t// mux.HandleFunc(\"/api/commented\", h.x)\n" +
+		"\tmux.HandleFunc(\"/api/versions\", h.a)\n" +
+		"\tmux.HandleFunc(\"/api/versions/\", h.a)\n" +
+		"}\n\n" +
+		"func other(mux *http.ServeMux) {\n" +
+		"\tmux.HandleFunc(\"/api/elsewhere\", h.b)\n" +
+		"}\n"
+	got, err := deriveVersionRegistrations(src)
+	if err != nil {
+		t.Fatalf("derive: %v", err)
+	}
+	if want := []string{"/api/versions", "/api/versions/"}; !reflect.DeepEqual(sortedBoolKeys(got), want) {
+		t.Errorf("registrations = %v, want exactly %v (a comment and another function must not count)", sortedBoolKeys(got), want)
+	}
+	if _, err := deriveVersionRegistrations("package engine\n\nfunc RegisterVersionHandler(mux *http.ServeMux) {\n}\n"); err == nil {
+		t.Error("an empty RegisterVersionHandler body derived no error, so a parse that finds nothing would pass")
+	}
+	if _, err := deriveVersionRegistrations("package engine\n"); err == nil {
+		t.Error("a source with no RegisterVersionHandler derived no error")
+	}
 }
 
 func versionAnchor(template string) string {
@@ -1194,5 +1276,82 @@ func TestTheTenantNamedAdminWalkHandsTheStoreTheCanonicalTenant(t *testing.T) {
 	if factory.opened[0] != canonical {
 		t.Fatalf("the walk opened a store for %q, want the canonical %q: the raw path tenant reached the store",
 			factory.opened[0], canonical)
+	}
+}
+
+// ---- 7. the auth class each admin operation carries (cleat#4980) ----
+
+// TestTheAdminOperationsCarryTheirAuthClass pins the inventory's `auth` for the
+// admin operations whose class is a claim about a handler's gate. The served
+// document cannot: securityFor renders authOperator and authTenantOrOperator as
+// the SAME three alternatives, so relabelling an operation changes nothing a
+// document test can see.
+//
+// The classes are read from the handlers:
+//   - authOperator: the handler refuses a tenant key (requireWorkerOperator, or
+//     provisionActor for tenant creation, the tenant tails and quota).
+//   - authTenantOrOperator: a tenant key reaches it (health answers any key;
+//     GET drain has no gate; the tenant-named instance actions let a tenant key
+//     name itself), or, for the id-only instance actions, an operator credential
+//     reaches it only under --tenant-resolver=header:<name>.
+func TestTheAdminOperationsCarryTheirAuthClass(t *testing.T) {
+	want := map[string]authKind{
+		"GET /api/admin/health":                                                authTenantOrOperator,
+		"GET /api/admin/drain":                                                 authTenantOrOperator,
+		"GET /api/admin/capabilities":                                          authOperator,
+		"POST /api/admin/drain":                                                authOperator,
+		"POST /api/admin/retention/sweep":                                      authOperator,
+		"POST /api/admin/tenants":                                              authOperator,
+		"POST /api/admin/tenants/{tenant}/confirm":                             authOperator,
+		"DELETE /api/admin/tenants/{tenant}":                                   authOperator,
+		"GET /api/admin/tenants/{tenant}/quotas/{resource}":                    authOperator,
+		"PUT /api/admin/tenants/{tenant}/quotas/{resource}":                    authOperator,
+		"POST /api/admin/instances/{id}/force-complete":                        authTenantOrOperator,
+		"POST /api/admin/instances/{id}/force-fail":                            authTenantOrOperator,
+		"POST /api/admin/instances/{id}/re-replay":                             authTenantOrOperator,
+		"POST /api/admin/instances/{id}/steps/{step}/resolve":                  authTenantOrOperator,
+		"POST /api/admin/tenants/{tenant}/instances/{id}/force-complete":       authTenantOrOperator,
+		"POST /api/admin/tenants/{tenant}/instances/{id}/force-fail":           authTenantOrOperator,
+		"POST /api/admin/tenants/{tenant}/instances/{id}/re-replay":            authTenantOrOperator,
+		"POST /api/admin/tenants/{tenant}/instances/{id}/steps/{step}/resolve": authTenantOrOperator,
+	}
+	got := map[string]authKind{}
+	for _, rt := range apiRouteInventory {
+		for _, op := range rt.ops {
+			got[op.method+" "+op.template] = op.auth
+		}
+	}
+	for key, kind := range want {
+		have, ok := got[key]
+		if !ok {
+			t.Errorf("the inventory has no operation %q, so its auth class is unpinned (rename the row if the template moved)", key)
+			continue
+		}
+		if have != kind {
+			t.Errorf("%s carries auth %q, want %q", key, have, kind)
+		}
+	}
+}
+
+// TestOperatorCredentialedOperationsAreAdminOperations asserts the predicate the
+// operatorBearer scheme's description relies on, which a comment used to state
+// as a census: every operation that takes an operator credential (authOperator
+// or authTenantOrOperator) is an admin operation under /api/admin/.
+func TestOperatorCredentialedOperationsAreAdminOperations(t *testing.T) {
+	seen := 0
+	for _, rt := range apiRouteInventory {
+		for _, op := range rt.ops {
+			if op.auth != authOperator && op.auth != authTenantOrOperator {
+				continue
+			}
+			seen++
+			if !op.admin || !strings.HasPrefix(op.template, "/api/admin/") {
+				t.Errorf("%s %s carries auth %q but is admin=%v under %q: an operator credential is only meaningful behind the admin gate",
+					op.method, op.template, op.auth, op.admin, op.template)
+			}
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no operation carries an operator credential, so this predicate checked nothing")
 	}
 }

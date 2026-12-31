@@ -10,11 +10,13 @@ package main
 // route owns the operations served behind its registration, and a dispatcher
 // walks its route's operations instead of naming its arms.
 //
-// NOTHING IN THIS CHANGE MOVES A ROUTE, A STATUS OR A BODY. The document
-// /api/openapi.json renders is byte-identical (openapi.go and its pinning tests
-// are untouched), every 404-vs-405 answer is the one the handlers gave before,
+// The change that introduced this file (cleat#4977, child A) moved no route,
+// status or body: every 404-vs-405 answer was the one the handlers gave before,
 // and the order-sensitive matches (changes before {id}; promises/{p} before its
-// resolve/reject) are preserved by declaration order.
+// resolve/reject) were preserved by declaration order. The document
+// /api/openapi.json is generated from this inventory since cleat#4983, and
+// only the start operation is pinned byte-for-byte against its earlier form
+// (TestTheStartOperationIsUnchanged).
 //
 // WHY A ROUTE OWNS ITS OPERATIONS, AND NOT A FLAT OPERATION LIST. Twenty-four of
 // the twenty-nine registrations carry no method prefix, and four paths have two
@@ -43,9 +45,11 @@ const (
 	gateAdminAPIOnly
 )
 
-// authKind is the credential a documented operation takes. Doc metadata: child B
-// renders it as the OpenAPI security requirement, and it is declared now so the
-// inventory is the document's single source.
+// authKind is the credential a documented operation takes. Doc metadata:
+// securityFor (openapi_components.go) renders it as the OpenAPI security
+// requirement, so the inventory is the document's single source. Two kinds
+// render to the same `security` value, so the inventory test
+// TestTheAdminOperationsCarryTheirAuthClass pins which operation carries which.
 type authKind string
 
 const (

@@ -43,10 +43,11 @@ func securitySchemes() map[string]any {
 		"operatorBearer": map[string]any{
 			"type":   "http",
 			"scheme": "bearer",
-			// Measured: every operation carrying authOperator is admin: true under
-			// /api/admin/* (routes_core.go's eleven authOperator sites), and every
-			// one of those routes carries gateAdminAPIOnly. So a bearer token that
-			// is an OPERATOR credential is only meaningful behind the admin gate.
+			// Every operation carrying authOperator or authTenantOrOperator is admin:
+			// true under /api/admin/*, and every one of those routes carries
+			// gateAdminAPIOnly -- so a bearer token that is an OPERATOR credential
+			// is only meaningful behind the admin gate. That predicate is asserted
+			// by TestOperatorCredentialedOperationsAreAdminOperations, not counted here.
 			"description": "An operator credential as a bearer token. Valid only on /api/admin/* operations, " +
 				"and only while the worker runs with --enable-admin-api.",
 		},
@@ -63,8 +64,8 @@ func tenantSecurity() []any {
 	}
 }
 
-// adminSecurity is the requirement for an operation carrying authOperator: an
-// operator bearer token, or either tenant credential. The tenant arms are not
+// adminSecurity is the requirement for an operation carrying authOperator or
+// authTenantOrOperator: an operator bearer token, or either tenant credential. The tenant arms are not
 // decoration -- while --enable-admin-api is on, an ordinary tenant key reaches
 // /api/admin/* (see apiServer.adminAPIOnly's comment in app.go: the gate answers
 // "is this deployment's admin surface on", not "who is this caller"). The handler
@@ -89,9 +90,11 @@ func adminSecurity() []any {
 //   - authOperator and authTenantOrOperator -> the same three alternative
 //     objects. They are deliberately identical: both mean "an operator
 //     credential or a tenant credential", and OpenAPI has no way to say which
-//     of the two a caller's credential is meant to be. authTenantOrOperator is
-//     declared by the inventory and no route uses it today; mapping it here
-//     keeps the mapping total over the declared authKind values, and the
+//     of the two a caller's credential is meant to be. The inventory therefore
+//     carries the distinction the document cannot: authOperator marks an
+//     operation a tenant key is refused on, authTenantOrOperator one a tenant key
+//     (or, for the id-only instance actions, a header-resolved operator) reaches,
+//     and TestTheAdminOperationsCarryTheirAuthClass pins which is which. The
 //     default arm panics rather than silently emitting nothing.
 func securityFor(kind authKind) (any, bool) {
 	switch kind {
@@ -150,13 +153,17 @@ func errorResponse() map[string]any {
 // string is pinned by a test here, because cleat#4877's child D indexes the
 // generated document by it.
 //
-// sanitiseOperationID maps characters and does NOT uniquify: it is the identity
-// on everything this mapping produces today, and two distinct templates could
-// still collide through the by_<x> rewrite (GET /api/x/{a} and GET /api/x/by_a
-// both become get_api_x_by_a). Today the 78 static ids are unique only because
-// the templates are distinct -- which is a fact about the current inventory, not
-// a property of the mapping, so operationIDs resolves collisions the same way
-// stemsFor resolves workflow-name collisions.
+// sanitiseOperationID maps EVERY rune outside [A-Za-z0-9_] to "_" and does NOT
+// uniquify. It is not the identity on today's templates: a hyphen or a dot is
+// rewritten (GET /api/openapi.json is get_api_openapi_json, and
+// /api/versions/by-name/{name} carries "by_name"). That makes two collision
+// sources, and operationIDs groups on the post-sanitise base, so both are
+// disambiguated: the by_<x> rewrite (GET /api/x/{a} and GET /api/x/by_a both
+// become get_api_x_by_a) and the character rewrite (GET /api/a-b and
+// GET /api/a_b both become get_api_a_b). Distinct ids on the current inventory
+// are a fact about the current inventory, not a property of the mapping, so
+// operationIDs resolves collisions the same way stemsFor resolves
+// workflow-name collisions.
 func operationIDBase(op *apiOperation) string {
 	var b strings.Builder
 	b.WriteString(strings.ToLower(op.method))
