@@ -216,7 +216,9 @@ func (s *MSSQLStore) PingDB(ctx context.Context) error {
 }
 
 // StaleSetShape satisfies DBStallDetector. Same tenant scoping and same
-// status='running' population as ReapStaleInstances.
+// status='running' population as ReapStaleInstances. NothingToSweep
+// (cleat#5390) is read by the same statement: no running row and no
+// pending_terminal_status row for this tenant.
 //
 // cleat-review on cleat#2006 (2026-09-24): this used to run over s.db
 // directly, with no SESSION_CONTEXT set. Under the shipped RLS security
@@ -235,7 +237,7 @@ func (s *MSSQLStore) StaleSetShape(ctx context.Context, timeout, missedBeatTimeo
 
 	var shape StaleSetShape
 	var oldest, newest sql.NullTime
-	var noRecentHeartbeat int
+	var noRecentHeartbeat, pendingAbsent int
 	// DATEADD(MILLISECOND, @pN, DATEADD(SECOND, @pM, ...)) rather than one
 	// DATEADD(MILLISECOND, ...): see splitMillisecondOffset (cleat#2197).
 	missedBeatSeconds, missedBeatRemainderMs := splitMillisecondOffset(-missedBeatTimeout.Milliseconds())
@@ -249,15 +251,18 @@ func (s *MSSQLStore) StaleSetShape(ctx context.Context, timeout, missedBeatTimeo
 		    MAX(CASE WHEN heartbeat_at < DATEADD(MILLISECOND, @p1, DATEADD(SECOND, @p2, SYSUTCDATETIME())) THEN heartbeat_at END),
 		    COUNT(CASE WHEN heartbeat_at < DATEADD(MILLISECOND, @p3, DATEADD(SECOND, @p4, SYSUTCDATETIME())) THEN 1 END),
 		    CASE WHEN MAX(heartbeat_at) < DATEADD(MILLISECOND, @p1, DATEADD(SECOND, @p2, SYSUTCDATETIME())) THEN 1 ELSE 0 END,
-		    COUNT(DISTINCT assigned_to)
+		    COUNT(DISTINCT assigned_to),
+		    CASE WHEN EXISTS (SELECT 1 FROM workflow_instances WHERE pending_terminal_status IS NOT NULL AND tenant_id = @p5) THEN 0 ELSE 1 END
 		FROM workflow_instances
 		WHERE status = 'running' AND tenant_id = @p5
 	`, missedBeatRemainderMs, missedBeatSeconds, staleRemainderMs, staleSeconds, s.tenantID,
 	).Scan(&shape.Running, &shape.MissedBeat, &shape.MissedBeatDistinctAssignedTo,
-		&oldest, &newest, &shape.Stale, &noRecentHeartbeat, &shape.DistinctAssignedTo)
+		&oldest, &newest, &shape.Stale, &noRecentHeartbeat, &shape.DistinctAssignedTo,
+		&pendingAbsent)
 	if err != nil {
 		return StaleSetShape{}, fmt.Errorf("stale set shape: %w", err)
 	}
+	shape.NothingToSweep = shape.Running == 0 && pendingAbsent != 0
 	shape.NoRecentHeartbeat = noRecentHeartbeat != 0
 	if oldest.Valid {
 		shape.MissedBeatOldest = oldest.Time

@@ -33,17 +33,44 @@ func TestATenantsDeferPhaseDeadlineIsSweptByAnotherTenantsWorkerUnderRLS(t *test
 	if bypass || super {
 		t.Fatalf("the RLS role has BYPASSRLS=%v SUPERUSER=%v; this test would measure nothing", bypass, super)
 	}
-	runADeferPhaseDeadlineIsSwept(t, postgresHBRig(t, owner, rlsDB, true, "aaaaaaaa-0000-4000-8000-000000003572"))
+	runADeferPhaseDeadlineIsSwept(t, postgresHBRig(t, owner, rlsDB, true, "aaaaaaaa-0000-4000-8000-000000003572"), sweepDirectly)
+}
+
+// cleat#5390. The same assertions through reapOnce, which skips a tenant whose
+// shape says NothingToSweep. Every tenant here has a pending-terminal run, so
+// none may be skipped: a gate that wrongly said idle would leave the other
+// tenant's expired phase 'terminating' and fail the second assertion.
+func TestATenantsExpiredDeferPhaseIsSweptThroughTheReaperTickUnderRLS(t *testing.T) {
+	owner := testutil.SuiteTestDB(t, "cleat_worker_defexp_tick")
+	rlsDB := testutil.OpenPostgresRLSTestDB(t, owner)
+	runADeferPhaseDeadlineIsSwept(t, postgresHBRig(t, owner, rlsDB, true, "aaaaaaaa-0000-4000-8000-000000005390"), sweepThroughTheReaperTick)
+}
+
+func TestATenantsExpiredDeferPhaseIsSweptThroughTheReaperTickUnderRLSOnSQLServer(t *testing.T) {
+	if os.Getenv("CLEAT_TEST_MSSQL") == "" {
+		t.Skip("CLEAT_TEST_MSSQL not set, skipping the SQL Server cleat#5390 defer-phase test")
+	}
+	runADeferPhaseDeadlineIsSwept(t, mssqlHBRig(t, "bbbbbbbb-0000-4000-8000-000000005390"), sweepThroughTheReaperTick)
+}
+
+// sweepDirectly is the pre-cleat#5390 call, which visits every tenant.
+func sweepDirectly(w *Worker) { w.expireDeferPhasesSkipping(nil) }
+
+// sweepThroughTheReaperTick is the path that reads each tenant's shape first.
+// reapingIsSafe is false for a fresh worker, so the gate is seeded open.
+func sweepThroughTheReaperTick(w *Worker) {
+	seedRecentlyConfirmedHealthy(w)
+	w.reapOnce()
 }
 
 func TestATenantsDeferPhaseDeadlineIsSweptByAnotherTenantsWorkerUnderRLSOnSQLServer(t *testing.T) {
 	if os.Getenv("CLEAT_TEST_MSSQL") == "" {
 		t.Skip("CLEAT_TEST_MSSQL not set, skipping the SQL Server cleat#3572 defer-phase test")
 	}
-	runADeferPhaseDeadlineIsSwept(t, mssqlHBRig(t, "bbbbbbbb-0000-4000-8000-000000003572"))
+	runADeferPhaseDeadlineIsSwept(t, mssqlHBRig(t, "bbbbbbbb-0000-4000-8000-000000003572"), sweepDirectly)
 }
 
-func runADeferPhaseDeadlineIsSwept(t *testing.T, rig *hbRig) {
+func runADeferPhaseDeadlineIsSwept(t *testing.T, rig *hbRig, sweep func(*Worker)) {
 	t.Helper()
 	ctx := context.Background()
 	other := rig.tenant
@@ -121,7 +148,7 @@ func runADeferPhaseDeadlineIsSwept(t *testing.T, rig *hbRig) {
 	w.storeFactory = rig.factory
 	w.claimAcrossTenants = true
 
-	w.expireDeferPhases()
+	sweep(w)
 
 	// KNOWN-POSITIVE: the worker's own tenant's expired phase ends. The old code did
 	// this too, so a failure here is the fixture and not the change.

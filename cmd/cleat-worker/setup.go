@@ -7257,6 +7257,8 @@ func (w *Worker) askHolder(ctx context.Context, address, runID string, generatio
 // unit (ListStaleHolders) before the reclaim that would otherwise be the tick's
 // only statement. Nothing else: when there is nothing stale -- the ordinary
 // tick -- the second listing, the registry read and the asks are all skipped.
+// A unit of another tenant that reapStore finds idle (cleat#5390) never reaches
+// this function, so it costs none of the above.
 func (w *Worker) reapUnitOnce(unit reapUnit, staleTimeout time.Duration) (int, error) {
 	reaper, ok := unit.store.(engine.StaleHolderReaper)
 	if !ok || w.internalAuthSecret == "" {
@@ -7312,16 +7314,44 @@ func (w *Worker) reapUnitOnce(unit reapUnit, staleTimeout time.Duration) (int, e
 // and any failure, on one unit must not affect a healthy sibling's reclaim this
 // tick. It returns how many runs it reclaimed, whether ANY unit was suppressed
 // this tick (suspected stall, its sticky continuation, or a probe that failed
-// closed), and the last unit failure. It decides nothing about what a failure
-// means for the worker: that is the caller's, because a failure on the worker's
-// own store is evidence about the worker's database contact and a failure on
-// one tenant's store is not.
-func (w *Worker) reapStore(store engine.WorkflowStore, tenant string, staleTimeout, missedBeat time.Duration) (int, bool, error) {
+// closed), whether the whole store was idle, and the last unit failure. It
+// decides nothing about what a failure means for the worker: that is the
+// caller's, because a failure on the worker's own store is evidence about the
+// worker's database contact and a failure on one tenant's store is not.
+//
+// IDLE (cleat#5390) is true only for ANOTHER tenant's store (tenant != "") in
+// which every unit seen this tick read a shape saying NothingToSweep. For such a
+// unit this skips reapUnitOnce -- the shape read is the whole of that unit's
+// cost this tick -- and the caller uses the same verdict to skip the tenant's
+// defer-phase sweep. The shape is still read and still fed to the stall
+// episode, so cleat#2006's state is exactly what it was. A shape error, a
+// suppression, a store with no DBStallDetector, or a shape that does not claim
+// NothingToSweep (the zero value, which is what MySQL and every test double
+// return) leaves the unit not idle and every statement runs as before. The own
+// store (tenant == "") is never marked idle: its pass is this worker's
+// database-contact evidence, and it is one tenant.
+//
+// WHY SKIPPING IS SAFE. NothingToSweep says the scope held no running row and
+// no pending_terminal_status row at the shape's snapshot, and the skipped
+// statements change only such rows (when stale, or when their deadline has
+// passed). What the skip changes is WHEN the decision snapshot is taken: one
+// shape transaction -- milliseconds -- earlier than the reap's own would have
+// been. The reap was already a separate transaction after the shape, with the
+// same race against a row that commits in the gap, and a row that lands in the
+// gap is seen by the next tick's shape, one reaper interval later. So the
+// interval bound is unchanged. It is not argued from the new row's heartbeat
+// being fresh: a claim transaction that began long before the shape and
+// committed just after it can carry an old now(), and that case is left to the
+// holder's next heartbeat where today's reap could have reclaimed a live run.
+func (w *Worker) reapStore(store engine.WorkflowStore, tenant string, staleTimeout, missedBeat time.Duration) (int, bool, bool, error) {
 	var lastErr error
 	var reaped int
 	var anySuppressed bool
-	for _, unit := range w.reapUnitsOf(store, tenant) {
+	units := w.reapUnitsOf(store, tenant)
+	idleUnits := 0
+	for _, unit := range units {
 		suppressed := false
+		idle := false
 		if detector, ok := unit.store.(engine.DBStallDetector); ok {
 			var shape engine.StaleSetShape
 			shapeErr := w.probeBoundedCall(func(reapCtx context.Context) error {
@@ -7362,10 +7392,15 @@ func (w *Worker) reapStore(store engine.WorkflowStore, tenant string, staleTimeo
 					w.Metrics.RecordSuspectedDBStall(w.ctx, attribute.String("shard", unit.shardLabel()))
 					suppressed = true
 				}
+				idle = tenant != "" && !suppressed && shape.NothingToSweep
 			}
 		}
 		if suppressed {
 			anySuppressed = true
+			continue
+		}
+		if idle {
+			idleUnits++
 			continue
 		}
 		n, err := w.reapUnitOnce(unit, staleTimeout)
@@ -7374,7 +7409,7 @@ func (w *Worker) reapStore(store engine.WorkflowStore, tenant string, staleTimeo
 			lastErr = err
 		}
 	}
-	return reaped, anySuppressed, lastErr
+	return reaped, anySuppressed, len(units) > 0 && idleUnits == len(units), lastErr
 }
 
 // reapOtherTenants is the reaper's pass over every tenant other than the
@@ -7399,17 +7434,28 @@ func (w *Worker) reapStore(store engine.WorkflowStore, tenant string, staleTimeo
 // reaped. A worker's own store failing is what says the database is in trouble,
 // and that is decided before this runs.
 //
-// Returns how many runs it reclaimed. It does nothing for a worker that cannot
-// serve other tenants (no factory, a store that cannot list them, or
-// --claim-across-tenants off): its own tenant was all it ever reaped.
-func (w *Worker) reapOtherTenants(staleTimeout, missedBeat time.Duration) int {
+// Returns how many runs it reclaimed, and the set of tenants whose store was
+// idle this tick (see reapStore: every unit read NothingToSweep), which the
+// defer-phase sweep that follows uses to skip them (cleat#5390). The set holds
+// only tenants seen this tick; a tenant it does not name is swept as before.
+// It does nothing for a worker that cannot serve other tenants (no factory, a
+// store that cannot list them, or --claim-across-tenants off): its own tenant
+// was all it ever reaped.
+func (w *Worker) reapOtherTenants(staleTimeout, missedBeat time.Duration) (int, map[string]struct{}) {
 	if !w.claimAcrossTenants {
-		return 0
+		return 0, nil
 	}
 	var reaped, failedTenants int
 	var firstErr error
+	var idleTenants map[string]struct{}
 	sweep, err := w.forEachOtherTenantStore(func(tenantID string, st engine.WorkflowStore) {
-		n, _, rerr := w.reapStore(st, tenantID, staleTimeout, missedBeat)
+		n, _, idle, rerr := w.reapStore(st, tenantID, staleTimeout, missedBeat)
+		if idle && rerr == nil {
+			if idleTenants == nil {
+				idleTenants = make(map[string]struct{})
+			}
+			idleTenants[tenantID] = struct{}{}
+		}
 		reaped += n
 		if w.maxReclaimPerTick > 0 && n >= w.maxReclaimPerTick {
 			w.logger.WarnContext(w.ctx, "Reaper: hit the per-tick reclaim limit for a tenant; more of its instances remain stale",
@@ -7427,14 +7473,14 @@ func (w *Worker) reapOtherTenants(staleTimeout, missedBeat time.Duration) int {
 			w.logger.ErrorContext(w.ctx, "Reaper: could not list tenants; other tenants' stale runs were not reaped this tick",
 				"worker_id", w.id, "error", err)
 		}
-		return 0
+		return 0, nil
 	}
 	if sweep.OpenFailed > 0 || failedTenants > 0 {
 		w.logger.WarnContext(w.ctx, "Reaper: some tenants could not be reaped this tick; their stale runs wait for the next",
 			"worker_id", w.id, "tenants", sweep.Visited, "open_failed", sweep.OpenFailed, "reap_failed", failedTenants,
 			"first_open_error", sweep.FirstErr, "first_reap_error", firstErr)
 	}
-	return reaped
+	return reaped, idleTenants
 }
 
 // reapOnce is one reaper tick, extracted from reaperLoop so a test can drive
@@ -7482,7 +7528,7 @@ func (w *Worker) reapOnce() {
 	missedBeat := missedBeatThreshold(w.heartbeatInterval)
 
 	// The worker's own tenant first, through w.store, exactly as before.
-	reaped, ownSuppressed, lastErr := w.reapStore(w.store, "", staleTimeout, missedBeat)
+	reaped, ownSuppressed, _, lastErr := w.reapStore(w.store, "", staleTimeout, missedBeat)
 	if lastErr != nil {
 		w.recordDBTrouble()
 		skips := w.recordReapSkip()
@@ -7509,11 +7555,16 @@ func (w *Worker) reapOnce() {
 	// store's verdict is the only whole-database evidence this worker has, so it
 	// gates the rest. (cleat-review on #3574, measured with doubles.)
 	ownReaped := reaped
+	// idleTenants stays nil unless the pass below ran and saw tenants with
+	// nothing to sweep, so every other path sweeps every tenant's defer phases.
+	var idleTenants map[string]struct{}
 	if ownSuppressed {
 		w.logger.WarnContext(w.ctx, "Reaper: the own store's stale set looks like a suspected database stall -- not reaping other tenants this tick either",
 			"worker_id", w.id)
 	} else {
-		reaped += w.reapOtherTenants(staleTimeout, missedBeat)
+		var otherReaped int
+		otherReaped, idleTenants = w.reapOtherTenants(staleTimeout, missedBeat)
+		reaped += otherReaped
 	}
 	if reaped > 0 {
 		w.logger.InfoContext(w.ctx, "Reaper: reclaimed stale instances", "worker_id", w.id, "count", reaped)
@@ -7550,12 +7601,12 @@ func (w *Worker) reapOnce() {
 			"worker_id", w.id, "count", ownReaped, "limit", w.maxReclaimPerTick,
 			"hint", "a whole-set stall (a boot migration holding a lock, a failover, a paused volume) ages every heartbeat at once; recovery continues on later ticks")
 	}
-	w.expireDeferPhases()
+	w.expireDeferPhasesSkipping(idleTenants)
 	w.Metrics.RecordBackgroundLoop(w.ctx, "reaper", "ok")
 	w.Metrics.SetBackgroundLoopDuration(w.ctx, "reaper", time.Since(reaperStart).Seconds())
 }
 
-// expireDeferPhases bounds the number of ATTEMPTS a defer phase gets, which is
+// expireDeferPhasesSkipping bounds the number of ATTEMPTS a defer phase gets, which is
 // a different job from the sweep it rides along with.
 //
 // The stale-instance sweep above handles a worker that DIED mid-phase: the
@@ -7574,7 +7625,13 @@ func (w *Worker) reapOnce() {
 // A store that cannot expire is silent, not an error. It is also a store that
 // cannot MARK a phase -- TerminateWorkflow and the DeferPhaseStore pair ship
 // together -- so it has nothing to sweep.
-func (w *Worker) expireDeferPhases() {
+//
+// It leaves out the tenants in idle: the other tenants this tick's reap pass
+// read as holding no running row and no pending-terminal row (cleat#5390), for
+// which ExpireDeferPhases has nothing it could change. A nil or empty set sweeps every tenant, which is
+// what a direct call, a suppressed own store and a failed shape read all want.
+// The worker's own store is never in the set.
+func (w *Worker) expireDeferPhasesSkipping(idle map[string]struct{}) {
 	// A worker whose own store cannot sweep has nothing to sweep anywhere: every store
 	// in one process is the same kind, and a kind that cannot expire a phase cannot mark
 	// one either. Not visiting the other tenants also avoids opening each of them for
@@ -7583,7 +7640,7 @@ func (w *Worker) expireDeferPhases() {
 		return
 	}
 	if w.expireDeferPhasesOf(w.store, "") {
-		w.expireDeferPhasesOfOtherTenants()
+		w.expireDeferPhasesOfOtherTenants(idle)
 	}
 }
 
@@ -7626,11 +7683,19 @@ func (w *Worker) expireDeferPhasesOf(st engine.WorkflowStore, tenantID string) b
 // A tenant's failure is logged by expireDeferPhasesOf and does not mean the
 // worker's own database is in trouble, so nothing here records it as such.
 // Gated on --claim-across-tenants like the other cross-tenant reapers.
-func (w *Worker) expireDeferPhasesOfOtherTenants() {
+//
+// A tenant in idle is not swept (cleat#5390): this tick's shape read found it
+// with no pending_terminal_status row, so the sweep's UPDATE has nothing to
+// change. The tenant's store is still opened first -- a struct allocation for a
+// warm tenant -- because forEachOtherTenantStore opens before it calls back.
+func (w *Worker) expireDeferPhasesOfOtherTenants(idle map[string]struct{}) {
 	if !w.claimAcrossTenants {
 		return
 	}
 	sweep, err := w.forEachOtherTenantStore(func(tenantID string, st engine.WorkflowStore) {
+		if _, skip := idle[tenantID]; skip {
+			return
+		}
 		w.expireDeferPhasesOf(st, tenantID)
 	})
 	if err != nil {
