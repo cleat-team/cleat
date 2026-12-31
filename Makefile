@@ -47,6 +47,16 @@ lint-rust:
 lint-sh:
 	shellcheck scripts/*.sh benchmarks/*.sh
 
+# cleat#5344: run the scripts/check-* guards the changed paths trigger, before the
+# first push (`make lint` runs none of them). It needs no prepared wasmtime archive
+# for a diff that triggers no `go test` guard; where one does, the script says
+# UNMEASURED and names `make wasmtime-archive`. GUARDS_FLAGS=--slow also runs
+# check-dead-exports.sh (more than ten minutes); `scripts/pre-push-guards.sh --list`
+# prints the mapping.
+.PHONY: guards
+guards:
+	scripts/pre-push-guards.sh $(GUARDS_FLAGS)
+
 # cleat#4685: type-check cleat-team/cleat-ports' workflow packages against this
 # checkout's Go SDK. Needs the network (it clones cleat-ports), so it is not part
 # of `lint`. It compiles COMMITTED revs (git archive): uncommitted SDK edits are

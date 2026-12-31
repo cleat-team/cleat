@@ -660,6 +660,25 @@ jobs:
           python3 scripts/gh-job-log.py --self-test
           LINT_GUARD_EOF
 
+      # cleat#5344. scripts/pre-push-guards.sh maps changed paths to the guards in
+      # this job and runs them before a first push. Only its --self-test belongs
+      # here: it builds a throwaway repo and stubs the runner, so it runs no real
+      # guard and needs no database or wasmtime archive. Without this step nothing
+      # would exercise the mapping, and a mapping nothing exercises drifts from
+      # the guards it names (the self-test also checks that every guard it wires
+      # in exists, is executable and carries -count=1).
+      #
+      # ZONE EXCEPTION, stated because .github/workflows/ is WS-3's and
+      # WORKSTREAM.md asks another party adding a step here to "say so in the
+      # comment": this is the same case as the Job-log helper step above, a
+      # script with no other invocation. The step comes out if WS-3 would rather.
+      - name: Pre-push guards self-test
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "Pre-push guards self-test" >> "$LINT_FAILURES_FILE"
+          scripts/pre-push-guards.sh --self-test
+          LINT_GUARD_EOF
+
       # A test double that never reads the parameter its test is named after
       # cannot fail for the reason the test exists. That is not hypothetical:
       # reprocess never read Idempotency-Key (cleat#1167), and the two tests

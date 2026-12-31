@@ -1833,6 +1833,13 @@ to check a PR against before asking for a review.
    fails a job that does not. A command that only lists packages can use
    `GOWORK=off`.
 
+Before the first push, run `make guards` (or `scripts/pre-push-guards.sh`): it runs
+the existing `scripts/check-*` guards that the changed paths trigger, which
+`make lint` does not. Exit 1 names a failing guard; exit 2 names one it could not
+run (`UNMEASURED`, a failure of the check rather than a finding). A `NOT RUN
+(opt-in)` line is a slow guard skipped by choice: rerun with `GUARDS_FLAGS=--slow`.
+`scripts/pre-push-guards.sh --list` prints the mapping.
+
 ---
 
 ## Repo structure
