@@ -314,6 +314,14 @@ var tutorialDocs = []tutorialDoc{
 				footer: "_, _ = resp, err\n\treturn nil\n}",
 			},
 			{
+				// A bare statement sequence. It needs the function around it, and the two
+				// embeddings the prose says the caller already has (vec0, vec1), as
+				// parameters rather than invented values. The results are never read.
+				marker: `h.PluginCall("pgvector", "upsert_batch"`,
+				header: "package main\n\nimport (\n\t\"encoding/json\"\n\n\t\"github.com/cleat-team/cleat/cleat\"\n)\n\nfunc _upsertBatchFragment(h cleat.HostCalls, vec0, vec1 []float32) error {",
+				footer: "_, _ = resp, err\n\treturn nil\n}",
+			},
+			{
 				marker: "func verify(secret string",
 				header: "package main\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/sha256\"\n\t\"encoding/hex\"\n)",
 			},
