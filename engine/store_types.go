@@ -275,7 +275,7 @@ type WorkflowDef struct {
 	// EntryPointSchemas carries the JSON Schema internal/jsonschema computed
 	// at build time for this version's entry points, keyed by entry point
 	// name (cleat#1980). Nil for a version built before this existed, or
-	// whose source language has no emitter yet -- only Go does today.
+	// whose source language has no emitter -- a Rust or Java build has none.
 	//
 	// Unlike PluginDeps, the column backing this is nullable with no
 	// default: "no schema was computed" is a real state distinct from

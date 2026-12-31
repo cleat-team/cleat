@@ -8,8 +8,8 @@
     <LangVersion>12.0</LangVersion>
     <Nullable>enable</Nullable>
     <IsRoslynComponent>true</IsRoslynComponent>
-    <!-- Off on purpose: the generator writes the entry-point list (see WriteEntryList), which the extended rules
-         (RS1035) forbid. That is the only file it touches. -->
+    <!-- Off on purpose: the generator writes the entry-point list (see WriteEntryList) and the entry-point schemas
+         (see WriteEntrySchemas), which the extended rules (RS1035) forbid. Those are the only files it touches. -->
     <EnforceExtendedAnalyzerRules>false</EnforceExtendedAnalyzerRules>
     <!-- Release tracking is for published analyzers; this generator ships inside the SDK. -->
     <NoWarn>$(NoWarn);RS2008</NoWarn>
