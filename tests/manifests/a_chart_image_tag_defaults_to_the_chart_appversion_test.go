@@ -102,7 +102,7 @@ func TestEveryChartImageReferenceGoesThroughTheHelper(t *testing.T) {
 			t.Errorf("%s reads .Values.image.tag directly (%d times); it must `include %q`, or an empty tag renders `repo:`", e.Name(), n, imageHelper)
 		}
 	}
-	for _, f := range []string{"deployment.yaml", "migrate-job.yaml", "upgrade-guard.yaml"} {
+	for _, f := range []string{"deployment.yaml", "migrate-job.yaml"} {
 		b, err := os.ReadFile(filepath.Join(dir, f))
 		if err != nil {
 			t.Fatal(err)

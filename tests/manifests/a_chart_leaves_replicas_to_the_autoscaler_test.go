@@ -91,14 +91,14 @@ func TestExactlyOneOfTheChartAndTheAutoscalerOwnsTheReplicaCount(t *testing.T) {
 	}
 }
 
-// The scale-up that ends a stop-first upgrade is written in three places -- the chart's refusal message,
-// docs/operations/upgrading.md and the CHANGELOG entry for this change -- and they must say the same thing.
+// The scale-up that ends a stop-first upgrade is written in two places -- docs/operations/upgrading.md and the
+// CHANGELOG entry for this change -- and they must say the same thing.
 // The coordinator's decision (cleat#3761): with autoscaling on it is UNCONDITIONAL. Under Helm 4's default
 // server-side apply the count is always 0 after the upgrade, so wording like "check the Deployment, and if it
 // reads 0" turns the default path into a step people skip, and the workers stay down with no error.
 //
-// What this checks is that each of the three carries the command with the placeholder for the floor, and that
-// none of them carries the conditional wording. It cannot check that the three agree in every other respect;
+// What this checks is that each of the two carries the command with the placeholder for the floor, and that
+// none of them carries the conditional wording. It cannot check that the two agree in every other respect;
 // that is what review of the prose is for.
 func TestTheStopFirstScaleUpIsUnconditionalInEveryPlaceItIsWritten(t *testing.T) {
 	const command = "--replicas=<autoscaling.minReplicas>"
@@ -124,7 +124,6 @@ func TestTheStopFirstScaleUpIsUnconditionalInEveryPlaceItIsWritten(t *testing.T)
 	}
 
 	for name, text := range map[string]string{
-		"the refusal message":                 upgradeRefusal(t, guardInput(worker05, 3, worker06, false)),
 		"docs/operations/upgrading.md (Helm)": section(read("../../docs/operations/upgrading.md"), "- **Helm.**", "- **Raw Kubernetes"),
 		"the CHANGELOG entry for cleat#3761":  section(read("../../CHANGELOG.md"), "- **Behaviour change (Helm chart): the Deployment no longer sets", "\n- "),
 	} {

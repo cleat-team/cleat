@@ -277,17 +277,8 @@ later, that is a new decision.
   `autoscaling.enabled=false` Helm still restores `replicaCount`. **Not measured:** Helm 3 itself (client-side apply was measured with
   Helm 4's `--server-side=false`), runs in flight, a large database.
 
-  **The chart refuses the unsafe upgrade.** Helm renders templates before it runs any hook, so
-  `templates/upgrade-guard.yaml` reads the live Deployment and fails the upgrade before the
-  migration Job exists, with the commands above in the message. It fires only when the live
-  worker image is identifiably 0.5.x (a `0.5`, `0.5.N` or `v0.5.N` tag) and has replicas above 0,
-  and the image being deployed is not 0.5.x. **Limits:** it does not fire for the tag `latest`
-  (the chart's default before cleat#3762) or for a digest with no tag, because they carry no version;
-  it reads replicas, not pods, so a Deployment scaled to 0 whose pods are still draining passes,
-  which is why the `kubectl wait` step is there; and `lookup` returns nothing under `helm
-  template`, `helm upgrade --dry-run` and renderers that do not talk to the cluster (Argo CD,
-  Flux), so it is silent there. To skip it, set `upgrade.allowLiveWorkers=true`; that is the
-  unsupported case. The guard is temporary and is removed after 0.6.0 (cleat#3759).
+  The chart does not stop or refuse this for you: a guard that refused a `helm upgrade` over live 0.5.x workers
+  (cleat#3758) was removed in cleat#3759, so the scale-down above is the only protection.
 - **Raw Kubernetes (`k8s/`).** Scale the worker Deployment to zero and wait for its pods to
   go before you apply `k8s/migrate-job.yaml`; the manifest does not do this for you (not tested).
 - **Docker Compose.** Stop the worker services before `docker compose up`, because the
