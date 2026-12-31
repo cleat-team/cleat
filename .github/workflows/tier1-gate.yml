@@ -318,7 +318,9 @@ env:
   # below (they are byte-identical copies). Pinned to the same version
   # scripts/docker/python-toolchain.Dockerfile installs, so the container a
   # developer runs this gate in and the runner agree; if those drift, a
-  # developer's green is not evidence about CI's.
+  # developer's green is not evidence about CI's. chaos.yml, hostcalls.yml,
+  # engine-stack-move.yml and e2e-cross-language.yml carry copies of this
+  # pin; cleat#3923 unified them, so one version is in use everywhere.
   #
   # The digest has real provenance, unlike ci.yml's shellcheck pin. wasm-tools
   # publishes SLSA build attestations, and this exact value was verified against
@@ -330,6 +332,10 @@ env:
   #   builder : .../bytecodealliance/wasm-tools/.github/workflows/publish.yml@refs/heads/main
   #   subject : wasm-tools-1.255.0-x86_64-linux.tar.gz  (1 of 10 attested)
   #
+  # Re-verified 2026-12-30 (cleat#3923): the same attestation's
+  # aarch64-linux.tar.gz subject is b51adcd4...c392, the digest the Dockerfile
+  # checks on arm64 hosts.
+  #
   # The check in CI is an offline sha256 rather than a repeat of that
   # verification on purpose: `gh attestation verify` calls GitHub's API, and
   # these jobs are required checks that have already been failed once by a
@@ -340,7 +346,9 @@ env:
   # When bumping WASM_TOOLS_VERSION, re-run the command above on the new
   # artifact and paste its digest -- do not just compute a hash of whatever
   # downloaded. The cache key below contains both values, so a bump starts a
-  # fresh cache entry by itself.
+  # fresh cache entry by itself. A bump moves every site, including the
+  # Dockerfile's two per-arch digests (both subjects of the same attestation):
+  # `git grep -n 'WASM_TOOLS_VERSION\|WASM_TOOLS_SHA256'` lists them.
   WASM_TOOLS_VERSION: "1.255.0"
   WASM_TOOLS_SHA256: "a62237f4731c45f665f1115cad39acaeec02963cbc848c9473ab033eed837072"
 

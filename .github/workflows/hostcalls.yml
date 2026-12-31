@@ -213,7 +213,7 @@ jobs:
       - name: Install wasm-tools
         env:
           # A COPY of tier1-gate.yml's pin, as chaos.yml's Python row does: scripts/fetch-wasm-tools.sh requires both
-          # halves, and a missing version is an error rather than a skip. Bump both together.
+          # halves, and a missing version is an error rather than a skip. A bump moves every site together (cleat#3923).
           WASM_TOOLS_VERSION: "1.255.0"
           WASM_TOOLS_SHA256: "a62237f4731c45f665f1115cad39acaeec02963cbc848c9473ab033eed837072"
         run: |
