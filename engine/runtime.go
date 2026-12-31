@@ -58,6 +58,91 @@ type Runtime struct {
 	MemoryLimitPages uint32        // max WASM linear memory in pages (64KB each)
 	fuelLimit        uint64        // max WASM fuel (function calls) per invocation; 0 = no limit
 	Metrics          *prometheus.Metrics
+
+	// starts holds one *liveStart per module InitModule has run _start for
+	// (api.Module -> *liveStart). It is what orders a later export call, module
+	// close or runtime close after that _start (cleat#5292). The zero value is
+	// ready for use. A record is removed when closeModule closes the module; a
+	// module closed some other way (a plain mod.Close, or proc_exit) keeps its
+	// small record until the Runtime is dropped.
+	starts sync.Map
+}
+
+// liveStart is InitModule's record of one module's _start goroutine, kept so
+// that what happens to the module afterwards can be ordered against it.
+//
+// wazero runs a module on one goroutine at a time: ensureResourcesClosed
+// writes ModuleInstance.Sys with no lock, WASI calls read it on the guest's
+// goroutine, and MemoryInstance.Grow reassigns the buffer Size reads. InitModule
+// returns at its grace with _start still running, so without this record
+// nothing orders a close or an export call after it.
+type liveStart struct {
+	mu sync.Mutex
+	// finished is set, under mu, by the _start goroutine once start.Call has
+	// returned.
+	finished bool
+	// closeOnFinish is set, under mu, by closeModule when it was called while
+	// _start was running; the _start goroutine then closes the module itself.
+	closeOnFinish bool
+	// done is closed by the _start goroutine as the very last thing it does,
+	// after any close it was handed. A receive from it therefore orders the
+	// receiver after everything _start did and after that close.
+	done chan struct{}
+}
+
+// waitStart blocks until the _start InitModule launched for mod has returned,
+// or ctx ends. A module InitModule never ran _start for has no record and does
+// not wait. The receive from done is the happens-before edge the export call
+// needs: after it, the caller may use the module's memory and state exactly as
+// it would after a synchronous _start.
+func (r *Runtime) waitStart(ctx context.Context, mod api.Module) error {
+	v, ok := r.starts.Load(mod)
+	if !ok {
+		return nil
+	}
+	done := v.(*liveStart).done
+	// A finished _start wins over a cancelled ctx: with both ready, select picks
+	// at random, and refusing a call that has nothing to wait for would be wrong.
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// closeModule closes mod without running wazero's close concurrently with
+// mod's _start (cleat#5292). It returns without waiting and, when _start is
+// still running, without closing: the module may still be open on return, and
+// the _start goroutine closes it itself once start.Call returns. That keeps
+// ensureResourcesClosed, which writes ModuleInstance.Sys, on the one goroutine
+// that is allowed to touch the module, and keeps the caller from blocking on a
+// guest that never returns. A module with no record (no _start, or one that
+// InitModule never ran) is closed at once.
+//
+// The cost of the hand-off is that a _start that never returns leaves the
+// module open until Runtime.Close. Closing it early would not have stopped
+// that guest either (wazero cannot interrupt a compute-bound one).
+func (r *Runtime) closeModule(ctx context.Context, mod api.Module) error {
+	v, ok := r.starts.Load(mod)
+	if !ok {
+		return mod.Close(ctx)
+	}
+	ls := v.(*liveStart)
+	ls.mu.Lock()
+	if !ls.finished {
+		ls.closeOnFinish = true
+		ls.mu.Unlock()
+		return nil
+	}
+	ls.mu.Unlock()
+	r.starts.Delete(mod)
+	return mod.Close(ctx)
 }
 
 // Stdout returns captured stdout output from the most recent module.
@@ -206,7 +291,30 @@ func NewRuntime(ctx context.Context, memoryLimitPages uint32, instructionLimit u
 }
 
 // Close releases all resources held by the runtime.
+//
+// It first waits for every _start InitModule launched to return, because
+// closing the wazero runtime closes each module it holds, and that close must
+// not overlap a guest still running on its own goroutine (cleat#5292). The wait
+// is bounded by ctx and by nothing else: when ctx ends first, Close goes ahead
+// and closes anyway, which is the caller's explicit decision to stop waiting
+// and is the old, racy behaviour for that case. A caller that passes a ctx with
+// no deadline and owns a guest whose _start never returns will therefore wait
+// without limit; a Go guest's _start returns, so none of the built-in callers
+// is one.
 func (r *Runtime) Close(ctx context.Context) error {
+	r.starts.Range(func(_, v any) bool {
+		select {
+		case <-v.(*liveStart).done:
+			return true
+		default:
+		}
+		select {
+		case <-v.(*liveStart).done:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	})
 	return r.wazeroRuntime.Close(ctx)
 }
 
@@ -268,10 +376,22 @@ const initStartGrace = 5 * time.Millisecond
 //
 // For non-Go modules (e.g., Rust, C) that don't have _start, this is a no-op.
 //
-// A grace exit returns while _start may still be running. Whatever touches the
-// module after that (an export call, mod.Close) is not ordered against _start
-// by this function; that is wazero's one-goroutine-per-module call model, and
-// it is not something a bounded wait can fix.
+// A grace exit returns while _start may still be running, and that is not
+// changed: the grace bounds how long this call holds its caller. What it no
+// longer leaves unordered is what happens to the module afterwards (cleat#5292).
+// wazero runs one goroutine per module, and ensureResourcesClosed writes
+// ModuleInstance.Sys beside a guest that reads it on every WASI call, so
+// InitModule records the _start goroutine in r.starts and:
+//
+//   - CallExportWithSuspend waits for _start to return (waitStart) before it
+//     reads the module's memory or calls an export;
+//   - closeModule does not close a module whose _start is running; it hands the
+//     close to the _start goroutine, which runs it as its last act and so is the
+//     only goroutine that ever runs ensureResourcesClosed against that guest;
+//   - Runtime.Close waits for these, bounded by its ctx.
+//
+// A bounded wait inside this function could not do that: it either hangs on a
+// _start that never returns or gives up and falls back to the race.
 func (r *Runtime) InitModule(ctx context.Context, mod api.Module) error {
 	start := mod.ExportedFunction("_start")
 	if start == nil {
@@ -285,12 +405,34 @@ func (r *Runtime) InitModule(ctx context.Context, mod api.Module) error {
 	// sleeping a fixed interval.
 	done := make(chan struct{})
 	errCh := make(chan error, 1)
+	// Registered before the goroutine starts, so a closeModule or waitStart that
+	// follows this call always finds it. The record's own channel is separate
+	// from done above: done is the grace's signal and closes first, ls.done is
+	// the ordering signal and closes after any handed-off close.
+	ls := &liveStart{done: make(chan struct{})}
+	r.starts.Store(mod, ls)
 	go func() {
 		defer func() {
+			// errCh first and unconditionally before close(done): the select
+			// below depends on the send happening before the close.
 			if r := recover(); r != nil {
 				errCh <- fmt.Errorf("host: _start panicked: %v", r)
 			}
 			close(done)
+			// _start has returned (or panicked). Take the close that was handed
+			// to this goroutine, if any, then publish completion. The close runs
+			// here, with the guest no longer running, so nothing it writes is
+			// shared with guest code; and ls.done closes after it, so a waiter
+			// that sees ls.done also sees the module closed.
+			ls.mu.Lock()
+			ls.finished = true
+			closeNow := ls.closeOnFinish
+			ls.mu.Unlock()
+			if closeNow {
+				mod.Close(context.Background())
+				r.starts.Delete(mod)
+			}
+			close(ls.done)
 		}()
 		// The returned error is reported, not discarded. errCh is read in
 		// two places below, but until this it was only ever WRITTEN on
@@ -383,7 +525,8 @@ func (r *Runtime) InstantiateAndInit(ctx context.Context, wasmBytes []byte) (api
 		return nil, fmt.Errorf("host: instantiate: %w", err)
 	}
 	if err := r.InitModule(ctx, mod); err != nil {
-		mod.Close(ctx)
+		// InitModule can fail on ctx with _start still running (cleat#5292).
+		r.closeModule(ctx, mod)
 		return nil, fmt.Errorf("host: init: %w", err)
 	}
 	return mod, nil
@@ -540,6 +683,15 @@ func (r *Runtime) CallExportWithSuspend(ctx context.Context, mod api.Module, exp
 			err = fmt.Errorf("host: export %q panicked: %v", exportName, r)
 		}
 	}()
+
+	// Before anything below reads the module's memory or calls into it: _start,
+	// if InitModule launched one and returned at its grace, may still be running
+	// on another goroutine, and wazero's MemoryInstance and ModuleInstance are
+	// not safe to share with it (cleat#5292). On ctx ending first, no guest code
+	// has run for this call.
+	if werr := r.waitStart(ctx, mod); werr != nil {
+		return "", false, fmt.Errorf("host: export %q: _start has not finished: %w", exportName, werr)
+	}
 
 	fn := mod.ExportedFunction(exportName)
 	if fn == nil {
