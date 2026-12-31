@@ -1621,15 +1621,17 @@ func resetRetryRaceArm(t *testing.T, ctx context.Context, store WorkflowStore, l
 	}
 }
 
-// resetWaitForALockWait returns once some session of the test database is waiting on a lock, which is the retry reaching the row the reset holds, or
+// resetWaitForALockWait returns once a session of the test database is held up by a lock (on MySQL: the retry's statement is in flight while the reset holds its row), which is the retry reaching the row the reset holds, or
 // after a fixed pause where the server will not say (a login without the monitoring view). A timing assumption that cannot be checked is logged, not hidden.
 func resetWaitForALockWait(t *testing.T, store WorkflowStore) {
 	t.Helper()
 	db, d, _ := resetDB(t, store)
 	q := map[Dialect]string{
 		DialectPostgres: `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`,
-		DialectMySQL:    `SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_state = 'LOCK WAIT'`,
-		DialectMSSQL:    `SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()`,
+		// MySQL's retry is a multi-table UPDATE that waits for the reset's rows while still in its "statistics" phase, which innodb_trx does not report
+		// as a lock wait (measured: the statement sits in the processlist for as long as the reset holds the row). The reset's own statements carry no alias.
+		DialectMySQL: `SELECT COUNT(*) FROM information_schema.processlist WHERE info REGEXP '^[[:space:]]*UPDATE workflow_instances w[[:space:]]'`,
+		DialectMSSQL: `SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()`,
 	}[d]
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
