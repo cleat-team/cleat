@@ -1,0 +1,27 @@
+chore: one cleanup PR for the nine November review nit issues (#3647 #4062 #4138 #4271 #4294 #4299 #4304 #4315 #4352)
+
+Owner decision 2026-12-31: the nine unclaimed non-blocking review-nit issues are fixed in ONE PR. Each was filed as a follow-up to a merged PR; none changes behaviour except where the issue itself says so. Read each issue in full before editing — the detail is there, this text only names the items and the bar.
+
+**For this task.** ONE PR to `develop`, READY, closing all nine (`Closes #3647` … `Closes #4352`, one per line), branch `feature/cleat-nit-cleanup-9`.
+
+1. **#3647** (three notes from #3643): (1) correct the skip-ledger prose count on the `a-publish-refuses-a-library-that-clashes-with-a-tenants-names` rows (the pattern lists four tests, the prose says three — re-derive from the pattern); (2) **the measurement**: SQL Server, is the caller's session context restored only on the success path? Run the positive-first check the issue describes (a deliberately leaked context first, then a clean read) against a SQL Server the repo can start (testcontainers or the repo's SQL Server harness); record the result in the PR body and on the issue; if it leaks, that is a release blocker of its own — open a separate issue with the failing test, do not fold the fix in silently; (3) `docs/how-to/deploy-workflows.md`: say the unregistered-tenant limit applies to PostgreSQL too (the reader owner not bypassing RLS), not SQL Server only.
+2. **#4062** (four notes from #4056/#4059): rename or reshape `SimpleResultLayoutTest.aJsonErrorCarriesTheHostsMessage` to say what is true (`JsonParse`/`JsonStringify` errors are bare, length 0); the Java coverage-ratchet and layout notes as the issue lists them. If the issue asks for a decision on a fallback message, decide it the way the issue's acceptance says and say so in the PR body; if it is only a question, state the choice and deviation.
+3. **#4138** (four notes on the C# SDK group B, `HostCalls.Signals.cs` / `HostCalls.Promises.cs`): the sub-millisecond `TimeSpan` remark (or follow Go — pick one, state it), the zero-timeout `AwaitPromise` remark, the unknown-tag mapping in `AwaitPromiseMs`, the `CreatePromise` defer-segment remark; plus the fail-open fallthrough the issue names.
+4. **#4271** (two test notes): add 408 to the retried set in `askProxy`'s test with a mutant (a 408 read as definite); correct the resolution claim on `driveReaperUntilBound`'s doc to what the test can actually see.
+5. **#4294**: `TestAnEvictionBetweenTheCacheCheckAndTheParkStillSendsTheRunBack` — make the mutant reliably go red under load as the issue describes (e.g. a bounded wait the mutant cannot outlast); prove it with the mutant run.
+6. **#4299**: `TestTheComponentPathIsOnlyReachedThroughExecuteWhichRegistersFirst` — require the registration to be a top-level statement (not just source order), so a registration inside a never-taken branch goes red; prove it with the mutant the issue names.
+7. **#4304**: one named constant for `"continue_as_new"` used at all five sites the issue lists (re-derive the list at your head: `grep -rn '"continue_as_new"' engine/ | grep -v _test.go`); `observeRefusal` in `tests/plugin-harness/testdata/hostcallsgo/main.go` should re-panic (or the issue's exact ask) instead of recovering every panic.
+8. **#4315**: extend `every_recorded_event_site_is_classified_test.go` so a recorder through `recordEventPersisted` is in the guarded population or classified with its reason (the issue's exact ask), with a mutation that proves the guard sees it.
+9. **#4352**: (1) `closedForGood`'s redrivable exclusion — either delete it or keep it with a comment that it is defence in depth, as the issue says; (2) add an assertion that an open run gets `"delivered"` in the signal-API test the issue names.
+10. **Verify** (each command with its result line): the tests you touched (`go test -run` for the Go tests, `go test` for the packages, the Java/C# test commands the repo uses, `bash scripts/pre-push-guards.sh` or the repo guards the changed files trigger); every mutant you claim is killed actually run red then green; `bash scripts/lint.sh`; `scripts/check-changelog.sh origin/develop HEAD` (add a fragment only if a change is user-visible per `changelog.d/README.md`; otherwise the PR body carries the exemption line the script accepts).
+11. **Not in scope:** any production behaviour change not asked for by an issue; the other wave-2 tasks (`cleat-engine-signal-semantics` and its files); new tests beyond what the issues ask.
+
+## Safety
+
+- **This machine is shared.** Never run `go clean -cache`/`-modcache`; never prune Docker or Go caches; never stop or remove a container you did not create; never delete files this task did not create. Check `/Users/Shared/localssd/rcownie/DISK-LOW` before heavy work. Kill only a process you started, by its pid.
+- Use your own `git worktree`; never force-push. Commits end with the trailers CLAUDE.md names (including `Signed-off-by:`), contiguous and last.
+- **Review phases read and think:** they start no container, run no test, no build and no benchmark, and do not check out the branch.
+
+PR: READY; the nine `Closes #N` lines; body: what changed per issue, the #3647 SQL Server measurement and its result, each command with its result line, Deviations (or none), Not done; every claim carries READ, MEASURED or UNMEASURED.
+
+CONTRACT.md is binding and wins where this file and it disagree.
