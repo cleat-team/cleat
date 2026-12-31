@@ -618,13 +618,17 @@ class RetryPolicy:
     """Maximum number of retry attempts (including the original call)."""
 
     initial_interval_ms: int = 1000
-    """Initial retry interval in milliseconds."""
+    """Initial retry interval in milliseconds.  0 or less retries at the host's
+    1 ms floor (cleat#5361)."""
 
     backoff_coefficient: float = 2.0
     """Backoff multiplier applied after each retry (e.g., 2.0 = double)."""
 
     max_interval_ms: int = 30000
-    """Maximum retry interval in milliseconds."""
+    """Maximum retry interval in milliseconds.  0 means no maximum (the host's
+    convention for this optional field).  A negative value is refused with
+    :exc:`ValueError` before anything reaches the host, because clamping it to 0
+    would remove the cap (cleat#5361)."""
 
     non_retryable_errors: list[str] = field(default_factory=list)
     """Error code strings that should NOT be retried."""
@@ -1796,7 +1800,8 @@ class HostCalls:
         timeout_ms : int or None
             Optional per-call timeout in milliseconds.  When provided, the
             host enforces a deadline for this call.  ``None`` means no
-            timeout (the host default).
+            timeout (the host default).  A negative value is passed to the
+            host as 0 (cleat#5361).
 
         Returns
         -------
@@ -1825,6 +1830,9 @@ class HostCalls:
             # per-call timeout to the host.
             non_retryable_str = "[]"
             backoff_100x = 100  # 1.0 * 100
+            # Both interval slots are WIT u64: a negative int would trap
+            # uncatchably in componentize-py (cleat#5361).
+            timeout = max(timeout_ms, 0)
 
             return _call_or_raise(
                 service,
@@ -1834,9 +1842,9 @@ class HostCalls:
                 operation,
                 req_str,
                 1,  # max_attempts: single attempt with timeout
-                timeout_ms,
+                timeout,
                 backoff_100x,
-                timeout_ms,
+                timeout,
                 non_retryable_str,
             )
         else:
@@ -1916,7 +1924,17 @@ class HostCalls:
         RuntimeError
             If all retry attempts are exhausted and the host reports an
             error.
+        ValueError
+            ``retry.max_interval_ms`` is negative.  Nothing is sent to the
+            host: it is a WIT ``u64``, and 0 means "no maximum", so clamping
+            would turn a cap into no cap (cleat#5361).  A negative
+            ``retry.initial_interval_ms`` is passed as 0, which the host
+            retries at its 1 ms floor.
         """
+        if retry.max_interval_ms < 0:
+            raise ValueError(
+                f"RetryPolicy.max_interval_ms must be 0 (no maximum) or more, got {retry.max_interval_ms}"
+            )
         req_str = self._marshal(request)
         non_retryable_str = json.dumps(retry.non_retryable_errors)
         backoff_100x = round(retry.backoff_coefficient * 100)
@@ -1929,7 +1947,7 @@ class HostCalls:
             operation,
             req_str,
             retry.max_attempts,
-            retry.initial_interval_ms,
+            max(retry.initial_interval_ms, 0),
             backoff_100x,
             retry.max_interval_ms,
             non_retryable_str,
@@ -1966,7 +1984,10 @@ class HostCalls:
          request : Any
              Request payload (dict or str).
          heartbeat_interval_ms : int
-             Heartbeat interval in milliseconds.
+             Heartbeat interval in milliseconds; must be at least 1.  0 or
+             less is passed to the host as 0, which refuses it as a
+             :exc:`CleatCallPermanentError` and records nothing (cleat#4105,
+             cleat#5361).
 
          Returns
          -------
@@ -1977,6 +1998,8 @@ class HostCalls:
          ------
          RuntimeError
              If the host reports an error from the service call.
+         CleatCallPermanentError
+             *heartbeat_interval_ms* is 0 or less.
         """
         req_str = self._marshal(request)
 
@@ -1987,7 +2010,7 @@ class HostCalls:
             service,
             operation,
             req_str,
-            heartbeat_interval_ms,
+            max(heartbeat_interval_ms, 0),
         )
 
     # --------------------------------------------------------------------
@@ -2663,9 +2686,8 @@ class HostCalls:
         name : str
             The promise name.
         ttl_ms : int or None
-            Optional time-to-live in milliseconds.  The promise is
-            automatically garbage-collected after this duration.
-            ``None`` means no TTL (host default).
+            Accepted for compatibility; the host does not currently act on a
+            TTL.  ``None``, 0 or a negative value is passed as 0 (cleat#5361).
 
         Returns
         -------
@@ -2689,7 +2711,7 @@ class HostCalls:
         # raises SuspendSentinel for the stop and the mapped error class for a
         # failure, the same way await_promise_ms handles its result.
         return _call_or_raise(
-            "promise", "create_promise", _import_cleat_create_promise, name, ttl_ms or 0
+            "promise", "create_promise", _import_cleat_create_promise, name, max(ttl_ms or 0, 0)
         )
 
     # --------------------------------------------------------------------
@@ -3688,11 +3710,12 @@ class HostCalls:
         request : Any
             Request payload.  Dicts are JSON-serialised automatically.
         delay_ms : int
-            Delay in milliseconds before the invocation is sent.
+            Delay in milliseconds before the invocation is sent; 0 or less
+            sends it at once (cleat#5361).
         """
         req_str = self._marshal(request)
         _check_host_result(
-            _import_cleat_schedule_invoke(service, operation, req_str, delay_ms),
+            _import_cleat_schedule_invoke(service, operation, req_str, max(delay_ms, 0)),
             f"schedule_invoke(service={service!r}, operation={operation!r})",
         )
 
