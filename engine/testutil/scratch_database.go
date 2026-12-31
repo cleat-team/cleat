@@ -67,13 +67,16 @@ func createScratchPostgres(t *testing.T, name string) *sql.DB {
 		t.Skipf("no PostgreSQL at %s (default DSN, none configured): %v", redactDSN(base), err)
 		return nil
 	}
-	t.Cleanup(func() { admin.Close() })
 
 	// name is built from a prefix restricted to [a-z0-9_] and two integers, so there is nothing to
 	// quote and nothing to inject.
 	if _, err := admin.Exec(`CREATE DATABASE ` + name); err != nil {
+		admin.Close()
 		t.Fatalf("creating the scratch database %s: %v (this needs a role with CREATEDB)", name, err)
 	}
+	// Only the CREATE DATABASE needed this pool; the cleanup below opens its own connection, so holding
+	// it for the whole test only kept a slot (cleat#5307).
+	admin.Close()
 	dsn, err := swapDatabaseName(base, name)
 	if err != nil {
 		t.Fatalf("building a DSN for %s: %v", name, err)
@@ -82,6 +85,7 @@ func createScratchPostgres(t *testing.T, name string) *sql.DB {
 	if err != nil {
 		t.Fatalf("opening %s: %v", name, err)
 	}
+	boundTestPool(db)
 	t.Cleanup(func() {
 		db.Close()
 		// A new connection: the scratch database cannot be dropped while anyone is attached to it.
