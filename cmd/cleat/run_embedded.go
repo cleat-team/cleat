@@ -95,8 +95,7 @@ func runEmbedded(args []string) {
 	defer rt.Close(ctx)
 
 	// Use a mock caller that logs and returns placeholder responses.
-	caller := &logCaller{}
-	engine := engine.NewEngine(rt, caller)
+	engine := newEmbeddedEngine(rt, &logCaller{})
 
 	// ---- Run the workflow ----
 	fmt.Printf("Running %s.%s with input: %s\n", wfName, *entryPoint, *inputJSON)
@@ -209,4 +208,10 @@ func truncate(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "..."
+}
+
+// newEmbeddedEngine is the engine "cleat run" executes with: the mock caller and NO signal store, so a signal_workflow the guest sends is refused
+// (cleat#4135) and the guest finds out that its signal went nowhere. A function so a test builds exactly this engine.
+func newEmbeddedEngine(rt *engine.Runtime, caller engine.ServiceCaller) *engine.Engine {
+	return engine.NewEngine(rt, caller)
 }

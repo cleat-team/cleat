@@ -221,11 +221,7 @@ func runDebugStep(ctx context.Context, store engine.WorkflowStore, db *sql.DB, d
 		}
 	}()
 
-	eng := engine.NewEngine(rt, &replayStubCaller{},
-		engine.WithDefName(inst.DefName),
-		engine.WithDefVersion(inst.DefVersion),
-		engine.WithReplayStepCallback(ds.callback),
-	)
+	eng := newReplayEngine(rt, inst.DefName, inst.DefVersion, engine.WithReplayStepCallback(ds.callback))
 
 	fmt.Println()
 	fmt.Println("Starting step-through replay...")

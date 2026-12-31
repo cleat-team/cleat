@@ -4070,16 +4070,24 @@ class HostCalls:
             error code: 2 = signal authorization refused the target; 3 = the
             signal store returned an error and NOTHING was delivered (a later
             attempt may succeed); 4 = the target does not exist or belongs to
-            another tenant (the host reports one outcome for both, on purpose).
+            another tenant (the host reports one outcome for both, on purpose);
+            5 = the engine has no signal store, so nothing was delivered (a
+            development or debugging engine; terminal, retrying cannot help).
             Before cleat#4102 a failed delivery returned normally, so a workflow
             that ignored the result and carried on now fails here unless it
             catches the error.
 
         Notes
         -----
-        Delivery is at-least-once: the host sends first and records after, so a
-        crash between the two replays the call and the target can receive the
-        signal twice.
+        The host sends first and records after, so a crash between the two
+        replays the call. On a store that can absorb a duplicate (every real
+        store) the send carries a key from this run, step, target and signal
+        name, the replay is absorbed, and it reads as success: delivery is
+        effectively-once. The key expires with the store's idempotency TTL
+        (720 hours by default) and is deleted with the run it is recorded
+        against, so a replay after that delivers again. On a store that
+        cannot absorb a duplicate, delivery is at-least-once and the target
+        can receive the signal twice.
 
         Parameters
         ----------

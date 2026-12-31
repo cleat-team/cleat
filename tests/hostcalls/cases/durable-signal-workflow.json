@@ -5,13 +5,13 @@
     "R.recorded",
     "R.diverge",
     "D0.refused",
+    "N.no-store",
     "L.payload.at",
     "L.payload.over"
   ],
   "na": {
     "L.response.over": "n/a: this call's response is a fixed-size id or a bare word, with no host-supplied variable string, so there is nothing that could exceed the response ceiling",
     "S.value": "n/a: this call returns no value (`returns_word`): the engine reports success as a word with no payload, so there is no value to observe",
-    "N.no-store": "n/a: with no signal store selected the engine answers success silently (engine/signaller.go:681-687), so there is no message a case could assert",
     "V.target-run-id": "n/a: any target id is accepted as a parameter; a target that does not exist is the store's answer, reported as the not-found outcome (errSignalTargetNotFoundInt, engine/memory.go:149), not a refused parameter",
     "V.signal-name": "n/a: any string is a valid signal name; the host delivers it and never refuses it",
     "V.payload": "n/a: a payload is opaque text; the host records and delivers it without parsing it"
@@ -166,8 +166,59 @@
       }
     },
     {
+      "id": "signal/no-store",
+      "why": "cleat#4135: a send from an engine with no signal store is refused with code 5 and not reported as delivered (it used to answer 0 and deliver nothing), and the refusal is recorded: a replay answers it without asking a store. No `host.stores` entry selects no signal store. The case asserts `raised` and not a shared text, as signal/delivery-fails does: Go says `error 5` and Python says `code 5`",
+      "steps": [
+        {
+          "op": "signal",
+          "args": {
+            "target": "target-run",
+            "signal_name": "go",
+            "payload": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "N.no-store",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 signal",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "signal_store.deliver": []
+        }
+      }
+    },
+    {
       "id": "signal/diverge",
-      "why": "a signal's replay identity compares the signal name (engine/signaller.go:747-760), so the variant sends another name. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
+      "why": "a signal's replay identity compares the signal name (engine/signaller.go:773-786), so the variant sends another name. The divergence's ABI code is not in the shared sequence: the Go ABI records code 1 and the component ABI records none (measured 2026-12-19), so the raised outcome and the divergence check carry the assertion, not the trace.",
       "host": {
         "stores": [
           "signal"

@@ -112,6 +112,8 @@ func TestReplayReturnsTheRecordedOutcomeWithoutTouchingTheStore(t *testing.T) {
 		{"a recorded not found", send(signalOutcomeNotFound), errSignalTargetNotFoundInt},
 		{"a recorded authorization refusal", send(signalOutcomeAuthRequired), errSignalAuthRequiredInt},
 		{"a recorded success", send(""), 0},
+		// An engine with no signal store recorded it (cleat#4135).
+		{"a recorded send from an engine with no store", send(signalOutcomeNoStore), errSignalNoStoreInt},
 		// An outcome this build does not know must not replay as success.
 		{"an outcome written by a newer engine", send("some_future_outcome"), errSignalDeliveryFailedInt},
 		// What every send recorded before cleat#4102 looks like, and what a delivery looks like: no Service, no Op.
