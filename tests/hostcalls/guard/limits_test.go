@@ -2,6 +2,8 @@ package guard
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,5 +136,76 @@ func TestLimitSchemaIsStrict(t *testing.T) {
 		if err := decode([]byte(body), &broken); err == nil || !strings.Contains(err.Error(), `unknown field "extra"`) {
 			t.Errorf("%s + an unknown key: %v", from, err)
 		}
+	}
+}
+
+// TestLimitResponseSourceControls: L.response.over reads its fill from the block the credited step's OP is answered from (responseSource), and each real
+// case is the known-negative for its own row. Every control breaks one thing in a real case and expects the rule's own text.
+func TestLimitResponseSourceControls(t *testing.T) {
+	over := json.RawMessage(`{"$fill":"over"}`)
+	for _, tc := range []struct {
+		name string
+		call string
+		id   string
+		edit func(*Case)
+		want []string
+	}{
+		{"plugin_call with its fill in host.service, not host.plugin", "plugin-call", "plugin/response-over", func(c *Case) {
+			c.Host.Service = json.RawMessage(`{"svc/x":{"$fill":"over"}}`)
+			c.Host.Plugin = json.RawMessage(`{"conformance/sized":"short"}`)
+		}, []string{"credit L.response.over needs a {\"$fill\": ...} of [over over-json] in host.plugin"}},
+		{"plugin_call with an at fill, which is not over the ceiling", "plugin-call", "plugin/response-over", func(c *Case) {
+			c.Host.Plugin = json.RawMessage(`{"conformance/sized":{"$fill":"at"}}`)
+		}, []string{"credit L.response.over needs a {\"$fill\": ...} of [over over-json] in host.plugin"}},
+		{"plugin_call_streaming with its fill in the step's arguments", "plugin-call-streaming", "stream/response-over", func(c *Case) {
+			c.Host.Plugin = json.RawMessage(`{"conformance/sized":"short"}`)
+			c.Steps[0].Args["input"] = over
+		}, []string{"in host.plugin"}},
+		{"fetch with no fill in host.fetch", "fetch", "fetch/response-over", func(c *Case) {
+			c.Host.Fetch = json.RawMessage(`{"GET http://fetch.example/big":{"status":200,"headers":{},"body":"short"}}`)
+			c.Steps[0].Args["body"] = over
+		}, []string{"credit L.response.over needs a {\"$fill\": ...} of [over over-json] in host.fetch"}},
+		{"cron_list with no fill in host.schedules", "durable-list-crons", "list/response-over", func(c *Case) {
+			c.Host.Schedules = json.RawMessage(`{"cron-seeded":{"workflow_name":"w","cron_expr":"* * * * *","input":"{}"}}`)
+			c.Host.Service = json.RawMessage(`{"svc/x":{"$fill":"over"}}`)
+		}, []string{"credit L.response.over needs a {\"$fill\": ...} of [at over at-json over-json] in host.schedules"}},
+		{"a response credit on an op with no answer source", "durable-call", "call/response-over-64k", func(c *Case) {
+			c.Steps = []Step{{Op: "now"}}
+		}, []string{`no answer source is known for op "now"`}},
+		{"a fill in host.fetch with no limit block", "fetch", "fetch/response-over", func(c *Case) {
+			c.Limit = nil
+		}, []string{"$fill needs a limit block to size it"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := editRealCase(t, tc.call, func(f *CaseFile) {
+				editHalf(t, f, tc.id, func(c *Case) {
+					c.Steps = slices.Clone(c.Steps)
+					for i := range c.Steps {
+						args := make(map[string]json.RawMessage, len(c.Steps[i].Args))
+						maps.Copy(args, c.Steps[i].Args)
+						c.Steps[i].Args = args
+					}
+					tc.edit(c)
+				})
+			})
+			assertViolations(t, CheckTree(tree), tc.want...)
+		})
+	}
+}
+
+// TestLimitSchemaCarriesTheHostAnswerBlocks: host.plugin, host.fetch and host.schedules decode, and a host key the schema does not name is still refused.
+func TestLimitSchemaCarriesTheHostAnswerBlocks(t *testing.T) {
+	const good = `{"call":"version","class":"K3","cases":[{"id":"a","host":{"plugin":{"conformance/sized":"x"},"fetch":{"GET http://h/x":{"status":200,"headers":{},"body":"b"}},"schedules":{"cron-a":{"workflow_name":"w","cron_expr":"* * * * *","input":"{}"}}}}]}`
+	var f CaseFile
+	if err := decode([]byte(good), &f); err != nil {
+		t.Fatal(err)
+	}
+	h := f.Cases[0].Host
+	if len(h.Plugin) == 0 || len(h.Fetch) == 0 || len(h.Schedules) == 0 {
+		t.Fatalf("a host block did not decode: %+v", h)
+	}
+	broken := strings.Replace(good, `"plugin":`, `"plugins":`, 1)
+	if err := decode([]byte(broken), &CaseFile{}); err == nil || !strings.Contains(err.Error(), `unknown field "plugins"`) {
+		t.Errorf("an unknown host key: %v", err)
 	}
 }

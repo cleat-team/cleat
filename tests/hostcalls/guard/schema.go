@@ -46,7 +46,7 @@ type OnlyABI struct {
 }
 
 // Limit is the size a case sets for its run (design section 3.7): Of names which engine limit, Bytes its value. A `{"$fill": "at"}` or
-// `{"$fill": "over"}` object in the case's steps, host.service, wake, want.history or want.answer expands to a string of exactly Bytes or
+// `{"$fill": "over"}` object in the case's steps, host.service, host.plugin, host.fetch, host.schedules, wake, want.history or want.answer expands to a string of exactly Bytes or
 // Bytes+1 bytes; the `-json` forms write the same size as a JSON string document for an argument the engine parses.
 type Limit struct {
 	Of    string `json:"of"`
@@ -58,7 +58,12 @@ type Host struct {
 	Stores     []string                   `json:"stores"`
 	SeedValues map[string]json.RawMessage `json:"seed"`
 	Service    json.RawMessage            `json:"service"`
-	Signals    json.RawMessage            `json:"signals"`
+	Plugin     json.RawMessage            `json:"plugin"`
+	Fetch      json.RawMessage            `json:"fetch"`
+	// Schedules preloads the schedule store the case selects (host.stores ["workflow-store"], implied by this block), so a cron_list answers a list the
+	// case sized without a guest step having to create it.
+	Schedules json.RawMessage `json:"schedules"`
+	Signals   json.RawMessage `json:"signals"`
 }
 
 type Step struct {

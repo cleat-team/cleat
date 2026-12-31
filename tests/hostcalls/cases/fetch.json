@@ -9,10 +9,11 @@
     "L.payload.at",
     "L.payload.over",
     "N.no-store",
-    "V.method"
+    "V.method",
+    "L.response.over",
+    "F.code7"
   ],
   "na": {
-    "L.response.over": "n/a: no case can make the fetcher answer a response over the ceiling: guard.Host has no fetch answer block (the fetcher fake answers one fixed document, FetchAnswer, to every request), so a response larger than any limit has no way into a case",
     "V.url": "n/a: the engine forwards the url to the Fetcher unvalidated beyond the payload bound; whether a url is acceptable is the Fetcher's egress policy, which a case cannot select",
     "V.headers": "n/a: headers are an opaque JSON string the engine forwards and does not parse; the payload bound that applies to them is the one fetch/payload-over reaches through the body",
     "V.body": "n/a: a body is opaque text forwarded unparsed; its only refusal is the payload bound, which fetch/payload-at and fetch/payload-over measure"
@@ -23,7 +24,7 @@
     },
     "1": {},
     "2": {
-      "na": "n/a: fetch never packs callFailureCode, and the fetcher fake's failure mode is reachable only from Go (guard.Host has no fetch answer block)"
+      "na": "n/a: fetch never packs callFailureCode (the code a failed host call carries), so a failing fetcher reaches the guest as a plain failure with no code 2; host.fetch's {\"error\": ...} form can make the fetcher fail, but no case here asserts it"
     },
     "3": {},
     "4": {
@@ -34,10 +35,10 @@
       "na": "n/a: fetch has no retry policy, so the host-retry budget check cannot be reached"
     },
     "7": {
-      "na": "n/a: truncation needs a response larger than the guest's output buffer, and no case can make the fetcher answer one (guard.Host has no fetch answer block)"
+      "produced_at": "engine/memory.go:354"
     },
     "8": {
-      "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a response that fits does not reach it, and no case can supply one that does not"
+      "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); an answer over the ceiling is truncated (code 7, fetch/response-over) rather than failing the write, and an answer that fits never reaches it"
     }
   },
   "cases": [
@@ -609,6 +610,83 @@
         ],
         "why": "the two ABIs refuse an invalid method in different words (core: errBadParam, component: code 4 with text)",
         "split": "fetch/invalid-method-core"
+      }
+    },
+    {
+      "id": "fetch/response-over",
+      "why": "a fetch whose reply document is over the response ceiling is NOT silently cut: the fetch is recorded and the guest is raised (fetchStep.Decode -> writeOut -> asTruncation, engine/flush.go:92-109). host.fetch answers GET http://fetch.example/big with a reply document whose body is the sized string, so the bindings' typed decode, which requires status, would accept the answer if it arrived whole; the document is 64 bytes of wrapper over the body, so a body of exactly the ceiling plus one is over it either way. limit.bytes is 65536 so the case costs a 64 KiB body and not 2 MiB. A 65537-byte answer is over the first output buffer of every binding (derived: the component refuses above limit.bytes, engine/component_callbacks.go hostCallResponseLimit; the Go core's buffer starts at its 65536 floor, wasm/adapter_component.go:214; Rust OUT_BUF_SIZE 65536, cleat-sdk/src/memory.rs:6, which the TypeScript js-link plugin links, crates/cleat-js-link/src/main.rs:73; Java Memory.java:30) and whether each wrapper raises on it is what the legs measure. The want carries no code: this binding set surfaces none for this op (the Go adapter returns a plain error, and the Rust and Java wrappers return a message string), so F.code7 here is backed by 'raised after an answer over the ceiling', not by an observed code 7; the untruncated answer is ok, so the raise is the truncation or another failure of the same call. There is no Go arm for fetch (the Go leg reports it unsupported), so the Go core's buffer is not measured here",
+      "host": {
+        "fetch": {
+          "GET http://fetch.example/big": {
+            "status": 200,
+            "headers": {
+              "Content-Type": "text/plain"
+            },
+            "body": {
+              "$fill": "over"
+            }
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "fetch",
+          "args": {
+            "method": "GET",
+            "url": "http://fetch.example/big",
+            "headers": "{}",
+            "body": ""
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.response.over",
+          "step": "0"
+        },
+        {
+          "outcome": "F.code7",
+          "step": "0"
+        }
+      ],
+      "limit": {
+        "of": "response",
+        "bytes": 65536
+      },
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {
+          "fetch": [
+            "get http://fetch.example/big"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 fetch",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "fetch": []
+        }
       }
     }
   ]
