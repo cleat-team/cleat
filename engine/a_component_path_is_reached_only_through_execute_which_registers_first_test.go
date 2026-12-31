@@ -52,9 +52,51 @@ func callsIn(t *testing.T, file, src, name string) map[string][]int {
 	return out
 }
 
+// topLevelCallsIn is callsIn restricted to calls that are a STATEMENT of the function body itself (an expression statement directly in fn.Body.List), the only form whose
+// execution is certain whenever the function reaches a later top-level statement. A call inside an if, a loop, a switch, a closure or a nested block is found by callsIn and
+// not here, because source order says nothing about whether it runs (cleat#4299).
+func topLevelCallsIn(t *testing.T, file, src, name string) map[string][]int {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, file, src, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", file, err)
+	}
+	out := map[string][]int{}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		for _, call := range topLevelCallStatements(fn, name) {
+			out[fn.Name.Name] = append(out[fn.Name.Name], fset.Position(call.Pos()).Offset)
+		}
+	}
+	return out
+}
+
+// topLevelCallStatements returns the calls to the function called name that are expression statements directly in fn's body.
+func topLevelCallStatements(fn *ast.FuncDecl, name string) []*ast.CallExpr {
+	var out []*ast.CallExpr
+	for _, stmt := range fn.Body.List {
+		es, ok := stmt.(*ast.ExprStmt)
+		if !ok {
+			continue
+		}
+		call, ok := es.X.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		if id, ok := call.Fun.(*ast.Ident); ok && id.Name == name {
+			out = append(out, call)
+		}
+	}
+	return out
+}
+
 // componentPathProblems reports every way the claim "ExecuteComponentCGo is reached only through Execute, which registers the restart first" is false in srcs (file name to
-// source). Source order stands for execution order, which is exact for the straight-line prefix of Execute that registers and then dispatches and would not be for a
-// registration inside a branch; the nightly timing row measures the behaviour itself.
+// source). Source order stands for execution order only for the straight-line prefix of Execute, so the registration must be a top-level statement of Execute's body: one
+// inside a branch that is never taken sits earlier in the source and never runs (cleat#4299). The nightly timing row measures the behaviour itself.
 func componentPathProblems(t *testing.T, srcs map[string]string) []string {
 	t.Helper()
 	var problems []string
@@ -75,9 +117,11 @@ func componentPathProblems(t *testing.T, srcs map[string]string) []string {
 		if offs, ok := calls["Execute"]; ok {
 			sawExecuteCall = true
 			sort.Ints(offs)
-			regs := callsIn(t, file, src, "onLimitsRestart")["Execute"]
+			regs := topLevelCallsIn(t, file, src, "onLimitsRestart")["Execute"]
 			sort.Ints(regs)
 			switch {
+			case len(regs) == 0 && len(callsIn(t, file, src, "onLimitsRestart")["Execute"]) > 0:
+				problems = append(problems, file+": Execute registers the fence restart only inside a nested block (a branch, a loop or a closure), which may never run before it dispatches to ExecuteComponentCGo")
 			case len(regs) == 0:
 				problems = append(problems, file+": Execute calls ExecuteComponentCGo and never registers the fence restart")
 			case regs[0] > offs[0]:
@@ -126,6 +170,7 @@ func TestTheComponentPathScanReportsEveryWayTheClaimCanBecomeFalse(t *testing.T)
 		{"the good shape", map[string]string{"a.go": good}, ""},
 		{"a second caller", map[string]string{"a.go": good, "b.go": "package engine\nfunc (b *B) other() { b.ExecuteComponentCGo() }\n"}, "calls ExecuteComponentCGo from other"},
 		{"registration after the dispatch", map[string]string{"a.go": "package engine\nfunc (b *B) Execute() { b.ExecuteComponentCGo(); onLimitsRestart(nil, nil) }\n"}, "AFTER it dispatches"},
+		{"registration inside a branch that is not taken", map[string]string{"a.go": "package engine\nfunc (b *B) Execute() { if false { onLimitsRestart(nil, nil) }; b.ExecuteComponentCGo() }\n"}, "only inside a nested block"},
 		{"no registration at all", map[string]string{"a.go": "package engine\nfunc (b *B) Execute() { b.ExecuteComponentCGo() }\n"}, "never registers"},
 		{"no caller (the scan reads the wrong thing)", map[string]string{"a.go": "package engine\nfunc (b *B) Execute() { onLimitsRestart(nil, nil) }\n"}, "no call to ExecuteComponentCGo from Execute"},
 	} {

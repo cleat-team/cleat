@@ -13,12 +13,17 @@ import (
 	"github.com/tetratelabs/wazero/api"
 )
 
+// continueAsNewSuspendReason is the SuspendError.Reason of a continue-as-new suspension, set by ContinueAsNew, ContinueAsNewWithVersion and their replay halves,
+// and read by suspendedForContinueAsNew, on which guestDrainIsExempt depends: a drain is exempt from the post-suspension refusal only for this reason. One name for
+// all of them makes a typo at any site a compile error instead of a silent change to which drains are exempt (cleat#4304). Named like shutdownSuspendReason.
+const continueAsNewSuspendReason = "continue_as_new"
+
 // suspendedForContinueAsNew reports whether this execution is suspending because the workflow continued as new (the guest's ContinueAsNew, its
 // versioned form, or the event-cap auto-continuation: all set the same reason). That suspension is the END of the run, not a wait: the workflow
 // is exiting, so its registered defers belong to this execution and must run, exactly as they do for a Go guest and for a guest that returns
 // after continuing as new. A component guest that raises SuspendSentinel after continue_as_new does not drain on its own (cleat#4197).
 func (s *execSession) suspendedForContinueAsNew() bool {
-	return s.suspendErr != nil && s.suspendErr.Reason == "continue_as_new"
+	return s.suspendErr != nil && s.suspendErr.Reason == continueAsNewSuspendReason
 }
 
 func (s *execSession) ContinueAsNew(ctx context.Context, m api.Module, newInputJSON string) int64 {
@@ -49,7 +54,7 @@ var continueAsNewStep = stepSpec{
 	NoIdentity:         continueAsNewNoIdentity,
 	NoDivergenceDetail: "its old message was the shared one: the step and both event types; " + divergenceSweepNote,
 	Decode: func(c *stepCtx, rec *EventRecord) int64 {
-		c.s.suspendErr = &SuspendError{Reason: "continue_as_new", NewInput: rec.NewInput}
+		c.s.suspendErr = &SuspendError{Reason: continueAsNewSuspendReason, NewInput: rec.NewInput}
 		return 0
 	},
 	Fresh: func(c *stepCtx) int64 {
@@ -59,7 +64,7 @@ var continueAsNewStep = stepSpec{
 			rec.WaitDeadlinesOwed = s.waitDeadlinesToOwe()
 		}
 		c.Record(rec)
-		s.suspendErr = &SuspendError{Reason: "continue_as_new", NewInput: input}
+		s.suspendErr = &SuspendError{Reason: continueAsNewSuspendReason, NewInput: input}
 		return 0
 	},
 }
@@ -74,13 +79,13 @@ var continueAsNewVersionedStep = stepSpec{
 	NoIdentity:         continueAsNewNoIdentity,
 	NoDivergenceDetail: "its old message was the shared one: the step and both event types; " + divergenceSweepNote,
 	Decode: func(c *stepCtx, rec *EventRecord) int64 {
-		c.s.suspendErr = &SuspendError{Reason: "continue_as_new", NewInput: rec.NewInput, NewVersion: rec.NewVersion}
+		c.s.suspendErr = &SuspendError{Reason: continueAsNewSuspendReason, NewInput: rec.NewInput, NewVersion: rec.NewVersion}
 		return 0
 	},
 	Fresh: func(c *stepCtx) int64 {
 		s, input, version := c.s, c.args.s1, int(c.args.i1)
 		c.Record(EventRecord{Step: s.stepCount, EventType: EventTypeContinueAsNew, NewInput: input, NewVersion: version})
-		s.suspendErr = &SuspendError{Reason: "continue_as_new", NewInput: input, NewVersion: version}
+		s.suspendErr = &SuspendError{Reason: continueAsNewSuspendReason, NewInput: input, NewVersion: version}
 		return 0
 	},
 }

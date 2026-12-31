@@ -24,8 +24,10 @@ import (
 // A client cancel is a TDS attention, and CATCH does not run on one, so a call cancelled inside either
 // procedure leaves the last tenant it set in the SESSION. Measured 2026-10-31 (cleat#3647): the same
 // session reads that tenant afterwards, for both procedures. No edit to either procedure can fix that.
+// Measured on go-mssqldb v1.11.2 on 2026-10-31, and re-run on the pinned v1.12.0 on 2026-12-31 (SQL Server
+// 2022, 16.0.4335.5, READ_COMMITTED_SNAPSHOT off): both arms pass, and each logs a cancel that arrived mid-procedure.
 //
-// What stops it reaching the next statement is NOT the procedures. It is go-mssqldb v1.11.2: database/sql
+// What stops it reaching the next statement is NOT the procedures. It is go-mssqldb: database/sql
 // asks the driver to reset the session when a connection is reused, and the driver sends the reset, which
 // clears SESSION_CONTEXT. This test pins THAT, because a driver bump, a different pooler or a changed
 // connection setting can lose it silently, and nothing else in the suite would notice: every statement
@@ -35,13 +37,15 @@ import (
 // reusing the same physical connection. The cancelled calls add the realistic shape (a cancel arriving
 // while the procedure is inside its loop, on the engine's own path: BeginTx on a pool).
 //
-// NOT covered, and cleat#3647 stays open for each until it is measured or consciously dropped:
-//   - the worker's HTTP handler end to end (it passes r.Context() to DropTenant, so a client abort is a
-//     realistic cancel; this test cancels the procedure's statement directly);
-//   - how the tenant-scoped stores set their own context on a pooled connection;
-//   - any driver or pooler other than go-mssqldb v1.11.2 under database/sql;
+// Measured elsewhere since this test was written, and not repeated here: the worker's HTTP handler end to
+// end, and how the tenant-scoped stores set their own context on a pooled connection (cleat#3677 and
+// cleat#3682 pin them).
+//
+// NOT covered (unmeasured as of 2026-12-31; cleat#3647 was closed with these three handed to cleat#5407):
+//   - any driver or pooler other than go-mssqldb under database/sql;
 //   - READ_COMMITTED_SNAPSHOT on: the blocker below is a table lock, which a snapshot reader does not
-//     wait for, so the cancel would never arrive mid-call. That is reported as UNMEASURED, not passed.
+//     wait for, so the cancel would never arrive mid-call. That is reported as UNMEASURED, not passed;
+//   - code outside auth and engine.MSSQLStore that sets a session context.
 func TestACancelledCallThatSetsTheSessionContextIsNotSeenByTheNextPoolUse(t *testing.T) {
 	rig := newMSSQLLibRig(t)
 	c := newPrefixCase(t, rig)

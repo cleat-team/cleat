@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// cleat#4160. A failed write of a recorded event stops the session at its NEXT fresh host call (stopBeforeNewWork). That is only as good as
+// cleat#4160 (recordEvent) and cleat#4315 (recordEventPersisted too). A failed write of a recorded event stops the session at its NEXT fresh host call (stopBeforeNewWork). That is only as good as
 // the claim that every host call which does new work consults it, and the recordEvent sites are where a new host call shows up. So every
 // function that records an event is either one that calls stopBeforeNewWork itself, or is listed here with the reason it does not need to.
 //
@@ -26,7 +26,66 @@ import (
 // the replay-to-fresh hand-off that reaches these without the check is cleat#4143 and cleat#4157, not this guard's subject. (cleat#4150 moved the
 // check INSIDE freshCall, freshCallWithHeartbeat, freshSideEffect (since moved onto step, cleat#4152) and freshPluginCallStreaming, and this list failed until their entries were removed.)
 var recordedEventSitesWithoutOwnStopCheck = map[string]string{
-	"step_dispatcher.go:Record": "DISPATCHER: reached only from a spec's Fresh, which step runs after it has applied stopBeforeNewWork to every effectEffect step; the one spec that is never refused, ReleaseLock (`Refuse: neverRefuse`), says why where neverRefuse is declared",
+	"step_dispatcher.go:RecordPersisted": "DISPATCHER: Record's twin for an event the store already made durable (the write-ahead path, recordEventPersisted, cleat#4315); its one production caller is the durable-call spec's Fresh (durablecalls.go), which step runs after it has applied stopBeforeNewWork, so it is reached under the same check as Record. freshCallWithIntent itself records nothing since cleat#4152: it hands the record back and the caller commits it here, so it has no entry of its own",
+	"step_dispatcher.go:Record":          "DISPATCHER: reached only from a spec's Fresh, which step runs after it has applied stopBeforeNewWork to every effectEffect step; the one spec that is never refused, ReleaseLock (`Refuse: neverRefuse`), says why where neverRefuse is declared",
+}
+
+// recordingSites reads one source file and returns how many of its functions record an event, how many of those call stopBeforeNewWork themselves, and the names of those that
+// do not. A function records an event when it calls recordEvent, or recordEventPersisted: the write-ahead path (callintent.go) records an event the STORE already made durable
+// and so must not flush it, which is why it has a name of its own, and why a scan for recordEvent alone left it outside the population (cleat#4315). The source is a parameter so
+// that a known-positive can be a few lines of text.
+func recordingSites(t *testing.T, fset *token.FileSet, name string, src any) (recording, withCheck int, withoutCheck []string) {
+	t.Helper()
+	af, err := parser.ParseFile(fset, name, src, 0)
+	if err != nil {
+		t.Fatalf("parsing %s: %v", name, err)
+	}
+	for _, d := range af.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Body == nil {
+			continue
+		}
+		records, stops := 0, 0
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if se, ok := c.Fun.(*ast.SelectorExpr); ok {
+					switch se.Sel.Name {
+					case "recordEvent", "recordEventPersisted":
+						records++
+					case "stopBeforeNewWork":
+						stops++
+					}
+				}
+			}
+			return true
+		})
+		if records == 0 {
+			continue
+		}
+		recording++
+		if stops == 0 {
+			withoutCheck = append(withoutCheck, name+":"+fd.Name.Name)
+		} else {
+			withCheck++
+		}
+	}
+	return recording, withCheck, withoutCheck
+}
+
+// KNOWN-POSITIVE for cleat#4315: a function whose only recording is through recordEventPersisted, with no stop and no entry, must be seen; and the same function that also
+// checks the stop must be seen as checking. A scan that reads only recordEvent reports neither.
+func TestTheRecordedEventScanSeesRecordEventPersisted(t *testing.T) {
+	fset := token.NewFileSet()
+	const unchecked = "package engine\nfunc (s *execSession) w() { s.recordEventPersisted(EventRecord{}, \"\") }\n"
+	recording, withCheck, without := recordingSites(t, fset, "synthetic.go", unchecked)
+	if recording != 1 || withCheck != 0 || len(without) != 1 || without[0] != "synthetic.go:w" {
+		t.Fatalf("a function recording through recordEventPersisted with no stop check: recording=%d withCheck=%d without=%v; want it counted and reported as unchecked", recording, withCheck, without)
+	}
+	const checked = "package engine\nfunc (s *execSession) v() { s.stopBeforeNewWork(); s.recordEventPersisted(EventRecord{}, \"\") }\n"
+	recording, withCheck, without = recordingSites(t, fset, "synthetic.go", checked)
+	if recording != 1 || withCheck != 1 || len(without) != 0 {
+		t.Fatalf("the same function that checks the stop: recording=%d withCheck=%d without=%v; want it counted as checking", recording, withCheck, without)
+	}
 }
 
 func TestEveryRecordedEventSiteIsClassified(t *testing.T) {
@@ -41,38 +100,11 @@ func TestEveryRecordedEventSiteIsClassified(t *testing.T) {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
 		}
-		af, err := parser.ParseFile(fset, f, nil, 0)
-		if err != nil {
-			t.Fatalf("parsing %s: %v", f, err)
-		}
-		for _, d := range af.Decls {
-			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Body == nil {
-				continue
-			}
-			records, stops := 0, 0
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
-				if c, ok := n.(*ast.CallExpr); ok {
-					if se, ok := c.Fun.(*ast.SelectorExpr); ok {
-						switch se.Sel.Name {
-						case "recordEvent":
-							records++
-						case "stopBeforeNewWork":
-							stops++
-						}
-					}
-				}
-				return true
-			})
-			if records == 0 {
-				continue
-			}
-			recording++
-			if stops == 0 {
-				withoutCheck[f+":"+fd.Name.Name] = true
-			} else {
-				withCheck++
-			}
+		r, w, without := recordingSites(t, fset, f, nil)
+		recording += r
+		withCheck += w
+		for _, k := range without {
+			withoutCheck[k] = true
 		}
 	}
 	// A scan that finds almost nothing is not a pass. This was a floor of 30 ("measured 2026-11-19: 34 recording functions, 12 without their own

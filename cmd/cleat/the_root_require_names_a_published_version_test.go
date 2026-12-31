@@ -83,7 +83,8 @@ var proxyRetryPauses = []time.Duration{2 * time.Second, 5 * time.Second}
 const proxyMaxRetryAfter = 10 * time.Second
 
 // askProxy returns the proxy's FIRST DEFINITE answer, retrying only what is not one: a transport error (no answer at all), a 5xx (the proxy saying it could
-// not answer) or a 429 (the proxy saying to come back later, transient by definition). A 200 and a 404 or 410 ("unknown revision") are definite and final; so
+// not answer), a 429 (the proxy saying to come back later, transient by definition) or a 408 (the server giving up waiting for the request: the same
+// class as the stall that motivated cleat#4264, cleat#4271). A 200 and a 404 or 410 ("unknown revision") are definite and final; so
 // is any other status below 500 (a 403, say), which is not retried because it says something about the request and not about the proxy's health.
 //
 // When a retried response carries a Retry-After in seconds, the next pause is the longer of the configured one and that, capped at maxRetryAfter. The
@@ -108,7 +109,7 @@ func askProxy(client *http.Client, url string, pauses []time.Duration, maxRetryA
 		} else {
 			code := resp.StatusCode
 			_ = resp.Body.Close()
-			if code < 500 && code != http.StatusTooManyRequests {
+			if code < 500 && code != http.StatusTooManyRequests && code != http.StatusRequestTimeout {
 				return code, attempts, nil
 			}
 			if secs, convErr := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); convErr == nil && secs > 0 {

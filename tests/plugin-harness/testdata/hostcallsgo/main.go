@@ -101,6 +101,12 @@ func recordUnwind(h cleat.HostCalls, rv any) {
 func observeRefusal(h cleat.HostCalls) {
 	defer func() {
 		if r := recover(); r != nil {
+			// Only the stop word counts as the refusal reaching the guest: the adapter panics with cleat.ErrSuspend itself (wasm/adapter_metadata.go).
+			// Any other panic is a different failure and is raised again, so it cannot be read as "panicked" (cleat#4304). The value is compared, not
+			// formatted: the workflow analyzer refuses err.Error() here (E008).
+			if r != cleat.ErrSuspend {
+				panic(r)
+			}
 			h.SetQueryState(refusedKey, "panicked")
 		}
 	}()

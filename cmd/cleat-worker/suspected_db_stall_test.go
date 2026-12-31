@@ -516,7 +516,10 @@ func TestReapOnceTreatsEachShardsProbeFailureIndependently(t *testing.T) {
 // The call returns after that read, so a reclaim seen while the clock AFTER the call is still before t0+bound is impossible for a reaper that honours
 // its bound, and is a real early reclaim. A reclaim seen at or after t0+bound is not evidence of anything: it is a legitimate one, and it ends this phase
 // (the next phase checks that reclaiming resumes). The check is therefore exactly as strong as the old one wherever the old one was right, and silent
-// only where the old one was racing. It cannot see an early reclaim by less than (first tick - t0), which is microseconds, not scheduling noise.
+// only where the old one was racing. It does NOT see every early reclaim, and the floor is not microseconds (cleat#4271): an early reclaim is seen only if some
+// tick's call ends before the deadline, ticks are about 2 ms apart (the sleep below), and the call has a tail of its own, so the floor is roughly
+// the tick spacing plus a call's tail, not (first tick - t0). Measured by cleat-review2 on cleat#4263: a reclaim 1 ms early was caught 3 of 5 times.
+// Blind to a reclaim that early, never wrong about one it flags: the soundness argument above is unaffected.
 //
 // beforeCall, when non-nil, runs between the loop's check and the call, on iteration i, and is told how long is left before the deadline: it is how a
 // test FORCES the delay the race needs.

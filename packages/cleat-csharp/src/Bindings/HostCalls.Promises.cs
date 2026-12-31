@@ -66,7 +66,12 @@ public sealed partial class HostCalls
             return new PromiseResult(outcome.AsResolved, false, false);
         if (outcome.Tag == IDurablePromisesImports.AwaitOutcome.Tags.Rejected)
             return new PromiseResult(outcome.AsRejected, false, true);
-        return new PromiseResult("", true, false);
+        // Only the third case is a timeout. Any other tag is a case a newer WIT added that this binding has not been taught, and
+        // reading it as "timed out" would hand the guest an answer the host never gave (cleat#4138 item 3; Python raises
+        // TypeError here).
+        if (outcome.Tag == IDurablePromisesImports.AwaitOutcome.Tags.TimedOut)
+            return new PromiseResult("", true, false);
+        throw new InvalidOperationException($"await_promise: unknown outcome tag {outcome.Tag}");
     }
 
     /// <summary>Settles a promise with a value.</summary>

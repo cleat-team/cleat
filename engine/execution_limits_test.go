@@ -285,7 +285,8 @@ var fenceBudgetBuildersRegisteredByTheirCaller = map[string]string{
 	"ExecuteComponentCGo": "reached only through Execute (backend_wasmtime.go), which registers the restart before it dispatches; its closure reads b.budget when it runs, so it restarts this builder's budget",
 }
 
-// fenceBuildersIn returns, for each function in src that assigns b.budget = newHostBudget(...), whether it also calls onLimitsRestart.
+// fenceBuildersIn returns, for each function in src that assigns b.budget = newHostBudget(...), whether it also calls onLimitsRestart as a top-level statement of its body.
+// A registration inside a branch is not "registers": it may never run (cleat#4299, see topLevelCallStatements).
 func fenceBuildersIn(t *testing.T, name, src string) map[string]bool {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
@@ -298,7 +299,7 @@ func fenceBuildersIn(t *testing.T, name, src string) map[string]bool {
 		if !ok || fn.Body == nil {
 			continue
 		}
-		builds, registers := false, false
+		builds := false
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.AssignStmt:
@@ -313,13 +314,10 @@ func fenceBuildersIn(t *testing.T, name, src string) map[string]bool {
 						}
 					}
 				}
-			case *ast.CallExpr:
-				if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "onLimitsRestart" {
-					registers = true
-				}
 			}
 			return true
 		})
+		registers := len(topLevelCallStatements(fn, "onLimitsRestart")) > 0
 		if builds {
 			out[fn.Name.Name] = registers
 		}
@@ -359,13 +357,16 @@ func TestEveryFunctionThatBuildsTheFenceBudgetRegistersItsRestartOrNamesWhyNot(t
 		}
 	}
 	// Negative controls: the scan must say "does not register" for a builder that does not, and "registers" for one that does.
-	const synthetic = "package engine\nfunc a(b *wasmtimeBackend) { b.budget = newHostBudget(nil, 0) }\nfunc c(b *wasmtimeBackend) { b.budget = newHostBudget(nil, 0); onLimitsRestart(nil, nil) }\nfunc d(b *wasmtimeBackend) { onLimitsRestart(nil, nil) }\n"
+	const synthetic = "package engine\nfunc a(b *wasmtimeBackend) { b.budget = newHostBudget(nil, 0) }\nfunc c(b *wasmtimeBackend) { b.budget = newHostBudget(nil, 0); onLimitsRestart(nil, nil) }\nfunc d(b *wasmtimeBackend) { onLimitsRestart(nil, nil) }\nfunc e(b *wasmtimeBackend) { b.budget = newHostBudget(nil, 0); if false { onLimitsRestart(nil, nil) } }\n"
 	got := fenceBuildersIn(t, "synthetic.go", synthetic)
 	if reg, ok := got["a"]; !ok || reg {
 		t.Errorf("scan control: a builder with no registration was reported as %v (seen=%v)", reg, ok)
 	}
 	if reg, ok := got["c"]; !ok || !reg {
 		t.Errorf("scan control: a builder that registers was reported as %v (seen=%v)", reg, ok)
+	}
+	if reg, ok := got["e"]; !ok || reg {
+		t.Errorf("scan control: a builder whose registration sits inside a branch was reported as %v (seen=%v): a registration that may never run is not a registration", reg, ok)
 	}
 	if _, ok := got["d"]; ok {
 		t.Error("scan control: a function that only registers was reported as a builder")
