@@ -201,7 +201,7 @@ func TestPythonDeferSegmentBodyFirstCallStopsOrAnswersAsTheHostDecides(t *testin
 					t.Errorf("suspended = %v, want %v", suspended, wantSusp)
 				}
 				if got := observe(); got != wantSt {
-					t.Errorf("the store holds %q afterwards, want %q", got, wantSt)
+					t.Errorf("the fake store was asked %q afterwards, want %q", got, wantSt)
 				}
 			})
 		}
