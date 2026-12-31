@@ -192,6 +192,67 @@ See [Credentials](../engine/credentials.go) for the full resolution logic.
 
 ---
 
+### Symptom: Worker exits at startup -- "schedule coverage configuration refused"
+
+The worker logs one error-level record with the message `schedule coverage configuration refused`,
+the text in the record's `error` attribute, and exits with status 1. It applies only when a coverage
+setting is present: with `--coverage-controller-url` empty, and neither alias flag set, nothing here
+runs. A `--migrate-only` run skips the check, so a deploy job that carries the controller's
+environment is not refused. `--coverage-controller-url` also reads `CLEAT_COVERAGE_CONTROLLER_URL`
+when the flag is empty.
+
+**Diagnosis: How to confirm**
+
+Find the `error` text in the worker log and look it up below. The checks run in this order and the
+first that fails is the one reported, so after fixing one, expect that another may follow.
+
+| `error` text | Cause | Fix |
+|---|---|---|
+| `--coverage-engine-alias requires --coverage-controller-url` | An alias flag is set and the controller URL is empty. | Set `--coverage-controller-url`, or remove the alias flag. |
+| `--coverage-plugin-alias requires --coverage-controller-url` | Same, for the plugin alias. | Same. |
+| `--coverage-enrollment-timeout must be positive` | The timeout is zero or negative. | Give a positive duration, or drop the flag (default 5m). |
+| `--coverage-controller-url is not supported with --driver=mysql: there is no coverage evidence schema for MySQL` | The coverage guard is PostgreSQL and SQL Server only. | Unset the URL on a MySQL worker. |
+| `--coverage-controller-url requires CLEAT_COVERAGE_ENROLLMENT_TOKEN` | The token variable is empty. It is read from the environment only, never a flag. | Export `CLEAT_COVERAGE_ENROLLMENT_TOKEN` (the controller's `CLEAT_COVERAGE_CONTROLLER_TOKEN`), then run again: a URL error below may follow, because an empty token is reported before the URL is checked. |
+| `--coverage-controller-url: the coverage controller URL is not a valid URL` | The value does not parse or has no host. | Give a full `https://host[:port]` URL. |
+| `--coverage-controller-url: the coverage controller URL must not carry credentials` | The URL has userinfo (`user:password@`). | Remove it; the token goes in the environment. |
+| `--coverage-controller-url: the coverage controller URL is plaintext http to a non-loopback host: use https, or front the controller with a TLS terminator` | `http://` to a host that is not `localhost` or a loopback address. | Use `https://`, or put a TLS terminator in front of the controller. |
+| `--coverage-controller-url: the coverage controller URL scheme must be http or https` | Another scheme. | Use `https://` (`http://` only to loopback). |
+| `--plugin-db with --coverage-controller-url requires --coverage-plugin-alias` | A split worker has no plugin alias. | Topology 1 below. |
+| `--coverage-plugin-alias requires --plugin-db` | A plugin alias without a plugin database. | Remove the flag, or add `--plugin-db`. |
+| `an unsharded --plugin-db worker with --coverage-controller-url requires --coverage-engine-alias` | A split, unsharded worker has no engine alias. | Topology 1 below. |
+| `--coverage-engine-alias is for an unsharded worker: a sharded worker's aliases are its shards-file names` | The engine alias is set with `--shards-file`. | Topology 2 below. |
+| `CLEAT_COVERAGE_ADMISSION_TOKEN is for a co-located worker (unsharded, no --plugin-db): a sharded or split worker can never hold positive coverage` | An admission token is set on a sharded or split worker. | Unset `CLEAT_COVERAGE_ADMISSION_TOKEN`. |
+| `CLEAT_COVERAGE_ADMISSION_TOKEN must differ from CLEAT_COVERAGE_ENROLLMENT_TOKEN` | The two tokens are equal. | Give the worker the lineage's own admission credential. |
+| `a co-located worker names its lineage with --coverage-engine-alias and proves it with CLEAT_COVERAGE_ADMISSION_TOKEN: set both or neither` | Only one of the two is set. | Topology 3 below. |
+
+The three topologies, which the last rows refer to:
+
+1. **Unsharded with `--plugin-db`:** `--coverage-engine-alias` and `--coverage-plugin-alias`, no
+   admission token.
+2. **Sharded (`--shards-file`):** no `--coverage-engine-alias` (the shard names in the file are the
+   aliases); `--coverage-plugin-alias` only with `--plugin-db`.
+3. **Co-located (unsharded, no `--plugin-db`):** `--coverage-engine-alias` and
+   `CLEAT_COVERAGE_ADMISSION_TOKEN` together, or neither. In this topology the alias is the
+   admission alias and nothing is enrolled.
+
+**The configuration passes and the worker still exits.** The next refusals are logged as
+`refusing to start (schedule coverage): <text>` and exit 1:
+
+| text begins | Cause and fix |
+|---|---|
+| `shard name "<name>" appears twice in the shards file` | Two shards share a name. Each shard needs one distinct controller alias; rename one in the shards file. |
+| `coverage evidence schema:` or `shard <name>: coverage evidence schema:` | The runtime role cannot read the coverage evidence tables, or they are missing. The text names the table and the SQLSTATE; migrate that database (`--migrate-only`) and check the runtime role's grants on the two evidence tables. |
+| `shard <name>: <N> core migration(s) pending: ...; run --migrate-only against this shard before starting a registry-aware worker` | That shard is behind. Run `cleat-worker --migrate-only` against it, then start the worker. |
+| `shard <name>: could not establish whether the schema is current` | The migration state could not be read from that shard; fix connectivity to it. |
+| `enrollment (shards): ...` or `enrollment (plugin): ...` | The controller refused or never committed. `coverage enrollment refused with HTTP 401: unauthorized` is a token the controller does not hold (it must equal the controller's `CLEAT_COVERAGE_CONTROLLER_TOKEN`). `HTTP 422` with a reason ending `alias is not in the controller's registry` is an alias missing from the controller's registry file. `coverage enrollment did not complete before the deadline; marks still pending for: ...` means the controller kept answering 502, 503 or 504, or could not be reached, for `--coverage-enrollment-timeout`; check the controller, its ledger and its database logins. |
+
+For these inner texts see [`--coverage-controller-url`](reference/worker-config.md#--coverage-controller-url);
+for the controller side, its flags, registry file and routes see the
+[Coverage Controller Reference](reference/coverage-controller.md), and for the design see
+[the schedule coverage guard](design/schedule-coverage-guard.md).
+
+---
+
 ### Symptom: PostgreSQL -- authentication failures
 
 ```
@@ -1004,4 +1065,5 @@ the `PanicError` type.
 | WASM sandbox and security | [Security Model](explanation/security-model.md) |
 | Worker configuration flags | [CLI Reference](reference/cli.md) |
 | Database schema | [Database Reference](reference/database-backends.md) |
+| Schedule coverage guard: worker flags and the controller | [Coverage Controller Reference](reference/coverage-controller.md) |
 | Testing workflows with replay | [Testing Workflows](how-to/test-workflows.md) |
