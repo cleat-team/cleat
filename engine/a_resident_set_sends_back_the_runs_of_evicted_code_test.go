@@ -129,12 +129,22 @@ func TestARunWhoseCodeWasEvictedBeforeItReachedItsSleepIsNotHeld(t *testing.T) {
 // needs the same mutex, then waits for the run to be parked and finds it. This row makes the callback launch the eviction at exactly that moment and wait for it. With the check
 // inside the critical section the eviction cannot finish while the callback is still running, so the run is parked and then sent back. With the check outside it (the mutant)
 // the eviction finishes first, finds nothing, and the run is held for good.
+//
+// TWO ROWS, because the 150 ms window below is a bet on timing (cleat#4294). Under load the eviction goroutine can be slow to start, so the mutant could outlast the window
+// and the run would still be sent back: that row can miss the defect, and never reports one that is not there. The deterministic row is the TryLock at the top of the callback:
+// the callback runs inside the check, and the check is in the critical section only if the set's mutex is already held, so a TryLock that SUCCEEDS proves the check ran outside
+// it, with no clock involved. The 150 ms interleaving stays as the behavioural row that shows what an outside check costs (a run held against code that is gone).
 func TestAnEvictionBetweenTheCacheCheckAndTheParkStillSendsTheRunBack(t *testing.T) {
 	clock := newFakeResidentClock(residentT)
 	set := newTestResidentSet(t, residentTestConfig(clock, nil))
 	evictDone := make(chan struct{})
 	var once sync.Once
 	set.codeCached = func(key string) bool {
+		// Deterministic row: the mutex is held by the caller whenever the check is inside the park's critical section. Nothing else takes it here, so a TryLock that succeeds means it was not held.
+		if set.mu.TryLock() {
+			set.mu.Unlock()
+			t.Error("the cache check ran outside the set's critical section: it is not held across the check and the park")
+		}
 		once.Do(func() {
 			go func() { set.EvictCode(key); close(evictDone) }()
 			select {

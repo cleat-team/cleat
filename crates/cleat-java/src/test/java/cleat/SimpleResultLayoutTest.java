@@ -98,13 +98,38 @@ class SimpleResultLayoutTest {
         assertEquals(canonical, res.getValue());
     }
 
+    /**
+     * The engine's {@code JsonParse} and {@code JsonStringify} refuse with a bare
+     * {@code packSimpleResult(1)}: error code 1 and length 0 (engine/lifecycle.go), so there
+     * is no host message to carry. A real failure is {@code err("")}. This test used to be
+     * named {@code aJsonErrorCarriesTheHostsMessage} and packed a length of 12, which the
+     * host does not send (cleat#4062). The fetch error row above pins the pass-through that
+     * does exist.
+     */
     @Test
-    void aJsonErrorCarriesTheHostsMessage() {
-        String msg = "invalid JSON";
-        CleatResult<String> res = HostCalls.simpleTextResult(packSimple(1, msg.length()), new Reader(msg));
+    void aJsonErrorFromTheHostIsBareSoItsMessageIsEmpty() {
+        Reader reader = new Reader("");
+        CleatResult<String> res = HostCalls.simpleTextResult(packSimple(1, 0), reader);
 
+        assertEquals(0, reader.asked.get());
         assertTrue(res.isErr());
-        assertEquals(msg, res.getError());
+        assertEquals("", res.getError());
+    }
+
+    /**
+     * The same literals as {@code TestPackSimpleResultLayoutIsPinned} in engine/, which pins
+     * them against {@code packSimpleResult} itself. The Java {@code packSimple} above is a
+     * copy of the formula, so on its own it would move with the engine and stay green
+     * (cleat#4062): the two tests agree through these constants.
+     */
+    static final long ENGINE_LEN51_OK = 0x0000003300000000L;
+
+    static final long ENGINE_BARE_ERR = 1L;
+
+    @Test
+    void packSimpleMatchesTheEnginesPinnedLayout() {
+        assertEquals(ENGINE_LEN51_OK, packSimple(0, 51));
+        assertEquals(ENGINE_BARE_ERR, packSimple(1, 0));
     }
 
     @Test

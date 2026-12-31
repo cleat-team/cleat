@@ -200,12 +200,14 @@ func libraryPrefixClashes(ctx context.Context, q libraryPrefixQueryer, d Dialect
 		// The procedure sets the connection's SESSION_CONTEXT tenant_id for each tenant it visits and puts
 		// the caller's back at the end and in CATCH. A client cancel is a TDS attention, which CATCH does not
 		// run on, so a call cancelled inside it leaves its last tenant in the SESSION (measured, cleat#3647).
-		// What keeps that from the next statement is go-mssqldb v1.11.2 resetting the session when
-		// database/sql reuses the connection, not this procedure, and
+		// What keeps that from the next statement is go-mssqldb resetting the session when database/sql
+		// reuses the connection, not this procedure (measured on v1.11.2 2026-10-31, re-run on the pinned
+		// v1.12.0 2026-12-31), and
 		// TestACancelledCallThatSetsTheSessionContextIsNotSeenByTheNextPoolUse is what notices if a driver
-		// bump loses it. Not covered, cleat#3647 stays open for each: the worker's HTTP handler end to end,
-		// how the tenant-scoped stores set their own context on a pooled connection, any other driver or
-		// pooler, and READ_COMMITTED_SNAPSHOT on.
+		// bump loses it. The worker's HTTP handler end to end and the tenant-scoped stores' own context on a
+		// pooled connection are pinned by cleat#3677 and cleat#3682. Not covered (unmeasured as of
+		// 2026-12-31, handed to cleat#5407 when cleat#3647 closed): any other driver or pooler,
+		// READ_COMMITTED_SNAPSHOT on, and code outside auth and engine.MSSQLStore that sets a session context.
 		query = `EXEC dbo.library_clashing_names @p1`
 	default:
 		return nil, nil

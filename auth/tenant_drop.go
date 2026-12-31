@@ -338,13 +338,14 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 		// r.Context()) is a TDS attention, CATCH does not run, the transaction rolls back and the dropped
 		// tenant stays in the SESSION (measured, cleat#3647). It runs as the application login, the one the
 		// tenant-scoped stores use. What keeps the stale value from the next statement is beginDropTx's
-		// release(), which discards a connection it cannot clear, and behind it go-mssqldb v1.11.2 resetting
+		// release(), which discards a connection it cannot clear, and behind it go-mssqldb (v1.11.2 when measured
+		// on 2026-10-31, v1.12.0 on 2026-12-31) resetting
 		// the session when database/sql reuses the connection. release() was not always a layer: it swallowed
 		// the clear's failure on exactly this path (cleat#3647).
 		// engine.TestACancelledCallThatSetsTheSessionContextIsNotSeenByTheNextPoolUse is what notices if a
 		// driver bump loses the reset, and TestAClientAbortDuringADropLeavesNoTenantOnThePool pins release().
-		// Not covered, cleat#3647 stays open for each: any other driver or pooler, and
-		// READ_COMMITTED_SNAPSHOT on.
+		// Not covered (unmeasured as of 2026-12-31, handed to cleat#5407 when cleat#3647 closed): any other
+		// driver or pooler, and READ_COMMITTED_SNAPSHOT on.
 		_, err = tx.ExecContext(ctx, `EXEC admin.drop_tenant @tenant_id = @p1`, req.TenantID.String())
 	}
 	if err != nil {

@@ -53,6 +53,13 @@ func IsRedrivableStatus(status string) bool {
 }
 
 // closedForGood is "settled and not redrivable": the statuses whose stored signals no run will ever read.
+//
+// The redrivable exclusion has two callers and decides something at only one of them (cleat#4352). At signalRefusal it is REDUNDANT: that is reached only after the delivery
+// statement wrote no row, and a redrivable run passes the statement's own status predicate, so it never arrives here; the exclusion there is defence in depth against that
+// predicate drifting from reReplayableStatuses. At cooperativeRefusal (settle_forward.go) it is LOAD-BEARING: `failed`, `terminated` and `dead_lettered` are settled
+// (isSettledStatus), and only `!IsRedrivableStatus` keeps a cooperative cancel to them accepted. Measured 2026-12-31 on SQL Server: with the exclusion removed,
+// TestACancelOrTerminateAnswersByHowTheChainEnded fails its failed, terminated and dead_lettered cooperative rows (both the end itself and an earlier run that continued into
+// it); the test needs a configured database, and runs no subtest without one. So do not delete it for being unreachable from signals.
 func closedForGood(status string) bool { return isSettledStatus(status) && !IsRedrivableStatus(status) }
 
 // Is makes errors.Is(err, ErrWorkflowNotOpen) true for every WorkflowNotOpenError.

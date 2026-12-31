@@ -118,6 +118,12 @@ func TestServerErrorsAreRetriedUntilTheProxyAnswers(t *testing.T) {
 	if err != nil || status != http.StatusOK || attempts != 3 || seen.Load() != 3 || len(slept) != 2 {
 		t.Fatalf("status %d, attempts %d, requests %d, err %v, slept %v; want 200 on the third attempt after two pauses", status, attempts, seen.Load(), err, slept)
 	}
+	// A 408 is the server giving up waiting for the request, the class of stall behind cleat#4264: retried, not a definite answer (cleat#4271).
+	srv, seen = stubProxy(t, http.StatusRequestTimeout, http.StatusOK)
+	status, attempts, err, slept = ask(t, srv, twoPauses...)
+	if err != nil || status != http.StatusOK || attempts != 2 || seen.Load() != 2 || len(slept) != 1 {
+		t.Fatalf("a 408 then 200: status %d, attempts %d, requests %d, err %v, slept %v; want 200 on the second attempt after one pause", status, attempts, seen.Load(), err, slept)
+	}
 }
 
 // A proxy that NEVER answers is bounded and FAILS: never a skip, never a pass. The first and the last cause are both reported when they differ.
@@ -127,6 +133,7 @@ func TestAProxyThatNeverAnswersFailsAfterTheBoundedAttempts(t *testing.T) {
 		"always a 503":     {http.StatusServiceUnavailable},
 		"a 502 then 503":   {http.StatusBadGateway, http.StatusServiceUnavailable},
 		"always a 429":     {http.StatusTooManyRequests},
+		"always a 408":     {http.StatusRequestTimeout},
 	} {
 		srv, seen := stubProxy(t, script...)
 		status, attempts, err, slept := ask(t, srv, twoPauses...)

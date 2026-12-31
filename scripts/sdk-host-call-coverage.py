@@ -295,7 +295,7 @@ def self_test() -> int:
         ("exact match", {"x": {"surface": 10, "covered": 8}}, None),
         ("covered rose (baseline lower)", {"x": {"surface": 10, "covered": 6}}, "coverage rose"),
         ("covered fell (baseline higher)", {"x": {"surface": 10, "covered": 9}}, "coverage fell"),
-        ("surface grew under it (covered equal)", {"x": {"surface": 7, "covered": 8}}, "the SDK surface is 10"),
+        ("surface grew under it (covered equal)", {"x": {"surface": 8, "covered": 8}}, "the SDK surface is 10"),
         ("surface shrank under it (covered equal)", {"x": {"surface": 13, "covered": 8}}, "the SDK surface is 10"),
         ("SDK missing from the baseline", {}, "not in the baseline"),
     ]
