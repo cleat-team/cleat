@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -34,6 +35,21 @@ type fakeDB struct {
 	usageErr error
 	execs    int // increments observed
 	execErr  error
+
+	// The history ceiling's fake (history_test.go). A tenant_quota read for
+	// resource "history_bytes" answers from histRow/histRowErr; every other
+	// resource keeps answering from quotaRow/quotaErr as before.
+	histRow    *quota
+	histRowErr error
+	histBytes  int64
+	histErr    error
+	histGate   chan struct{} // when set, a measurement blocks until it is closed or ctx ends
+	probeErr   error
+
+	mu          sync.Mutex
+	histQueries int
+	inFlight    int
+	maxInFlight int
 }
 
 func (f *fakeDB) Begin(context.Context) (plugin.PluginTx, error) { return nil, sql.ErrConnDone }
@@ -75,8 +91,26 @@ func (r *fakeRow) Scan(dest ...any) error {
 	return nil
 }
 
-func (f *fakeDB) QueryRow(_ context.Context, query string, _ ...any) plugin.RowScanner {
+func (f *fakeDB) QueryRow(ctx context.Context, query string, args ...any) plugin.RowScanner {
+	if strings.Contains(query, "WHERE 1 = 0") {
+		if f.probeErr != nil {
+			return &fakeRow{err: f.probeErr}
+		}
+		return &fakeRow{vals: []any{int64(0)}}
+	}
+	if strings.Contains(query, "FROM event_history") {
+		return f.measure(ctx)
+	}
 	if strings.Contains(query, "FROM tenant_quota ") || strings.Contains(query, "FROM tenant_quota\n") {
+		if len(args) == 2 && args[1] == ResourceHistoryBytes {
+			if f.histRowErr != nil {
+				return &fakeRow{err: f.histRowErr}
+			}
+			if f.histRow == nil {
+				return &fakeRow{err: sql.ErrNoRows}
+			}
+			return &fakeRow{vals: []any{f.histRow.limitCount, f.histRow.windowSeconds, f.histRow.enforce}}
+		}
 		if f.quotaErr != nil {
 			return &fakeRow{err: f.quotaErr}
 		}
@@ -247,4 +281,40 @@ func TestOnlyWorkflowStartIsMetered(t *testing.T) {
 			}
 		})
 	}
+}
+
+// measure answers the history measurement, counting it and optionally holding it
+// open on histGate.
+func (f *fakeDB) measure(ctx context.Context) plugin.RowScanner {
+	f.mu.Lock()
+	f.histQueries++
+	f.inFlight++
+	if f.inFlight > f.maxInFlight {
+		f.maxInFlight = f.inFlight
+	}
+	gate := f.histGate
+	histErr, histBytes := f.histErr, f.histBytes
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.inFlight--
+		f.mu.Unlock()
+	}()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return &fakeRow{err: ctx.Err()}
+		}
+	}
+	if histErr != nil {
+		return &fakeRow{err: histErr}
+	}
+	return &fakeRow{vals: []any{histBytes}}
+}
+
+func (f *fakeDB) queries() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.histQueries
 }

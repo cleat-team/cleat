@@ -889,6 +889,105 @@ or another role with its own isolation override.
 
 The file contents are expanded with `os.ExpandEnv` before parsing.
 
+#### Keys read by bundled plugins
+
+One JSON object serves every plugin, so these keys are prefixed. They are
+`--plugin-config` keys, not worker flags. A malformed value stops the worker
+(`plugin.ErrFatalMisconfiguration`) rather than falling back to a default; this
+holds for every key in the table, including the webhook one, whose plugin would
+otherwise be switched off and leave the worker running with no webhook ingest.
+
+| Key | Type | Default | `0` means | Refusal |
+|-----|------|---------|-----------|---------|
+| `webhook_ingest_max_sources_per_tenant` | int | `100` | no ceiling | `POST /ingest/sources` answers 429 naming the key and the limit |
+| `tenant_history_bytes_ceiling` | int (bytes) | `10737418240` (10 GiB) | no default ceiling | `POST /api/workflows/:name/start` answers 429, or 503 when the size cannot be measured |
+| `tenant_history_bytes_cache_seconds` | int, 0 to 86400 | `592` (`600` on SQL Server) | measure on every start | none |
+| `tenant_history_bytes_measure_timeout_seconds` | int, 1 to 86400 | `89` (`384` on SQL Server) | not allowed | a scan that takes longer is a 503; one start waits at most 45 s for it (503 with `Retry-After`) |
+
+**Registered webhooks.** The ceiling counts a tenant's live sources
+(`webhook_sources` rows with `deleted_at` unset). A create at or over it is
+refused before the signing secret is stored, so a refusal leaves nothing behind.
+The check and the insert are not atomic: concurrent creates can overshoot by the
+number in flight. There is no per-tenant override; the ceiling is the same for
+every tenant.
+
+**Stored history bytes.** What is counted, per tenant: the byte length of the
+twelve payload columns of every `event_history` row (`request`, `response`,
+`error`, `signal_payload`, `child_input`, `new_input`, `plugin_input`,
+`plugin_output`, `plugin_error`, `promise_result`, `promise_error`, `payload`),
+plus the compacted history that compaction moved out of `event_history`
+(`workflow_instances.compaction_state` on MySQL and SQL Server;
+`workflow_payloads.compaction_state` on PostgreSQL, for workflows that still have
+`event_history` rows). Identifier and metadata columns, workflow input, result and
+query state, row, index and TOAST overhead, and other plugins' tables are not
+counted. The unit is bytes of stored text, not on-disk size, and it differs by
+dialect: PostgreSQL and MySQL count UTF-8 bytes, SQL Server counts UTF-16 bytes (an
+ASCII character counts twice, so the same history reaches the ceiling about twice
+as soon there).
+
+A workflow **start** is refused when the tenant's measured history is at or over
+its ceiling. Workflows already running keep appending. This is a bound on starting
+more, not a hard cap: growth between measurements, running workflows, and every
+start that does not come through `POST /api/workflows/:name/start` (schedules,
+triggers, child workflows, continue-as-new, retries and re-runs) are not stopped,
+and on PostgreSQL compacted history whose workflow has no `event_history` rows
+left is not counted.
+
+A history ceiling that is in effect and cannot be checked **fails closed**: the
+start is refused with 503. This differs from the start-rate quota
+(`workflow_starts`), which still fails open. When no ceiling is in effect for a
+tenant (the key is `0`, or switched off below) and its `history_bytes` row cannot
+be read, the start is allowed with a warning, as the start-rate quota allows it.
+
+*Per-tenant override.* A `tenant_quota` row with `resource = 'history_bytes'`
+overrides the key for that tenant, whatever the key is, so `0` plus an enforced
+row still enforces that row. `limit_count` is the ceiling in bytes and
+`window_seconds` is ignored (the column still requires a positive value):
+
+    cleatctl --db <dsn> quota set --tenant <uuid> --resource history_bytes --limit-count 53687091200 --window-seconds 1 --enforce=true
+
+A row with `enforce` false **exempts** the tenant: it is not measured and not
+refused. A sharded worker (`--shards-file`, no `--plugin-db`) sets the row through
+`cleatctl`, not the admin API.
+
+*Boot.* With `tenant_history_bytes_ceiling` above `0` the plugin checks once at
+startup that `event_history` exists in the plugin database. A `--plugin-db`
+database has none. If the key is set explicitly the worker refuses to start; if the
+default is in effect it is switched off for that process with an ERROR log (a
+`history_bytes` row still applies and, being unmeasurable there, refuses starts
+with 503). Set the key to `0` to say that deliberately.
+
+*Cost.* A measurement is one aggregate query over that tenant's rows, cached per
+tenant for `tenant_history_bytes_cache_seconds`, shared by concurrent starts, run
+with its own deadline (`tenant_history_bytes_measure_timeout_seconds`) so a client
+that gives up does not discard it, and limited to two at a time per worker process
+so it cannot take more than two of the `--max-plugin-connections` pool. An older
+sample is served for up to five times the cache time (at most 3000 s, unless the
+cache time is itself longer) while one background refresh runs. After a query
+fails, that tenant is not queried again for the longer of the cache time and twice
+the timeout. A tenant whose scan takes longer than the timeout is refused with 503
+until the operator raises the timeout or exempts the tenant; the 503 body and the ERROR log name
+`tenant_history_bytes_measure_timeout_seconds`. A start itself waits for a measurement for at most 45 s, which
+is under the 60 s default of `--http-write-timeout` (a write timeout does not cancel the handler, it only drops
+the reply, so a longer wait would let a start run and then lose its response). When that wait runs out the start
+is refused with 503 and `Retry-After: 45`, and the scan keeps running on its own deadline and caches its result,
+so the retry is served from it; this is not counted as a failed measurement and starts no backoff. A worker run with
+`--http-write-timeout` below 45 s loses that margin for the difference. A panic inside a measurement is recovered
+and treated as a failed one. The two defaults come from timing
+a scan of a tenant at the default ceiling (measured 2026-12-31 on a development host, extrapolated
+from 100,000 and 300,000 rows of about 1 KB): about 13 s on PostgreSQL, at least 30 s on MySQL
+(a floor: the larger sample grew faster than linearly), and 128 s on SQL Server running as an
+emulated amd64 image, which is an upper bound and was not measured on native hardware. The defaults
+are per dialect for that reason: SQL Server's timeout is 384 s and its cache time 600 s; the other two
+dialects use 89 s and 592 s. A scan that is still longer than the timeout on your hardware is
+refused with 503 until you raise it. The default ceiling reads `tenant_quota`, and an unreadable
+`history_bytes` row therefore refuses the start (503) while the default ceiling is in effect; the
+start-rate check's own fail-open rule is unchanged.
+
+*A sharded worker under-counts.* Without `--plugin-db`, a `--shards-file` worker's
+plugin database is the admin shard, so other shards' history is not counted and the
+ceiling under-enforces. Set the key to `0` there, or accept it.
+
 ---
 
 ### --max-plugin-connections
