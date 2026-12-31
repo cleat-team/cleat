@@ -168,6 +168,10 @@ jobs:
         run: |
           set -o pipefail
           go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-go.json
+      - name: Stage the base commit's skip-budget script
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: Check the Go leg's skip budget
         if: always() && needs.edit-gate.outputs.skip != 'true'
         run: bash scripts/check-skip-budget.sh hostcalls/go hostcalls-go.json
@@ -233,6 +237,10 @@ jobs:
         run: |
           set -o pipefail
           go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-python.json
+      - name: Stage the base commit's skip-budget script
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: Check the Python leg's skip budget
         if: always() && needs.edit-gate.outputs.skip != 'true'
         run: bash scripts/check-skip-budget.sh hostcalls/python hostcalls-python.json
@@ -283,6 +291,10 @@ jobs:
         run: |
           set -o pipefail
           go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-java.json
+      - name: Stage the base commit's skip-budget script
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: Check the Java leg's skip budget
         if: always() && needs.edit-gate.outputs.skip != 'true'
         run: bash scripts/check-skip-budget.sh hostcalls/java hostcalls-java.json
@@ -328,6 +340,10 @@ jobs:
         run: |
           set -o pipefail
           go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-csharp.json
+      - name: Stage the base commit's skip-budget script
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: Check the C# leg's skip budget
         if: always() && needs.edit-gate.outputs.skip != 'true'
         run: bash scripts/check-skip-budget.sh hostcalls/csharp hostcalls-csharp.json
@@ -387,6 +403,10 @@ jobs:
         run: |
           set -o pipefail
           go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-typescript.json
+      - name: Stage the base commit's skip-budget script
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: Check the TypeScript leg's skip budget
         if: always() && needs.edit-gate.outputs.skip != 'true'
         run: bash scripts/check-skip-budget.sh hostcalls/typescript hostcalls-typescript.json
@@ -442,6 +462,10 @@ jobs:
         run: |
           set -o pipefail
           go test -count=1 -json -timeout 30m ./tests/hostcalls/... 2>&1 | tee hostcalls-rust.json
+      - name: Stage the base commit's skip-budget script
+        if: always() && needs.edit-gate.outputs.skip != 'true'
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: Check the Rust leg's skip budget
         if: always() && needs.edit-gate.outputs.skip != 'true'
         run: bash scripts/check-skip-budget.sh hostcalls/rust hostcalls-rust.json

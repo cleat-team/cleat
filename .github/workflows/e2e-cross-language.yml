@@ -541,6 +541,10 @@ jobs:
           go test -count=1 -short=false -timeout=15m -json \
             ./... 2>&1 | tee ../../cross-language-report.json
 
+      - name: Stage the base commit's skip-budget script
+        if: always() && matrix.shard == 1
+        uses: ./.github/actions/skip-budget-from-base
+
       # 0, and the number is the point: every test in that suite needs cargo and
       # the wasm32-wasip1 target, which this job installs above. A skip here
       # means the toolchain setup stopped working and the suite quietly went

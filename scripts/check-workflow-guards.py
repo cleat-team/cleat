@@ -87,6 +87,14 @@ a session to find one instance of by hand:
      run (cleat#3936).  The guard requires the start period and a 60s floor; it
      does not police the retry count, because 60s plus the existing retries
      already exceeds the measured boot.
+  11. The skip scripts that JUDGE a run are the BASE commit's, not the PR's
+     (cleat#5345). check-skip-budget.sh and check-skips.sh read their ledger
+     and baseline from their own location, so a PR that loosened either would
+     pass its own check. Every job that runs one stages the base commit's copy
+     over the PR's path first (a composite action, or an in-step copy where the
+     job already holds a `trusted` checkout), with the `if` of the step it
+     serves and a fail-closed order; the action itself is checked too. The
+     `--self-test` runs stay on the PR's copy: that is what tests a change.
 
 Design note, since it is the whole point of the exercise: this script FAILS on
 anything it cannot analyse rather than passing.  A matrix it cannot expand, an
@@ -2382,6 +2390,166 @@ jobs:
     trust("KNOWN-POSITIVE G5: no trusted checkout at all", "tier1-gate.yml",
           umbrella.replace("path: trusted", "path: other"), ["G5"])
 
+    # --- which copy of a skip script judges (cleat#5345, S1-S4) ---------------
+    # Each rule gets a known-positive that must name it and a known-negative of the shape the tree ships. The finding
+    # TEXT is asserted: a second, correct rule could otherwise supply the finding that makes a case pass.
+    good_skip = """
+jobs:
+  a:
+    steps:
+      - uses: actions/checkout@v7
+      - name: Stage
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        uses: ./.github/actions/skip-budget-from-base
+      - name: Skip budget
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: scripts/check-skip-budget.sh a a.json
+      - name: Skip budget two
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          echo hi
+          bash scripts/check-skip-budget.sh a2 b.json
+  b:
+    steps:
+      - uses: actions/checkout@v7
+      - name: Stage
+        uses: ./.github/actions/skip-budget-from-base
+      - name: Skip budget
+        working-directory: sub
+        run: ${{ github.workspace }}/scripts/check-skip-budget.sh b b.json
+      - name: Self-test is not judged and names the script without running it
+        run: |
+          # scripts/check-skip-budget.sh x.json would be refused, but a comment is not a command
+          echo "see scripts/check-skip-budget.sh"
+          cp trusted/scripts/x scripts/check-skip-budget.sh
+"""
+    good_tier1 = """
+jobs:
+  tier1:
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+          path: trusted
+      - name: Skip budget
+        run: |
+          set -uo pipefail
+          rm -f scripts/check-skip-budget.sh
+          install -m 0755 trusted/scripts/check-skip-budget.sh scripts/check-skip-budget.sh || {
+            echo "::error::x"
+            exit 2
+          }
+          scripts/check-skip-budget.sh t t.json
+"""
+    good_lint = """
+jobs:
+  lint:
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+          path: trusted
+      - name: Conditional-skip guard
+        run: |
+          bash -e <<'EOF' || echo "x" >> "$F"
+          scripts/check-skips.sh --self-test
+          staged=(scripts/check-skips.sh scripts/check-skip-ledger-engine-coverage.py)
+          trap 'git checkout HEAD -- "${staged[@]}"; git diff --quiet HEAD -- "${staged[@]}" || exit 1' EXIT
+          for f in "${staged[@]}"; do
+            cp -p "trusted/$f" "$f"
+          done
+          scripts/check-skips.sh
+          EOF
+"""
+    good_action = """
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        cat > "$GITHUB_WORKSPACE/scripts/check-skip-budget.sh" <<'STUB'
+        exit 2
+        STUB
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+        path: trusted
+        persist-credentials: false
+        sparse-checkout: scripts
+    - shell: bash
+      run: install -m 0755 "$GITHUB_WORKSPACE/trusted/scripts/check-skip-budget.sh" "$GITHUB_WORKSPACE/scripts/check-skip-budget.sh"
+"""
+
+    def skipjudge(label: str, text: str, want: list[str]):
+        nonlocal cases
+        cases += 1
+        got = find_skip_script_violations(".github/workflows/x.yml", yaml.safe_load(text))
+        joined = "\n".join(got)
+        if want:
+            missing = [w for w in want if w not in joined]
+            if not got or missing:
+                failures.append(f"{label}: want a finding naming {want}; got {got}")
+        elif got:
+            failures.append(f"{label}: want no finding; got {got}")
+
+    def skipaction(label: str, text: str, want: list[str]):
+        nonlocal cases
+        cases += 1
+        got = find_skip_action_violations(yaml.safe_load(text))
+        joined = "\n".join(got)
+        if want:
+            missing = [w for w in want if w not in joined]
+            if not got or missing:
+                failures.append(f"{label}: want a finding naming {want}; got {got}")
+        elif got:
+            failures.append(f"{label}: want no finding; got {got}")
+
+    skipjudge("KNOWN-NEGATIVE (S1): action jobs, with and without an `if`, three call forms", good_skip, [])
+    skipjudge("KNOWN-NEGATIVE (S1): the in-step form the tier1 umbrella ships", good_tier1, [])
+    skipjudge("KNOWN-NEGATIVE (S2): the form the Lint job ships", good_lint, [])
+    skipjudge("KNOWN-POSITIVE S1: a job with a budget step and no stage step", good_skip.replace(
+        "      - name: Stage\n        uses: ./.github/actions/skip-budget-from-base\n", ""), ["S1", "job 'b'", "nothing before it"])
+    skipjudge("KNOWN-POSITIVE S1: the stage step's `if` differs", good_skip.replace(
+        "      - name: Stage\n        uses:", "      - name: Stage\n        if: always()\n        uses:"), ["S1", "job 'b'", "must match"])
+    skipjudge("KNOWN-POSITIVE S1: a root checkout between the stage and the budget", good_skip.replace(
+        "      - name: Skip budget\n        working-directory: sub",
+        "      - uses: actions/checkout@v7\n      - name: Skip budget\n        working-directory: sub"), ["S1", "job 'b'", "workspace root"])
+    skipjudge("KNOWN-POSITIVE S1: `bash scripts/...` with no stage", good_skip.replace(
+        "        uses: ./.github/actions/skip-budget-from-base\n      - name: Skip budget\n        if: always() && (needs.edit-gate.outputs.skip != 'true')\n        run: scripts",
+        "        run: echo\n      - name: Skip budget\n        if: always() && (needs.edit-gate.outputs.skip != 'true')\n        run: scripts"),
+        ["S1", "job 'a'"])
+    skipjudge("KNOWN-POSITIVE S1: the `${{ github.workspace }}` form with no stage", good_skip.replace(
+        "      - name: Stage\n        uses: ./.github/actions/skip-budget-from-base\n", ""), ["S1", "job 'b'"])
+    skipjudge("KNOWN-POSITIVE S1: the in-step copy has no `|| ... exit`", good_tier1.replace(
+        " || {\n            echo \"::error::x\"\n            exit 2\n          }", ""), ["S1", "exit 2"])
+    skipjudge("KNOWN-POSITIVE S1: the in-step copy without a trusted checkout", good_tier1.replace("path: trusted", "path: other"), ["S1"])
+    skipjudge("KNOWN-POSITIVE S2: the copy runs before the --self-test", good_lint.replace(
+        "          scripts/check-skips.sh --self-test\n", "").replace(
+        "          scripts/check-skips.sh\n", "          scripts/check-skips.sh --self-test\n          scripts/check-skips.sh\n"),
+        ["S2", "--self-test runs after the copy"])
+    skipjudge("KNOWN-POSITIVE S2: no restore verification", good_lint.replace("git diff --quiet HEAD --", "true"), ["S2", "restored"])
+    skipjudge("KNOWN-POSITIVE S2: only check-skips.sh is staged", good_lint.replace(
+        "staged=(scripts/check-skips.sh scripts/check-skip-ledger-engine-coverage.py)", "staged=(scripts/check-skips.sh)"),
+        ["S2", "check-skip-ledger-engine-coverage.py"])
+    skipjudge("KNOWN-POSITIVE S2: no trusted checkout", good_lint.replace("path: trusted", "path: other"), ["S2", "trusted"])
+    skipjudge("KNOWN-POSITIVE S4: the action in a job with its own trusted checkout", good_skip.replace(
+        "  b:\n    steps:\n      - uses: actions/checkout@v7\n",
+        "  b:\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          path: trusted\n"), ["S4", "empties"])
+    skipjudge("KNOWN-POSITIVE S4: the action in a job that self-tests the budget script", good_skip.replace(
+        "          echo hi\n", "          scripts/check-skip-budget.sh --self-test\n"), ["S4", "self-tests"])
+    skipaction("KNOWN-NEGATIVE (S3): the action as shipped", good_action, [])
+    skipaction("KNOWN-POSITIVE S3: the checkout's ref is the run's own commit", good_action.replace(
+        "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}", "${{ github.sha }}"), ["S3", "stage the PR's own script"])
+    skipaction("KNOWN-POSITIVE S3: no stub step", good_action.replace("exit 2", "exit 0"), ["S3", "stub"])
+    skipaction("KNOWN-POSITIVE S3: the stub comes after the checkout", yaml.safe_dump(
+        {"runs": {"using": "composite", "steps": list(reversed(yaml.safe_load(good_action)["runs"]["steps"][:2])) +
+                  yaml.safe_load(good_action)["runs"]["steps"][2:]}}), ["S3", "BEFORE"])
+    skipaction("KNOWN-POSITIVE S3: credentials are persisted", good_action.replace("persist-credentials: false", "persist-credentials: true"), ["S3", "persist-credentials"])
+    skipaction("KNOWN-POSITIVE S3: a run step with no shell", good_action.replace("    - shell: bash\n      run: install", "    - run: install"), ["S3", "shell"])
+    skipaction("KNOWN-POSITIVE S3: the action is unreadable", "runs: {}", ["S3", "readable"])
+
     # WIRING. Every case above calls the finder helpers directly, so deleting a
     # guard's call from main() leaves this self-test green AND the real-tree run
     # clean with a violation planted -- "a mechanism wired to nothing reads as
@@ -2675,6 +2843,172 @@ def guard_edit_gate_trust(errors) -> None:
         errors.extend(find_edit_gate_trust_violations(path, doc))
 
 
+# cleat#5345: WHICH COPY OF A SKIP SCRIPT JUDGES. check-skip-budget.sh and check-skips.sh find their ledger and
+# baseline from their OWN location, so the base commit's code can only read the PR's data from the PR's path:
+# the judging step is preceded by a stage that copies the base copy there. The rules, one finding text each:
+#   S1 every judged check-skip-budget.sh call is covered by an earlier step in the same job that uses the stage
+#      action with the same `if`, with no checkout at the workspace root between them (it would put the PR's script
+#      back); or by an in-step copy from a `trusted` checkout of VERDICT_BASE_REF with `|| ... exit` on the copy
+#      (a `run:` without `-e` would otherwise fall through to the PR's script);
+#   S2 every judged check-skips.sh call copies BOTH it and its helper from a `trusted` checkout first, restores
+#      the PR's copies (`git diff --quiet HEAD --`), and keeps its own --self-test BEFORE the copy;
+#   S3 the stage action is stub, then base checkout (VERDICT_BASE_REF, `trusted`, no credentials, sparse
+#      `scripts`), then copy -- so a failed checkout leaves the stub, which exits 2;
+#   S4 the stage action is not used in a job that has its own `trusted` checkout (it empties it) or that
+#      self-tests the budget script (the self-test belongs on the PR's copy, which the stage replaces).
+SKIP_STAGE_ACTION = "./.github/actions/skip-budget-from-base"
+SKIP_STAGE_ACTION_FILE = ".github/actions/skip-budget-from-base/action.yml"
+# A command position: start of line, after `;`/`&`/`|`, after `$(`, or after `bash`. Anything else -- an argument of
+# `cp`/`rm`/`install`, text inside an `echo` -- names the script without running it.
+_SKIP_CMD = r"(?:^[ \t]*|[;&|]\s*|\$\(\s*|\bbash\s+)(?:\$\{\{\s*github\.workspace\s*\}\}/)?"
+_SKIP_BUDGET_CALL_RE = re.compile(_SKIP_CMD + r"scripts/check-skip-budget\.sh\b(?![ \t]+--self-test)", re.M)
+_SKIPS_CALL_RE = re.compile(_SKIP_CMD + r"scripts/check-skips\.sh\b(?![ \t]+--(?:self-test|list|update))", re.M)
+_SKIPS_SELFTEST_RE = re.compile(_SKIP_CMD + r"scripts/check-skips\.sh[ \t]+--self-test\b", re.M)
+_SKIP_BUDGET_SELFTEST_RE = re.compile(_SKIP_CMD + r"scripts/check-skip-budget\.sh[ \t]+--self-test\b", re.M)
+_SKIP_COPY_RE = re.compile(r"\b(?:cp|install)\b[^\n]*\btrusted/")
+_SKIP_BUDGET_COPY_RE = re.compile(
+    r"\b(?:cp|install)\b[^\n]*\btrusted/scripts/check-skip-budget\.sh\s+scripts/check-skip-budget\.sh\s*\|\|\s*\{[^}]*\bexit\b")
+SKIP_STAGED_FILES = ("scripts/check-skips.sh", "scripts/check-skip-ledger-engine-coverage.py")
+
+
+def _norm_if(step: dict) -> str:
+    return " ".join(str(step.get("if") if step.get("if") is not None else "").split())
+
+
+def _is_checkout(step: dict) -> bool:
+    return str(step.get("uses") or "").startswith("actions/checkout")
+
+
+def _checkout_path(step: dict) -> str:
+    return str((step.get("with") or {}).get("path") or "")
+
+
+def _has_trusted_base_checkout(steps: list, k: int) -> bool:
+    return any(_is_checkout(st) and _checkout_path(st) == "trusted"
+               and str((st.get("with") or {}).get("ref") or "") == VERDICT_BASE_REF for st in steps[:k])
+
+
+def find_skip_script_violations(path: str, doc: dict) -> list[str]:
+    errors: list[str] = []
+    for job_id, job in (doc.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            continue
+        steps = [st if isinstance(st, dict) else {} for st in (job.get("steps") or [])]
+        texts = [joined_shell(st.get("run") or "") for st in steps]
+        for k, st in enumerate(steps):
+            where = f"{path}: job '{job_id}' step {k} ({st.get('name') or 'unnamed'})"
+            text = texts[k]
+            m = _SKIP_BUDGET_CALL_RE.search(text)
+            if m:
+                covered, why = False, "nothing before it stages the base commit's script"
+                for i in range(k):
+                    if steps[i].get("uses") != SKIP_STAGE_ACTION:
+                        continue
+                    if _norm_if(steps[i]) != _norm_if(st):
+                        why = (f"the stage step {i} has `if: {_norm_if(steps[i])}` but this step has "
+                               f"`if: {_norm_if(st)}`: the two must match, or this one can run unstaged")
+                    elif any(_is_checkout(x) and _checkout_path(x) in ("", ".") for x in steps[i + 1:k + 1]):
+                        why = f"a checkout at the workspace root between the stage step {i} and this one puts the PR's script back"
+                    else:
+                        covered = True
+                        break
+                if not covered and _SKIP_BUDGET_COPY_RE.search(text[:m.start()]) and _has_trusted_base_checkout(steps, k):
+                    covered = True
+                if not covered:
+                    errors.append(f"{where} runs the skip-budget script from the PR's tree: {why}. Judge with the base "
+                                  f"commit's copy: `uses: {SKIP_STAGE_ACTION}` before it with the same `if`, or, in a job "
+                                  f"holding a `trusted` checkout of the base, a copy into scripts/ ending `|| {{ ...; exit 2; }}` (cleat#5345, S1)")
+            m = _SKIPS_CALL_RE.search(text)
+            if m:
+                before = text[:m.start()]
+                problems = []
+                if not _has_trusted_base_checkout(steps, k):
+                    problems.append("no earlier checkout at path `trusted` of the base commit")
+                copy = _SKIP_COPY_RE.search(before)
+                if not copy:
+                    problems.append("no copy from `trusted/` before the call")
+                for f in SKIP_STAGED_FILES:
+                    if f not in before:
+                        problems.append(f"{f} is not among the files copied before the call")
+                if "git diff --quiet HEAD --" not in text:
+                    problems.append("nothing verifies the PR's copies were restored (`git diff --quiet HEAD --`)")
+                for st_m in _SKIPS_SELFTEST_RE.finditer(text):
+                    if not copy or st_m.start() > copy.start():
+                        problems.append("its --self-test runs after the copy, so it tests the base commit's script, not the PR's")
+                if problems:
+                    errors.append(f"{where} runs check-skips.sh without judging by the base commit's copy: "
+                                  f"{'; '.join(problems)} (cleat#5345, S2)")
+        if any(st.get("uses") == SKIP_STAGE_ACTION for st in steps):
+            for k, st in enumerate(steps):
+                if _is_checkout(st) and _checkout_path(st) == "trusted":
+                    errors.append(f"{path}: job '{job_id}' uses the skip-budget stage action and has its own `trusted` "
+                                  f"checkout at step {k}: the action empties that directory (cleat#5345, S4)")
+                if _SKIP_BUDGET_SELFTEST_RE.search(texts[k]):
+                    errors.append(f"{path}: job '{job_id}' uses the skip-budget stage action and self-tests the budget "
+                                  f"script at step {k}: the stage replaces the PR's copy that self-test is for (cleat#5345, S4)")
+    return errors
+
+
+def find_skip_action_violations(action: object) -> list[str]:
+    """S3: the stage action's shape, from its parsed YAML. Anything it cannot read is a finding (fail closed)."""
+    f = SKIP_STAGE_ACTION_FILE
+    steps = ((action or {}).get("runs") or {}).get("steps") if isinstance(action, dict) else None
+    if not isinstance(steps, list) or not steps or not all(isinstance(s, dict) for s in steps):
+        return [f"{f}: has no readable `runs.steps`, so the stage cannot be checked (cleat#5345, S3)"]
+    out: list[str] = []
+    stub = next((i for i, s in enumerate(steps) if "scripts/check-skip-budget.sh" in str(s.get("run") or "")
+                 and re.search(r"\bexit 2\b", str(s.get("run") or "")) and "trusted/" not in str(s.get("run") or "")), None)
+    co = next((i for i, s in enumerate(steps) if _is_checkout(s)), None)
+    cp = next((i for i, s in enumerate(steps) if re.search(r"\b(?:cp|install)\b", joined_shell(s.get("run") or ""))
+               and "trusted/scripts/check-skip-budget.sh" in joined_shell(s.get("run") or "")), None)
+    if stub is None:
+        out.append(f"{f}: no step overwrites the PR's script with a stub that exits 2, so a failed checkout would judge with the PR's copy (cleat#5345, S3)")
+    if co is None:
+        out.append(f"{f}: no checkout step (cleat#5345, S3)")
+    else:
+        w = steps[co].get("with") or {}
+        if str(w.get("ref") or "") != VERDICT_BASE_REF:
+            out.append(f"{f}: the checkout's ref is {w.get('ref')!r}, not `{VERDICT_BASE_REF}`: it would stage the PR's own script (cleat#5345, S3)")
+        if str(w.get("path") or "") != "trusted":
+            out.append(f"{f}: the checkout's path is {w.get('path')!r}, not `trusted` (cleat#5345, S3)")
+        if w.get("persist-credentials") not in (False, "false"):
+            out.append(f"{f}: the checkout does not set `persist-credentials: false` (cleat#5345, S3)")
+        if str(w.get("sparse-checkout") or "").split() != ["scripts"]:
+            out.append(f"{f}: the checkout's sparse-checkout is {w.get('sparse-checkout')!r}, not `scripts` (cleat#5345, S3)")
+    if cp is None:
+        out.append(f"{f}: no step copies trusted/scripts/check-skip-budget.sh into place (cleat#5345, S3)")
+    if stub is not None and co is not None and not stub < co:
+        out.append(f"{f}: the stub step must come BEFORE the checkout, or a failed checkout leaves the PR's copy (cleat#5345, S3)")
+    if co is not None and cp is not None and not co < cp:
+        out.append(f"{f}: the copy must come after the checkout (cleat#5345, S3)")
+    for i, s in enumerate(steps):
+        if s.get("run") is not None and not s.get("shell"):
+            out.append(f"{f}: step {i} has `run:` and no `shell:`, which GitHub rejects in a composite action (cleat#5345, S3)")
+    return out
+
+
+def guard_skip_scripts_from_base(errors) -> None:
+    """The skip scripts that judge a run are the BASE commit's (cleat#5345), and the action that stages one is sound."""
+    used = False
+    for path in workflow_files():
+        try:
+            doc = load(path)
+        except (Unexpandable, yaml.YAMLError):
+            continue  # already reported by another guard
+        errors.extend(find_skip_script_violations(path, doc))
+        used = used or any(isinstance(st, dict) and st.get("uses") == SKIP_STAGE_ACTION
+                           for job in (doc.get("jobs") or {}).values() if isinstance(job, dict)
+                           for st in (job.get("steps") or []))
+    if used:
+        try:
+            with open(SKIP_STAGE_ACTION_FILE, encoding="utf-8") as handle:
+                action = yaml.safe_load(handle)
+        except (OSError, yaml.YAMLError) as exc:
+            errors.append(f"{SKIP_STAGE_ACTION_FILE}: workflows use it and it cannot be read: {exc} (cleat#5345, S3)")
+            return
+        errors.extend(find_skip_action_violations(action))
+
+
 def guard_edit_gate_dependents(errors) -> None:
     """A workflow's jobs must implement the PR-edit gate the same way twice.
 
@@ -2763,6 +3097,7 @@ def main() -> int:
     guard_mysql_health_start_period(errors)
     guard_edit_gate_dependents(errors)
     guard_edit_gate_trust(errors)
+    guard_skip_scripts_from_base(errors)
     guard_wasmtime_prepare_follows_setup_go(errors)
     guard_fetch_wasm_tools_is_pinned(errors)
 

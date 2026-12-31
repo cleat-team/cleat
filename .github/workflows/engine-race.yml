@@ -168,6 +168,10 @@ jobs:
             -skip '^(TestMySQLTenantScopedTablesAreQueriedWithATenantPredicate|TestMSSQLTenantScopedTablesAreQueriedWithATenantPredicate)$' \
             -json ./engine/... 2>&1 | tee test-report.json
 
+      - name: Stage the base commit's skip-budget script
+        if: always()
+        uses: ./.github/actions/skip-budget-from-base
+
       # Same job-key ('test-go/engine') the removed ci.yml matrix entry used,
       # deliberately: scripts/skip-ledger.d/'s existing test-go/engine lines
       # were written against that key, and moving the job must not silently

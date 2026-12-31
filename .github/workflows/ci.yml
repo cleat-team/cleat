@@ -566,6 +566,19 @@ jobs:
             --config .gitleaks.toml --no-banner --exit-code 1
           LINT_GUARD_EOF
 
+      # cleat#5345: the guard below JUDGES with the BASE commit's check-skips.sh (and the
+      # helper it calls), so a PR that loosens either cannot pass its own check. Same
+      # checkout as tier1-gate.yml's verdict step (cleat#5254). Its `if` is the one every
+      # Lint step needs (cleat#2895), which is why it is written out here.
+      - name: Check out the base commit's scripts
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+          path: trusted
+          persist-credentials: false
+          sparse-checkout: scripts
+
       # A t.Skip is reported by `go test` as neither a pass nor a failure, and
       # so is read as a pass. That mechanism hid four separate defects found in
       # one session: a Postgres service with no published port (twice), a
@@ -589,6 +602,33 @@ jobs:
         run: |
           bash -e <<'LINT_GUARD_EOF' || echo "Conditional-skip guard" >> "$LINT_FAILURES_FILE"
           scripts/check-skips.sh --self-test
+          # cleat#5345: the self-test above is the PR's copy -- that is what tests a change to the
+          # script. The judging run below is the BASE commit's copy, staged over the PR's path
+          # because the script finds scripts/skip-baseline.txt, the ledger and the test sources
+          # from its own location (run from trusted/, it would read the base's baseline). The
+          # PR's copies are put back from HEAD afterwards, and the step fails if that does not
+          # leave them identical: later Lint steps (shellcheck, the budget self-test) test them.
+          staged=(scripts/check-skips.sh scripts/check-skip-ledger-engine-coverage.py)
+          restore_pr_scripts() {
+            status=$?
+            git checkout HEAD -- "${staged[@]}" || status=1
+            git diff --quiet HEAD -- "${staged[@]}" || status=1
+            exit "$status"
+          }
+          trap restore_pr_scripts EXIT
+          for f in "${staged[@]}"; do
+            if [ ! -f "trusted/$f" ]; then
+              echo "::error title=Conditional-skip guard UNMEASURED::the base commit has no $f to judge with -- this is a failure of the check, not a finding about the tree"
+              exit 2
+            fi
+          done
+          for f in "${staged[@]}"; do
+            rm -f "$f"
+            cp -p "trusted/$f" "$f"
+          done
+          # Empty trusted/ before the scan (it walks the whole tree) but keep .git, which the
+          # checkout action's post step reads to clean up after itself.
+          find trusted -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           scripts/check-skips.sh
           LINT_GUARD_EOF
 
@@ -3787,6 +3827,10 @@ jobs:
           # the slower of the two per test.
           go test -race -count=1 -timeout 30m ${{ matrix.package.flags }} -json ${{ matrix.package.path }} 2>&1 | tee test-report.json
 
+      - name: Stage the base commit's skip-budget script
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        uses: ./.github/actions/skip-budget-from-base
+
       - name: Skip budget
         if: always() && (needs.edit-gate.outputs.skip != 'true')
         working-directory: ${{ matrix.package.dir || '.' }}
@@ -4301,6 +4345,10 @@ jobs:
             echo "OK: $leg, $(grep -c . sel.txt) test(s) across $of shard(s)"
           done
 
+      - name: Stage the base commit's skip-budget script
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        uses: ./.github/actions/skip-budget-from-base
+
       # The budget is the job's, not a leg's: scripts/skip-ledger.tsv declares
       # how many skips `test-go/commands` may see, and each leg sees only part
       # of them -- checked per leg, every line whose test lives on the other leg
@@ -4646,6 +4694,10 @@ jobs:
             exit 1
           fi
           echo "OK: $(grep -c . assigned.txt) tests, each run by exactly one shard"
+
+      - name: Stage the base commit's skip-budget script
+        if: ${{ (always()) && steps.shard_paths.outputs.mode != 'skipped' }}
+        uses: ./.github/actions/skip-budget-from-base
 
       # Over the union for the same reason the commands aggregate gives: a
       # ledger line declares how many skips `test-go/crash` may see, and each
@@ -5042,6 +5094,10 @@ jobs:
       - name: Collect wasm test report
         if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.ci_paths.outputs.run != 'false' }}
         run: go test -json -count=1 ./wasm/... > fuzz-report.json 2>&1
+
+      - name: Stage the base commit's skip-budget script
+        if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.ci_paths.outputs.run != 'false' }}
+        uses: ./.github/actions/skip-budget-from-base
 
       - name: Skip budget
         if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.ci_paths.outputs.run != 'false' }}
@@ -6048,6 +6104,10 @@ jobs:
         run: |
           set -o pipefail
           go test -count=1 -timeout=300s -json ./tests/exhaustion/... 2>&1 | tee exhaustion-report.json
+
+      - name: Stage the base commit's skip-budget script
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        uses: ./.github/actions/skip-budget-from-base
 
       - name: Skip budget — resource exhaustion
         if: always() && (needs.edit-gate.outputs.skip != 'true')
