@@ -35,8 +35,13 @@ type fakeConnector struct {
 	extVersion string
 	// extSchema is the schema it is in; "" means one on the search_path.
 	extSchema string
-	// execs records every statement that reached ExecContext.
-	execs []string
+	// execs records every statement that reached ExecContext, and execArgs the
+	// arguments each was sent with, at the same index.
+	execs    []string
+	execArgs [][]driver.NamedValue
+	// commitErr, when set, is what every Commit returns: a transaction whose
+	// COMMIT is refused after its statements ran.
+	commitErr error
 	// commits counts committed transactions.
 	commits int
 	// onQuery and onExec, when set, see a statement first and may answer it:
@@ -110,6 +115,9 @@ type fakeTx struct{ fc *fakeConnector }
 func (t *fakeTx) Commit() error {
 	t.fc.mu.Lock()
 	defer t.fc.mu.Unlock()
+	if t.fc.commitErr != nil {
+		return t.fc.commitErr
+	}
 	t.fc.commits++
 	return nil
 }
@@ -152,6 +160,7 @@ func (s *fakeStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (d
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
 	fc.execs = append(fc.execs, q)
+	fc.execArgs = append(fc.execArgs, args)
 	if fc.onExec != nil {
 		if err, handled := fc.onExec(q, args); handled {
 			return fakeResult{}, err

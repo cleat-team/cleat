@@ -316,7 +316,11 @@ func RunDownMigrations(ctx context.Context, db *sql.DB, dialect Dialect, target 
 		//
 		// AFTER the declaresDDL branch, not folded into it: a declaration-only
 		// migration (kvstore v2) has no Up on ANY dialect and must still un-scope.
-		if strings.TrimSpace(upFor(m, dialect)) == "" {
+		//
+		// PostgreSQL never takes RunMigrations' skip branch, so there an empty Up
+		// with a TenantScoped declaration DID apply its policy, and falls through
+		// to the un-scoping path below rather than being untracked here.
+		if strings.TrimSpace(upFor(m, dialect)) == "" && !(dialect == DialectPostgres && len(m.TenantScoped) > 0) {
 			if _, err := tx.ExecContext(ctx, deletePluginMigrationSQL(dialect), name, m.Version); err != nil {
 				_ = tx.Rollback()
 				return res, fmt.Errorf("plugin %s: untracking %d: %w", name, m.Version, err)

@@ -648,22 +648,40 @@ func (p *Plugin) upsertBatch(ctx context.Context, inputJSON string) (string, err
 		    updated_at = now()
 		RETURNING id, external_id`)
 
-	rows, err := p.db.Query(ctx, sb.String(), args...)
+	// An explicit transaction, so the COMMIT's error is this call's error.
+	// Query on a tenant-scoped adapter commits when the rows run out and
+	// discards that error, which would report success for a write that was
+	// never persisted.
+	tx, err := p.db.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("pgvector: upsert_batch: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(ctx, sb.String(), args...)
 	if err != nil {
 		return "", fmt.Errorf("pgvector: upsert_batch: %w", p.dimensionRefusal(err, input.Collection))
 	}
-	defer rows.Close()
 	idByExternal := make(map[string]string, n)
-	for rows.Next() {
-		var id uuid.UUID
-		var ext string
-		if err := plugin.ScanRow(rows, &id, &ext); err != nil {
-			return "", fmt.Errorf("pgvector: scan: %w", err)
+	err = func() error {
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			var ext string
+			if err := plugin.ScanRow(rows, &id, &ext); err != nil {
+				return fmt.Errorf("pgvector: scan: %w", err)
+			}
+			idByExternal[ext] = id.String()
 		}
-		idByExternal[ext] = id.String()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("pgvector: rows: %w", err)
+		}
+		return nil
+	}()
+	if err != nil {
+		return "", err
 	}
-	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("pgvector: rows: %w", err)
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("pgvector: upsert_batch: commit: %w", err)
 	}
 	ids := make([]string, n)
 	for i, it := range input.Items {

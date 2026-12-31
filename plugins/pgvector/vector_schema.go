@@ -336,7 +336,14 @@ func (p *Plugin) ensureIndex(ctx context.Context, id uuid.UUID, name string, dim
 	case err == nil:
 		var building int
 		if err := plugin.ScanRow(p.db.QueryRow(ctx,
-			`SELECT count(*) FROM pg_stat_progress_create_index WHERE index_relid = to_regclass($1)`, idx), &building); err == nil && building > 0 {
+			`SELECT count(*) FROM pg_stat_progress_create_index WHERE index_relid = to_regclass($1)`, idx), &building); err != nil {
+			// Cannot tell whether another worker is building it, and dropping an
+			// index that is being built is the deadlock this check avoids: the
+			// next boot repairs it.
+			p.log().Warn("pgvector: could not tell whether the invalid index is being built; leaving it for the next start",
+				"collection", name, "index", idx, "error", err.Error())
+			return
+		} else if building > 0 {
 			return
 		}
 		p.log().Warn("pgvector: an earlier index build did not finish (a build cancelled by shutdown restarts from scratch, "+

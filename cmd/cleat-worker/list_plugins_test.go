@@ -80,4 +80,9 @@ func TestListPluginsReportsTheBinarysActualImportBlock(t *testing.T) {
 			t.Errorf("%s is blank-imported by main.go but is not listed:\n%s", name, out)
 		}
 	}
+	// Negative control: a name nothing links must not appear, or the loop above
+	// would pass for any output that happens to be long enough.
+	if strings.Contains(out, "zz-nonexistent-plugin") {
+		t.Errorf("a plugin nothing links is listed:\n%s", out)
+	}
 }

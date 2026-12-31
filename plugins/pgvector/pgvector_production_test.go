@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -170,7 +171,7 @@ func TestACreateExtensionRefusalDoesNotStopInit(t *testing.T) {
 func TestAVectorCallIsRefusedReadablyWithoutTheExtension(t *testing.T) {
 	p, fc := newPlugin(t)
 	fc.extVersion = ""
-	collID := fc.addCollection("docs", 3)
+	fc.addCollection("docs", 3)
 
 	for name, call := range map[string]func() (string, error){
 		"search": func() (string, error) {
@@ -199,8 +200,6 @@ func TestAVectorCallIsRefusedReadablyWithoutTheExtension(t *testing.T) {
 	if _, err := p.delete(tenantCtx(), `{"collection":"docs","external_id":"a"}`); err != nil {
 		t.Errorf("delete: %v", err)
 	}
-	_ = collID
-
 	t.Run("an extension in a schema off the search_path is named", func(t *testing.T) {
 		p, fc := newPlugin(t)
 		fc.extSchema = "extensions"
@@ -523,6 +522,9 @@ func TestVectorSearchSetsTheHNSWSettingsInItsTransaction(t *testing.T) {
 			if ef < 0 {
 				t.Fatalf("hnsw.ef_search was not set: %v", fc.execs)
 			}
+			if args := fc.execArgs[ef]; len(args) != 1 || fmt.Sprint(args[0].Value) != c.wantEf {
+				t.Errorf("hnsw.ef_search was set to %v at top_k %d, want %s", args, c.topK, c.wantEf)
+			}
 			if got := countContaining(fc.execs, "set_config('hnsw.iterative_scan', 'strict_order', true)"); (got == 1) != c.iterative {
 				t.Errorf("iterative_scan set %d times at %s, want set=%v", got, c.version, c.iterative)
 			}
@@ -533,9 +535,6 @@ func TestVectorSearchSetsTheHNSWSettingsInItsTransaction(t *testing.T) {
 					t.Errorf("the query lacks %q:\n%s", want, q)
 				}
 			}
-			var efArg driver.Value
-			// the ef_search statement's own argument
-			_ = efArg
 		})
 	}
 
@@ -676,5 +675,34 @@ func TestEveryMigrationIsExtensionFree(t *testing.T) {
 		if m.DialectSpecific == "" {
 			t.Errorf("migration %d carries no DialectSpecific reason", m.Version)
 		}
+	}
+}
+
+// A write whose COMMIT is refused must not be reported as done: the workflow
+// records a returned result as the call's outcome and does not retry it.
+// Query on a tenant-scoped adapter commits when its rows run out and drops the
+// commit's error, so upsert_batch holds the transaction itself.
+func TestUpsertBatchReportsACommitThatFailed(t *testing.T) {
+	p, fc := newPlugin(t)
+	fc.addCollection("docs", 3)
+	id := uuid.New()
+	fc.onQuery = func(q string, _ []driver.NamedValue) (*fakeRows, error, bool) {
+		if !sqlMatch(q, "INSERT INTO pgvector_embeddings") {
+			return nil, nil, false
+		}
+		return &fakeRows{cols: []string{"id", "external_id"}, data: [][]driver.Value{{id.String(), "a"}}}, nil, true
+	}
+	in := `{"collection":"docs","items":[{"external_id":"a","content":"A","embedding":[1,2,3]}]}`
+
+	if _, err := p.upsertBatch(tenantCtx(), in); err != nil {
+		t.Fatalf("control: with a COMMIT that succeeds, err = %v", err)
+	}
+
+	fc.mu.Lock()
+	fc.commitErr = errors.New("driver: bad connection")
+	fc.mu.Unlock()
+	out, err := p.upsertBatch(tenantCtx(), in)
+	if err == nil || !strings.Contains(err.Error(), "bad connection") {
+		t.Fatalf("out = %q, err = %v, want the failed COMMIT returned and no ids", out, err)
 	}
 }
