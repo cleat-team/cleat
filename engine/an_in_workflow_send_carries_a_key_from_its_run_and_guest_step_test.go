@@ -230,3 +230,35 @@ func TestADuplicateInWorkflowSendReadsToTheGuestAsSuccess(t *testing.T) {
 		t.Fatalf("recorded op %q outcome %q, want a send with no outcome", ev.Op, ev.Response)
 	}
 }
+
+// A ShardedStore implements CallerRecordingStore and SignalIdempotencyStore whatever its shards are, so an in-workflow send through one is keyed. A shard
+// that implements neither has nowhere to put the key, and the sharded store refuses ("cannot absorb a duplicate signal") and does not deliver it unkeyed.
+// That is the one behaviour change cleat#4136 makes for a non-idempotent shard, and it reads to the guest as a retryable delivery failure (code 3). Every
+// real store absorbs (TestEveryRealStoreCanAbsorbADuplicateSignal), so only a hand-built fake shard sees it.
+func TestAnInWorkflowSendThroughAShardWithNoWayToTakeAKeyIsRefusedNotSentUnkeyed(t *testing.T) {
+	shard := &mockShardStore{}
+	ss := callerStoreSharded(t, shard)
+
+	s := sendFrom(t, "run-1", ss)
+	s.stepCount = 2
+	got := s.SignalWorkflow(context.Background(), nil, "target-1", "go", `{}`)
+	if got != errSignalDeliveryFailedInt {
+		t.Fatalf("result = %d, want %d (delivery failed): a shard that cannot absorb a keyed send refuses it", got, errSignalDeliveryFailedInt)
+	}
+	if n := shard.CallCount("DeliverSignal"); n != 0 {
+		t.Fatalf("the shard saw %d unkeyed DeliverSignal calls, want 0: the send must be refused, not downgraded to at-least-once", n)
+	}
+	if ev := lastEvent(t, s); ev.Response != signalOutcomeDeliveryFailed {
+		t.Fatalf("recorded outcome %q, want %q", ev.Response, signalOutcomeDeliveryFailed)
+	}
+
+	// CONTROL: the same shard with a session that has no run id sends unkeyed, as it always did, so the refusal above is the key and not the shard.
+	shard2 := &mockShardStore{}
+	s = sendFrom(t, "", callerStoreSharded(t, shard2))
+	if got := s.SignalWorkflow(context.Background(), nil, "target-1", "go", `{}`); got != 0 {
+		t.Fatalf("a send with no run id read as %d, want 0", got)
+	}
+	if n := shard2.CallCount("DeliverSignal"); n != 1 {
+		t.Fatalf("the shard saw %d DeliverSignal calls, want 1", n)
+	}
+}
