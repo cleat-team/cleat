@@ -19,6 +19,9 @@
 #
 # It also runs scripts/check-app-design-docs.py over the app-design guide and skill (cleat#4696).
 #
+# It also runs scripts/check-markdown-links.py over every tracked markdown file and
+# scripts/check-nested-gomod-pins.py over the nested go.mod files (cleat#5368).
+#
 # It also runs scripts/check-worker-config-table.py over worker-config.md's generated flag table (cleat#4176).
 #
 # Usage: scripts/check-doc-consistency.sh
@@ -217,6 +220,39 @@ if [ "$go_rc" -ne 0 ]; then
   fi
 fi
 
+# --- 8. Every tracked markdown file's links, anchors and backticked paths resolve (cleat#5368) ---
+# Rules (a), (u) and (b) of check-app-design-docs.py, over every tracked *.md outside the backlog
+# and dated-record documents. The hits that existed when it landed are in
+# scripts/markdown-links-known-failures.txt, which can only shrink. Chained here, not in a new
+# workflow step, for the reason step 7 gives.
+links_fail=0
+links_unmeasured=0
+for links_args in --self-test --mutation-test ""; do
+  # links_args is deliberately unquoted: "" must expand to no argument at all.
+  # shellcheck disable=SC2086
+  python3 scripts/check-markdown-links.py $links_args
+  links_rc=$?
+  if [ "$links_rc" -eq 2 ]; then
+    links_unmeasured=1
+  elif [ "$links_rc" -ne 0 ]; then
+    links_fail=1
+  fi
+done
+
+# --- 9. A nested go.mod does not pin the root module a major or minor behind (cleat#5368) ---
+gomod_fail=0
+gomod_unmeasured=0
+for gomod_args in --self-test --mutation-test ""; do
+  # shellcheck disable=SC2086
+  python3 scripts/check-nested-gomod-pins.py $gomod_args
+  gomod_rc=$?
+  if [ "$gomod_rc" -eq 2 ]; then
+    gomod_unmeasured=1
+  elif [ "$gomod_rc" -ne 0 ]; then
+    gomod_fail=1
+  fi
+done
+
 if [ "$fail" -ne 0 ]; then
   echo >&2
   echo "ABI.md is a public contract implemented by SDKs in other languages." >&2
@@ -234,15 +270,24 @@ fi
 if [ "${cap_unmeasured:-0}" -ne 0 ]; then
   echo "The capability check could not establish what it measures (see its UNMEASURED line); this is a failure of the check, not of the tree." >&2
 fi
+if [ "$links_fail" -ne 0 ]; then
+  echo "A tracked markdown file has a broken link, anchor or backticked path that scripts/markdown-links-known-failures.txt does not list (or the ledger lists one that is gone); fix the doc, or delete the stale ledger line." >&2
+fi
+if [ "$gomod_fail" -ne 0 ]; then
+  echo "A nested go.mod pins github.com/cleat-team/cleat a major or minor behind the release, or the root go.mod pins a nested module at a pseudo-version; see scripts/check-nested-gomod-pins.py and scripts/nested-gomod-pins-known-failures.txt." >&2
+fi
+if [ "${links_unmeasured:-0}" -ne 0 ] || [ "${gomod_unmeasured:-0}" -ne 0 ]; then
+  echo "The markdown-link or nested go.mod check could not establish what it measures (see its UNMEASURED line); this is a failure of the check, not of the tree." >&2
+fi
 if [ "$fail" -ne 0 ] || [ "$app_fail" -ne 0 ] || [ "$wc_fail" -ne 0 ]; then
   exit 1
 fi
 # A 2 must exit as 2, not fold into a generic 1: it says the check is broken, which
 # sends the next person somewhere different from a finding about the tree.
-if [ "${cap_unmeasured:-0}" -ne 0 ]; then
+if [ "${cap_unmeasured:-0}" -ne 0 ] || [ "${links_unmeasured:-0}" -ne 0 ] || [ "${gomod_unmeasured:-0}" -ne 0 ]; then
   exit 2
 fi
-if [ "$cap_fail" -ne 0 ]; then
+if [ "$cap_fail" -ne 0 ] || [ "$links_fail" -ne 0 ] || [ "$gomod_fail" -ne 0 ]; then
   exit 1
 fi
 

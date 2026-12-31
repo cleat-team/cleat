@@ -1,0 +1,19 @@
+# Known hits for scripts/check-nested-gomod-pins.py (cleat#5368).
+#
+# Format: <go.mod> TAB <rule> TAB <module> TAB <version>. The version is part of the key, so a pin
+# bumped to another stale version is a new hit, not a covered one.
+#
+# This ledger only shrinks. A hit that is not listed fails the check; a line here that no longer
+# matches a hit fails it too ("stale ledger entry"), so the change that bumps a pin deletes its line.
+# Adding a line needs a reason in the PR body. Current hits (to compare, never to paste over a
+# failure): python3 scripts/check-nested-gomod-pins.py --list
+#
+# These six were stale when the check landed: five nested requires of the root module at v0.6.1
+# against release 0.8.1, and the root go.mod's backendkit pseudo-version. Bumping them is the
+# release-cut change (cleat/go.mod: "UPDATE THIS at each release"), which empties this file.
+cleat/backendkit/go.mod	stale-self-require	github.com/cleat-team/cleat	v0.6.1
+cleat/go.mod	stale-self-require	github.com/cleat-team/cleat	v0.6.1
+examples/go.mod	stale-self-require	github.com/cleat-team/cleat	v0.6.1
+go.mod	nested-pin-not-release	github.com/cleat-team/cleat/cleat/backendkit	v0.7.2-0.20261216221952-9c93126bb434
+tests/cross-language/go.mod	stale-self-require	github.com/cleat-team/cleat	v0.6.1
+tests/plugin-harness/go.mod	stale-self-require	github.com/cleat-team/cleat	v0.6.1
