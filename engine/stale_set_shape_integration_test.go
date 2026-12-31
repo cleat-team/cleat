@@ -309,9 +309,13 @@ func TestStaleSetShapeNothingToSweepPostgresAsTheRLSRole(t *testing.T) {
 	su := testutil.TestDB(t, testutil.DialectPostgres)
 	testutil.SetupFullSchema(t, su, testutil.DialectPostgres)
 	testutil.CleanupPostgresTestData(t, su)
-	defer su.Close()
+	// t.Cleanup, not defer: a deferred Close runs when the test function
+	// returns, BEFORE every t.Cleanup callback, so the row deletes registered
+	// below would hit a closed pool. Cleanups run last-in-first-out, so these
+	// two, registered first, run after all of them.
+	t.Cleanup(func() { su.Close() })
 	rls := testutil.OpenPostgresRLSTestDB(t, su)
-	defer rls.Close()
+	t.Cleanup(func() { rls.Close() })
 
 	ctx := context.Background()
 	mine := NewPostgresStore(rls)
@@ -340,12 +344,17 @@ func TestStaleSetShapeNothingToSweepPostgresAsTheRLSRole(t *testing.T) {
 
 	// THE KNOWN-POSITIVE FOR SCOPING: the rows the policy must exclude exist,
 	// and the tenant under test has none.
+	deleteRow := func(id string) {
+		if _, err := su.Exec(`DELETE FROM workflow_instances WHERE id = $1`, id); err != nil {
+			t.Errorf("cleanup: deleting %s: %v", id, err)
+		}
+	}
 	otherRunning := seed("other-running", nothingToSweepOtherTenant, "running")
 	otherPending := seed("other-pending", nothingToSweepOtherTenant, "terminating")
 	setPending(otherPending, "terminated")
 	t.Cleanup(func() {
 		for _, id := range []string{otherRunning, otherPending} {
-			su.Exec(`DELETE FROM workflow_instances WHERE id = $1`, id)
+			deleteRow(id)
 		}
 	})
 	var visibleToMine int
@@ -357,13 +366,13 @@ func TestStaleSetShapeNothingToSweepPostgresAsTheRLSRole(t *testing.T) {
 
 	// (d) a completed row is neither running nor pending.
 	done := seed("done", mine.tenantID, "completed")
-	t.Cleanup(func() { su.Exec(`DELETE FROM workflow_instances WHERE id = $1`, done) })
+	t.Cleanup(func() { deleteRow(done) })
 	assertNothingToSweep(t, "postgres", "(d) own completed row only", mine, true)
 
 	// (c) a terminating row carrying a pending status, and not running.
 	pending := seed("own-pending", mine.tenantID, "terminating")
 	setPending(pending, "terminated")
-	t.Cleanup(func() { su.Exec(`DELETE FROM workflow_instances WHERE id = $1`, pending) })
+	t.Cleanup(func() { deleteRow(pending) })
 	assertNothingToSweep(t, "postgres", "(c) own pending-terminal row, not running", mine, false)
 	if _, err := su.ExecContext(ctx, `UPDATE workflow_leases SET pending_terminal_status = NULL, defer_phase_deadline = NULL WHERE id = $1`, pending); err != nil {
 		t.Fatalf("clearing the pending mark: %v", err)
@@ -372,7 +381,7 @@ func TestStaleSetShapeNothingToSweepPostgresAsTheRLSRole(t *testing.T) {
 
 	// (b) a running row.
 	running := seed("own-running", mine.tenantID, "running")
-	t.Cleanup(func() { su.Exec(`DELETE FROM workflow_instances WHERE id = $1`, running) })
+	t.Cleanup(func() { deleteRow(running) })
 	assertNothingToSweep(t, "postgres", "(b) own running row", mine, false)
 }
 
