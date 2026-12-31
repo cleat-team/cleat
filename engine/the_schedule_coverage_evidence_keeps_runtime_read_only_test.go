@@ -14,6 +14,7 @@ import (
 	"github.com/cleat-team/cleat/engine/testutil"
 	"github.com/cleat-team/cleat/migration"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 func TestTheScheduleCoverageEvidenceKeepsRuntimeReadOnly(t *testing.T) {
@@ -92,15 +93,102 @@ func (f coverageEvidenceFixture) login(t *testing.T, role string) *sql.DB {
 		t.Fatal("could not open restricted coverage connection")
 	}
 	t.Cleanup(func() { db.Close() })
+	// A restricted pool may hold two writer transactions at once (raceMark), so it is not capped; an
+	// idle connection is released after a few seconds instead (cleat#5307).
+	db.SetConnMaxIdleTime(5 * time.Second)
 	var actualUser, actualDB string
 	var member bool
-	if err := db.QueryRow(identityQuery, role).Scan(&actualUser, &actualDB, &member); err != nil {
+	// The first query on a fresh pool is the one that opens its first connection, so it is the one a
+	// full server refuses (53300, cleat#5307). Only PostgreSQL reports that code; on SQL Server
+	// isSlotExhausted is false and the first error is returned at once.
+	attempts, waited, err := retryWhileSlotsExhausted(slotRetryDeadline, slotRetryPause,
+		func() error { return db.QueryRow(identityQuery, role).Scan(&actualUser, &actualDB, &member) },
+		func() string { return pgSlotHolders(f.owner) })
+	if err != nil {
 		t.Fatalf("verify restricted connection for %s: %v", role, err)
+	}
+	if attempts > 1 {
+		t.Logf("slot retry succeeded for %s: %d attempts over %s", role, attempts, waited.Round(time.Millisecond))
 	}
 	if actualUser != name || actualDB != database || !member {
 		t.Fatalf("unexpected restricted connection for %s: user=%s database=%s member=%t", role, actualUser, actualDB, member)
 	}
 	return db
+}
+
+// slotRetryDeadline and slotRetryPause bound how long a restricted login waits for a PostgreSQL
+// connection slot, with dropMSSQLLogin's constants: a give-up means a slot stayed held for 30s, which
+// is a leak and not a transient.
+const (
+	slotRetryDeadline = 30 * time.Second
+	slotRetryPause    = 250 * time.Millisecond
+)
+
+// isSlotExhausted reports whether err is PostgreSQL refusing a login because every slot open to
+// ordinary roles is taken (SQLSTATE 53300, too_many_connections). It matches the code, not the text.
+func isSlotExhausted(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "53300"
+}
+
+// retryWhileSlotsExhausted calls try until it succeeds, fails with something other than 53300, or
+// deadline passes. It returns how many calls it made and how long it waited. On give-up the error
+// names the attempts, the wait and holders() (what held the slots), and wraps the last error.
+func retryWhileSlotsExhausted(deadline, pause time.Duration, try func() error, holders func() string) (attempts int, waited time.Duration, err error) {
+	start := time.Now()
+	for {
+		attempts++
+		err = try()
+		if err == nil {
+			return attempts, time.Since(start), nil
+		}
+		waited = time.Since(start)
+		if !isSlotExhausted(err) {
+			return attempts, waited, err
+		}
+		if waited >= deadline {
+			return attempts, waited, fmt.Errorf("still refused a connection slot (53300) after %d attempts over %s; slot holders: %s: %w",
+				attempts, waited.Round(time.Millisecond), holders(), err)
+		}
+		time.Sleep(pause)
+	}
+}
+
+// pgSlotHolders says what holds the slots: the two limits, then the busiest client-backend groups.
+// Any failure to ask is reported as UNMEASURED, never as zero. Queries mentioning a password are
+// dropped, since this text reaches a CI log.
+func pgSlotHolders(db *sql.DB) string {
+	if db == nil {
+		return "UNMEASURED: no owner connection"
+	}
+	var maxConns, reserved string
+	if err := db.QueryRow("SHOW max_connections").Scan(&maxConns); err != nil {
+		return "UNMEASURED: " + err.Error()
+	}
+	if err := db.QueryRow("SHOW superuser_reserved_connections").Scan(&reserved); err != nil {
+		return "UNMEASURED: " + err.Error()
+	}
+	rows, err := db.Query(`SELECT coalesce(datname,''), coalesce(usename,''), coalesce(state,''), left(query, 40), count(*), min(backend_start)::text
+FROM pg_stat_activity
+WHERE backend_type = 'client backend' AND pid <> pg_backend_pid() AND query !~* 'password'
+GROUP BY 1, 2, 3, 4 ORDER BY count(*) DESC LIMIT 8`)
+	if err != nil {
+		return "UNMEASURED: " + err.Error()
+	}
+	defer rows.Close()
+	parts := []string{fmt.Sprintf("max_connections=%s superuser_reserved_connections=%s", maxConns, reserved)}
+	for rows.Next() {
+		var datname, usename, state, query, since string
+		var n int
+		if err := rows.Scan(&datname, &usename, &state, &query, &n, &since); err != nil {
+			return "UNMEASURED: " + err.Error()
+		}
+		parts = append(parts, fmt.Sprintf("%dx db=%s user=%s state=%s since=%s query=%q", n, datname, usename, state, since, query))
+	}
+	if err := rows.Err(); err != nil {
+		return "UNMEASURED: " + err.Error()
+	}
+	return strings.Join(parts, "; ")
 }
 
 // dropMSSQLLogin drops a test login once SQL Server has finished with its sessions.
@@ -498,6 +586,80 @@ func (f coverageEvidenceFixture) raceMark(t *testing.T, round int, mark []any) {
 	for range 2 {
 		if err := <-results; err != nil {
 			t.Errorf("concurrent mark replay round %d: %v", round, err)
+		}
+	}
+}
+
+// cleat#5307: a restricted login is refused with 53300 once the suite's own idle connections have taken
+// every slot PostgreSQL leaves ordinary roles. These pin the retry that waits for one.
+
+func slotErr() error {
+	return &pq.Error{Code: "53300", Message: "remaining connection slots are reserved for roles with the SUPERUSER attribute"}
+}
+
+func TestSlotRetryRecoversAfterOne53300(t *testing.T) {
+	calls := 0
+	attempts, _, err := retryWhileSlotsExhausted(5*time.Second, time.Millisecond, func() error {
+		calls++
+		if calls == 1 {
+			return slotErr()
+		}
+		return nil
+	}, func() string { return "unused" })
+	if err != nil || attempts != 2 || calls != 2 {
+		t.Fatalf("want nil error after 2 attempts, got attempts=%d calls=%d err=%v", attempts, calls, err)
+	}
+}
+
+func TestSlotRetryGivesUpWithHolders(t *testing.T) {
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := retryWhileSlotsExhausted(100*time.Millisecond, 10*time.Millisecond,
+			func() error { return slotErr() }, func() string { return "HOLDERS-MARKER" })
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		var pqErr *pq.Error
+		if err == nil || !errors.As(err, &pqErr) {
+			t.Fatalf("want an error wrapping *pq.Error, got %v", err)
+		}
+		for _, want := range []string{"53300", "attempts", "HOLDERS-MARKER"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("give-up error lacks %q: %v", want, err)
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the retry did not give up within 2s of a 100ms deadline")
+	}
+}
+
+func TestSlotRetryPassesOtherErrorsThrough(t *testing.T) {
+	other := &pq.Error{Code: "28P01", Message: "password authentication failed"}
+	calls := 0
+	attempts, _, err := retryWhileSlotsExhausted(5*time.Second, time.Millisecond, func() error { calls++; return other },
+		func() string { t.Error("holders asked for a non-53300 error"); return "" })
+	if !errors.Is(err, other) || attempts != 1 || calls != 1 {
+		t.Fatalf("want the 28P01 error at once, got attempts=%d calls=%d err=%v", attempts, calls, err)
+	}
+}
+
+func TestIsSlotExhausted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"bare 53300", slotErr(), true},
+		{"wrapped 53300", fmt.Errorf("verify: %w", slotErr()), true},
+		{"53000 insufficient_resources", &pq.Error{Code: "53000"}, false},
+		{"28P01", &pq.Error{Code: "28P01"}, false},
+		{"not a pq error", errors.New("dial tcp: connection refused"), false},
+		{"nil", nil, false},
+		{"text mentions 53300, other code", &pq.Error{Code: "08006", Message: "see 53300"}, false},
+	} {
+		if got := isSlotExhausted(tc.err); got != tc.want {
+			t.Errorf("%s: isSlotExhausted = %t, want %t", tc.name, got, tc.want)
 		}
 	}
 }
