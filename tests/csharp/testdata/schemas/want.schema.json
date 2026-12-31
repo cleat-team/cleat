@@ -769,6 +769,15 @@
     },
     "result": {}
   },
+  "o_ctor_type_mismatch": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "result": {}
+  },
   "o_dup_name": {
     "params": {
       "type": [

@@ -454,6 +454,11 @@ internal static class EntrySchema
                 if (!(_o.IncludeFields || include) || (f.IsReadOnly && !viaCtor)) return null;
             }
             else return null;
+            // A constructor parameter of this name is what STJ binds, and it reads the PARAMETER's type, not the member's: if they differ, what
+            // is read is not what this member says.
+            if (ctor is not null && ctor.Parameters.Any(x => string.Equals(x.Name, sym.Name, StringComparison.OrdinalIgnoreCase)
+                    && !SymbolEqualityComparer.Default.Equals(x.Type, type)))
+                return Unreadable;
             if (attrs.Any(a => Is(a, "JsonExtensionDataAttribute"))) return null;
             var ignore = attrs.FirstOrDefault(a => Is(a, "JsonIgnoreAttribute"));
             if (ignore is not null)

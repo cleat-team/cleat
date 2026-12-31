@@ -61,6 +61,8 @@ namespace Cleat.SchemaFixture
     public sealed class DerivedH : BaseH { public new int A { get; set; } public string D { get; set; } = ""; }
     public class Base2 { public int P { get; set; } }
     public sealed class Derived2 : Base2 { public string Q { get; set; } = ""; }
+    // A constructor parameter whose type differs from the property it feeds: STJ reads the parameter's type, so the property's is not what is read.
+    public sealed class CtorTypeMismatch { [JsonConstructor] public CtorTypeMismatch(string age) { Age = age.Length; } public int Age { get; } public string Other { get; set; } = ""; }
     public sealed class FieldsDto { public int F; public readonly int RO; public string P { get; set; } = ""; }
     public struct StructRoot { public int A { get; set; } public string? B { get; set; } }
     public sealed class JeMember { public JsonElement? J { get; set; } public JsonNode? N { get; set; } }
@@ -119,6 +121,7 @@ namespace Cleat.SchemaFixture
     // Each of these makes its context fail at its first use, so each has a context of its own and costs the others nothing.
     [JsonSerializable(typeof(Dropped))] public partial class DroppedCtx : JsonSerializerContext { }
     [JsonSerializable(typeof(DroppedSurrogate))] public partial class SurrogateCtx : JsonSerializerContext { }
+    [JsonSerializable(typeof(CtorTypeMismatch))] public partial class CtorCtx : JsonSerializerContext { }
     [JsonSerializable(typeof(DupName))] public partial class DupCtx : JsonSerializerContext { }
 
     [JsonSerializable(typeof(FieldsDto))] [JsonSourceGenerationOptions(IncludeFields = true)]
@@ -209,6 +212,7 @@ namespace Cleat.SchemaFixture
         [CleatEntry("o_insensitive", JsonContext = typeof(Insensitive))] public static string OInsensitive(HostCalls h, Person v) => "ok";
         [CleatEntry("o_web", JsonContext = typeof(Web))] public static string OWeb(HostCalls h, Person v) => "ok";
         [CleatEntry("dropped_surrogate", JsonContext = typeof(SurrogateCtx))] public static string DroppedSurrogateEntry(HostCalls h, DroppedSurrogate v) => "ok";
+        [CleatEntry("o_ctor_type_mismatch", JsonContext = typeof(CtorCtx))] public static string OCtorTypeMismatch(HostCalls h, CtorTypeMismatch v) => "ok";
         [CleatEntry("o_dup_name", JsonContext = typeof(DupCtx))] public static string ODupName(HostCalls h, DupName v) => "ok";
         [CleatEntry("o_type_number_handling", JsonContext = typeof(Plain))] public static string OTypeNumberHandling(HostCalls h, NH v) => "ok";
 

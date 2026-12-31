@@ -219,7 +219,7 @@ func TestCSharpSchemaEmitterRows(t *testing.T) {
 		{"bcl", map[string]string{"bcl": `{"type":["object","null"],"properties":{"V":{},"M":{},"N":{},"U":{},"Ok":` + tInt + `}}`}},
 		{"widened", merge(anyOf("w_type_converter", "w_polymorphic", "w_future", "w_custom_enumerable", "w_bytes", "w_undeclared", "w_conv_context"),
 			map[string]string{"w_member_converter": `{"type":["object","null"],"properties":{"X":{},"Y":` + tInt + `}}`})},
-		{"object-only", merge(objOnly("o_snake", "o_insensitive", "o_web", "o_dup_name", "o_type_number_handling", "web_nums"))},
+		{"object-only", merge(objOnly("o_snake", "o_insensitive", "o_web", "o_dup_name", "o_type_number_handling", "web_nums", "o_ctor_type_mismatch"))},
 		{"number_handling", map[string]string{
 			"numstr":   `{"type":["object","null"],"properties":{"Xs":{"type":["array","null"],"items":{}},"Arr":{"type":["array","null"],"items":{}},"N":{},"Es":{"type":["array","null"],"items":{}},"Plain":{}}}`,
 			"str_enum": `{"type":["object","null"],"properties":{"S":{},"L":{"type":["array","null"],"items":{}}}}`}},
@@ -592,6 +592,7 @@ func agreementCorpus() []agreeCase {
 	add("numstr", `{"Xs":["5"]}`, `{"Xs":[5]}`, `{"Xs":["x"]}`, `{"Arr":["5"]}`, `{"N":"5"}`, `{"N":null}`, `{"Es":["1"]}`, `{"Es":[1]}`, `{"Es":["A"]}`, `{"Plain":"5"}`, `{"Plain":5}`, `{"Plain":"x"}`, `{}`)
 	add("web_nums", `{"Xs":["5"]}`, `{"xs":["5"]}`, `{"XS":["5"]}`, `{"xs":[5]}`, `{"n":"5"}`, `{"plain":"5"}`, `{"es":["A"]}`, `{"es":["1"]}`, `{}`)
 	add("str_enum", `{"S":"Active"}`, `{"S":1}`, `{"S":"nope"}`, `{"L":["Active"]}`, `{"L":[0]}`, `{"L":[1.5]}`, `{"S":"1"}`, `{}`)
+	add("o_ctor_type_mismatch", `{"age":"abc"}`, `{"age":5}`, `{"Age":5}`, `{"Other":"x"}`, `{}`)
 	add("o_dup_name", `{"x":1}`, `{"x":"s"}`, `{}`)
 	add("o_type_number_handling", `{"A":"5"}`, `{"A":5}`, `{"A":"x"}`)
 
