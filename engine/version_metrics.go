@@ -6,39 +6,21 @@ import (
 	"log/slog"
 	"sort"
 	"time"
+
+	"github.com/cleat-team/cleat/engine/versionwire"
 )
 
-// VersionMetrics holds operational metrics for a single workflow version.
-type VersionMetrics struct {
-	Name            string    `json:"name"`
-	Version         int       `json:"version"`
-	Deprecated      bool      `json:"deprecated"`
-	CreatedAt       time.Time `json:"created_at"`
-	Age             string    `json:"age"` // human-readable age
-	ActiveInstances int       `json:"active_instances"`
-	ABIVersion      int       `json:"abi_version"`
-	MinVersion      int       `json:"min_version"`
-}
+// VersionMetrics holds operational metrics for a single workflow version. It is
+// the versions API's declared wire type, shared through versionwire (cleat#5005).
+type VersionMetrics = versionwire.Metrics
 
 // VersionMetricsSummary is a complete summary of version metrics across all
-// workflow definitions.
-type VersionMetricsSummary struct {
-	TotalVersions        int              `json:"total_versions"`
-	ActiveVersions       int              `json:"active_versions"`
-	Deprecated           int              `json:"deprecated"`
-	TotalActiveInstances int              `json:"total_active_instances"`
-	Workflows            []VersionMetrics `json:"workflows"`
-}
+// workflow definitions (the declared type of GET /api/versions).
+type VersionMetricsSummary = versionwire.MetricsSummary
 
-// StaleVersionAlert describes a workflow version that may need attention.
-type StaleVersionAlert struct {
-	Name             string `json:"name"`
-	Version          int    `json:"version"`
-	Deprecated       bool   `json:"deprecated"`
-	ActiveInstances  int    `json:"active_instances"`
-	DaysSinceCreated int    `json:"days_since_created"`
-	Message          string `json:"message"`
-}
+// StaleVersionAlert describes a workflow version that may need attention (the
+// declared element type of GET /api/versions/stale).
+type StaleVersionAlert = versionwire.StaleAlert
 
 // CollectVersionMetrics gathers metrics for all deployed workflow versions.
 func CollectVersionMetrics(ctx context.Context, store WorkflowStore) (*VersionMetricsSummary, error) {

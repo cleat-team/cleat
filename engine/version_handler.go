@@ -394,6 +394,11 @@ func versionWriteStatus(err error) int {
 }
 
 // writeVersionJSON is a standalone JSON response writer for this package.
+//
+// The four 200 bodies that carry data -- the metrics summary, the stale alerts,
+// the GC result and, through the same aliases, their elements -- are the
+// versionwire types the OpenAPI document declares (cleat#5005), so the encoder
+// and the document name one type.
 func writeVersionJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

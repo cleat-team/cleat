@@ -24,6 +24,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -37,6 +38,7 @@ import (
 	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/internal/auditexpect"
+	"github.com/cleat-team/cleat/migration"
 )
 
 // ---------------------------------------------------------------------------
@@ -569,6 +571,10 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 			refSchema("CapabilityCheckWire"), map[string]any{"type": "null"},
 		}}},
 		{"KeyListWire", "live_only", map[string]any{"type": "boolean"}},
+		// The three presence-explicit schema keys (cleat#4996): pointer fields, so nullable.
+		{"AdminHealthSchemaWire", "latest_shipped", map[string]any{"type": []any{"integer", "null"}}},
+		{"AdminHealthSchemaWire", "latest_applied", map[string]any{"type": []any{"integer", "null"}}},
+		{"AdminHealthSchemaWire", "pending", map[string]any{"type": []any{"array", "null"}, "items": map[string]any{"type": "string"}}},
 		{"KeyListWire", "keys", map[string]any{"type": []any{"array", "null"}, "items": refSchema("TenantKeyWire")}},
 		{"MintKeyReplyWire", "key", refSchema("TenantKeyWire")},
 		{"TenantPolicyWire", "bounds", refSchema("TenantPolicyBoundsWire")},
@@ -1345,4 +1351,145 @@ func TestWorkflowDefMemoryRequestJSON(t *testing.T) {
 			t.Errorf("memory %d marshalled property %s (present=%v)", limit, raw, present)
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 7. The versions API serves its declared types; the health schema arm keeps its keys
+// ---------------------------------------------------------------------------
+
+// TestTheVersionsAPIServesItsDeclaredTypes pins that each versions-API component
+// is the ENGINE's own type, not a copy of it (cleat#5005). Before that issue the
+// document declared four hand-copied mirrors that a reflection test tied to the
+// engine structs; now the handler encodes the type the document registers, so
+// there is nothing to drift.
+//
+// The engine names are aliases of the versionwire types, so reflect.TypeOf over
+// the engine value and over the registered value must be the SAME type. A
+// regression that made an engine struct distinct again (a copy with identical
+// fields, which compiles because only engine names it) reds here.
+func TestTheVersionsAPIServesItsDeclaredTypes(t *testing.T) {
+	rows := []struct {
+		component string
+		served    any
+	}{
+		{"VersionMetricsSummaryWire", engine.VersionMetricsSummary{}},
+		{"VersionMetricsWire", engine.VersionMetrics{}},
+		{"StaleVersionAlertWire", engine.StaleVersionAlert{}},
+		{"GCResultWire", engine.GCResult{}},
+	}
+	for _, row := range rows {
+		entry, ok := componentRegistry[row.component]
+		if !ok {
+			t.Errorf("component %s is not registered", row.component)
+			continue
+		}
+		if entry.storage != nil {
+			t.Errorf("%s is registered as a mirror over %v; the versions API declares the served type itself, so there is no second copy to mirror", row.component, entry.storage)
+		}
+		if got, want := reflect.TypeOf(entry.value), reflect.TypeOf(row.served); got != want {
+			t.Errorf("%s declares %v but the engine serves %v: the document and the writer name different types", row.component, got, want)
+		}
+	}
+}
+
+// TestTheVersionsGCBodyMatchesItsComponent drives the versions route the table
+// in TestTheExtractedAndMirroredRepliesServeTheirComponents does not: POST
+// /api/versions/gc (the untagged GCResult, whose keys are the Go field names).
+// The GC body's key set is asserted against a literal as well as against the
+// component, because the component is derived from the same type the handler
+// writes and would move with it.
+func TestTheVersionsGCBodyMatchesItsComponent(t *testing.T) {
+	ms := &mockStore{}
+	ms.listWorkflowDefsFn = func(context.Context, string) ([]engine.WorkflowDef, error) {
+		return []engine.WorkflowDef{{Name: "demo", Version: 1, ABIVersion: 1, MinVersion: 1, CreatedAt: time.Unix(0, 0).UTC()}}, nil
+	}
+	ms.getActiveInstanceCountsByVersionFn = func(context.Context) (map[string]int, error) {
+		return map[string]int{"demo:1": 2}, nil
+	}
+	api := newTestAPIServer(ms)
+	mux := http.NewServeMux()
+	registerRoutes(mux, api)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/versions/gc?dry_run=true", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/versions/gc?dry_run=true answered %d: %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("the GC body is not an object: %v\n%s", err, rec.Body.String())
+	}
+	checkServedShape(t, "POST /api/versions/gc", "GCResultWire", body)
+	keys := make([]string, 0, len(body))
+	for k := range body {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if want := []string{"Errors", "VersionsRemoved", "VersionsSkipped"}; !reflect.DeepEqual(keys, want) {
+		t.Errorf("the GC body's keys are %v, want exactly %v (the untagged Go field names; renaming them is a wire break)", keys, want)
+	}
+}
+
+// TestABehindSchemaWithZeroStateKeepsItsThreeKeys is the cleat#4996 regression:
+// GET /api/admin/health's schema arm dropped latest_shipped, latest_applied and
+// pending whenever they were zero or empty (omitempty on a value field), although
+// `behind` was true. The worker here is behind with NOTHING applied and no
+// pending list, which is exactly the zero state. It also pins the other half:
+// when the worker is NOT behind none of the three is served (the pointer fields
+// make omitempty mean "not behind", not "zero").
+func TestABehindSchemaWithZeroStateKeepsItsThreeKeys(t *testing.T) {
+	serveSchema := func(t *testing.T, behind bool) map[string]any {
+		t.Helper()
+		enableAdminRoutes(t)
+		api := newTestAPIServer(&mockStore{})
+		if behind {
+			api.worker.schemaStateMu.Lock()
+			api.worker.schemaLastErr = errors.New("schema is behind")
+			api.worker.schemaLastCheck = migration.SchemaState{} // zero: nothing applied, nothing pending
+			api.worker.schemaStateMu.Unlock()
+			api.worker.schemaBehind.Store(true)
+		}
+		mux := http.NewServeMux()
+		registerRoutes(mux, api)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/health", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/admin/health answered %d: %s", rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode: %v\n%s", err, rec.Body.String())
+		}
+		schema, ok := body["schema"].(map[string]any)
+		if !ok {
+			t.Fatalf("schema is %T, want an object: %s", body["schema"], rec.Body.String())
+		}
+		return schema
+	}
+
+	t.Run("behind with the zero state", func(t *testing.T) {
+		schema := serveSchema(t, true)
+		if schema["behind"] != true {
+			t.Fatalf("behind = %v, want true: %v", schema["behind"], schema)
+		}
+		for _, key := range []string{"latest_shipped", "latest_applied", "pending"} {
+			if _, present := schema[key]; !present {
+				t.Errorf("a schema-behind body with zero state dropped %q: %v", key, schema)
+			}
+		}
+		if schema["latest_shipped"] != float64(0) || schema["latest_applied"] != float64(0) {
+			t.Errorf("latest_shipped/latest_applied = %v/%v, want 0/0", schema["latest_shipped"], schema["latest_applied"])
+		}
+		if v, present := schema["pending"]; present && v != nil {
+			t.Errorf("pending = %v, want null (the nil slice the handler always served)", v)
+		}
+	})
+	t.Run("not behind", func(t *testing.T) {
+		schema := serveSchema(t, false)
+		for _, key := range []string{"latest_shipped", "latest_applied", "pending"} {
+			if _, present := schema[key]; present {
+				t.Errorf("a not-behind body served %q: %v", key, schema)
+			}
+		}
+	})
 }
