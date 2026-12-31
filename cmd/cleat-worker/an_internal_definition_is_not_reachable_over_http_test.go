@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -497,57 +501,203 @@ func TestAnInternalDefinitionIsRefusedAtAVersionItDoesNotHave(t *testing.T) {
 }
 
 // TestTheRouteTablesCoverEveryArm keeps the "every" property the tables exist
-// for, on the side the tables can still check themselves.
+// for, against two readings that do not pass through buildExternalRoutes.
 //
 // The source-reading form of this test located each dispatcher's switch by name
 // and failed if it could reach a handler the tables did not drive. That property
 // did not disappear with the switches; it MOVED, and it now lives in
 // route_inventory_test.go's G2 (TestEveryDispatchArmIsAnInventoryEntry), which
 // asserts that every arm is an inventory entry and that no dispatcher body
-// carries a hand-written arm. This test checks the other half: the tables are
-// DERIVED from the inventory, so every family operation has exactly one row, in
-// declaration order, and the fixture carries a body for each of them.
+// carries a hand-written arm.
+//
+// An earlier form of this test rebuilt the expected rows from c.rt.ops, the
+// very inventory buildExternalRoutes derives the tables from, so it could not
+// disagree with them (cleat#4980). It now reads:
+//
+//  1. THE DECLARING LITERAL, parsed with go/ast: the (method, examplePath,
+//     handlerName) of every element of the family's `ops` literal that has a
+//     `match` key, in source order, plus the collection row. The rows must equal
+//     that list in order. An element built by a call instead of a literal is a
+//     failure naming it, never a silent skip.
+//  2. THE REAL ROUTER: registerRoutes must deliver each row's method and path to
+//     the family's own registration pattern, and each row's handler must be a
+//     handler the package defines.
+//
+// What it can catch: a derivation that drops, reorders or rewrites rows, and a
+// row the router delivers elsewhere. What it cannot: an operation added
+// consistently to the source and the inventory moves both sides; G2 and
+// TestTheExternalRouteFixtureCoversEveryFamilyOperation own that case.
 func TestTheRouteTablesCoverEveryArm(t *testing.T) {
+	handlers := definedHandlers(t)
+	mux := registerRoutes(http.NewServeMux(), inventoryTestServer())
+
 	for _, c := range []struct {
 		name           string
-		rt             *apiRoute
+		file, variable string
 		collectionPath string
 		collectionH    string
 		rows           []externalRoute
 	}{
-		{"handleWorkflows", workflowsSubtreeRoute, "/api/workflows/", "handleWorkflowsList", everyWorkflowRoute},
-		{"handleInstancesRoutes", instancesSubtreeRoute, "", "", everyInstanceRoute},
+		{"handleWorkflows", "routes_workflows.go", "workflowsSubtreeRoute", "/api/workflows/", "handleWorkflowsList", everyWorkflowRoute},
+		{"handleInstancesRoutes", "routes_core.go", "instancesSubtreeRoute", "", "", everyInstanceRoute},
 	} {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
-			var want []externalRoute
-			for _, op := range c.rt.ops {
-				if op.match == nil {
-					continue
-				}
-				want = append(want, externalRoute{
-					handler: op.handlerName, method: op.method, path: op.examplePath,
-					body: externalRouteFixture[op.method+" "+op.template].body,
-				})
+			pattern, literal := parseSubtreeRouteLiteral(t, c.file, c.variable)
+			if len(literal) == 0 {
+				t.Fatalf("%s in %s declares no matched operation, so this test would compare nothing", c.variable, c.file)
 			}
+			want := append([]externalRoute(nil), literal...)
 			if c.collectionPath != "" {
 				want = append(want, externalRoute{
 					handler: c.collectionH, method: http.MethodGet, path: c.collectionPath, collection: true,
 				})
 			}
 			if len(c.rows) != len(want) {
-				t.Fatalf("%s drives %d rows but the inventory has %d family operations (+collection): the table "+
-					"has drifted from the code it claims to cover", c.name, len(c.rows), len(want))
+				t.Fatalf("%s drives %d rows but %s declares %d family operations (+collection): the table "+
+					"has drifted from the code it claims to cover", c.name, len(c.rows), c.variable, len(want))
 			}
 			for i := range want {
 				if c.rows[i].method != want[i].method || c.rows[i].path != want[i].path || c.rows[i].handler != want[i].handler {
-					t.Errorf("row %d is {%s %s %s}, want {%s %s %s} from the inventory",
+					t.Errorf("row %d is {%s %s %s}, want {%s %s %s} from the %s literal in %s",
 						i, c.rows[i].method, c.rows[i].path, c.rows[i].handler,
-						want[i].method, want[i].path, want[i].handler)
+						want[i].method, want[i].path, want[i].handler, c.variable, c.file)
+				}
+			}
+			for i, row := range c.rows {
+				req := httptest.NewRequest(row.method, row.path, nil)
+				if _, got := mux.Handler(req); got != pattern {
+					t.Errorf("row %d (%s %s) is delivered by the router to pattern %q, want the family's %q",
+						i, row.method, row.path, got, pattern)
+				}
+				if !handlers[row.handler] {
+					t.Errorf("row %d names handler %q, which no production file defines", i, row.handler)
 				}
 			}
 		})
 	}
+}
+
+// httpMethodConstants resolves the http.MethodX selectors an operation literal
+// uses. A selector outside the table is a parse failure, not a guess.
+var httpMethodConstants = map[string]string{
+	"MethodGet": http.MethodGet, "MethodPost": http.MethodPost, "MethodPut": http.MethodPut,
+	"MethodDelete": http.MethodDelete, "MethodPatch": http.MethodPatch, "MethodHead": http.MethodHead,
+	"MethodOptions": http.MethodOptions,
+}
+
+// parseSubtreeRouteLiteral reads `var <variable> = &apiRoute{ pattern: ..., ops: []*apiOperation{...} }`
+// from file with go/ast and returns the route's pattern and, for every element of
+// ops that has a `match` key, its (method, examplePath, handlerName) in source
+// order. Anything it cannot read as a literal fails the test naming the element.
+func parseSubtreeRouteLiteral(t *testing.T, file, variable string) (string, []externalRoute) {
+	t.Helper()
+	parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", file, err)
+	}
+	var lit *ast.CompositeLit
+	for _, decl := range parsed.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok || len(vs.Names) != 1 || vs.Names[0].Name != variable || len(vs.Values) != 1 {
+				continue
+			}
+			expr := vs.Values[0]
+			if u, ok := expr.(*ast.UnaryExpr); ok && u.Op == token.AND {
+				expr = u.X
+			}
+			lit, _ = expr.(*ast.CompositeLit)
+		}
+	}
+	if lit == nil {
+		t.Fatalf("%s: no `var %s = &apiRoute{...}` literal found", file, variable)
+	}
+	str := func(e ast.Expr, what string) string {
+		bl, ok := e.(*ast.BasicLit)
+		if !ok || bl.Kind != token.STRING {
+			t.Fatalf("%s %s: %s is not a string literal (%T), so this test cannot read it", file, variable, what, e)
+		}
+		v, err := strconv.Unquote(bl.Value)
+		if err != nil {
+			t.Fatalf("%s %s: %s: %v", file, variable, what, err)
+		}
+		return v
+	}
+	var pattern string
+	var ops *ast.CompositeLit
+	for _, el := range lit.Elts {
+		kv, ok := el.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		switch keyName(kv.Key) {
+		case "pattern":
+			pattern = str(kv.Value, "pattern")
+		case "ops":
+			ops, _ = kv.Value.(*ast.CompositeLit)
+		}
+	}
+	if pattern == "" || ops == nil {
+		t.Fatalf("%s %s: the literal has no readable pattern and ops", file, variable)
+	}
+	var rows []externalRoute
+	for i, el := range ops.Elts {
+		opLit, ok := el.(*ast.CompositeLit)
+		if !ok {
+			if u, isU := el.(*ast.UnaryExpr); isU {
+				opLit, ok = u.X.(*ast.CompositeLit)
+			}
+		}
+		if !ok {
+			t.Fatalf("%s %s: ops element %d is built by %T, not a literal; this test cannot read it", file, variable, i, el)
+		}
+		var row externalRoute
+		matched := false
+		for _, f := range opLit.Elts {
+			kv, ok := f.(*ast.KeyValueExpr)
+			if !ok {
+				t.Fatalf("%s %s: ops element %d has a positional field", file, variable, i)
+			}
+			switch keyName(kv.Key) {
+			case "method":
+				sel, ok := kv.Value.(*ast.SelectorExpr)
+				if !ok {
+					t.Fatalf("%s %s: ops element %d method is %T, want http.MethodX", file, variable, i, kv.Value)
+				}
+				m, known := httpMethodConstants[sel.Sel.Name]
+				if !known {
+					t.Fatalf("%s %s: ops element %d method http.%s is not in httpMethodConstants", file, variable, i, sel.Sel.Name)
+				}
+				row.method = m
+			case "examplePath":
+				row.path = str(kv.Value, "examplePath")
+			case "handlerName":
+				row.handler = str(kv.Value, "handlerName")
+			case "match":
+				matched = true
+			}
+		}
+		if !matched {
+			continue
+		}
+		if row.method == "" || row.path == "" || row.handler == "" {
+			t.Fatalf("%s %s: ops element %d has a match but no method, examplePath or handlerName: %+v", file, variable, i, row)
+		}
+		rows = append(rows, row)
+	}
+	return pattern, rows
+}
+
+func keyName(e ast.Expr) string {
+	if id, ok := e.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
 }
 
 // TestTheExternalRouteFixtureCoversEveryFamilyOperation checks the body fixture

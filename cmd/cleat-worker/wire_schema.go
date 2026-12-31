@@ -52,8 +52,9 @@
 //     -- a type census alone would not tell you that a wire field is one.
 //   - struct -> object + properties, recursively.
 //   - a field with no json name emits its GO FIELD NAME (encoding/json's own
-//     rule). engine.GCResult is untagged, so this is not hypothetical: child
-//     C3's GCResultWire publishes VersionsRemoved/VersionsSkipped/Errors.
+//     rule). versionwire.GCResult (engine.GCResult) is untagged, so this is not
+//     hypothetical: the GCResultWire component publishes
+//     VersionsRemoved/VersionsSkipped/Errors.
 //   - an anonymous embedded STRUCT with no explicit JSON name is FLATTENED into
 //     the parent's properties, as encoding/json promotes its fields; a
 //     non-struct anonymous embed is keyed by its own type name.

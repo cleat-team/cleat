@@ -110,8 +110,8 @@ type fieldTuple struct {
 //
 // The name falls back to the GO FIELD NAME when the tag names nothing, exactly
 // as the emitter does (encoding/json's rule). This is required, not a
-// convenience: engine.GCResult is UNTAGGED, so child C3's untagged GCResultWire
-// row would otherwise key every field under "" -- indistinguishable from each
+// convenience: versionwire.GCResult is UNTAGGED, so an untagged mirror row (the
+// shape GCResultWire had before cleat#5005) would otherwise key every field under "" -- indistinguishable from each
 // other, and tripping the vacuity guard.
 func fieldTuples(t reflect.Type) map[string]fieldTuple {
 	out := map[string]fieldTuple{}
@@ -474,8 +474,9 @@ func TestTheEmitterMapsEveryArm(t *testing.T) {
 // 2. Two-way json-tag comparison
 // ---------------------------------------------------------------------------
 
-// untaggedStorage/untaggedMirror stand in for engine.GCResult and child C3's
-// GCResultWire, which are UNTAGGED: their wire keys are the Go field names.
+// untaggedStorage/untaggedMirror stand in for the untagged pair engine.GCResult
+// and the GCResultWire mirror it had before cleat#5005 (now one shared type,
+// versionwire.GCResult): their wire keys are the Go field names.
 //
 // The fallback is exercised here because this child's own two mirrors are fully
 // tagged, so without this pair the code path C3 depends on would be untested in

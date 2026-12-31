@@ -99,7 +99,9 @@ var adminHealthRoute = &apiRoute{
 	},
 	ops: []*apiOperation{{
 		method: http.MethodGet, template: "/api/admin/health", handlerName: "handleAdminHealth",
-		examplePath: "/api/admin/health", auth: authOperator, admin: true,
+		// Any authenticated key reaches it: an operator credential gets the full body, a
+		// tenant key the five public facts (handleAdminHealth, cleat#5297).
+		examplePath: "/api/admin/health", auth: authTenantOrOperator, admin: true,
 		tags: []string{"admin"}, summary: "Health detail this worker does not publish publicly",
 		responses: map[string]any{
 			"2XX": anyOfBody("This worker's health detail: the full body for an operator credential, only the five public facts for any other key.",
@@ -134,7 +136,9 @@ var drainRoute = &apiRoute{
 	ops: []*apiOperation{
 		{
 			method: http.MethodGet, template: "/api/admin/drain", handlerName: "handleDrainStatus",
-			examplePath: "/api/admin/drain", auth: authOperator, admin: true,
+			// handleDrainStatus carries no operator gate: any caller that reaches the admin
+			// surface may read the status. POST drain below does gate (cleat#5297).
+			examplePath: "/api/admin/drain", auth: authTenantOrOperator, admin: true,
 			tags: []string{"admin"}, summary: "Read the drain status",
 			serve: func(s *apiServer, c *routeCall) { s.handleDrainStatus(c.w, c.r) },
 			responses: map[string]any{
@@ -686,11 +690,19 @@ func tenantQuotaOperation(method, summary string) *apiOperation {
 // adminInstanceOperations builds the four instance operations both admin route
 // families share. prefix is the family's documented path stem, so the two
 // routes' templates are distinct (and the operations are distinct entries).
+//
+// They are authTenantOrOperator, not authOperator, in BOTH families: the
+// tenant-named one lets a tenant key name itself (adminTargetStore), and the
+// id-only one admits an operator credential only when --tenant-resolver=header:<name>
+// put a tenant in the context (callerOwnsTarget, cleat#3559) -- otherwise an
+// operator is refused 401 there. The served document renders both kinds as the
+// same security value (securityFor), so this label is pinned by the inventory
+// test TestTheAdminOperationsCarryTheirAuthClass, not by the document.
 func adminInstanceOperations(prefix, examplePrefix string) []*apiOperation {
 	return []*apiOperation{
 		{
 			method: http.MethodPost, template: prefix + "/{id}/force-complete", handlerName: "handleAdminForceComplete",
-			examplePath: examplePrefix + "/wf-1/force-complete", auth: authOperator, admin: true,
+			examplePath: examplePrefix + "/wf-1/force-complete", auth: authTenantOrOperator, admin: true,
 			tags: []string{"admin"}, summary: "Force a run to complete",
 			match: matchRoute(http.MethodPost, "", "force-complete"),
 			serve: func(s *apiServer, c *routeCall) {
@@ -699,7 +711,7 @@ func adminInstanceOperations(prefix, examplePrefix string) []*apiOperation {
 		},
 		{
 			method: http.MethodPost, template: prefix + "/{id}/force-fail", handlerName: "handleAdminForceFail",
-			examplePath: examplePrefix + "/wf-1/force-fail", auth: authOperator, admin: true,
+			examplePath: examplePrefix + "/wf-1/force-fail", auth: authTenantOrOperator, admin: true,
 			tags: []string{"admin"}, summary: "Force a run to fail",
 			match: matchRoute(http.MethodPost, "", "force-fail"),
 			serve: func(s *apiServer, c *routeCall) {
@@ -708,7 +720,7 @@ func adminInstanceOperations(prefix, examplePrefix string) []*apiOperation {
 		},
 		{
 			method: http.MethodPost, template: prefix + "/{id}/re-replay", handlerName: "handleAdminReReplay",
-			examplePath: examplePrefix + "/wf-1/re-replay", auth: authOperator, admin: true,
+			examplePath: examplePrefix + "/wf-1/re-replay", auth: authTenantOrOperator, admin: true,
 			tags: []string{"admin"}, summary: "Re-replay a run",
 			match: matchRoute(http.MethodPost, "", "re-replay"),
 			serve: func(s *apiServer, c *routeCall) {
@@ -717,7 +729,7 @@ func adminInstanceOperations(prefix, examplePrefix string) []*apiOperation {
 		},
 		{
 			method: http.MethodPost, template: prefix + "/{id}/steps/{step}/resolve", handlerName: "handleAdminResolveStep",
-			examplePath: examplePrefix + "/wf-1/steps/0/resolve", auth: authOperator, admin: true,
+			examplePath: examplePrefix + "/wf-1/steps/0/resolve", auth: authTenantOrOperator, admin: true,
 			tags: []string{"admin"}, summary: "Record an outcome for an ambiguous step",
 			match: matchRoute(http.MethodPost, "", "steps", "", "resolve"),
 			parse: func(s *apiServer, c *routeCall) bool {
