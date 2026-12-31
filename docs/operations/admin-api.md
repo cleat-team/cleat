@@ -1101,9 +1101,15 @@ that had been asked to drain, and a drain nobody polled never finished. What end
 ## Adding an admin route
 
 Follow the [inventory procedure](../reference/openapi.md#adding-an-operation)
-and set `gate: gateAdminAPIOnly` on the route. Use `auth: authOperator` and
-`admin: true` on each operation, alongside its method, template, handler name,
-summary, and example path. For a single handler, use the same handler name on
+and set `gate: gateAdminAPIOnly` on the route. Set `admin: true` on each
+operation, with the auth class that matches what its handler admits:
+`auth: authOperator` for an operation a tenant key is refused on, and
+`auth: authTenantOrOperator` for one a tenant key also reaches (the health
+detail, `GET` drain, and the instance-action families are of this second kind).
+The served `security` is the same for both, so the label in the inventory is the
+only record of the class, and the handler's own gate (`requireWorkerOperator`
+and the like) is what enforces it. Give each operation its method, template,
+handler name, summary, and example path. For a single handler, use the same handler name on
 the route and operation. For a method walk or family, provide the operation
 `serve` closures in addition to the route's dispatcher. The registration loop
 applies the gate, and the document entry follows from the inventory.

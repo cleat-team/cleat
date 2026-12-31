@@ -89,10 +89,41 @@ func sqlDocEngineTables(t *testing.T, root string) map[string]bool {
 // or a number with a delimiter, then whitespace.
 var sqlDocListItem = regexp.MustCompile(`^\s{0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)`)
 
-// sqlDocIndented reports whether a line is indented as a code block line is: four
-// spaces or a tab.
-func sqlDocIndented(line string) bool {
-	return strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t")
+// sqlDocListItemAny is sqlDocListItem without the three-space limit, with the
+// marker and the whitespace after it captured. It is applied only in list
+// context, where a nested item may be indented further than three spaces.
+var sqlDocListItemAny = regexp.MustCompile(`^(\s*)([-*+]|\d{1,9}[.)])(\s*)`)
+
+// sqlDocWidth is a line's leading whitespace in columns, a tab advancing to the
+// next multiple of four.
+func sqlDocWidth(line string) int {
+	width := 0
+	for _, r := range line {
+		switch r {
+		case ' ':
+			width++
+		case '\t':
+			width += 4 - width%4
+		default:
+			return width
+		}
+	}
+	return width
+}
+
+// sqlDocContentColumn is the column where a list item's text starts: after the
+// marker and one to four spaces, or one space when five or more follow or the
+// line ends at the marker.
+func sqlDocContentColumn(line string) int {
+	m := sqlDocListItemAny.FindStringSubmatch(line)
+	if m == nil {
+		return 0
+	}
+	gap := len(m[3])
+	if gap == 0 || gap > 4 || strings.TrimSpace(line[len(m[0]):]) == "" {
+		gap = 1
+	}
+	return sqlDocWidth(m[1]) + len(m[2]) + gap
 }
 
 // scanSQLDoc counts candidate blocks before suppressing labelled findings.
@@ -107,11 +138,17 @@ func sqlDocIndented(line string) bool {
 //
 // List context begins at a list-item line and persists across blank, indented
 // and space-led lines. It ends at a non-blank line at column 0 that is not a
-// list item, or at a fence at column 0. Indented lines in list context are
-// continuation prose, not code: the same recogniser without that exclusion
-// flagged prose at docs/reference/tenant-provisioning-api.md.
+// list item, or at a fence at column 0. In list context a line indented four
+// columns or more past the text of the most recent list item, after a blank
+// line, is a code block inside that item (CommonMark); a line indented less is
+// continuation prose, not code: a recogniser that treated every indented line
+// as code flagged prose at docs/design/tenant-provisioning-api.md.
 //
-// HOLES, stated rather than closed. A fence prefixed by a blockquote marker
+// HOLES, stated rather than closed. The list item the threshold is measured
+// from is the most recent one, not the one a line belongs to after a nested list
+// ends, so a block under an outer item that follows a nested item is missed
+// unless it also clears the nested item's threshold (a false negative, never a
+// false positive). A fence prefixed by a blockquote marker
 // (`> ` + ```sql) is not recognised; no tracked document carries a write in one
 // (cleat#4982 review). A four-space block directly after a closing fence, with no
 // blank line, is a CommonMark code block this does not start (it requires the
@@ -153,6 +190,7 @@ func scanSQLDoc(src string, tables map[string]bool, report func(open, line int))
 	var marker string
 	var open int
 	inList := false
+	listCol := 0      // the content column of the most recent list item
 	prevBlank := true // the start of the file counts as a blank line
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
@@ -175,19 +213,29 @@ func scanSQLDoc(src string, tables map[string]bool, report func(open, line int))
 			}
 			continue
 		}
+		// A line indented four columns past the text of the most recent list item
+		// is that item's code block when a blank line precedes it; it is not
+		// read as a nested list item.
+		codeFrom := 4
+		if inList {
+			codeFrom = listCol + 4
+		}
 		switch {
 		case trimmed == "":
 			prevBlank = true
 			continue
-		case sqlDocListItem.MatchString(line):
+		case prevBlank && sqlDocWidth(line) >= codeFrom:
+			// a code block line, handled below
+		case sqlDocListItem.MatchString(line) || (inList && sqlDocListItemAny.MatchString(line)):
 			inList = true
+			listCol = sqlDocContentColumn(line)
 		case line[0] != ' ' && line[0] != '\t':
 			inList = false
 		}
-		if prevBlank && !inList && sqlDocIndented(line) {
+		if prevBlank && sqlDocWidth(line) >= codeFrom {
 			end := i + 1
 			last := i
-			for end < len(lines) && (strings.TrimSpace(lines[end]) == "" || sqlDocIndented(lines[end])) {
+			for end < len(lines) && (strings.TrimSpace(lines[end]) == "" || sqlDocWidth(lines[end]) >= codeFrom) {
 				if strings.TrimSpace(lines[end]) != "" {
 					last = end
 				}
@@ -240,7 +288,15 @@ func TestDocsDoNotTeachWriteScanner(t *testing.T) {
 		{"indented read", "text\n\n    " + read + "\n", 0, 0, 0},
 		{"directly after a paragraph line", "text\n    " + write + "\n", 0, 0, 0},
 		{"list continuation", "- item\n\n    " + write + "\n", 0, 0, 0},
-		{"numbered list continuation", "1. item\n\n   more\n\n       " + write + "\n", 0, 0, 0},
+		{"numbered list continuation prose", "1. item\n\n   more\n\n      " + write + "\n", 0, 0, 0},
+		// Four columns past a list item's text is a code block inside the item.
+		{"numbered list code block", "1. item\n\n   more\n\n       " + write + "\n", 1, 5, 5},
+		{"bullet list code block", "- item\n\n      " + write + "\n", 1, 3, 3},
+		{"bullet list code block, labelled", "- item\n\n      -- ILLUSTRATION: quoted\n      " + write + "\n", 1, 0, 0},
+		{"list code block directly after prose", "- item\n      " + write + "\n", 0, 0, 0},
+		{"nested list item is not code", "- item\n\n    - nested\n\n        " + write + "\n", 0, 0, 0},
+		{"nested list code block", "- item\n\n    - nested\n\n          " + write + "\n", 1, 5, 5},
+		{"list code block read", "- item\n\n      " + read + "\n", 0, 0, 0},
 		{"list ended by a heading", "- item\n\n## H\n\n    " + write + "\n", 1, 5, 5},
 		{"inside a fence", fence("    " + write), 1, 1, 2},
 		{"one finding per block", "text\n\n    " + write + "\n    DELETE FROM event_history\n", 1, 3, 3},
