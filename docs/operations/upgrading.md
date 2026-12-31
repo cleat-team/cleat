@@ -152,6 +152,69 @@ Verify the rollout:
 kubectl rollout status deployment/cleat-worker
 ```
 
+### Helm chart, autoscaling off: scale with `replicaCount` (cleat#3768)
+
+This subsection is about the Deployment the Helm chart creates (`<release>-cleat`), not the raw-manifest
+`cleat-worker` example above.
+
+**The rule.** With `autoscaling.enabled=false`, change the worker count with `--set replicaCount=N` (or in your
+values file) and `helm upgrade`. Do not use `kubectl scale`. With autoscaling off the chart renders
+`.spec.replicas`, so Helm owns it; `kubectl scale` writes it as a second manager, and the next `helm upgrade` on
+Helm 4 (server-side apply is its default) then fails:
+
+```text
+conflict with "kubectl" with subresource "scale" using apps/v1: .spec.replicas
+```
+
+The release is left as it was, with the replica count you scaled to. The chart does not change this (it keeps
+rendering `replicaCount` with autoscaling off), because avoiding the field would change what `replicaCount` means:
+a fresh install would start at 1. With autoscaling on, the chart does not render `replicas` and nothing here applies
+(cleat#3761).
+
+**If someone already scaled by hand,** run the upgrade with `--force-conflicts` and the count you want, so it is
+not silently reset to `replicaCount`:
+
+```bash
+helm upgrade <release> <chart> -n <namespace> --force-conflicts --set replicaCount=<the count you want> ...
+```
+
+Two things to know before you do:
+
+1. Without `--set replicaCount=...` the upgrade sets the count back to `replicaCount` (3 by default).
+2. `--force-conflicts` takes **every** field that conflicts, not only `.spec.replicas`. A field someone else set
+   with `kubectl set image` or `kubectl edit` (image, env, resources) goes back to the chart's value too. Look first:
+   `kubectl get deployment <deployment> -o yaml --show-managed-fields`.
+
+`--server-side=false` also gets past the conflict, and it resets the count to `replicaCount` the same way. It does
+more than one upgrade: Helm 4's default `--server-side=auto` repeats the previous release's method, so later plain
+upgrades stay client-side and no longer conflict. They also reset a `kubectl scale` to `replicaCount` without a
+warning. Prefer `--force-conflicts` unless you want that.
+
+Measured 2026-12-31 on k3s v1.31.5 with this repository's chart (`autoscaling.enabled=false`, `replicaCount=3`, a
+fresh release per row, `--no-hooks`). Re-run with `kubectl scale deployment/<deployment> --replicas=N` after an
+install, then each upgrade:
+
+| `kubectl scale` to | `helm upgrade` (Helm 4.3.0) | with `--force-conflicts` | with `--server-side=false` | `helm upgrade` (Helm 3.17.3) |
+|---|---|---|---|---|
+| 1, 2 or 5 | **fails** (conflict above), count stays | succeeds, count becomes 3 | succeeds, count becomes 3 | succeeds, count becomes 3 |
+| 0 | succeeds, count becomes 3 | succeeds, count becomes 3 | succeeds, count becomes 3 | succeeds, count becomes 3 |
+| 3 (the same as `replicaCount`) | succeeds | succeeds | succeeds | not run |
+
+Also measured on Helm 4.3.0: after `--force-conflicts --set replicaCount=5`, a plain `helm upgrade --set
+replicaCount=5` succeeds and keeps 5, and a later `kubectl scale` conflicts again. `--dry-run=server` and
+`--dry-run=client` did **not** report the conflict (both exited 0 on a release that a real upgrade refused), so a
+dry run is not a check for it. With autoscaling on, a scale to 5 followed by a plain upgrade succeeded on both Helm
+versions. Not measured: Helm 4 other than 4.3.0, and Kubernetes other than 1.31.5.
+
+**Why a scale to 0 does not conflict.** A scale to 0 through the `scale` subresource leaves `kubectl` owning no
+field: after it, the Deployment's managed fields listed no manager for `.spec.replicas` at all (measured, a fresh
+release and one scaled to 5 first), and the Helm upgrade that followed succeeded. That fits the `replicas` field of
+the `autoscaling/v1` `ScaleSpec` being `omitempty` (read in `k8s.io/api` v0.31.5), so a zero is dropped from what
+`kubectl` sends. A main-resource patch to 0
+(`kubectl patch deployment <deployment> -p '{"spec":{"replicas":0}}'`) does record `kubectl-patch` as its owner
+and conflicts like any other count (measured). So the stop-first procedure below, which scales to 0 first, is
+unaffected. The mechanism is inferred from those two observations, not traced through the API server.
+
 ### Configuration changes during upgrade
 
 If the new binary introduces or removes CLI flags, update your worker
@@ -274,7 +337,10 @@ later, that is a new decision.
   autoscaler raises it to `autoscaling.minReplicas` within about 15 seconds. **So run the scale-up
   after every stop-first upgrade with autoscaling on, whatever the Deployment reads:** under
   server-side apply it is always needed, and under client-side apply it is harmless. With
-  `autoscaling.enabled=false` Helm still restores `replicaCount`. **Not measured:** Helm 3 itself (client-side apply was measured with
+  `autoscaling.enabled=false` Helm still restores `replicaCount` after a scale to 0 (measured 2026-12-31 on Helm 4.3.0,
+  also when an earlier `kubectl scale` to 5 came first), but a manual scale to any other count makes a later
+  Helm 4 upgrade fail until you use `--force-conflicts` (see
+  [Helm chart, autoscaling off](#helm-chart-autoscaling-off-scale-with-replicacount-cleat3768)). **Not measured:** Helm 3 itself (client-side apply was measured with
   Helm 4's `--server-side=false`), runs in flight, a large database.
 
   The chart does not stop or refuse this for you: a guard that refused a `helm upgrade` over live 0.5.x workers

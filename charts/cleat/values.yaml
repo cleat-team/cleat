@@ -2,6 +2,8 @@
 # With autoscaling on (the default) the HorizontalPodAutoscaler owns the replica count and the chart does not
 # render it (cleat#3761): a new Deployment starts at 1 and the autoscaler raises it to autoscaling.minReplicas,
 # so set minReplicas to the floor you want, not replicaCount.
+# With autoscaling off the chart owns the count: change it here, not with `kubectl scale`. A scale to any non-zero count
+# makes the next Helm 4 `helm upgrade` fail on .spec.replicas (cleat#3768); see docs/operations/upgrading.md.
 replicaCount: 3
 
 # -- Image configuration for the cleat-worker container.
