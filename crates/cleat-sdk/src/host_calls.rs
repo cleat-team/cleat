@@ -893,10 +893,53 @@ pub fn coded_plugin_call_streaming(
     })
 }
 
+/// The JSON array of signal names handed to `cleat_wait_for_event`, `cleat_wait_for_event_resumable` and `cleat_await_signals`.
+///
+/// Built by hand because five call sites used to run `serde_json::to_string(names).unwrap_or_else(..)` and, on an error, warn on
+/// stderr and wait on `"[]"`: ZERO signals instead of the caller's list (cleat#5371). The error was unreachable for `&[&str]`, but
+/// the fallback was a silent wrong answer, and the alternatives are a panic site in a wasm guest (`expect`, or
+/// `Value::to_string`, whose `ToString` impl panics on a `Display` error). This has no failure path at all: no `Result`, no
+/// panic site, no stderr. Its bytes equal `serde_json::to_string`'s (pinned by `signal_names_tests`), so the wire does not change:
+/// `"` and `\` are escaped, 0x08, 0x09, 0x0A, 0x0C and 0x0D become `\b`, `\t`, `\n`, `\f` and `\r`, every other char below
+/// 0x20 becomes `\u00xx` (lowercase hex), and everything else (0x7F, `/`, non-ASCII) is copied unchanged.
+///
+/// It reaches no import, so sharing it does not trip `plugin_deps_scan_test.go`.
+fn signal_names_json(names: &[&str]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::from("[");
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        for c in name.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\u{08}' => out.push_str("\\b"),
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\u{0c}' => out.push_str("\\f"),
+                '\r' => out.push_str("\\r"),
+                c if (c as u32) < 0x20 => {
+                    let b = c as u32 as u8;
+                    out.push_str("\\u00");
+                    out.push(HEX[(b >> 4) as usize] as char);
+                    out.push(HEX[(b & 0x0F) as usize] as char);
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
 /// `HostCalls::wait_for_event_ms`' inert path (one `cleat_wait_for_event`, no dispatch of updates), keeping the host's call-error
 /// code AND its message for every code, including 7 (cleat#5270). For a bridge whose updates are dispatched elsewhere
 /// (cleat-js-plugin). The import call is repeated here rather than shared: `plugin_deps_scan_test.go` reads which `pub fn`s
-/// reach the raw import, and a private helper that did would fail it.
+/// reach the raw import, and a private helper that did would fail it. [`signal_names_json`] is shared because it reaches no import.
 #[doc(hidden)]
 pub fn coded_wait_for_event(
     plugin: &str,
@@ -905,10 +948,7 @@ pub fn coded_wait_for_event(
     signal_names: &[&str],
     timeout_ms: i64,
 ) -> Result<String, CodedCallError> {
-    let names_json = serde_json::to_string(signal_names).unwrap_or_else(|e| {
-        eprintln!("warning: failed to serialize signal names: {}", e);
-        "[]".to_string()
-    });
+    let names_json = signal_names_json(signal_names);
     let mut out_buf = vec![0u8; memory::out_buf_cap() as usize];
     let result = unsafe {
         imports::cleat_wait_for_event(
@@ -943,10 +983,7 @@ pub fn coded_wait_for_event_resumable(
     deadline_ms: i64,
     start_attempt: i64,
 ) -> Result<WaitForEventOutcome, CodedCallError> {
-    let names_json = serde_json::to_string(signal_names).unwrap_or_else(|e| {
-        eprintln!("warning: failed to serialize signal names: {}", e);
-        "[]".to_string()
-    });
+    let names_json = signal_names_json(signal_names);
     let mut out_buf = vec![0u8; memory::out_buf_cap() as usize];
     let result = unsafe {
         imports::cleat_wait_for_event_resumable(
@@ -1410,10 +1447,7 @@ impl HostCalls {
     ) -> Result<AwaitedSignal, CallError> {
         self.dispatch_updates(); // dispatch point; see updates::dispatch_updates
                                  // JSON-marshal the signal names array, matching Go's adapter.go behavior.
-        let names_json = serde_json::to_string(signal_names).unwrap_or_else(|e| {
-            eprintln!("warning: failed to serialize signal names: {}", e);
-            "[]".to_string()
-        });
+        let names_json = signal_names_json(signal_names);
         let mut sig_name_buf = vec![0u8; memory::out_buf_cap() as usize];
         let mut payload_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
@@ -1565,10 +1599,7 @@ impl HostCalls {
         // which the host never interrupts (READ: ABI.md 2.61, last paragraph).
         // JSON-marshal the signal names array, matching Go's adapter behavior and
         // await_signals_ms above.
-        let names_json = serde_json::to_string(signal_names).unwrap_or_else(|e| {
-            eprintln!("warning: failed to serialize signal names: {}", e);
-            "[]".to_string()
-        });
+        let names_json = signal_names_json(signal_names);
         let mut out_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_wait_for_event(
@@ -1625,10 +1656,7 @@ impl HostCalls {
         deadline_ms: i64,
         start_attempt: i64,
     ) -> Result<WaitForEventOutcome, CallError> {
-        let names_json = serde_json::to_string(signal_names).unwrap_or_else(|e| {
-            eprintln!("warning: failed to serialize signal names: {}", e);
-            "[]".to_string()
-        });
+        let names_json = signal_names_json(signal_names);
         let mut out_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_wait_for_event_resumable(
@@ -4489,5 +4517,228 @@ mod typed_wrapper_tests {
             Err(CallError::Failed(m)) => assert!(m.starts_with("deserialize response: "), "{m}"),
             other => panic!("{other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod signal_names_tests {
+    //! cleat#5371. The five wait/await call sites hand `signal_names_json`'s bytes to the host import. A test over the encoder
+    //! alone stays green if a site stops calling it (or reverts to a `"[]"` fallback), so T3-T7 run the REAL wrappers against
+    //! stubbed imports that record the names argument they were given.
+
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A result word with no stop bit that is not `SUSPEND_SENTINEL`: it decodes as call-error 1 with no message, so every
+    /// wrapper returns `Err` and never grows its buffer.
+    const STUB_WORD: i64 = 1;
+
+    thread_local! {
+        /// (the import that was called, the names bytes it was given)
+        static CAPTURED: RefCell<Option<(&'static str, Vec<u8>)>> = const { RefCell::new(None) };
+    }
+
+    fn capture(import: &'static str, ptr: *const u8, len: u32) {
+        // SAFETY: the wrapper under test passes the pointer and length of a live `String`.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) }.to_vec();
+        CAPTURED.with(|c| *c.borrow_mut() = Some((import, bytes)));
+    }
+
+    #[no_mangle]
+    pub extern "C" fn cleat_await_signals(
+        names_ptr: *const u8,
+        names_len: u32,
+        _timeout_ms: i64,
+        _sig_name_ptr: *mut u8,
+        _sig_name_max_len: u32,
+        _payload_ptr: *mut u8,
+        _payload_max_len: u32,
+    ) -> i64 {
+        capture("cleat_await_signals", names_ptr, names_len);
+        STUB_WORD
+    }
+
+    #[no_mangle]
+    pub extern "C" fn cleat_wait_for_event(
+        _plugin_ptr: *const u8,
+        _plugin_len: u32,
+        _func_ptr: *const u8,
+        _func_len: u32,
+        _input_ptr: *const u8,
+        _input_len: u32,
+        names_ptr: *const u8,
+        names_len: u32,
+        _timeout_ms: i64,
+        _out_ptr: *mut u8,
+        _out_max_len: u32,
+    ) -> i64 {
+        capture("cleat_wait_for_event", names_ptr, names_len);
+        STUB_WORD
+    }
+
+    #[no_mangle]
+    pub extern "C" fn cleat_wait_for_event_resumable(
+        _plugin_ptr: *const u8,
+        _plugin_len: u32,
+        _func_ptr: *const u8,
+        _func_len: u32,
+        _input_ptr: *const u8,
+        _input_len: u32,
+        names_ptr: *const u8,
+        names_len: u32,
+        _timeout_ms: i64,
+        _deadline_ms: i64,
+        _start_attempt: i64,
+        _out_ptr: *mut u8,
+        _out_max_len: u32,
+    ) -> i64 {
+        capture("cleat_wait_for_event_resumable", names_ptr, names_len);
+        STUB_WORD
+    }
+
+    // Link-only: `dispatch_updates` links these two imports even though external dispatch stops it calling them. Never
+    // reached while the guard below is set; 0 decodes as not-found / success if one were.
+    #[no_mangle]
+    pub extern "C" fn cleat_poll_update(_envelope_ptr: *mut u8, _envelope_max_len: u32) -> i64 {
+        0
+    }
+
+    #[no_mangle]
+    pub extern "C" fn cleat_complete_update(
+        _request_id_ptr: *const u8,
+        _request_id_len: u32,
+        _result_ptr: *const u8,
+        _result_len: u32,
+        _err_ptr: *const u8,
+        _err_len: u32,
+    ) -> i64 {
+        0
+    }
+
+    /// Turns external dispatch on for one test (so `wait_for_event_ms` takes its inert path, not the resumable loop) and off
+    /// again on drop.
+    struct ExternalDispatch;
+    impl ExternalDispatch {
+        fn on() -> Self {
+            crate::updates::set_external_dispatch(true);
+            ExternalDispatch
+        }
+    }
+    impl Drop for ExternalDispatch {
+        fn drop(&mut self) {
+            crate::updates::set_external_dispatch(false);
+        }
+    }
+
+    const NAMES: [&str; 10] = [
+        "a\"b",
+        "c\\d",
+        "e\nf",
+        "\u{1}",
+        "\u{1f}",
+        "\u{7f}",
+        "ünï/日本",
+        "😀",
+        "",
+        "plain",
+    ];
+
+    fn serde_bytes(names: &[&str]) -> Vec<u8> {
+        serde_json::to_string(names).unwrap().into_bytes()
+    }
+
+    /// Takes the capture, asserts which import it came from, and that the names bytes are exactly the caller's list.
+    fn assert_import_got_the_callers_names(import: &str) {
+        let (called, bytes) = CAPTURED
+            .with(|c| c.borrow_mut().take())
+            .unwrap_or_else(|| panic!("{import} was never called"));
+        assert_eq!(called, import);
+        assert_eq!(
+            String::from_utf8_lossy(&bytes),
+            String::from_utf8_lossy(&serde_bytes(&NAMES))
+        );
+        let back: Vec<String> =
+            serde_json::from_slice(&bytes).expect("the import was given valid JSON");
+        assert_eq!(back, NAMES.to_vec());
+    }
+
+    fn clear() {
+        CAPTURED.with(|c| *c.borrow_mut() = None);
+    }
+
+    #[test]
+    fn encoder_matches_serde_json_for_every_ascii_char() {
+        for cp in 0u32..=0x7f {
+            let c = char::from_u32(cp).unwrap();
+            let name = format!("x{c}y");
+            assert_eq!(
+                signal_names_json(&[name.as_str()]).into_bytes(),
+                serde_bytes(&[name.as_str()]),
+                "U+{cp:04X}"
+            );
+        }
+    }
+
+    #[test]
+    fn encoder_round_trips_the_escape_cases() {
+        let json = signal_names_json(&NAMES);
+        assert_eq!(json.as_bytes(), serde_bytes(&NAMES).as_slice());
+        let back: Vec<String> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, NAMES.to_vec());
+        assert_eq!(signal_names_json(&[]), "[]");
+        assert_eq!(signal_names_json(&["a", "b"]), r#"["a","b"]"#);
+    }
+
+    #[test]
+    fn coded_wait_for_event_hands_the_callers_names_to_the_import() {
+        clear();
+        let r = coded_wait_for_event("p", "f", "{}", &NAMES, 5);
+        assert!(r.is_err(), "{r:?}");
+        assert_import_got_the_callers_names("cleat_wait_for_event");
+    }
+
+    #[test]
+    fn coded_wait_for_event_resumable_hands_the_callers_names_to_the_import() {
+        clear();
+        let r = coded_wait_for_event_resumable("p", "f", "{}", &NAMES, 5, 0, 0);
+        assert!(r.is_err(), "{r:?}");
+        assert_import_got_the_callers_names("cleat_wait_for_event_resumable");
+    }
+
+    #[test]
+    fn await_signals_ms_hands_the_callers_names_to_the_import() {
+        clear();
+        let _g = ExternalDispatch::on();
+        let err = HostCalls
+            .await_signals_ms(&NAMES, 5)
+            .expect_err("the stub returns an error word");
+        let msg = match err {
+            CallError::Failed(m) => m,
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            msg.contains(&signal_names_json(&NAMES)),
+            "the failure text names the encoded list: {msg}"
+        );
+        assert_import_got_the_callers_names("cleat_await_signals");
+    }
+
+    #[test]
+    fn wait_for_event_ms_inert_path_hands_the_callers_names_to_the_import() {
+        clear();
+        let _g = ExternalDispatch::on();
+        let r = HostCalls.wait_for_event_ms("p", "f", "{}", &NAMES, 5);
+        assert!(r.is_err(), "{r:?}");
+        // The plain import (not the resumable one) proves the inert path was reached.
+        assert_import_got_the_callers_names("cleat_wait_for_event");
+    }
+
+    #[test]
+    fn wait_for_event_resumable_ms_hands_the_callers_names_to_the_import() {
+        clear();
+        let _g = ExternalDispatch::on();
+        let r = HostCalls.wait_for_event_resumable_ms("p", "f", "{}", &NAMES, 5, 0, 0);
+        assert!(r.is_err(), "{r:?}");
+        assert_import_got_the_callers_names("cleat_wait_for_event_resumable");
     }
 }
