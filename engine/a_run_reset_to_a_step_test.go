@@ -1563,3 +1563,22 @@ func TestEveryMultiRecordStepIsKnownToTheResetCut(t *testing.T) {
 		}
 	}
 }
+
+// U4. D5's switch is closed: an open status and a settled one go on, a run in its defer phase and a status nobody has decided about are refused.
+func TestAResetOnlyActsOnAStatusItHasADecisionFor(t *testing.T) {
+	for _, status := range []string{"ready", "running", "suspended", statusDone, statusFailed, statusDeadLettered, statusTerminated, statusCancelled} {
+		if err := resetStatusRefusal("wf", status); err != nil {
+			t.Errorf("status %q was refused: %v", status, err)
+		}
+	}
+	for _, status := range []string{statusTerminating, "a-status-added-later", ""} {
+		err := resetStatusRefusal("wf", status)
+		resetRefused(t, err, ErrAdminStateConflict, errResetStatusNotResettable, "wf")
+	}
+	// Every settled status the engine knows is one this switch has decided about: a new one fails here until someone decides what a reset does with it.
+	for _, status := range []string{statusDone, statusFailed, statusDeadLettered, statusTerminated, statusCancelled} {
+		if !isSettledStatus(status) {
+			t.Errorf("%q is not settled", status)
+		}
+	}
+}

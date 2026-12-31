@@ -65,10 +65,10 @@ func resetStatusRefusal(workflowID, status string) error {
 	case resetOpenStatus(status), isSettledStatus(status):
 		return nil
 	case status == statusTerminating:
-		return resetClassified(ErrAdminStateConflict, errResetStatusNotResetabe,
+		return resetClassified(ErrAdminStateConflict, errResetStatusNotResettable,
 			"reset: workflow %s is terminating (its defer phase is running); wait for it to settle, then reset it", workflowID)
 	}
-	return resetClassified(ErrAdminStateConflict, errResetStatusNotResetabe,
+	return resetClassified(ErrAdminStateConflict, errResetStatusNotResettable,
 		"reset: workflow %s is in status %q, which a reset does not act on", workflowID, status)
 }
 

@@ -128,17 +128,17 @@ func resetFailAfterMove(ctx context.Context) error {
 
 // The refusals. Each is wrapped in a classifiedError at its use, so the HTTP layer reads the class and a test reads the sentinel.
 var (
-	errResetChainBroken       = errors.New("the stored checksum chain does not verify")
-	errResetKeyHeldElsewhere  = errors.New("a lock the run held at that step is now held by another workflow")
-	errResetScopeUnknown      = errors.New("whether the run still held its scope at that step cannot be told")
-	errResetMultiShardKey     = errors.New("a lock or scope would have to move between shards")
-	errResetCompacted         = errors.New("the run's history is compacted")
-	errResetHistoryRemoved    = errors.New("the run's history was removed by retention")
-	errResetHasSuccessor      = errors.New("the run already has a successor")
-	errResetUnreplayable      = errors.New("the prefix holds an event a reset cannot carry")
-	errResetCutsACall         = errors.New("the step falls inside a multi-record call")
-	errResetStepOutOfRange    = errors.New("the step is outside the history")
-	errResetStatusNotResetabe = errors.New("the run is in a status a reset does not act on")
+	errResetChainBroken         = errors.New("the stored checksum chain does not verify")
+	errResetKeyHeldElsewhere    = errors.New("a lock the run held at that step is now held by another workflow")
+	errResetScopeUnknown        = errors.New("whether the run still held its scope at that step cannot be told")
+	errResetMultiShardKey       = errors.New("a lock or scope would have to move between shards")
+	errResetCompacted           = errors.New("the run's history is compacted")
+	errResetHistoryRemoved      = errors.New("the run's history was removed by retention")
+	errResetHasSuccessor        = errors.New("the run already has a successor")
+	errResetUnreplayable        = errors.New("the prefix holds an event a reset cannot carry")
+	errResetCutsACall           = errors.New("the step falls inside a multi-record call")
+	errResetStepOutOfRange      = errors.New("the step is outside the history")
+	errResetStatusNotResettable = errors.New("the run is in a status a reset does not act on")
 )
 
 // resetKey is a concurrency key the prefix says the run held at step N.
