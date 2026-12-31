@@ -11,7 +11,10 @@ surface" and nothing checked any of them:
     python-sdk/wit/README.md   31
     host_calls.py docstring    29  ("module-level _import_* functions")
 
-Derived on 2026-09-13: the SDK binds 48 and the WIT world declares 49.
+Derived on 2026-09-13: the SDK binds 48 and the WIT world declares 49. Both
+numbers move, so this script prints the current pair; run it rather than read
+one here. (2026-12-31, after cleat#4108 removed durable-register-query-handler
+from the WIT: 51 of 51, no exception.)
 
 WHY A SIBLING OF check-host-call-counts.py RATHER THAN A SECTION IN IT. That
 guard states, deliberately, that SDK trees are out of its scope because an
@@ -97,11 +100,23 @@ def wit_name(binding: str) -> str:
 # exactly the way a census does. Each entry is a decision, and a STALE one is a
 # defect (checked in main), so this list cannot become a rubber stamp that hides
 # the next removal.
-DELIBERATELY_UNBOUND = {
-    # Removed from every SDK on 2026-08-09; see the AssemblyScript twin recorded
-    # in CLAUDE.md. The WIT interface still declares it.
-    "durable-register-query-handler",
-}
+DELIBERATELY_UNBOUND: set[str] = set()
+# Empty since cleat#4108 (2026-12-31). The one entry it ever held,
+# durable-register-query-handler, was removed from every SDK on 2026-08-09 and
+# from the WIT itself in cleat#4108. An entry the WIT does not declare is an
+# ERROR (see exemption_problems): a removed function must leave this list.
+
+
+def exemption_problems(exempt: set[str], declared: set[str], bound: set[str]) -> tuple[list[str], list[str]]:
+    """The two ways an exemption list stops being true.
+
+    Returns (stale, undeclared). `stale`: the SDK binds the function, so the
+    exemption exempts nothing. `undeclared`: the WIT declares no such function,
+    so it is a grant covering nothing. The second used to be invisible, because
+    an entry the WIT no longer declares drops out of `declared - bound - exempt`
+    whatever the list says (cleat#4108).
+    """
+    return sorted(exempt & bound), sorted(exempt - declared)
 
 
 def shadowed_imports(src: str) -> list[str]:
@@ -241,12 +256,20 @@ def self_test() -> int:
             f"the WIT declaration {sorted(raw_wit)}"
         )
 
+    # cleat#4108: the exemption list is checked in BOTH directions. Known-positive:
+    # an entry the WIT does not declare must be reported (it used to vanish from
+    # `declared - bound - exempt` silently). Known-negative: a live exemption must not.
+    if exemption_problems({"durable-gone"}, {"a"}, {"a"}) != ([], ["durable-gone"]):
+        failures.append("exemption_problems missed an exemption the WIT does not declare")
+    if exemption_problems({"durable-live"}, {"a", "durable-live"}, {"a"}) != ([], []):
+        failures.append("exemption_problems flagged a live exemption")
+
     if failures:
         for f in failures:
             print(f"SELF-TEST FAIL: {f}", file=sys.stderr)
         return 1
-    print("self-test passed: 13 cases (three known-positive, three known-negative, two "
-          "vacuity, five for the wit_name correspondence)")
+    print("self-test passed: 15 cases (three known-positive, three known-negative, two "
+          "vacuity, five for the wit_name correspondence, two for the exemption list)")
     return 0
 
 
@@ -300,7 +323,13 @@ def main() -> int:
 
     # An exemption that no longer exempts anything is the mechanism by which an
     # exemption list becomes a rubber stamp -- so a stale one is itself a failure.
-    stale = sorted(DELIBERATELY_UNBOUND & bound)
+    stale, undeclared_exempt = exemption_problems(DELIBERATELY_UNBOUND, declared, bound)
+    if undeclared_exempt:
+        print("ERROR: DELIBERATELY_UNBOUND lists functions wit/cleat.wit does not "
+              "declare, so the exemption covers nothing:", file=sys.stderr)
+        for n in undeclared_exempt:
+            print(f"    {n}", file=sys.stderr)
+        fail = 1
     if stale:
         print("ERROR: DELIBERATELY_UNBOUND lists functions the SDK does bind, so the "
               "exemption is stale and would hide the next removal:", file=sys.stderr)

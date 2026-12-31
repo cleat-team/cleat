@@ -194,8 +194,8 @@ runs each entry point on the wasmtime backend with the engine's default memory l
 
 ## What `HostCalls` binds
 
-Every function in `python-sdk/wit/cleat.wit` is either bound or listed in `tests/csharp/unbound.d/`: the one listed is
-`durable-register-query-handler` (permanent, `e.txt`). `durable-wait-for-event` and `durable-wait-for-event-resumable` are bound as
+Every function in `python-sdk/wit/cleat.wit` is either bound or listed in `tests/csharp/unbound.d/`: nothing is listed
+(the one permanent entry, `durable-register-query-handler`, left the WIT in cleat#4108). `durable-wait-for-event` and `durable-wait-for-event-resumable` are bound as
 `WaitForEvent` / `WaitForEventMs` (cleat#5202; `wait.txt` was deleted when they were). The authority is `tiers.yaml`
 (entry `sdk-csharp`); `tests/csharp/unbound_drift_test.go` fails if a function is neither bound nor listed in
 `tests/csharp/unbound.d/`. `HostCalls` is a `partial class` with one file per group in `src/Bindings/`:
@@ -218,8 +218,8 @@ The table lists methods only; the types they take or return (`RetryPolicy`, `Chi
 `CronSchedule`, `SignalResult`, `PromiseResult`, `StreamChunk`, the `ParentClosePolicy` enum and the `WaitForeverMs` and `MaxWaitForEventTimeoutMs` constants) are public too. Re-derive the method set with
 `grep -nE '^\s+public [^=()]*\(' packages/cleat-csharp/src/Bindings/*.cs`.
 
-**Not bound, on purpose:** `durable-register-query-handler`. Publish queryable state with `SetQueryState` instead; see
-`docs/determinism.md`, "Why there is no `RegisterQueryHandler`".
+**There is no query-handler registration.** Publish queryable state with `SetQueryState` instead; see
+`docs/determinism.md`, "Why there is no `RegisterQueryHandler`". The WIT function `durable-register-query-handler` was removed in cleat#4108.
 Published state is how an app finds a run: see
 [Find a run by a value it published](../../docs/how-to/find-a-run.md). On a PostgreSQL deployment that runs with
 `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the

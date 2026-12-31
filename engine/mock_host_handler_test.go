@@ -309,10 +309,6 @@ func (h *mockHostHandler) DurableScheduleInvoke(ctx context.Context, m api.Modul
 	h.record("DurableScheduleInvoke", service, operation, requestJSON)
 	return h.ret
 }
-func (h *mockHostHandler) RegisterQueryHandler(ctx context.Context, m api.Module, name string) int64 {
-	h.record("RegisterQueryHandler", name)
-	return h.ret
-}
 func (h *mockHostHandler) SetState(ctx context.Context, m api.Module, key, value string) int64 {
 	h.record("SetState", key, value)
 	return h.ret

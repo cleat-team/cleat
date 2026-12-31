@@ -2775,7 +2775,7 @@ public class HostCalls {
     // external query to the handler. See docs/determinism.md, "Why there is
     // no RegisterQueryHandler". Use setQueryState instead; it is durable and
     // externally readable via GET /api/workflows/:id/query?key=X regardless
-    // of whether a worker currently has the workflow loaded.
+    // of whether a worker has it loaded. The host call itself went in cleat#4108.
 
     /**
      * Run a workflow in detached mode (fire-and-forget).

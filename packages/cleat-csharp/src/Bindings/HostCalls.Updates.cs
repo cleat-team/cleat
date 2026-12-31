@@ -7,10 +7,10 @@ namespace Cleat;
 
 // Group E (cleat#4080): workflow updates and queryable state. python-sdk/cleat_sdk/host_calls.py is the reference.
 //
-// NOT HERE, ON PURPOSE: durable-register-query-handler. Every SDK had a register_query_handler until 2026-08-09; it recorded a
-// handler name with the host and no worker code ever routed an external query back to it. docs/determinism.md, "Why there is no
-// RegisterQueryHandler", and docs/contributor/SDK_README_TEMPLATE.md say a new SDK should not have one: use SetQueryState.
-// The function stays listed in tests/csharp/unbound.d/e.txt with that reason.
+// NOT HERE, ON PURPOSE: a register_query_handler. Every SDK had one until 2026-08-09; it recorded a handler name with the host and
+// no worker code ever routed an external query back to it. docs/determinism.md, "Why there is no RegisterQueryHandler", says why:
+// use SetQueryState. The WIT function itself (durable-register-query-handler) was removed in cleat#4108, so nothing is listed
+// in tests/csharp/unbound.d/ either.
 public sealed partial class HostCalls
 {
     private readonly UpdateHandlers _updates = new();

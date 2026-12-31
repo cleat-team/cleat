@@ -20,8 +20,8 @@ var notDeclaredForGo = map[string]string{
 	"cleat_poll_work": "worker handshake; a guest never calls it",
 	"cleat_complete":  "worker handshake; a guest never calls it",
 
-	// Registered but deliberately unbindable. CLAUDE.md names this one.
-	"cleat_register_query_handler": "deliberately unbindable from a guest",
+	// cleat_register_query_handler left this map in cleat#4108, when the export
+	// itself was removed; a stale entry here fails the test below.
 
 	// cleat_defer_phase left this map in cleat#5192. It was listed here while the
 	// generated defer table was its only caller and hostFunctions had no method

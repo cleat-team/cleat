@@ -332,7 +332,7 @@ func (s *ChildStore) ResolveVersionByTag(context.Context, string, string) (int, 
 var _ engine.ChildWorkflowStore = (*ChildStore)(nil)
 
 // Fetcher is a recording fake of engine.Fetcher, the `fetch` boundary. The answer is keyed by "<method> <url>" exactly as Fetch receives them:
-// the engine passes the guest's method and URL through verbatim (engine/lifecycle.go:648), so a case's args and this key are the same strings.
+// the engine passes the guest's method and URL through verbatim (engine/lifecycle.go:639), so a case's args and this key are the same strings.
 // An unknown key answers FetchAnswer, the document the worker's own Fetcher returns; the fake answered "{}" until cleat#5240, which no typed
 // decoder can read. Fail is the failure mode; a case reaches both Responses and Fail through host.fetch (leg.go's fetchAnswer), and Go's own
 // tests set them directly.

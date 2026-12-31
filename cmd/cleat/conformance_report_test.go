@@ -629,7 +629,12 @@ func TestConformanceReportOnARecordedSuiteRun(t *testing.T) {
 		t.Errorf("call.cleat_sleep: %q\n%s", l, r.stdout)
 	}
 	r.want(t, 0, "demonstrated", "guarantee.idempotency.start-key")
-	r.want(t, 0, "unmeasured", "call.cleat_register_query_handler")
+	// cleat#4108 retired this id (registry_version 2): it is in no section.
+	for _, section := range []string{"demonstrated", "unmeasured"} {
+		if _, ok := r.inSection(section, "call.cleat_register_query_handler"); ok {
+			t.Errorf("the retired id call.cleat_register_query_handler is reported in section %q", section)
+		}
+	}
 	r.want(t, 0, "unmeasured", "guarantee.change-feed.cursor-expiry")
 	if !strings.Contains(r.stdout, "starts 1  finals 1  after-final 0") || strings.Contains(r.stderr, "UNMEASURED:") {
 		t.Errorf("header or stderr:\n%s\n%s", r.stdout, r.stderr)

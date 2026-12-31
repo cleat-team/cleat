@@ -22,7 +22,7 @@
       "identities": {"core": "cleat_json_parse"},
       "ops": ["json_parse"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:706"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:697"},
       "cases": "required"
     },
     {
@@ -31,7 +31,7 @@
       "identities": {"core": "cleat_json_stringify"},
       "ops": ["json_stringify"],
       "step": null,
-      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:724"},
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:715"},
       "cases": "required"
     },
     {
@@ -298,13 +298,6 @@
       "step": null,
       "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:431"},
       "cases": "required",
-      "returns_word": false
-    },
-    {
-      "call": "durable-register-query-handler",
-      "class": "K5",
-      "identities": {"wit": "durable-register-query-handler", "core": "cleat_register_query_handler"},
-      "cases": "permanent: query handler registration is deliberately unbindable from a guest",
       "returns_word": false
     },
     {

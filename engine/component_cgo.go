@@ -901,9 +901,9 @@ const (
 
 	// durable-handlers interface
 	cbTypeRegisterUpdateHandler // (string) -> u64
-	cbTypeRegisterQueryHandler  // (string) -> u64
-	cbTypePollUpdate            // () -> result<string, call-failure>
-	cbTypeCompleteUpdate        // (string,string,string) -> u64
+	// cbTypeRegisterQueryHandler was removed in cleat#4108.
+	cbTypePollUpdate     // () -> result<string, call-failure>
+	cbTypeCompleteUpdate // (string,string,string) -> u64
 
 	// durable-messaging interface
 	cbTypeDurableSend    // (string,string,string) -> u64
@@ -1838,8 +1838,6 @@ func goComponentCallback(
 		return entry.backend.dispatchSetQueryState(args, nargs, results, nresults)
 	case cbTypeRegisterUpdateHandler:
 		return entry.backend.dispatchRegisterUpdateHandler(args, nargs, results, nresults)
-	case cbTypeRegisterQueryHandler:
-		return entry.backend.dispatchRegisterQueryHandler(args, nargs, results, nresults)
 	case cbTypePollUpdate:
 		return entry.backend.dispatchPollUpdate(args, nargs, results, nresults)
 	case cbTypeCompleteUpdate:

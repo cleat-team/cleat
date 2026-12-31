@@ -131,10 +131,10 @@ type bindingSources struct {
 	nameExceptions map[string]string
 }
 
-// handshakeExports are the two worker handshake calls, which no guest can reach, and the one export ABI deliberately
-// makes unbindable. They must stay listed as "permanent": if one is ever bound, that is a change to the ABI contract and
-// worth failing on rather than quietly allowing.
-var handshakeExports = []string{"cleat_poll_work", "cleat_complete", "cleat_register_query_handler"}
+// handshakeExports are the two worker handshake calls, which no guest can reach. (A third, cleat_register_query_handler,
+// was deliberately unbindable until cleat#4108 removed the export.) They must stay listed as "permanent": if one is ever
+// bound, that is a change to the ABI contract and worth failing on rather than quietly allowing.
+var handshakeExports = []string{"cleat_poll_work", "cleat_complete"}
 
 var bindingReasonPrefix = regexp.MustCompile(`^(pending|permanent): \S.{15,}$`)
 
@@ -289,17 +289,16 @@ func TestEveryHostCallIsBoundOrListed(t *testing.T) {
 func TestReconcileBindingsSelfTest(t *testing.T) {
 	clean := func() bindingSources {
 		return bindingSources{
-			exported:  []string{"cleat_call", "cleat_sleep", "cleat_later", "cleat_poll_work", "cleat_complete", "cleat_register_query_handler"},
+			exported:  []string{"cleat_call", "cleat_sleep", "cleat_later", "cleat_poll_work", "cleat_complete"},
 			installed: []string{"__cleat_args", "__cleat_call", "__cleat_sleep"},
 			declared:  []string{"__cleat_args", "__cleat_call", "__cleat_sleep"},
 			inventory: bindingInventory{
 				Plumbing: []string{"__cleat_args"},
 				Bound:    map[string]string{"__cleat_call": "cleat_call", "__cleat_sleep": "cleat_sleep"},
 				Unbound: map[string]string{
-					"cleat_later":                  "pending: this one is not bound yet.",
-					"cleat_poll_work":              "permanent: the worker's handshake, not a guest call.",
-					"cleat_complete":               "permanent: the worker's handshake, not a guest call.",
-					"cleat_register_query_handler": "permanent: deliberately unbindable from a guest.",
+					"cleat_later":     "pending: this one is not bound yet.",
+					"cleat_poll_work": "permanent: the worker's handshake, not a guest call.",
+					"cleat_complete":  "permanent: the worker's handshake, not a guest call.",
 				},
 			},
 		}
@@ -366,9 +365,8 @@ func TestReconcileBindingsSelfTest(t *testing.T) {
 		// map key is invisible to every rule above.
 		{"a call listed unbound in two group files", "both list cleat_later as unbound", func(s *bindingSources) {
 			s.inventory = mergeInventories(bindingInventory{Bound: s.inventory.Bound, Plumbing: s.inventory.Plumbing, Unbound: map[string]string{
-				"cleat_poll_work":              s.inventory.Unbound["cleat_poll_work"],
-				"cleat_complete":               s.inventory.Unbound["cleat_complete"],
-				"cleat_register_query_handler": s.inventory.Unbound["cleat_register_query_handler"],
+				"cleat_poll_work": s.inventory.Unbound["cleat_poll_work"],
+				"cleat_complete":  s.inventory.Unbound["cleat_complete"],
 			}}, []inventoryPart{
 				{"locks", groupInventory{Unbound: map[string]string{"cleat_later": "pending: listed by the locks group."}}},
 				{"signals", groupInventory{Unbound: map[string]string{"cleat_later": "pending: and also by the signals group."}}},

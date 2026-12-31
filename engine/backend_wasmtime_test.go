@@ -1800,17 +1800,13 @@ func TestClosure_SimpleStringIn(t *testing.T) {
 	}{
 		{"cleat_release_lock", wasmFunctype([]byte{wasmValI32, wasmValI32}, []byte{wasmValI64})},
 		{"cleat_register_update_handler", wasmFunctype([]byte{wasmValI32, wasmValI32}, []byte{wasmValI64})},
-		{"cleat_register_query_handler", wasmFunctype([]byte{wasmValI32, wasmValI32}, []byte{wasmValI64})},
 	}
 
 	s := newClosureSetup(t, imports, func(b *wasmtimeBackend, l *wasmtime.Linker) error {
 		if err := b.registerCleatReleaseLock(l); err != nil {
 			return err
 		}
-		if err := b.registerCleatRegisterUpdateHandler(l); err != nil {
-			return err
-		}
-		return b.registerCleatRegisterQueryHandler(l)
+		return b.registerCleatRegisterUpdateHandler(l)
 	})
 
 	for _, tc := range []struct {
@@ -1820,7 +1816,6 @@ func TestClosure_SimpleStringIn(t *testing.T) {
 	}{
 		{"test_cleat_release_lock", "cleat_release_lock", "ReleaseLock"},
 		{"test_cleat_register_update_handler", "cleat_register_update_handler", "RegisterUpdateHandler"},
-		{"test_cleat_register_query_handler", "cleat_register_query_handler", "RegisterQueryHandler"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s.writeString(100, tc.name)
@@ -2668,9 +2663,6 @@ func TestClosure_ErrorPaths(t *testing.T) {
 			[]any{i32(0), i32(0)}},
 		{"cleat_register_update_handler", wasmFunctype([]byte{wasmValI32, wasmValI32}, []byte{wasmValI64}),
 			func(b *wasmtimeBackend, l *wasmtime.Linker) error { return b.registerCleatRegisterUpdateHandler(l) },
-			[]any{i32(0), i32(0)}},
-		{"cleat_register_query_handler", wasmFunctype([]byte{wasmValI32, wasmValI32}, []byte{wasmValI64}),
-			func(b *wasmtimeBackend, l *wasmtime.Linker) error { return b.registerCleatRegisterQueryHandler(l) },
 			[]any{i32(0), i32(0)}},
 		{"cleat_acquire_lock", wasmFunctype([]byte{wasmValI32, wasmValI32, wasmValI64}, []byte{wasmValI64}),
 			func(b *wasmtimeBackend, l *wasmtime.Linker) error { return b.registerCleatAcquireLock(l) },

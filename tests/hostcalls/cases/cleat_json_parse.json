@@ -44,7 +44,7 @@
   "cases": [
     {
       "id": "json-parse/value",
-      "why": "JsonParse validates the input and answers it canonicalised by the host's encoding/json, so object keys come back sorted (engine/lifecycle.go:706-720)",
+      "why": "JsonParse validates the input and answers it canonicalised by the host's encoding/json, so object keys come back sorted (engine/lifecycle.go:697-711)",
       "steps": [
         {
           "op": "json_parse",

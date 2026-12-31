@@ -44,7 +44,7 @@
   "cases": [
     {
       "id": "json-stringify/value",
-      "why": "JsonStringify re-serialises the input compactly by the host's encoding/json (engine/lifecycle.go:724-738)",
+      "why": "JsonStringify re-serialises the input compactly by the host's encoding/json (engine/lifecycle.go:715-729)",
       "steps": [
         {
           "op": "json_stringify",

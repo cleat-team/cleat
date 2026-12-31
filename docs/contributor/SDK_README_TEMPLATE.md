@@ -112,7 +112,8 @@ Do not add a `register_query_handler`. Every SDK had one until 2026-08-09; it
 recorded a handler name with the host, but no worker code ever routed an
 external query back to it -- it worked only inside each SDK's own
 in-process test harness, which called the registered closure directly. See
-`docs/determinism.md`, "Why there is no RegisterQueryHandler". A new SDK
+`docs/determinism.md`, "Why there is no RegisterQueryHandler". The WIT function
+and the host import were removed in cleat#4108, so there is nothing to bind. A new SDK
 should expose `set_query_state` (queryable state any caller can read via
 `GET /api/workflows/:id/query?key=X`) instead, and link [Find a run by a value it published](../how-to/find-a-run.md) from that README's `set_query_state` entry, with the note on the window search for deployments that seal payloads.
 

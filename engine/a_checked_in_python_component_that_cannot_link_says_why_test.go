@@ -3,8 +3,8 @@
 package engine
 
 // cleat#4260. tests/plugin-harness/testdata/pythonworkflow/call_all_plugins.wasm is a deliberate fixture (IMPROVEMENT-PLAN 3.308: the committed bytes
-// carry 9 occurrences of register_query_handler, a fresh build carries 1, and engine/imports.go cites them) that CANNOT INSTANTIATE on the current
-// engine: it imports durable-send-signal-and-wait, which 3.220 removed. Three tests read it for properties that do not need it to run, and one of them
+// carry 9 occurrences of register_query_handler and a fresh build carries 1; cleat#4108 then removed that import too) that CANNOT INSTANTIATE on the
+// current engine: it imports durable-send-signal-and-wait, which 3.220 removed. Three tests read it for properties that do not need it to run, and one of them
 // (TestTheCheckedInPythonComponentIsCompiledOnce) says so in a comment. Nothing checked the claim, so it could rot in either direction: the fixture
 // could be refreshed, or the imports could change, and every comment saying "stale" would be false and nothing would notice.
 //
@@ -12,8 +12,8 @@ package engine
 // a trap, a timeout or a missing export is a different problem and must not be read as "stale as documented".
 //
 // WHEN THIS TEST FAILS, the fixture's status changed. Update tests/plugin-harness/testdata/pythonworkflow/README.md, the comment on
-// TestTheCheckedInPythonComponentIsCompiledOnce, and the witness note on RegisterQueryHandler in engine/imports.go, which cites this file as proof that
-// removing an import breaks guests already compiled against it. That note is only true while the fixture is a guest that exercises that import.
+// TestTheCheckedInPythonComponentIsCompiledOnce. (The witness note on RegisterQueryHandler in engine/imports.go that used to cite this file was deleted
+// with that method in cleat#4108.) The removed-import tests are in a_guest_importing_the_removed_register_query_handler_does_not_link_test.go.
 
 import (
 	"context"
@@ -38,7 +38,7 @@ func TestTheCheckedInPythonComponentDoesNotLinkAndSaysWhy(t *testing.T) {
 	if err == nil {
 		t.Fatal("the checked-in Python component now instantiates and ran. It was documented as stale (cleat#4260): " +
 			"it imports durable-send-signal-and-wait, which IMPROVEMENT-PLAN 3.220 removed. The fixture was refreshed or the import came back; " +
-			"update the README beside the fixture, the comment on TestTheCheckedInPythonComponentIsCompiledOnce and the witness note in engine/imports.go")
+			"update the README beside the fixture and the comment on TestTheCheckedInPythonComponentIsCompiledOnce")
 	}
 	msg := err.Error()
 	for _, want := range []string{"not found in the linker", "durable-send-signal-and-wait"} {

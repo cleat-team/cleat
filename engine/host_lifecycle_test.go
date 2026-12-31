@@ -172,40 +172,6 @@ func TestSetQueryStateMultipleKeys(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// RegisterQueryHandler tests. This host call is a harmless ABI-compatibility
-// no-op (see the doc comment on HostHandler.RegisterQueryHandler in
-// imports.go) -- these tests pin that it still records the name and returns
-// success, not that anything downstream acts on it.
-// ---------------------------------------------------------------------------
-
-func TestRegisterQueryHandler(t *testing.T) {
-	s := newTestExecSession()
-	result := s.RegisterQueryHandler(context.Background(), nil, "my-handler")
-	if result != 0 {
-		t.Errorf("expected 0, got %d", result)
-	}
-	if len(s.queryHandlers) != 1 {
-		t.Fatalf("expected 1 query handler, got %d", len(s.queryHandlers))
-	}
-	if s.queryHandlers[0] != "my-handler" {
-		t.Errorf("expected handler 'my-handler', got %q", s.queryHandlers[0])
-	}
-}
-
-func TestRegisterQueryHandlerMultiple(t *testing.T) {
-	s := newTestExecSession()
-	s.RegisterQueryHandler(context.Background(), nil, "handler-a")
-	s.RegisterQueryHandler(context.Background(), nil, "handler-b")
-	s.RegisterQueryHandler(context.Background(), nil, "handler-c")
-	if len(s.queryHandlers) != 3 {
-		t.Fatalf("expected 3 query handlers, got %d", len(s.queryHandlers))
-	}
-	if s.queryHandlers[0] != "handler-a" || s.queryHandlers[1] != "handler-b" || s.queryHandlers[2] != "handler-c" {
-		t.Errorf("handler order mismatch: got %v", s.queryHandlers)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // DurableLog tests.
 // ---------------------------------------------------------------------------
 

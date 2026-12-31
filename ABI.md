@@ -1114,38 +1114,6 @@ recompiled to call this one.
 
 ### Query and update handlers
 
-#### 2.25 `cleat_register_query_handler`
-
-Records a query handler name on the host side. **No worker code ever reads
-this back out to route an external query to it** -- there is no dispatch
-path from any HTTP route, CLI command, or worker loop to a registered
-handler; the only thing that ever invoked one was each SDK's own in-process
-test harness. Every SDK's public wrapper around this call was removed
-2026-08-09 (see `docs/determinism.md`, "Why there is no
-RegisterQueryHandler"). The import is still accepted by the engine, kept as
-a no-op purely so guests already compiled against it still instantiate --
-new code should not call it and should not expect anything to happen if it
-does. Use `set_query_state` (2.27) instead: it is durable and externally
-readable via `GET /api/workflows/:id/query?key=X` regardless of whether a
-worker currently has the workflow loaded.
-
-```
-(func (import "env" "cleat_register_query_handler")
-  (param i32 i32)
-  (result i64))
-```
-
-| Param | Type | Description |
-|---|---|---|
-| `name_ptr` | `i32` | Query handler name pointer |
-| `name_len` | `i32` | Query handler name length |
-
-**Return packing:**
-
-| Bits | Meaning |
-|---|---|
-| 0-31 | `errCode` — 0 = success |
-
 #### 2.26 `cleat_register_update_handler`
 
 Register an update handler for workflow updates (bi-directional RPC). Handler registration is one-way; no output buffer is needed.
@@ -2179,6 +2147,7 @@ The Rust implementation at `examples/rust-workflow/src/` serves as a reference f
 
 | Version | Date | Changes |
 |---|---|---|
+| — | 2026-12-31 | **Removed `cleat_register_query_handler`** (was §2.25) and the `durable-register-query-handler` function of the `cleat:host-calls/durable-handlers` component interface that wrapped it (cleat#4108, owner decision: a breaking change is acceptable now). It recorded a handler name and nothing read it back: no worker code routed an external query to it, and every SDK had dropped its wrapper on 2026-08-09 (`docs/determinism.md`, "Why there is no RegisterQueryHandler"). Use `set_query_state` (§2.27), which is durable and readable at `GET /api/workflows/:id/query?key=X`. **There is no compatibility shim.** A guest that still imports it fails at link, naming the import, instead of instantiating and calling a no-op. Every Python workflow built before this change imports it, because a componentize-py component imports the whole world, so **every such workflow must be rebuilt and redeployed**, and a run of an old build that is still in flight is expected to fail when it next resumes, because resuming re-instantiates the component its definition version pins (derived from the replay model, not exercised; operators let those drain before upgrading the worker). Go, Rust, Java and TypeScript core modules emit no such import and are unaffected. **No `CurrentABIVersion` or `MinCompatibleVersion` bump:** §2.26a states that `CurrentABIVersion` bumps for a new import, a changed arity or a changed layout, and a removal is none of those; `MinCompatibleVersion` is a per-module field a build stamps (`wasm/metadata.go`), not a worker-wide floor, and the §5 rows for the 2026-09-02 and 2026-09-05 removals also carry no bump. The refusal is carried by the link failure and by the capability registry: `contract/capabilities.yaml` goes to `registry_version: 2` and the row `call.cleat_register_query_handler` is retired with `removed_registry: 2` (an id is never reused). **§2.25 is left vacant rather than renumbering**, per the §2.21 precedent. Count exports with `grep -oE '\.Export\("[^"]+"\)' engine/imports.go | sort -u | grep -c .`. |
 | — | 2026-12-31 | **`cleat_resolve_promise` and `cleat_reject_promise` added to the stop-sentinel table in §2** (cleat#4101). Both have refused in a defer segment's body since cleat#4079 part 3, by the dispatcher default (neither step declares a `Refuse`), and the table, last re-derived on 2026-09-07, was not re-run after that change and omitted both. Measured against a real store on PostgreSQL, MySQL and SQL Server: a segment body's call returns `0x80000000`, the promise row still reads pending and no `promise_resolved` or `promise_rejected` event is recorded, while the ordinary-session control settles the row. They return `packSimpleResult(1, 0)`, so bit 31 is the top bit of `errCode` (bits 0-31, no upper field; see 2.36 and 2.37). No behaviour changed. |
 | — | 2026-12-31 | **`cleat_signal_workflow` code 5, and an in-workflow send is effectively-once** (cleat#4135, cleat#4136). An engine with no signal store used to record a send and report 0 while delivering nothing; a fresh send now returns `0xFFFFFFFF_00000005` (terminal), and a send already in the history still replays as recorded. A send from a run now carries a key from its run, guest step, target and name, so a replay after a crash between the delivery and its event is absorbed and reads 0; a replay after the key's TTL (720 hours by default) delivers again. |
 | — | 2026-12-05 | **`cleat_poll_update`'s envelope carries the caller.** The buffer is `{"name","payload","request_id"}` plus an optional `"caller"` key, always last, present only when the update has a recorded caller (cleat#4514). Additive and optional: a guest that ignores it is unaffected, and `CurrentABIVersion` is unchanged. The Go and Python SDKs gain `UpdateCaller()` / `update_caller()`; the other SDKs' accessors are not in this release. |

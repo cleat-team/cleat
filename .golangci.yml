@@ -301,7 +301,7 @@ linters:
   #     own http.NewServeMux, and pprof gets a separate opt-in listener behind
   #     --pprof-addr, empty by default (main.go:1126-1147). gosec flags the
   #     import, not the wiring.
-  #   G602 slice bounds (1)  -- wasm/component_rewrite.go:363 indexes
+  #   G602 slice bounds (1)  -- wasm/component_rewrite.go:362 indexes
   #     wasmBytes[0:8] under a `len(wasmBytes) < 8` early return at the top of
   #     the same function (line 122).
   #   G404 weak random (1)  -- engine/fault_injector.go picks which fault to

@@ -70,7 +70,7 @@ site count in section 1, which counts call sites rather than methods and does no
 
 What the two readings agree on:
 
-- **34 of 54** methods record an event; **20 do not** (appendix A, "records").
+- **34 of 53** methods record an event; **19 do not** (appendix A, "records"; 54 and 20 before cleat#4108 removed `RegisterQueryHandler`, derived by subtraction, not re-counted).
 - **26** methods call `stopBeforeNewWork()` directly or through a helper. Of the 34 that record, **nine do not**:
   `ContinueAsNew` and `ContinueAsNewWithVersion` (fixed by #4161, merged; not on develop at the time of the scan),
   `AwaitChild`, `AwaitAllChildren`, `AwaitAnyChild`, `AwaitPromise`, `RegisterUpdateHandler`, `ReleaseLock` and `ListCrons`.
@@ -199,8 +199,8 @@ instead gives the awkward ones a **kind**, so the exception is in the spec and n
 | `Update` | `RegisterUpdateHandler`, `DurableCompleteUpdate` | an update's *delivery* record (`update_received`) is written by the **API side**, not by the guest; `DurableCompleteUpdate` records the guest's answer. The `update_received` event type is shared between "delivered" and "polled", which is why `stoppableByOp` exists in the stop inventory (`engine/an_event_is_stoppable_only_if_a_host_site_can_refuse_it_test.go`) | `Single` steps; the dispatcher inherits the distinction and does not resolve it. |
 
 `Pure` host calls (`Now`, `Random`, `UUID`, `GetScope`, `Version`, `MinVersion`, `WorkflowID`, `RunID`, `JsonParse`,
-`JsonStringify`, `SetQueryState`, `RegisterQueryHandler`, `SetDeferPhase`, `DurableLog`, `ServeWasiSleep`) do not go through
-the dispatcher at all. The list is appendix A's "records" column read backwards: 20 methods record nothing.
+`JsonStringify`, `SetQueryState`, `SetDeferPhase`, `DurableLog`, `ServeWasiSleep`) do not go through
+the dispatcher at all. The list is appendix A's "records" column read backwards: 19 methods record nothing (20 before cleat#4108 removed `RegisterQueryHandler`; derived by subtraction, not re-counted).
 
 **The count of exceptions is the honest cost of this design: nine kinds beyond `Single` (`Multi`, `Stream`, `Wait`, `Sleep`, `Terminal`, `Lookup`, `Live`, `Spawn`, `Poll`), and of 54 methods 19 are `Single`, 4 are `Spawn`.** If a reviewer thinks a kind should dissolve into `Single` plus a flag, that is the argument to have, and section 9
 lists the two I am least sure of.
@@ -508,7 +508,6 @@ method it calls, two levels deep. A text scan: a map, not a proof. **The `PollCa
 | `RejectPromise` | promises.go | x | x | x | x | x | x | x |
 | `DurableSend` | durablecalls.go | x | x | x | x | x | x | x |
 | `DurableScheduleInvoke` | durablecalls.go | x | x | x | x | x | x | x |
-| `RegisterQueryHandler` | lifecycle.go |  |  |  |  |  |  |  |
 | `RunDetached` | children.go | x | x | x | x | x | x | x |
 | `StartDetached` | children.go | x | x | x | x | x | x | x |
 | `Fetch` | lifecycle.go | x | x | x | x | x | x | x |

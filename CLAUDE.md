@@ -2011,15 +2011,17 @@ hours**, both derivations moving together as exports were removed, still differi
 members.
 Which is the point — the number agreeing tells you nothing, and will keep telling you nothing. Two derivations agreeing on a number while disagreeing on more than a tenth of its
 membership is the 876/581/4 costume from this file's opening section (IMPROVEMENT-PLAN §3.213).
-Re-derive the difference rather than the totals — this runs, and prints six lines:
+Re-derive the difference rather than the totals — this runs, and prints five lines (it printed
+six until cleat#4108 removed `cleat_register_query_handler`, 2026-12-31, when its `-e` was dropped):
 
     E=$(grep -oE '\.Export\("[^"]+"\)' engine/imports.go | sed 's/.*Export("//;s/")//' | sort -u)
     comm -3 <(grep '^cleat_' <<<"$E") \
-            <(grep -v -e '^cleat_poll_work$' -e '^cleat_complete$' \
-                      -e '^cleat_register_query_handler$' <<<"$E")
+            <(grep -v -e '^cleat_poll_work$' -e '^cleat_complete$' <<<"$E")
 
-The six are `cleat_poll_work`, `cleat_complete` and `cleat_register_query_handler` on one side,
-`plugin_call`, `plugin_call_streaming` and `set_query_state` on the other. **Compare the sets, not
+The five are `cleat_poll_work` and `cleat_complete` on one side,
+`plugin_call`, `plugin_call_streaming` and `set_query_state` on the other. (The six-member
+measurements above, 2026-09-05 onward, were taken with `cleat_register_query_handler` on the
+first side, and stay as the dated records they are.) **Compare the sets, not
 the counts** — the same instruction as "diff the SET rather than comparing counts" under the
 `-list` rule, and this is what it looks like when nobody does. **One prefix assumption produced
 all three errors above**: a wrong denominator, a stale doc number, and a guard that has never

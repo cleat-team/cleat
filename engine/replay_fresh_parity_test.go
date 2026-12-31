@@ -34,14 +34,13 @@ import (
 // event record -- everything replay has to rebuild for itself, because none of
 // it is reconstructed from history automatically.
 type sessionState struct {
-	Deferrals     map[string]string
-	QueryState    map[string]string
-	QueryHandlers []string
-	HeldScopes    []string
-	ScopeSet      bool
-	ScopePrefix   string
-	ScopeObjType  string
-	ScopeInstKey  string
+	Deferrals    map[string]string
+	QueryState   map[string]string
+	HeldScopes   []string
+	ScopeSet     bool
+	ScopePrefix  string
+	ScopeObjType string
+	ScopeInstKey string
 }
 
 func newParitySession(t *testing.T) *execSession {
@@ -91,14 +90,13 @@ func snapshotSession(s *execSession) sessionState {
 		return out
 	}
 	return sessionState{
-		Deferrals:     cp(s.deferrals),
-		QueryState:    cp(s.queryState),
-		QueryHandlers: append([]string(nil), s.queryHandlers...),
-		HeldScopes:    append([]string(nil), s.heldScopes...),
-		ScopeSet:      s.scopeSet,
-		ScopePrefix:   s.scopePrefix,
-		ScopeObjType:  s.scopeObjType,
-		ScopeInstKey:  s.scopeInstKey,
+		Deferrals:    cp(s.deferrals),
+		QueryState:   cp(s.queryState),
+		HeldScopes:   append([]string(nil), s.heldScopes...),
+		ScopeSet:     s.scopeSet,
+		ScopePrefix:  s.scopePrefix,
+		ScopeObjType: s.scopeObjType,
+		ScopeInstKey: s.scopeInstKey,
 	}
 }
 
@@ -154,9 +152,9 @@ func TestReplayReproducesFreshSessionState(t *testing.T) {
 }
 
 func describeState(s sessionState) string {
-	return fmt.Sprintf("deferrals=%v queryState=%v queryHandlers=%v "+
+	return fmt.Sprintf("deferrals=%v queryState=%v "+
 		"heldScopes=%v scopeSet=%v scopePrefix=%q",
-		s.Deferrals, s.QueryState, s.QueryHandlers,
+		s.Deferrals, s.QueryState,
 		s.HeldScopes, s.ScopeSet, s.ScopePrefix)
 }
 

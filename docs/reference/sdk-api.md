@@ -951,7 +951,8 @@ See `docs/how-to/call-an-update.md`, "Known issues".
 There is no `RegisterQueryHandler` -- it was removed 2026-08-09 (see
 `docs/determinism.md`, "Why there is no RegisterQueryHandler"). It recorded a
 handler name but nothing ever routed an external query to it, so it was
-usable only inside an in-process test harness, never from a real client. Use
+usable only inside an in-process test harness, never from a real client. The
+host call behind it was removed too (cleat#4108). Use
 `SetQueryState`, below, to publish state any caller can read.
 
 ---

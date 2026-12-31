@@ -6,8 +6,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -117,6 +119,13 @@ func (v *violations) checkCallTable(t Tree) indexedCalls {
 			if _, ok := owners[id]; !ok {
 				v.add("call table: identity %s is missing from every row", id)
 			}
+		}
+	}
+	// `permanent` is otherwise only read as an allow-set, so a key left behind by a removed
+	// export was silent (cleat#4108 removed one). Every key must be owned by a call-table row.
+	for _, id := range slices.Sorted(maps.Keys(permanent)) {
+		if _, ok := owners[id]; !ok {
+			v.add("call table: permanent names %s, which no K5 call-table row owns", id)
 		}
 	}
 	for step, spec := range specs {

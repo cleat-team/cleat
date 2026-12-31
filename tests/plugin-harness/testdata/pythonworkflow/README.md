@@ -12,9 +12,10 @@ if the fixture is refreshed or the import returns, and says what to update.
 ## Why it is kept
 
 IMPROVEMENT-PLAN 3.308: the committed bytes are a **witness**. They carry 9 occurrences of `register_query_handler`; a fresh build carries 1.
-`engine/imports.go` cites this file as the reason `RegisterQueryHandler` survives as a no-op host import (removing an import breaks guests already
-compiled against it). **That claim is currently unfalsifiable**, because 3.220 removed another import this guest needs, so it cannot link either way (cleat#4260).
-Whether the policy still holds is an ABI decision, not made here.
+`engine/imports.go` cited this file as the reason `RegisterQueryHandler` survived as a no-op host import (removing an import breaks guests already
+compiled against it). **That claim was unfalsifiable**, because 3.220 removed another import this guest needs, so it cannot link either way (cleat#4260).
+cleat#4108 (2026-12-31) made the ABI decision: the import was removed, with no shim (owner decision), so a guest that still imports it fails at link. The
+bytes stay for the readers in the table above; they are now also a guest that imports a removed function.
 
 componentize-py's output is not reproducible (five builds of unchanged source gave five different digests, 3.308), so **a refreshed copy cannot be kept
 current and committing new bytes is not the fix.** The harness never reads these files: `tests/plugin-harness/wasm_plugin_test.go` builds the workflow from

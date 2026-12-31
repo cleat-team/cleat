@@ -375,7 +375,7 @@ handler registered inside a *running* workflow. Cleat had a same-shaped API
 engine never kept: it recorded a handler name with the host and returned
 success, but no worker code ever routed an external query back to it. It
 worked only inside each SDK's in-process test harness, where the test itself
-called the handler directly. It was removed from every SDK on 2026-08-09.
+called the handler directly. It was removed from every SDK on 2026-08-09, and the host call and WIT function behind it in cleat#4108.
 
 The gap is architectural, not an oversight to be wired up later. Cleat
 workflows do not sit resident in a worker's memory the way Temporal's do --

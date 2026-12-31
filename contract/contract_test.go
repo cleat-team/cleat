@@ -23,13 +23,17 @@ func TestTheEmbeddedRegistryLoadsWithOneCallRowPerExport(t *testing.T) {
 	for _, c := range reg.Capabilities {
 		switch c.Kind {
 		case KindCall:
+			// Count LIVE rows: a row retired by removed_registry has no export.
+			if c.RemovedRegistry != nil && *c.RemovedRegistry <= reg.RegistryVersion {
+				continue
+			}
 			calls++
 		case KindGuarantee:
 			guarantees++
 		}
 	}
-	if calls != 58 {
-		t.Errorf("registry has %d call rows, want 58 (one per export)", calls)
+	if calls != 57 {
+		t.Errorf("registry has %d live call rows, want 57 (one per export; cleat#4108 retired one)", calls)
 	}
 	if guarantees != 2 {
 		t.Errorf("registry has %d guarantee rows, want 2", guarantees)
@@ -489,6 +493,10 @@ func fullClaimAd(t *testing.T, reg *Registry) *FileAdvertisement {
 	t.Helper()
 	ad := &FileAdvertisement{SchemaVersion: 1, DeploymentTier: "database", Implementation: "cleat-worker", RegistryVersion: reg.RegistryVersion}
 	for _, c := range reg.Capabilities {
+		// Only ids live at this version: a retired id is refused at it.
+		if c.SinceRegistry > reg.RegistryVersion || (c.RemovedRegistry != nil && *c.RemovedRegistry <= reg.RegistryVersion) {
+			continue
+		}
 		if c.ID == IDChangeFeed {
 			sharded := false
 			ad.Capabilities = append(ad.Capabilities, FileCapability{ID: c.ID, Only: &Only{Dialect: []string{"postgres"}, Sharded: &sharded}})
@@ -550,8 +558,9 @@ func TestServeUsesTheLimitValuesItIsGivenNotTheFileForms(t *testing.T) {
 // ---- the liveness predicate decides something ----
 
 func TestTheLivenessPredicateDecidesAtSyntheticVersions(t *testing.T) {
-	// Every shipped row is since_registry 1 with no removal, so on real data the
-	// predicate decides nothing. This synthetic registry makes it decide.
+	// Every shipped row was since_registry 1, and only one (cleat#4108) has been
+	// removed, so on real data the predicate decides little. This synthetic
+	// registry makes it decide at every version.
 	body := []byte(`schema_version: 1
 registry_version: 2
 abi_version: 1

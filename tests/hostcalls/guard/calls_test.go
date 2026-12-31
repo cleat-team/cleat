@@ -64,6 +64,15 @@ func TestCallTableControls(t *testing.T) {
 	})
 }
 
+func TestAPermanentKeyWithNoCallTableRowIsAViolation(t *testing.T) {
+	const stale = "core:cleat_removed_for_this_test"
+	tree := treeFor(t, InventoryMilestone)
+	assertViolations(t, CheckTree(tree))
+	permanent[stale] = true
+	t.Cleanup(func() { delete(permanent, stale) })
+	assertViolations(t, CheckTree(tree), "call table: permanent names "+stale+", which no K5 call-table row owns")
+}
+
 func TestAddedExportNeedsCallTableRow(t *testing.T) {
 	tree := treeFor(t, InventoryMilestone)
 	imports, err := tree.source("engine/imports.go")

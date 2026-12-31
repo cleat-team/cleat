@@ -346,15 +346,12 @@ interface durable-state {
     set-query-state: func(key: string, val: string) -> u64;
 }
 
-/// Update and query handler registration.
+/// Update handler registration and delivery.
 interface durable-handlers {
     use outcomes.{call-failure};
 
     /// Register an update handler for external update calls.
     durable-register-update-handler: func(name: string) -> u64;
-
-    /// Register a read-only query handler for external queries.
-    durable-register-query-handler: func(name: string) -> u64;
 
     /// Deliver the next pending update request.
     ///

@@ -33,7 +33,7 @@ func TestOnlyAStoredCapabilityCountAtTheLimitEndsARun(t *testing.T) {
 		}
 	}
 
-	missing := []string{"call.cleat_http_fetch", "call.cleat_register_query_handler"}
+	missing := []string{"call.cleat_http_fetch", "call.cleat_not_a_call"}
 	msg := capabilityCheckReleasesExhaustedMessage(60, 60, "worker-7", missing)
 	last := -1
 	for _, want := range []string{"capability_check_releases_exhausted", "60 consecutive", "limit 60", "worker-7", missing[0], missing[1]} {

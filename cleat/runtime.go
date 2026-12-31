@@ -403,7 +403,7 @@ type StateManager interface {
 // RegisterQueryHandler (removed 2026-08-09; see docs/determinism.md, "Why
 // there is no RegisterQueryHandler"): it recorded a handler name but nothing
 // in the worker ever routed an external query to it, so the API always did
-// less than an SDK user reading its doc comment would expect. Use
+// less than an SDK user reading its doc comment would expect; the host call itself went in cleat#4108. Use
 // SetQueryState to publish state and GetQueryState (or
 // GET /api/workflows/:id/query?key=...) to read it instead.
 type UpdateHandlers interface {
