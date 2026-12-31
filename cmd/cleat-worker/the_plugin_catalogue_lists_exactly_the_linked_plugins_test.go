@@ -60,7 +60,7 @@ func TestThePluginCatalogueListsExactlyTheLinkedPlugins(t *testing.T) {
 	byPackage := map[string][]string{}
 	for _, lp := range loaded {
 		ty := reflect.TypeOf(lp.Plugin)
-		if ty.Kind() == reflect.Ptr {
+		if ty.Kind() == reflect.Pointer {
 			ty = ty.Elem()
 		}
 		byPackage[ty.PkgPath()] = append(byPackage[ty.PkgPath()], lp.Plugin.Info().Name)
