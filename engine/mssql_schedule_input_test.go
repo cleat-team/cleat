@@ -5,9 +5,12 @@ package engine
 //
 // json.RawMessage is a []byte, and go-mssqldb binds a []byte as VARBINARY, so
 // workflow_schedules.input received the binary rendering of the JSON rather
-// than the JSON. migrations/mssql/001_schema.sql guards that column with
+// than the JSON. migrations/mssql/001_schema.sql guarded that column with
 // `CONSTRAINT ck_workflow_schedules_input CHECK (ISJSON(input) = 1)`, which
-// rejects it:
+// rejects it. (cleat#3848: migrations/mssql/054_a_json_scalar_input_is_stored.sql
+// replaced that with isjson([input],VALUE), so the shipped constraint is no longer
+// this one-argument form. The test still applies the one-argument form itself,
+// under its own name, because it is what catches the VARBINARY defect below.)
 //
 //	The INSERT statement conflicted with the CHECK constraint
 //	"ck_workflow_schedules_input" ... column 'input'
