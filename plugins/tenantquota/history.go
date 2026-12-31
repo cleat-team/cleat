@@ -271,11 +271,19 @@ func (p *Plugin) sampleHistory(ctx context.Context, tid uuid.UUID) (int64, error
 			b := e.bytes
 			if !e.refreshing && !inBackoff && len(h.slots) < cap(h.slots) {
 				e.refreshing = true
+				// plugin.RecoverGoroutine, not a bare go func: an unrecovered
+				// panic here kills the worker PROCESS and every in-flight
+				// workflow (cleat#1769). The flag is cleared in a defer so a
+				// recovered panic does not leave this tenant refreshing forever.
 				go func() {
-					_, _, _ = h.group.Do(key, func() (any, error) { return p.measureHistory(base, tid) })
-					h.mu.Lock()
-					e.refreshing = false
-					h.mu.Unlock()
+					plugin.RecoverGoroutine("tenant-quota", nil, func() {
+						defer func() {
+							h.mu.Lock()
+							e.refreshing = false
+							h.mu.Unlock()
+						}()
+						_, _, _ = h.group.Do(key, func() (any, error) { return p.measureHistory(base, tid) })
+					})
 				}()
 			}
 			h.mu.Unlock()
