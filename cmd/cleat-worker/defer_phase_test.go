@@ -172,20 +172,20 @@ func TestExpireDeferPhasesSweepsAndTolerates(t *testing.T) {
 	w, store := newDeferPhaseWorker(t)
 	w.store = store
 	store.expireN = 2
-	w.expireDeferPhases()
+	w.expireDeferPhasesSkipping(nil)
 	if store.expireCalls != 1 {
 		t.Fatalf("ExpireDeferPhases called %d times, want 1", store.expireCalls)
 	}
 
 	store.expireErr = errors.New("database is down")
-	w.expireDeferPhases() // must not panic or propagate
+	w.expireDeferPhasesSkipping(nil) // must not panic or propagate
 	if store.expireCalls != 2 {
 		t.Fatalf("ExpireDeferPhases called %d times, want 2", store.expireCalls)
 	}
 
 	ms := &mockStore{}
 	w2 := newTestWorker(ms)
-	w2.expireDeferPhases() // a store with no capability: a no-op, not a crash
+	w2.expireDeferPhasesSkipping(nil) // a store with no capability: a no-op, not a crash
 }
 
 // executeWorkflow's own handling, through the path a defer phase is most

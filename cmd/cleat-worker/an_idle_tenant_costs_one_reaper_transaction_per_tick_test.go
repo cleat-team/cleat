@@ -305,14 +305,14 @@ func TestAShardedTenantIsIdleOnlyWhenEveryShardIs(t *testing.T) {
 	}
 }
 
-// U9: a direct expireDeferPhases() call (no reap pass ran) still sweeps every
+// U9: a direct expireDeferPhasesSkipping(nil) call (no reap pass ran) still sweeps every
 // tenant -- the nil set means "nothing is known idle".
 func TestADirectDeferPhaseSweepVisitsEveryTenantRegardlessOfShape(t *testing.T) {
 	own := &countingOwn{countingStore: newCountingStore(idleShape())}
 	idle := newCountingStore(idleShape())
 	w := idleWorld(t, own, map[string]engine.WorkflowStore{tenantOther: idle})
 
-	w.expireDeferPhases()
+	w.expireDeferPhasesSkipping(nil)
 
 	if got := idle.snapshot(); got.Expire != 1 || got.Shape != 0 {
 		t.Errorf("a direct sweep asked an idle-shaped tenant %+v, want one expire and no shape read", got)

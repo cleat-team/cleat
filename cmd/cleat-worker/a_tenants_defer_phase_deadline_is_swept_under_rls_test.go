@@ -54,7 +54,7 @@ func TestATenantsExpiredDeferPhaseIsSweptThroughTheReaperTickUnderRLSOnSQLServer
 }
 
 // sweepDirectly is the pre-cleat#5390 call, which visits every tenant.
-func sweepDirectly(w *Worker) { w.expireDeferPhases() }
+func sweepDirectly(w *Worker) { w.expireDeferPhasesSkipping(nil) }
 
 // sweepThroughTheReaperTick is the path that reads each tenant's shape first.
 // reapingIsSafe is false for a fresh worker, so the gate is seeded open.

@@ -82,7 +82,7 @@ func TestDeferPhaseSweepRunsThroughEachOtherTenantsOwnStore(t *testing.T) {
 	w := newDeferSweepWorker(own, f)
 	defer w.cancel()
 
-	w.expireDeferPhases()
+	w.expireDeferPhasesSkipping(nil)
 
 	// THE ASSERTION. Through the worker's own store alone (the bug) the other
 	// tenants' probes are never asked.
@@ -114,7 +114,7 @@ func TestDeferPhaseSweepsTenantFailureIsNotTheWorkersDatabaseTrouble(t *testing.
 	w.lastDBTrouble.Store(time.Now().Add(-time.Hour).UnixNano())
 	troubleBefore := w.lastDBTrouble.Load()
 
-	w.expireDeferPhases()
+	w.expireDeferPhasesSkipping(nil)
 
 	if good.swept() != 1 {
 		t.Error("one tenant's failure stopped the next tenant being swept")
@@ -141,7 +141,7 @@ func TestDeferPhaseSweepWhenATenantStoreCannotBeOpenedTheOthersAreStillSwept(t *
 	w.lastDBTrouble.Store(time.Now().Add(-time.Hour).UnixNano())
 	troubleBefore := w.lastDBTrouble.Load()
 
-	w.expireDeferPhases()
+	w.expireDeferPhasesSkipping(nil)
 
 	if good.swept() != 1 {
 		t.Error("a tenant whose store would not open stopped the others being swept")
@@ -159,7 +159,7 @@ func TestDeferPhaseSweepSkipsATenantWhoseStoreCannotSweepAndKeepsGoing(t *testin
 	w := newDeferSweepWorker(own, f)
 	defer w.cancel()
 
-	w.expireDeferPhases()
+	w.expireDeferPhasesSkipping(nil)
 
 	if good.swept() != 1 {
 		t.Error("a tenant whose store cannot sweep stopped the next tenant being swept")
@@ -173,7 +173,7 @@ func TestDeferPhaseSweepVisitsNoOtherTenantWhenTheOwnStoreFails(t *testing.T) {
 	w := newDeferSweepWorker(own, f)
 	defer w.cancel()
 
-	w.expireDeferPhases()
+	w.expireDeferPhasesSkipping(nil)
 
 	if other.swept() != 0 {
 		t.Error("the worker's own store failed (the database is in trouble) and another tenant was swept anyway")
@@ -189,7 +189,7 @@ func TestDeferPhaseSweepStaysOnItsOwnTenantWhenItCannotServeOthers(t *testing.T)
 		w := newDeferSweepWorker(own, f)
 		defer w.cancel()
 		w.claimAcrossTenants = false
-		w.expireDeferPhases()
+		w.expireDeferPhasesSkipping(nil)
 		if other.swept() != 0 || own.swept() != 1 {
 			t.Errorf("own swept %d, other %d; with --claim-across-tenants off only the own tenant is swept", own.swept(), other.swept())
 		}
@@ -199,7 +199,7 @@ func TestDeferPhaseSweepStaysOnItsOwnTenantWhenItCannotServeOthers(t *testing.T)
 		w := newDeferSweepWorker(own, nil)
 		w.storeFactory = nil
 		defer w.cancel()
-		w.expireDeferPhases()
+		w.expireDeferPhasesSkipping(nil)
 		if own.swept() != 1 {
 			t.Errorf("own swept %d, want 1", own.swept())
 		}
@@ -210,7 +210,7 @@ func TestDeferPhaseSweepStaysOnItsOwnTenantWhenItCannotServeOthers(t *testing.T)
 		defer w.cancel()
 		w.lastDBTrouble.Store(time.Now().Add(-time.Hour).UnixNano())
 		troubleBefore := w.lastDBTrouble.Load()
-		w.expireDeferPhases()
+		w.expireDeferPhasesSkipping(nil)
 		if own.swept() != 1 {
 			t.Errorf("own swept %d, want 1", own.swept())
 		}
@@ -233,7 +233,7 @@ func TestDeferPhaseSweepOpensNoTenantWhenTheOwnStoreCannotSweep(t *testing.T) {
 	w.claimAcrossTenants = true
 	w.storeFactory = f
 
-	w.expireDeferPhases()
+	w.expireDeferPhasesSkipping(nil)
 
 	f.mu.Lock()
 	opened := append([]string(nil), f.opened...)

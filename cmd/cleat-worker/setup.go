@@ -7606,7 +7606,7 @@ func (w *Worker) reapOnce() {
 	w.Metrics.SetBackgroundLoopDuration(w.ctx, "reaper", time.Since(reaperStart).Seconds())
 }
 
-// expireDeferPhases bounds the number of ATTEMPTS a defer phase gets, which is
+// expireDeferPhasesSkipping bounds the number of ATTEMPTS a defer phase gets, which is
 // a different job from the sweep it rides along with.
 //
 // The stale-instance sweep above handles a worker that DIED mid-phase: the
@@ -7625,14 +7625,10 @@ func (w *Worker) reapOnce() {
 // A store that cannot expire is silent, not an error. It is also a store that
 // cannot MARK a phase -- TerminateWorkflow and the DeferPhaseStore pair ship
 // together -- so it has nothing to sweep.
-func (w *Worker) expireDeferPhases() {
-	w.expireDeferPhasesSkipping(nil)
-}
-
-// expireDeferPhasesSkipping is expireDeferPhases that leaves out the tenants in
-// idle: the other tenants this tick's reap pass read as holding no running row
-// and no pending-terminal row (cleat#5390), for which ExpireDeferPhases has
-// nothing it could change. A nil or empty set sweeps every tenant, which is
+//
+// It leaves out the tenants in idle: the other tenants this tick's reap pass
+// read as holding no running row and no pending-terminal row (cleat#5390), for
+// which ExpireDeferPhases has nothing it could change. A nil or empty set sweeps every tenant, which is
 // what a direct call, a suppressed own store and a failed shape read all want.
 // The worker's own store is never in the set.
 func (w *Worker) expireDeferPhasesSkipping(idle map[string]struct{}) {
