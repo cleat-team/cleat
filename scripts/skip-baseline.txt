@@ -287,6 +287,7 @@ engine	TestPythonComponentIsHeldThroughADurableSleepAndChargedAsPython	1
 engine	TestPythonCronEndToEnd	1
 engine	TestPythonDeferRegisteredBeforeASleepDoesNotRunAtTheSuspension	2
 engine	TestPythonDeferRegisteredBeforeContinueAsNewRunsExactlyOnce	2
+engine	TestPythonDeferSegmentBodyFirstCallStopsOrAnswersAsTheHostDecides	1
 engine	TestPythonDeferSegmentRunsOnlyTheDefers	1
 engine	TestPythonDeferSuspensionRule	2
 engine	TestPythonDeferSuspensionRuleErrorPath	2
@@ -387,6 +388,7 @@ engine	buildRustWasm	2
 engine	buildStaleComponent	1
 engine	eachRealStore	1
 engine	emptyScratchDB	1
+engine	firstCallCompiled	1
 engine	forEachBackend	1
 engine	forEachEnrollDialect	1
 engine	mssqlDropTenantDB	2
