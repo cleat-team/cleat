@@ -344,7 +344,10 @@ select_guards() { # BASE
           add=$(added_lines "$p" "$base")
           grep -Eq -- "$TRACE_RE" <<<"$add" || continue ;;
       esac
-      is_tracked "$p" || note_untracked "$p"
+      # Only a file that is on disk can be an UNTRACKED one. A path git rm'd, or
+      # the old side of a git mv, is absent from the index and from the tree, and
+      # `git add -N` would fail on it: it is a deletion, not a file to add.
+      if ! is_tracked "$p" && { [ -e "$p" ] || [ -L "$p" ]; }; then note_untracked "$p"; fi
       for id in $ids; do emit "$id" "$p"; done
     done <<<"$rules_text"
   done < <(changed_paths "$base")
@@ -715,6 +718,14 @@ self_test() {
     '[ "$rc" -eq 0 ] && has "migrations/postgres/z.sql" && [ "$(grep -c "WARNING: 1 untracked" <<<"$OUT")" -eq 2 ]'
   edit 'echo "select 3;" > migrations/postgres/z.sql && git add -N migrations/postgres/z.sql'; runcase --base HEAD
   expect "17d the same file after git add -N does not warn" '[ "$rc" -eq 0 ] && ! has "WARNING"'
+  edit 'git rm -q migrations/postgres/y.sql'; runcase --base HEAD
+  expect "17e a git rm'd migration is a deletion, not an untracked file: no warning" \
+    '[ "$rc" -eq 0 ] && has "migrations/postgres/y.sql" && ! has "WARNING" && ! has "git add -N"'
+  edit 'git mv migrations/postgres/x.sql docs/x.sql'; runcase --base HEAD
+  expect "17f a git mv'd migration warns about neither side (old: deleted, new: tracked)" \
+    '[ "$rc" -eq 0 ] && has "migrations/postgres/x.sql" && ! has "WARNING"'
+  edit 'rm migrations/postgres/y.sql'; runcase --base HEAD
+  expect "17g a deleted-but-unstaged migration does not warn either" '[ "$rc" -eq 0 ] && ! has "WARNING"'
   # 9 an unknown path and a path with a space trigger nothing
   edit 'echo b >> "docs/a b.txt"; echo z > foo.unknown'; runcase --base HEAD
   expect "9 unknown and spaced paths trigger nothing: exit 0, 'no guards triggered', no guard ran" \
