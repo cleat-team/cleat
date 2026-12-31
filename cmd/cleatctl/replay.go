@@ -73,10 +73,7 @@ func runReplay(ctx context.Context, store engine.WorkflowStore, db *sql.DB, d di
 		osExit(1)
 	}
 
-	engine := engine.NewEngine(rt, &replayStubCaller{},
-		engine.WithDefName(inst.DefName),
-		engine.WithDefVersion(inst.DefVersion),
-	)
+	engine := newReplayEngine(rt, inst.DefName, inst.DefVersion)
 
 	if verbose {
 		fmt.Println()
@@ -334,4 +331,12 @@ func truncate(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "..."
+}
+
+// newReplayEngine is the engine "cleatctl replay" and "cleatctl debug" replay with: a stub caller that errors if replay diverges into fresh
+// execution, and NO signal store. It is a function so a test builds exactly this engine and not a copy of it (cleat#4135): a send recorded in the
+// history replays as it was recorded, and a send past the history is fresh and, with no store, is refused with a code of its own.
+func newReplayEngine(rt *engine.Runtime, defName string, defVersion int, extra ...engine.EngineOption) *engine.Engine {
+	opts := append([]engine.EngineOption{engine.WithDefName(defName), engine.WithDefVersion(defVersion)}, extra...)
+	return engine.NewEngine(rt, &replayStubCaller{}, opts...)
 }

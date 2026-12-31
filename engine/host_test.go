@@ -2541,6 +2541,7 @@ func TestSignalWorkflowReplayDivergence(t *testing.T) {
 
 func TestSignalWorkflowReplayPastEnd(t *testing.T) {
 	s := newTestExecSession()
+	s.engine.signalStore = &mockSignalStore{} // a send past the history is fresh, and a fresh send with no store is refused (cleat#4135)
 	s.isReplay = true
 	s.history = nil // stepCount(0) >= len(0) → past end
 
@@ -2565,6 +2566,7 @@ func TestSignalWorkflowReplayPastEnd(t *testing.T) {
 
 func TestSignalWorkflowFresh(t *testing.T) {
 	s := newTestExecSession()
+	s.engine.signalStore = &mockSignalStore{} // with no store the send is refused (cleat#4135): a_signal_send_from_an_engine_with_no_store_is_refused_test.go
 
 	result := s.SignalWorkflow(context.Background(), nil, "target-run-123", "my-signal", `{"x":1}`)
 
@@ -2651,6 +2653,7 @@ func TestSignalWorkflowAuthDenied(t *testing.T) {
 
 func TestSignalWorkflowAuthAllowed(t *testing.T) {
 	s := newTestExecSession()
+	s.engine.signalStore = &mockSignalStore{} // with no store the send is refused after the check passes (cleat#4135)
 	s.engine.requireSignalAuth = true
 	s.engine.signalAuthCheck = func(_ context.Context, targetWorkflowID, callerDefName string) error {
 		return nil

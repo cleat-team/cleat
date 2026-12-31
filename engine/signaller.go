@@ -650,7 +650,16 @@ const (
 	signalOutcomeAuthRequired   = "auth_required"
 	signalOutcomeDeliveryFailed = "delivery_failed"
 	signalOutcomeNotFound       = "not_found"
+	// signalOutcomeNoStore is a send from an engine that has no signal store: nothing could have delivered it (cleat#4135).
+	signalOutcomeNoStore = "no_signal_store"
 )
+
+// errSignalNoStoreInt is cleat_signal_workflow's code 5: the engine has no signal store, so the send went nowhere (cleat#4135). It is
+// 0xFFFFFFFF_00000005 in the encoding errSignalDeliveryFailedInt and errSignalTargetNotFoundInt use (engine/memory.go), and it lives here
+// and not beside them because tests/hostcalls cases and its guard cite engine/memory.go lines by number. TERMINAL, unlike 3: a later
+// attempt on the same engine cannot succeed, because an engine that has no store never gains one. Only development and debugging
+// engines (cleatctl replay and debug, embedded cleat run) and hand-built test engines are in that state; a worker always sets one.
+const errSignalNoStoreInt int64 = -4294967291
 
 // signalOutcomeCode is the call's result word for a recorded outcome. An outcome this build does not know is a failure and not a
 // success: a history written by a newer engine that added one must not be replayed by this one as "delivered".
@@ -662,6 +671,8 @@ func signalOutcomeCode(outcome string) int64 {
 		return errSignalAuthRequiredInt
 	case signalOutcomeNotFound:
 		return errSignalTargetNotFoundInt
+	case signalOutcomeNoStore:
+		return errSignalNoStoreInt
 	default:
 		return errSignalDeliveryFailedInt
 	}
@@ -679,20 +690,31 @@ func signalSendOutcomeCode(rec EventRecord) int64 {
 // deliverSignal hands the signal to the store and classifies what came back. The error text is logged and not recorded: the event
 // carries a CLASS, which is all a guest can act on and all that is safe to put in a history an admin can read.
 func (s *execSession) deliverSignal(ctx context.Context, targetRunID, signalName, payload string) string {
-	if s.engine.signalStore == nil {
-		// No store is configured, so there is nowhere to deliver to. This has always reported success, and whether it should is a
-		// separate question from the one cleat#4102 asked (a store that REFUSED); engines without a store are tests and embedded
-		// development engines, listed in the pull request.
-		return ""
+	store := s.engine.signalStore
+	if store == nil {
+		// There is nowhere to deliver to, and this used to report success (cleat#4135), so a development run could not tell that its signal went
+		// nowhere. Only a FRESH send reaches here: a recorded one replays through Decode and never asks the store, so a replay of a history that
+		// holds a send is unchanged. The code is terminal (errSignalNoStoreInt).
+		s.engine.log().WarnContext(ctx, "deliver_signal: the engine has no signal store, so the signal was not delivered", "workflow_id", s.workflowID, "tenant_id", s.tenantID)
+		return signalOutcomeNoStore
+	}
+	// A send from a run is keyed by where it sits in that run (signalSendKey), so the replay of a send whose delivery committed and whose event did not is
+	// absorbed by the store and not delivered a second time (cleat#4136). A session with no run id (a test engine) has nothing to key on, and a store that
+	// cannot absorb a duplicate has nowhere to put the key: both send as they did, at-least-once.
+	key := ""
+	if _, ok := store.(SignalIdempotencyStore); ok && s.workflowID != "" {
+		key = signalSendKey(s.workflowID, s.guestStepAt(s.stepCount), targetRunID, signalName)
 	}
 	// A run-to-run delivery records the sending run as the caller (docs/design/attested-actor.md, row 4). The store's WithCaller method is the same body as
-	// DeliverSignal (the caller is the only difference), so the outcome classification below is unchanged; a store without the interface, and a session with no
-	// run id (a test engine), fall back to the plain call and record no caller.
+	// DeliverSignal (the caller is the only difference) and takes the same key, so the outcome classification below is unchanged. A store without the interface, and a session with no
+	// run id (a test engine), fall back to a call that records no caller. A duplicate (Replay) is a nil error: the original send succeeded, and that is what the guest is told.
 	var err error
-	if cs, ok := s.engine.signalStore.(CallerRecordingStore); ok && s.workflowID != "" {
-		_, err = cs.DeliverSignalReceiptWithCaller(ctx, targetRunID, signalName, payload, "", Caller{Subject: "workflow:" + s.workflowID}.Document())
+	if cs, ok := store.(CallerRecordingStore); ok && s.workflowID != "" {
+		_, err = cs.DeliverSignalReceiptWithCaller(ctx, targetRunID, signalName, payload, key, Caller{Subject: "workflow:" + s.workflowID}.Document())
+	} else if key != "" {
+		_, err = store.(SignalIdempotencyStore).DeliverSignalIdempotent(ctx, targetRunID, signalName, payload, key)
 	} else {
-		err = s.engine.signalStore.DeliverSignal(ctx, targetRunID, signalName, payload)
+		err = store.DeliverSignal(ctx, targetRunID, signalName, payload)
 	}
 	switch {
 	case err == nil:
@@ -704,7 +726,7 @@ func (s *execSession) deliverSignal(ctx context.Context, targetRunID, signalName
 		return signalOutcomeNotFound
 	case errors.Is(err, ErrWorkflowNotOpen):
 		// A target that has SETTLED (cleat#4340): nothing will ever read a signal sent to it, so it is terminal for the sender like a missing one. It reports the existing not-found outcome and not a
-		// new one because the outcome classes are part of the guest ABI every SDK decodes, and a new class is a change in all of them; the log line says which it was.
+		// new one because a new class is a change to the ABI (ABI.md §2.16) and to whatever reads the codes by name, and this one reads as terminal to a guest already; the log line says which it was.
 		s.engine.log().WarnContext(ctx, "deliver_signal: target is no longer open", "workflow_id", s.workflowID, "tenant_id", s.tenantID, "error", err)
 		return signalOutcomeNotFound
 	default:
@@ -718,9 +740,13 @@ func (s *execSession) deliverSignal(ctx context.Context, targetRunID, signalName
 // ORDER IS THE CONTRACT. The signal is delivered FIRST and its outcome recorded after, which is the opposite of what this did until
 // cleat#4102, and the difference is who loses. Recording first (the old order) meant a store error AND a crash between the two
 // steps both lost the signal for good: the event said it was sent, replay returns what the event says, and nothing ever tried
-// again. Delivering first means a crash between the two re-delivers on replay, which is a DUPLICATE and not a loss. That is
-// at-least-once, the stance consumeDelivered already takes for the await side; an idempotency key on the delivery would make it
-// effectively-once and is a follow-up.
+// again. Delivering first means a crash between the two re-delivers on replay, which would be a DUPLICATE and not a loss.
+//
+// EFFECTIVELY-ONCE on a store that implements SignalIdempotencyStore (every real store does), at-least-once otherwise (cleat#4136). The
+// delivery carries signalSendKey, so the replay finds the key the first delivery claimed in the same transaction as the signal and is
+// absorbed; the guest is told the send succeeded, which it did. The key is kept for the store's idempotency TTL (720 hours by default),
+// so a replay after that and after the sweep that deletes expired keys delivers again; see ABI.md §2.16. A store without the
+// interface, and a session with no run id, deliver at-least-once, the stance consumeDelivered takes for the await side.
 //
 // The outcome is recorded whatever it was, and replay returns the recorded one. Not recording a failure would let the guest see an
 // error live, handle it, and carry on, while replay found no event at this step, re-ran the delivery, possibly succeeded, and

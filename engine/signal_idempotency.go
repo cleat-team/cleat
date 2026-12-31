@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/sha256"
+	"strconv"
 )
 
 // SignalIdempotencyStore absorbs a duplicate signal identified by a
@@ -61,4 +62,25 @@ type SignalIdempotencyStore interface {
 func signalIdempotencyHash(idempotencyKey string) []byte {
 	sum := sha256.Sum256([]byte("signal\x00" + idempotencyKey))
 	return sum[:]
+}
+
+// signalSendKey is the idempotency key of one in-workflow signal send: the send at guestStep of the run senderRunID, to targetRunID, of signalName
+// (cleat#4136). It is what lets the replay of a send whose delivery committed and whose event did not be absorbed by the store (SignalIdempotencyStore)
+// and not delivered twice.
+//
+// NAMESPACE. The prefix "wfsend\x00" is what keeps it apart from the only other keyed caller, the HTTP signal endpoint, whose key is the raw
+// Idempotency-Key header (cmd/cleat-worker/server.go): a header value cannot carry a NUL, so no client can name this key. The store hashes
+// "signal\x00" + key (signalIdempotencyHash), so the two also stay apart from a start's key.
+//
+// guestStep is the GUEST step (execSession.guestStepAt), the engine's one rule for an identity derived from a step: an operator's audit rows do not
+// count, so a send that was in flight when the operator ended the run carries the same key when the run re-replays.
+//
+// THE TARGET AND THE NAME ARE IN THE KEY, which the (run, step) pair alone would not need. A crash-window replay under a changed definition could send
+// to a DIFFERENT target at that step, and a key that did not say so would absorb it: a signal lost without a trace. The target's length precedes it so
+// the key is injective even for a target that holds a NUL.
+//
+// LIFETIME. The row lives for the store's idempotency TTL and is deleted with the run it is recorded against (the target, or the chain's end it
+// was forwarded to), so a replay after either delivers again.
+func signalSendKey(senderRunID string, guestStep int, targetRunID, signalName string) string {
+	return "wfsend\x00" + senderRunID + "\x00" + strconv.Itoa(guestStep) + "\x00" + strconv.Itoa(len(targetRunID)) + ":" + targetRunID + signalName
 }
