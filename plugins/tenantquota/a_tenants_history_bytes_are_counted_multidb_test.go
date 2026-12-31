@@ -60,7 +60,7 @@ func (f *historyFixture) exec(q string, args ...any) {
 }
 
 // tenant creates a tenant. MySQL is single-tenant by a guard on admin.tenants
-// (migrations/mysql/038), but its core tables carry no foreign key to it, so a
+// (migrations/mysql/001_schema.sql), but its core tables carry no foreign key to it, so a
 // tenant id that has no admin.tenants row still seeds there.
 func (f *historyFixture) tenant() uuid.UUID {
 	tid := uuid.New()

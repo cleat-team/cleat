@@ -83,7 +83,7 @@ func TestATenantsWebhookSourcesAreCapped(t *testing.T) {
 
 			create := func(c context.Context, name string) *httptest.ResponseRecorder {
 				req := httptest.NewRequest("POST", "/ingest/sources", strings.NewReader(
-					`{"name":"`+name+`","source_type":"github","secret":"pin-secret-5299"}`)).WithContext(c)
+					`{"name":"`+name+`","source_type":"github","secret":"test-secret"}`)).WithContext(c)
 				rec := httptest.NewRecorder()
 				p.handleCreateSource(rec, req)
 				return rec
@@ -129,7 +129,7 @@ func TestATenantsWebhookSourcesAreCapped(t *testing.T) {
 			mustCreate(ctxA, "cap-4")
 
 			// Another tenant is counted separately. MySQL has a single-tenant guard
-			// (migrations/mysql/038), and tenant_secrets references admin.tenants there,
+			// (migrations/mysql/001_schema.sql), and tenant_secrets references admin.tenants there,
 			// so this arm is UNMEASURED on MySQL.
 			if be.Dialect == testutil.DialectMySQL {
 				t.Log("UNMEASURED on mysql: a second tenant cannot be created (single-tenant guard)")
