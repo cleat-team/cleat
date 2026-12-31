@@ -16,7 +16,9 @@ import (
 
 // DefaultCompactionThreshold IS NOT THE DEFAULT AND NOTHING READS IT. The
 // worker's threshold is cmd/cleat-worker/config.go's `compaction-threshold`
-// flag, default 100, threaded to CompactWorkflowHistory at setup.go:2327. This
+// flag, default 100, threaded to CompactWorkflowHistory by the compaction loop in
+// cmd/cleat-worker/setup.go (the call is `engine.CompactWorkflowHistory(w.ctx, st, wfID,
+// w.compactionThreshold, ...)`; this comment cited a line number there until cleat#1985, and it had drifted to unrelated code). This
 // constant has no non-test reference beyond this declaration, so a reader who
 // takes its name at face value is off by 10x -- which happened on 2026-09-05,
 // in a correction to a defect report, in the direction that understated how

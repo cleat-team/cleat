@@ -71,6 +71,7 @@ const (
 	adminActionForceComplete = "force_complete"
 	adminActionForceFail     = "force_fail"
 	adminActionReReplay      = "re_replay"
+	adminActionReset         = "reset" // cleat#1985
 )
 
 // reReplayableStatuses are the terminal statuses a workflow can be re-replayed
@@ -194,6 +195,9 @@ type adminForce struct {
 
 // reason is the human-readable detail stored on the audit event.
 func (a adminForce) reason() string {
+	if a.action == adminActionReset {
+		return a.errorMsg // "reset to step N as run <new> by <operator>"
+	}
 	if a.action != adminActionForceFail {
 		return ""
 	}

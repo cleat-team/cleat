@@ -49,6 +49,10 @@ func TestEveryTerminalWriteRecordsTheWorker(t *testing.T) {
 	// not finished and a later write finalises it.
 	realTerminal := regexp.MustCompile(`(?i)(?:^|[^_a-z])status\s*=\s*'(done|failed|terminated|dead_lettered)'`)
 	literal := regexp.MustCompile("`([^`]*)`")
+	// A MySQL multi-table UPDATE (cleat#1985: RetryWorkflow refuses a run that has a successor with a self-join, because MySQL will not name the
+	// UPDATE's own table in a subquery) must qualify every SET column with its alias, `w.completed_by = w.assigned_to`. The ORDER this test asserts is
+	// the same, so a single-letter alias is dropped before the two are located.
+	aliasDot := regexp.MustCompile(`\b[a-z]\.`)
 
 	checked, bad := 0, 0
 	for _, f := range files {
@@ -58,7 +62,7 @@ func TestEveryTerminalWriteRecordsTheWorker(t *testing.T) {
 		}
 		src := string(raw)
 		for _, m := range literal.FindAllStringSubmatchIndex(src, -1) {
-			lit := src[m[2]:m[3]]
+			lit := aliasDot.ReplaceAllString(src[m[2]:m[3]], "")
 			low := strings.ToLower(lit)
 			if !strings.Contains(low, "workflow_instances") || !strings.Contains(low, "set") {
 				continue

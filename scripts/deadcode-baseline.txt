@@ -44,6 +44,7 @@ engine	func redactMap
 engine	func redactSlice
 engine	func wasmtimeReadString
 engine	func wasmtimeWriteString
+engine	func withResetFailAfterMove
 engine	func writeWasmStringOrTrap
 engine	var errNoRows
 engine	var patternsFileLoaded

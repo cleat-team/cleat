@@ -248,7 +248,7 @@ func (e RunDetachedEvent) Type() EventType { return EventTypeRunDetached }
 // AdminActionEvent records an administrative action performed on a workflow.
 type AdminActionEvent struct {
 	step     int
-	Action   string // "force_complete", "force_fail", "re_replay"
+	Action   string // "force_complete", "force_fail", "re_replay", "reset"
 	Operator string // identity from auth context
 	Reason   string // optional detail
 

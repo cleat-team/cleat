@@ -34,7 +34,8 @@ func carryGuardCallsIn(body ast.Node) map[string]int {
 }
 
 // G1: every dialect's ContinueAsNew that appends events writes the successor's seed through the ONE builder, with the no-read marker; the marker is
-// used nowhere else, so it cannot spread to an append for a run that may already have rows.
+// used nowhere else but ResetRun (cleat#1985), so it cannot spread to an append for a run that may already have rows. A reset uses it for the NEW run's copy of the
+// prefix, in the transaction that inserted that run's row a few statements earlier, which is the one condition the marker is true under.
 func continueAsNewSeedViolations(files map[string]string) []string {
 	var v []string
 	for name, src := range files {
@@ -58,8 +59,9 @@ func continueAsNewSeedViolations(files map[string]string) []string {
 					v = append(v, fmt.Sprintf("%s: %s writes a seed without withRunCreatedInThisTx: the append would read event_history inside ContinueAsNew", name, fd.Name.Name))
 				}
 			}
-			if !isCAN && fd.Name.Name != "withRunCreatedInThisTx" && calls["withRunCreatedInThisTx"] > 0 {
-				v = append(v, fmt.Sprintf("%s: %s uses withRunCreatedInThisTx outside a ContinueAsNew", name, fd.Name.Name))
+			isReset := fd.Name.Name == "resetRunOnce" && fd.Recv != nil
+			if !isCAN && !isReset && fd.Name.Name != "withRunCreatedInThisTx" && calls["withRunCreatedInThisTx"] > 0 {
+				v = append(v, fmt.Sprintf("%s: %s uses withRunCreatedInThisTx outside a ContinueAsNew or a reset", name, fd.Name.Name))
 			}
 		}
 	}
@@ -102,6 +104,8 @@ func TestEveryContinueAsNewWritesTheSeedThroughOneBuilder(t *testing.T) {
 		{"mysql_lifecycle.go", "withRunCreatedInThisTx(ctx, newRunID)", "ctx", "without withRunCreatedInThisTx"},
 		{"mssql_lifecycle.go", "continueAsNewSeed(ctx, s.log(), currentRunID, newEvents)", "[]EventRecord(nil)", "never calls continueAsNewSeed"},
 		{"store_event_write.go", "func (s *PostgresStore) AppendEventHistory(ctx context.Context, workflowID string, rec EventRecord) error {", "func (s *PostgresStore) AppendEventHistory(ctx context.Context, workflowID string, rec EventRecord) error {\n\t_ = withRunCreatedInThisTx(ctx, workflowID)", "outside a ContinueAsNew"},
+		// cleat#1985: the allowance for a reset is for resetRunOnce and nothing else in its file.
+		{"run_reset_postgres.go", "func (s *PostgresStore) resetCompactedFirstStep(ctx context.Context, tx *sql.Tx, id string) int {", "func (s *PostgresStore) resetCompactedFirstStep(ctx context.Context, tx *sql.Tx, id string) int {\n\t_ = withRunCreatedInThisTx(ctx, id)", "outside a ContinueAsNew or a reset"},
 	} {
 		orig, ok := src[c.file]
 		if !ok || !strings.Contains(orig, c.old) {

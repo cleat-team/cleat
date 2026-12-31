@@ -44,7 +44,8 @@ func TestEveryAdminRefusalCarriesItsClass(t *testing.T) {
 		// State conflicts: the request is well-formed and the workflow exists,
 		// but its current state does not permit the operation. All three were
 		// 500 before this change.
-		{"status forbids re-replay", adminReReplayMiss("done", 1, 1, "wf-1", true), ErrAdminStateConflict},
+		{"status forbids re-replay", adminReReplayMiss("done", 1, 1, "wf-1", true, ""), ErrAdminStateConflict},
+		{"a successor forbids re-replay", adminReReplayMiss("terminated", 1, 1, "wf-1", true, "wf-2"), ErrAdminStateConflict},
 		{"audit row taken by a concurrent writer", adminAuditCollision(adminActionForceComplete, "wf-1", 7), ErrAdminStateConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

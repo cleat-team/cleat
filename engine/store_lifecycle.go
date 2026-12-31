@@ -1619,7 +1619,8 @@ func (s *PostgresStore) RetryWorkflow(ctx context.Context, workflowID string) er
 		UPDATE workflow_leases
 		SET status = 'ready', completed_by = assigned_to, assigned_to = NULL, heartbeat_at = NULL, next_wake_at = now()
 		WHERE id = $1 AND status = 'dead_lettered'
-	`, workflowID)
+		  AND NOT EXISTS (SELECT 1 FROM workflow_leases s WHERE s.continued_from = $1 AND s.tenant_id = $2)
+	`, workflowID, s.tenantID)
 	if err != nil {
 		return fmt.Errorf("retry workflow: lease: %w", err)
 	}

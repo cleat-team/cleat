@@ -564,6 +564,41 @@ type ReReplayRequest struct {
 	Generation int64 `json:"generation"`
 }
 
+// ResetRunRequest is the admin reset body (cleat#1985). Step is the event step that runs again; it has no default, so it is a pointer and a missing one is a 400.
+type ResetRunRequest struct {
+	Generation int64 `json:"generation"`
+	Step       *int  `json:"step" cleat:"required"`
+}
+
+// ResetStepRefWire names the event the new run executes first.
+type ResetStepRefWire struct {
+	Step      int    `json:"step"`
+	EventType string `json:"event_type"`
+	Service   string `json:"service,omitempty"`
+	Op        string `json:"op,omitempty"`
+}
+
+// ResetDroppedWire counts what the reset did not carry to the new run.
+type ResetDroppedWire struct {
+	Signals            int `json:"signals"`
+	PendingSignalsLeft int `json:"pending_signals_left"`
+	Promises           int `json:"promises"`
+	Children           int `json:"children"`
+}
+
+// ResetRunReplyWire is the admin reset reply.
+type ResetRunReplyWire struct {
+	Status               string            `json:"status"`
+	NewRunID             string            `json:"new_run_id"`
+	OldRunID             string            `json:"old_run_id"`
+	OldStatus            string            `json:"old_status"`
+	OldClosed            bool              `json:"old_closed"`
+	Step                 int               `json:"step"`
+	ReexecutesFrom       *ResetStepRefWire `json:"reexecutes_from,omitempty"`
+	CancelRequestDropped bool              `json:"cancel_request_dropped"`
+	Dropped              ResetDroppedWire  `json:"dropped"`
+}
+
 // ResolveStepRequest is the admin resolve-step body. The step itself is a path
 // parameter, not part of the body.
 type ResolveStepRequest struct {
@@ -606,6 +641,9 @@ func init() {
 	registerComponent("DrainStatusWire", DrainStatusWire{})
 	registerComponent("WorkflowDefSummaryWire", WorkflowDefSummaryWire{})
 	registerComponent("ResolveStepReplyWire", ResolveStepReplyWire{})
+	registerComponent("ResetStepRefWire", ResetStepRefWire{})
+	registerComponent("ResetDroppedWire", ResetDroppedWire{})
+	registerComponent("ResetRunReplyWire", ResetRunReplyWire{})
 	registerComponent("ConfirmTenantReplyWire", ConfirmTenantReplyWire{})
 	registerComponent("SuspendTenantReplyWire", SuspendTenantReplyWire{})
 	registerComponent("RecoveryKeyReplyWire", RecoveryKeyReplyWire{})
@@ -652,6 +690,7 @@ func init() {
 	registerRequest("ForceFailRequest", ForceFailRequest{})
 	registerRequest("ReReplayRequest", ReReplayRequest{})
 	registerRequest("ResolveStepRequest", ResolveStepRequest{})
+	registerRequest("ResetRunRequest", ResetRunRequest{})
 
 	// The 15 operations built by the two route constructors carry no slot
 	// parameter, so their fills happen here rather than in a literal.
@@ -769,6 +808,12 @@ func applyConstructedCoreSlots() {
 			case strings.HasSuffix(op.template, "/re-replay"):
 				op.responses = map[string]any{"2XX": statusOnlyResponse("The run was queued for replay.")}
 				op.requestBody = jsonRequestBody("ReReplayRequest", true)
+			case strings.HasSuffix(op.template, "/reset"):
+				op.responses = map[string]any{
+					"2XX": jsonBodyResponse("A new run was started from the first N events and the old run was closed if it was open.",
+						refSchema("ResetRunReplyWire"), nil),
+				}
+				op.requestBody = jsonRequestBody("ResetRunRequest", true)
 			case strings.HasSuffix(op.template, "/resolve"):
 				op.responses = map[string]any{
 					"2XX": jsonBodyResponse("The outcome was recorded for the step.",

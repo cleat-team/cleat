@@ -128,6 +128,7 @@ type mockStore struct {
 	adminForceCompleteFn               func(ctx context.Context, workflowID string, generation int64, result string, operator string) error
 	adminForceFailFn                   func(ctx context.Context, workflowID string, generation int64, errorMsg, errorCode string, operator string) error
 	adminReReplayFn                    func(ctx context.Context, workflowID string, generation int64, operator string) error
+	resetRunFn                         func(ctx context.Context, req engine.ResetRunRequest) (engine.ResetRunResult, error)
 }
 
 func (m *mockStore) ClaimWorkflow(ctx context.Context, workerID string) (*engine.WorkflowInstance, error) {
@@ -3403,6 +3404,14 @@ func (m *mockStore) AdminReReplay(ctx context.Context, workflowID string, genera
 		return m.adminReReplayFn(ctx, workflowID, generation, operator)
 	}
 	return nil
+}
+
+// ResetRun makes mockStore an engine.RunResetter (cleat#1985). A store without resetRunFn answers a bare result, so a test that does not arm it still reaches the route.
+func (m *mockStore) ResetRun(ctx context.Context, req engine.ResetRunRequest) (engine.ResetRunResult, error) {
+	if m.resetRunFn != nil {
+		return m.resetRunFn(ctx, req)
+	}
+	return engine.ResetRunResult{NewRunID: "wf-new", Step: req.Step}, nil
 }
 func (m *mockStore) GetChildCount(ctx context.Context, parentWorkflowID string) (int, error) {
 	return 0, nil

@@ -569,14 +569,15 @@ inside the `if deadLettered` arm.
 
 ### Redriving a settled run
 
-Three verbs, and they are not interchangeable. Which one applies is decided by the outcome and by
-what the run's history still holds.
+Three verbs redrive a settled run, and a fourth starts a new run from part of its history. They are not interchangeable.
+Which one applies is decided by the outcome and by what the run's history still holds.
 
 | verb | endpoint | applies to | what it does |
 |---|---|---|---|
 | **re-replay** | `POST /api/admin/instances/{id}/re-replay` | `failed`, `terminated`, `dead_lettered` | the **same run**, resuming from recorded history. Only as good as what retention has left. |
 | **retry** | `POST /api/workflows/{id}/retry` | `dead_lettered` | the same run, in place, back to `ready` |
 | **reprocess** | `POST /api/dead-letters/{id}/reprocess` | `dead_lettered` | a **new** run, from the definition and input — not from history |
+| **reset** | `POST /api/admin/instances/{id}/reset` | any open or settled run with its history | a **new** run replaying the first N events, then running live. The old run is closed if it was open and left as it is if it was settled. See [resetting a run to a step](../operations/admin-api.md#resetting-a-run-to-a-step). A run that has been reset cannot be re-replayed or retried: it has a successor. |
 
 **A redrive replays the history position by position, and a defer segment writes its events after the last
 event the body recorded.** When a run is terminated while it is running or sleeping, or a component run is killed

@@ -326,7 +326,21 @@ func (s *MySQLStore) previousStoredChecksum(ctx context.Context, tx *sql.Tx, wor
 
 // LoadEventHistory returns the full event history for a workflow, ordered by step.
 func (s *MySQLStore) LoadEventHistory(ctx context.Context, workflowID string) ([]EventRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return s.readEventHistory(ctx, s.db, workflowID)
+}
+
+// readEventHistoryTx is LoadEventHistory's read on a transaction the caller owns (cleat#1985: a reset reads the history under the run's lock).
+func (s *MySQLStore) readEventHistoryTx(ctx context.Context, tx *sql.Tx, workflowID string) ([]EventRecord, error) {
+	return s.readEventHistory(ctx, tx, workflowID)
+}
+
+// mysqlHistoryQuerier is what *sql.DB and *sql.Tx share.
+type mysqlHistoryQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func (s *MySQLStore) readEventHistory(ctx context.Context, q mysqlHistoryQuerier, workflowID string) ([]EventRecord, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT step, event_type, service, operation, request, response, error,
 		       duration_ms, signal_names, timeout_ms, signal_name, signal_payload,
 		       defer_description, defer_id, child_name, child_input, run_id, new_input,

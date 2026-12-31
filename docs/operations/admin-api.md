@@ -69,6 +69,7 @@ summarised on 2026-12-29 from their sections below, and checked against `routes_
 | Retention sweep | **Worker-level, operator credential only.** A tenant key gets `403`. With the application login the sweep operates on the worker's own tenant data. |
 | Id-only instance actions | **Tenant-scoped.** The caller's tenant must own the instance. |
 | Tenant-named instance actions | **Tenant-scoped.** An operator can act across tenants as described [below](#acting-on-another-tenant). |
+| Reset a run to a step (`reset`) | **Tenant-scoped**, in both families with the other instance actions. Starts a new run from the first N events of a run. See [resetting a run to a step](#resetting-a-run-to-a-step). |
 | Tenant creation | **Operator credential only.** A tenant key gets `403`. Creation returns `409` on a worker whose connection is exempt from row-level security. See [the startup check](../explanation/postgresql-schema.md#the-startup-check). |
 | Provisioning confirmation | **Operator credential only.** The caller must be the principal that created the tenant. |
 | Read tenant quota (`GET`) | **Admin** for any tenant. **Provision** for a tenant its principal created. Tenant keys get `403`. |
@@ -1026,6 +1027,80 @@ engine database and nothing else, and whatever the tenant has in the plugin data
 
 **A sharded worker serves no tenant drop** (`501`: it has no tenant provisioner). That does not cover a `DELETE` served by an **unsharded** worker on a database that is or was a shard: that worker serves
 the route, and the precondition above is what makes it safe.
+
+## Resetting a run to a step
+
+`POST /api/admin/instances/{id}/reset` (and `/api/admin/tenants/{tenant}/instances/{id}/reset`) starts the same
+workflow again as a **new run** whose history is the first N events of an existing run. The new run is `ready`,
+replays those N events without calling anything, and then runs on live from step N. Use it when a run went wrong at
+a known step and the steps before it were right: nothing before N is done twice.
+
+```bash
+curl -X POST "$WORKER/api/admin/instances/$RUN/reset" \
+  -H "Authorization: Bearer $KEY" -H "X-Confirm: reset" -H "Content-Type: application/json" \
+  -d '{"generation": 4, "step": 3}'
+```
+
+`generation` is the run's current generation, as for the other instance actions: a stale one is `409`
+(`generation_mismatch`). `step` is required and has no default. The reply:
+
+```json
+{"status":"reset","old_run_id":"…","new_run_id":"…","old_status":"running","old_closed":true,"step":3,
+ "reexecutes_from":{"step":3,"event_type":"call","service":"billing","op":"charge"},
+ "cancel_request_dropped":false,
+ "dropped":{"signals":1,"pending_signals_left":0,"promises":0,"children":0}}
+```
+
+**What N means.** N is an *event step*, as `GET /api/workflows/{id}/history` lists them. Steps `0` to `N-1` are
+kept and step N is run again, so `reexecutes_from` names the event you are about to redo. `1 ≤ N ≤` the number of
+events; N equal to the number of events keeps everything and runs on from the end. `0` is `400`: start a new run
+instead. A step that falls **inside one call** that took several records (a retried call between its failed attempts
+and its outcome, an await between the wait and its answer, a stream between its chunks, a failed scope acquisition
+and its retry) is `400` and names the step the call began at: reset to that step.
+
+**What happens to the old run.** An **open** run (`ready`, `running`) is closed as `terminated` with
+`error_op = reset` and an `admin_action` audit event, and its generation is bumped, so a worker that still holds it
+is fenced out and its next write is refused. There is no defer phase: its cleanup would undo the new run's work. A
+**settled** run (`failed`, `terminated`, `dead_lettered`, `cancelled`, `done`) is left exactly as it is; nothing is
+written to it. A run in its defer phase (`terminating`) is `409`: reset it once it settles.
+
+The new run is linked to the old one with `continued_from`, the same link continue-as-new uses, so a signal, a cancel
+or a terminate sent to the old id is delivered to the new run, and `GET` on the old id's terminal run finds it. The
+price of reusing that link is that **a reset of a settled run cannot be told from a continue-as-new by the link
+alone**: the old row carries no marker, and the step is recorded in this reply and in the request's audit row
+(`old_run_id`, `new_run_id`, `step`). An open old run does carry `error_op = reset`. A run that has a successor
+cannot be reset again, re-replayed or retried (`409`, naming the successor): reset the successor instead.
+
+**A cancel already requested.** On an open run the request is carried to the new run. On a settled run it is not,
+and the reply says `cancel_request_dropped: true`.
+
+**What is dropped, and reported.** Everything the old run recorded at or after step N is not carried:
+`dropped.signals` counts the `signal_received` events the new run will not see, `dropped.promises` and
+`dropped.children` count the promises and child workflows created after N. Signals still *unconsumed* on the old run
+stay there (`pending_signals_left`); signals sent from now on go to the new run. **Update requests recorded after N
+are dropped and not counted.** Carrying any of this over is not supported yet.
+
+**Locks, scopes and queue slots.** The new run holds exactly what the first N events say it holds, decided in the
+same transaction as the reset. A lock the prefix took and did not release is moved from the old run, or taken fresh
+if the old run no longer holds it (a settled run has released it), with a new lease; if another workflow holds it now
+the reset is `409` and changes nothing. Anything the old run took at or after N is released. A scope is moved only
+if the old run is open and still holds it and took no scope at or after N; releasing a scope records no event, so
+otherwise the reset is `409` naming the step to reset to (a settled run whose last scope in the prefix succeeded can
+only be reset to a step before that scope). A queue slot, and the run's own concurrency key, move to the new run, which
+is then claimed like any other. On a **sharded** store a reset that would have to move or take a lock or scope is
+`409`: those rows live on the shard their key hashes to.
+
+**What is refused (`409` unless stated), each naming the step:** a run whose history was removed by
+`--retention-days`; a **compacted** run, at any step (compaction deleted the rows below its first retained step, and
+copying the compaction state is not supported; the worker compacts a run past `--compaction-threshold` events, 100 by
+default); a prefix holding an unresolved ambiguous call (resolve it first), a defer-phase event, a child workflow, a
+promise or an update request (reset to a step before it); a stored checksum chain that does not verify (the copy is
+re-chained under the new run's id, and a tampered source is refused rather than laundered into a chain that verifies);
+a stale generation; a run that already has a successor; `400` for a step out of range or inside a call.
+
+**A step that failed after its side effect.** The new run's calls after step N get fresh idempotency keys (they are
+derived from the workflow, the run and the step), so a call that had already taken effect before the old run failed is
+made again by the new one. Check the external system before you reset to a step whose call is not safe to repeat.
 
 ## Acting on another tenant
 

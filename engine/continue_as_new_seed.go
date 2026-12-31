@@ -96,7 +96,7 @@ func ContinuationRecordFrom(ctx context.Context) (EventRecord, bool) {
 }
 
 // runCreatedInThisTxKey marks the one run whose row the current transaction inserted. previousStoredChecksum answers "" for it without a query:
-// no event can precede step 0 of a run created a statement earlier in the same transaction. Set ONLY by ContinueAsNew around the seed append.
+// no event can precede step 0 of a run created a statement earlier in the same transaction. Set by ContinueAsNew around the seed append and by ResetRun (cleat#1985) around the copy of the prefix, and by nothing else: each is a transaction that inserted the run row itself.
 type runCreatedInThisTxKey struct{}
 
 func withRunCreatedInThisTx(ctx context.Context, runID string) context.Context {
