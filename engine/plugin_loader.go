@@ -178,13 +178,15 @@ func pluginLoaderStatements(d Dialect) pluginLoaderSQL {
 
 // configArg is the value bound for the config column.
 //
-// PostgreSQL gets the marshalled bytes, exactly as before. MySQL and SQL Server
-// get a string: a []byte is sent as binary, which MySQL refuses for a JSON
-// column and SQL Server would convert to nvarchar from varbinary rather than
-// text. A nil map becomes {} there instead of `null`, which SQL Server's
-// ck_plugin_defs_config (isjson) is not asked to accept.
+// PostgreSQL and MySQL get the marshalled bytes, exactly as the loader always
+// bound them. MEASURED 2026-12-31 against MySQL 8.4: a []byte binds into the
+// JSON column and a nil map's `null` is accepted, so neither dialect needs
+// anything else. SQL Server does, on both counts, and both were measured red
+// with the normalisation removed: a []byte reaches the nvarchar(max) column as
+// varbinary and fails ck_plugin_defs_config (isjson), and so does `null`. It
+// therefore gets a string, and `{}` for a nil map.
 func (l *PluginLoader) configArg(config map[string]any) (any, error) {
-	if l.dialect == DialectPostgres {
+	if l.dialect != DialectMSSQL {
 		return json.Marshal(config)
 	}
 	if config == nil {

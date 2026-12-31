@@ -1107,8 +1107,8 @@ func TestPluginLoaderConfigArgPerDialect(t *testing.T) {
 	}{
 		{DialectPostgres, nil, []byte("null")},
 		{DialectPostgres, cfg, []byte(`{"k":"v"}`)},
-		{DialectMySQL, nil, "{}"},
-		{DialectMySQL, cfg, `{"k":"v"}`},
+		{DialectMySQL, nil, []byte("null")},
+		{DialectMySQL, cfg, []byte(`{"k":"v"}`)},
 		{DialectMSSQL, nil, "{}"},
 		{DialectMSSQL, cfg, `{"k":"v"}`},
 	} {
