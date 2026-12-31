@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/tests/hostcalls/guard"
 )
 
 func TestKeyedPromiseFake(t *testing.T) {
@@ -147,5 +148,87 @@ func TestFetchCaseValueIsTheFakesAnswer(t *testing.T) {
 	}
 	if checked < 2 {
 		t.Errorf("only %d fetch cases state an ok value, want at least 2 (fetch/success, fetch/payload-at)", checked)
+	}
+}
+
+// TestPluginsAnswerSizesBothRegistries: a host.plugin function is registered in BOTH registries. The unary one answers the string whole, the streaming
+// one sends it as one finished chunk, the error form fails both, and each records the access under its own op (`call`, `stream`). The canned
+// conformance/echo stays untouched beside it, so a case that does not name host.plugin measures what it did before.
+func TestPluginsAnswerSizesBothRegistries(t *testing.T) {
+	ctx := context.Background()
+	p := NewPlugins()
+	p.Log = &AccessLog{}
+	p.answer("sized", serviceAnswer{Response: "twelve bytes"})
+	p.answer("broken", serviceAnswer{Err: errors.New("sized plugin fails")})
+
+	fn, _, _, ok := p.Registry.Lookup(PluginName, "sized")
+	if !ok {
+		t.Fatal("conformance/sized is not in the unary registry")
+	}
+	if got, err := fn(ctx, "{}"); err != nil || got != "twelve bytes" {
+		t.Errorf("unary answer = %q, %v", got, err)
+	}
+	stream, _, ok := p.Streams.Lookup(PluginName, "sized")
+	if !ok {
+		t.Fatal("conformance/sized is not in the streaming registry")
+	}
+	ch, err := stream(ctx, "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []string
+	finished := 0
+	for ev := range ch {
+		events = append(events, ev.Content)
+		if ev.Finish {
+			finished++
+		}
+	}
+	if !slices.Equal(events, []string{"twelve bytes"}) || finished != 1 {
+		t.Errorf("stream chunks = %q, %d finished; want one finished chunk carrying the answer", events, finished)
+	}
+	bad, _, _, _ := p.Registry.Lookup(PluginName, "broken")
+	if _, err := bad(ctx, "{}"); err == nil || err.Error() != "sized plugin fails" {
+		t.Errorf("unary error form = %v", err)
+	}
+	badStream, _, _ := p.Streams.Lookup(PluginName, "broken")
+	if _, err := badStream(ctx, "{}"); err == nil || err.Error() != "sized plugin fails" {
+		t.Errorf("stream error form = %v", err)
+	}
+	want := []Access{{"plugin", "call", "conformance/sized"}, {"plugin", "stream", "conformance/sized"}, {"plugin", "call", "conformance/broken"}, {"plugin", "stream", "conformance/broken"}}
+	if got := p.Log.Entries("plugin"); !slices.Equal(got, want) {
+		t.Errorf("accesses = %v, want %v", got, want)
+	}
+	if echo, _, _, ok := p.Registry.Lookup(PluginName, PluginEcho); !ok {
+		t.Error("answer displaced the canned conformance/echo")
+	} else if got, _ := echo(ctx, "{}"); got != PluginEchoOutput {
+		t.Errorf("conformance/echo answers %q after answer()", got)
+	}
+}
+
+// TestFetcherAnswerFromTheCase: a host.fetch document is what Fetch answers for its key and no other (an unlisted request still gets FetchAnswer), and
+// the error form reaches Fail. It goes through parseHost and newStores, the path a case takes, so a store that dropped the answers would answer
+// FetchAnswer here and fail this test.
+func TestFetcherAnswerFromTheCase(t *testing.T) {
+	ctx := context.Background()
+	block, err := parseHost(guard.Host{Fetch: json.RawMessage(`{
+		"GET http://fetch.example/sized": {"status": 201, "headers": {"X-A": "b"}, "body": "sized"},
+		"GET http://fetch.example/down": {"error": "fetcher is down"}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := (&Env{}).newStores(block, nil)
+	if st.Fetcher == nil {
+		t.Fatal("host.fetch did not select the fetcher store")
+	}
+	got, err := st.Fetcher.Fetch(ctx, "GET", "http://fetch.example/sized", "{}", "")
+	if err != nil || !jsonEqual(got, `{"status":201,"headers":{"X-A":"b"},"body":"sized"}`) {
+		t.Errorf("sized request answered %s, %v", got, err)
+	}
+	if _, err := st.Fetcher.Fetch(ctx, "GET", "http://fetch.example/down", "{}", ""); err == nil || err.Error() != "fetcher is down" {
+		t.Errorf("error form answered %v", err)
+	}
+	if got, err := st.Fetcher.Fetch(ctx, "GET", "http://fetch.example/other", "{}", ""); err != nil || got != FetchAnswer {
+		t.Errorf("an unlisted request answered %s, %v; want FetchAnswer", got, err)
 	}
 }

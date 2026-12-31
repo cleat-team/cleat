@@ -447,7 +447,7 @@
     },
     {
       "id": "call/response-over",
-      "why": "a service answer one byte over the response ceiling (engine.MaxHostCallResponseBytes, 2 MiB, on the component; on the core the guest SDK's own output buffer, which starts at 64 KiB and doubles up to a 2 MiB ceiling only on a later call, so the first call is truncated at the 64 KiB floor) is NOT silently cut: the call fails with code 7 (OutputTruncated) after the effect, so the service WAS asked and the guest sees a raise. The limit sets the ceiling to its default (2 MiB); a smaller one is reachable: a 64 KiB case (limit bytes 65536, an answer one byte over) should answer code 7 on the component (which refuses at limit.bytes) and on the Go core (whose first call is cut at its 64 KiB floor; the other core SDKs have output buffers of their own) and cost about 1/32 of this case's measured 8.4 MB Python artifact, which is derived from wasm/adapter_component.go:214-216 and not measured here; cleat#5294 tracks it",
+      "why": "a service answer one byte over the response ceiling (engine.MaxHostCallResponseBytes, 2 MiB, on the component; on the core the guest SDK's own output buffer, which starts at 64 KiB and doubles up to a 2 MiB ceiling only on a later call, so the first call is truncated at the 64 KiB floor) is NOT silently cut: the call fails with code 7 (OutputTruncated) after the effect, so the service WAS asked and the guest sees a raise. The limit sets the ceiling to its default (2 MiB); the 64 KiB variant call/response-over-64k sets the ceiling to 65536 and measures the first-buffer cut on the core SDKs whose output buffers are their own",
       "steps": [
         {
           "op": "call",
@@ -507,6 +507,77 @@
       "limit": {
         "of": "response",
         "bytes": 2097152
+      },
+      "host": {
+        "service": {
+          "svc/x": {
+            "$fill": "over"
+          }
+        }
+      }
+    },
+    {
+      "id": "call/response-over-64k",
+      "why": "the 64 KiB variant of call/response-over: a service answer one byte over a response ceiling of 65536 is NOT silently cut; the call fails with code 7 after the effect, so the service WAS asked and the guest sees a raise. 65537 bytes is over the first output buffer of every binding, which is what the 2 MiB case cannot say for the core SDKs whose buffers are their own (derived: the component refuses above limit.bytes, engine/component_callbacks.go hostCallResponseLimit; the Go core's buffer starts at its 65536 floor, wasm/adapter_component.go:214; Rust OUT_BUF_SIZE 65536, cleat-sdk/src/memory.rs:6; Java Memory.java:30). It costs 1/32 of the 2 MiB case's artifact",
+      "steps": [
+        {
+          "op": "call",
+          "args": {
+            "svc": "svc",
+            "operation": "x",
+            "request": "{}"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.response.over",
+          "step": "0"
+        },
+        {
+          "outcome": "F.code7",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "code": 7
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/x"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 call",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      },
+      "limit": {
+        "of": "response",
+        "bytes": 65536
       },
       "host": {
         "service": {
