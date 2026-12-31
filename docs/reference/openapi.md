@@ -66,8 +66,10 @@ rewritten name (`a/b` as `a_b`) would start a different workflow.
 - The security requirements list credential schemes. Admin operations
   advertise operator bearer, tenant bearer, and tenant API-key header as
   alternatives. Individual handlers can restrict callers further. For example,
-  provisioning, drain, the retention sweep and capabilities refuse tenant keys
-  with 403.
+  provisioning, `POST` drain, the retention sweep and capabilities refuse tenant
+  keys with 403. The id-only instance actions under `/api/admin/instances/`
+  admit an operator credential only when `--tenant-resolver=header:<name>` names
+  the tenant; otherwise they answer an operator `401`.
 - The run, history and version schemas include storage and topology fields for
   compatibility. The doc comments on the declared response types identify the
   fields a second implementation may omit. See cleat#4935.
@@ -88,9 +90,13 @@ omits `servers`.
 `auth/middleware.go`). With authentication enabled, fetch the document with a
 tenant key in either `Authorization: Bearer …` or `X-Cleat-API-Key`. The
 middleware refuses operator credentials with 403 and requests missing a key
-with a plain-text 401. With `--require-auth=false`, the worker generates the
-document from its process-wide store. A successful request returns
-`application/json`.
+with a plain-text 401. With `--require-auth=false`, the worker installs no
+authentication layer, so a presented key is ignored, not resolved, and the
+document comes from the process-wide store. The one exception is
+`--tenant-resolver=header:<name>`: a valid tenant UUID in that header makes the
+request a tenant's, and the document then comes from that tenant's store (a
+request with such a header on a worker that has no store factory is refused). A
+successful request returns `application/json`.
 
 Use the address configured with `--api-addr`. This example assumes a local
 listener such as `--api-addr :8080` and a tenant key in `CLEAT_API_KEY`.

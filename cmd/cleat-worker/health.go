@@ -243,9 +243,10 @@ func (s *apiServer) handleAdminHealth(w http.ResponseWriter, r *http.Request) {
 		schema.LastError = rep.schema.Err.Error()
 	}
 	if rep.schema.Behind {
-		schema.LatestShipped = rep.schema.State.LatestShipped
-		schema.LatestApplied = rep.schema.State.LatestApplied
-		schema.Pending = rep.schema.State.Pending
+		// Explicit presence: the three keys are served whenever the worker is
+		// behind, zero values included (cleat#4996).
+		shipped, applied, pending := rep.schema.State.LatestShipped, rep.schema.State.LatestApplied, rep.schema.State.Pending
+		schema.LatestShipped, schema.LatestApplied, schema.Pending = &shipped, &applied, &pending
 	}
 	s.writeJSON(w, http.StatusOK, AdminHealthWire{
 		Live:                   len(rep.notLive) == 0,

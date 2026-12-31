@@ -146,7 +146,7 @@ func expandStepFills(steps []guard.Step, n uint32) ([]guard.Step, error) {
 }
 
 // expandCase returns the case with every `$fill` replaced by the literal it stands for, in the places the design allows one: step arguments
-// (the fresh script and the replay variant's), the raw host.service block, wake, want.answer and want.history. Done ONCE, before anything reads the case, so every
+// (the fresh script and the replay variant's), the raw host.service, host.plugin, host.fetch and host.schedules blocks, wake, want.answer and want.history. Done ONCE, before anything reads the case, so every
 // later reader (parseHost's strict decoder, the scaffold builders, checkHistory) sees only literals and none of them learns the directive.
 // A case with no limit is returned as it came.
 func expandCase(c guard.Case) (guard.Case, error) {
@@ -165,8 +165,13 @@ func expandCase(c guard.Case) (guard.Case, error) {
 		}
 		c.Replay = &replay
 	}
-	if c.Host.Service, err = expandFills(c.Host.Service, n); err != nil {
-		return c, fmt.Errorf("host.service: %w", err)
+	for _, field := range []struct {
+		name string
+		raw  *json.RawMessage
+	}{{"host.service", &c.Host.Service}, {"host.plugin", &c.Host.Plugin}, {"host.fetch", &c.Host.Fetch}, {"host.schedules", &c.Host.Schedules}} {
+		if *field.raw, err = expandFills(*field.raw, n); err != nil {
+			return c, fmt.Errorf("%s: %w", field.name, err)
+		}
 	}
 	if c.Want.History != nil {
 		history := make([]map[string]json.RawMessage, len(c.Want.History))

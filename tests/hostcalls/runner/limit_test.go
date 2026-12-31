@@ -97,9 +97,14 @@ func TestFillJSONNeedsTwoBytes(t *testing.T) {
 // limit is untouched.
 func TestExpandCaseReachesEveryPlace(t *testing.T) {
 	c := guard.Case{
-		Limit:  &guard.Limit{Of: guard.LimitPayload, Bytes: 5},
-		Steps:  []guard.Step{{Op: "call", Args: map[string]json.RawMessage{"request": json.RawMessage(`{"$fill":"over"}`)}}},
-		Host:   guard.Host{Service: json.RawMessage(`{"svc/x":{"$fill":"at"}}`)},
+		Limit: &guard.Limit{Of: guard.LimitPayload, Bytes: 5},
+		Steps: []guard.Step{{Op: "call", Args: map[string]json.RawMessage{"request": json.RawMessage(`{"$fill":"over"}`)}}},
+		Host: guard.Host{
+			Service:   json.RawMessage(`{"svc/x":{"$fill":"at"}}`),
+			Plugin:    json.RawMessage(`{"conformance/sized":{"$fill":"over"}}`),
+			Fetch:     json.RawMessage(`{"GET http://h/a":{"status":200,"headers":{},"body":{"$fill":"over"}}}`),
+			Schedules: json.RawMessage(`{"cron-a":{"workflow_name":"w","cron_expr":"* * * * *","input":{"$fill":"at-json"}}}`),
+		},
 		Replay: &guard.Replay{Steps: []guard.Step{{Op: "call", Args: map[string]json.RawMessage{"request": json.RawMessage(`{"$fill":"at"}`)}}}},
 		Want: guard.Want{
 			History: []map[string]json.RawMessage{{"n": json.RawMessage(`0`), "request": json.RawMessage(`{"$fill":"at"}`)}},
@@ -116,6 +121,19 @@ func TestExpandCaseReachesEveryPlace(t *testing.T) {
 	}
 	if got := decodeString(t, out.Replay.Steps[0].Args["request"]); got != "aaaaa" {
 		t.Errorf("replay step argument = %q", got)
+	}
+	parsed, err := parseHost(out.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parsed.PluginAnswers["conformance/sized"].Response; got != "aaaaaa" {
+		t.Errorf("host.plugin answer = %q", got)
+	}
+	if got := parsed.FetchAnswers["GET http://h/a"].Response; !strings.Contains(got, `"body":"aaaaaa"`) {
+		t.Errorf("host.fetch answer = %s: the fill nested in body was not expanded", got)
+	}
+	if got := parsed.Schedules["cron-a"].Input; got != `"aaa"` {
+		t.Errorf("host.schedules input = %q, want the JSON string document of 5 bytes", got)
 	}
 	if got := decodeString(t, out.Want.History[0]["request"]); got != "aaaaa" {
 		t.Errorf("want.history = %q", got)
@@ -192,9 +210,29 @@ func TestLimitCasesRunThroughTheEngineAndRestore(t *testing.T) {
 			t.Fatalf("%s left a ceiling set: %d, %d", id, engine.MaxWasmStringLen, engine.MaxHostCallResponseBytes)
 		}
 	}
+	// The L.response.over cases whose answer a host block sizes (host.plugin, an earlier cron_create's input), run on the Go leg: each must raise, and the
+	// ceiling it set comes back. fetch/response-over is the exception, asserted below: the Go leg has no fetch arm.
+	for _, rc := range []struct{ call, id string }{
+		{"durable-call", "call/response-over-64k"},
+		{"plugin-call", "plugin/response-over"},
+		{"plugin-call-streaming", "stream/response-over"},
+		{"durable-list-crons", "list/response-over"},
+	} {
+		got := runOne(t, tree, guard.Tuple{SDK: "go", Call: rc.call, Case: rc.id, Mode: "fresh"})
+		if got.Status != guard.StatusPass {
+			t.Errorf("%s: %s %q %v", rc.id, got.Status, got.Reason, got.Failed)
+		}
+		if engine.MaxWasmStringLen != engine.DefaultMaxWasmStringLen || engine.MaxHostCallResponseBytes != engine.DefaultMaxHostCallResponseBytes {
+			t.Fatalf("%s left a ceiling set: %d, %d", rc.id, engine.MaxWasmStringLen, engine.MaxHostCallResponseBytes)
+		}
+	}
+	got := runOne(t, tree, guard.Tuple{SDK: "go", Call: "fetch", Case: "fetch/response-over", Mode: "fresh"})
+	if got.Status != guard.StatusUnsupported || !strings.Contains(got.Reason, "core:cleat_fetch") {
+		t.Errorf("fetch/response-over on go: %s %q, want unsupported (the Go leg has no fetch arm, so the case is measured on the SDKs that have one)", got.Status, got.Reason)
+	}
 	// A limit the runner cannot set is UNMEASURED by name, and it has set nothing.
 	bad := editCase(t, tree, "durable-call", "call/payload-over", func(c *guard.Case) { c.Limit = &guard.Limit{Of: "bogus", Bytes: c.Limit.Bytes} })
-	got := runOne(t, bad, guard.Tuple{SDK: "go", Call: "durable-call", Case: "call/payload-over", Mode: "fresh"})
+	got = runOne(t, bad, guard.Tuple{SDK: "go", Call: "durable-call", Case: "call/payload-over", Mode: "fresh"})
 	if got.Status != guard.StatusUnmeasured || !strings.Contains(got.Reason, "bogus") || engine.MaxWasmStringLen != engine.DefaultMaxWasmStringLen {
 		t.Errorf("an unknown limit.of: %s %q, payload ceiling %d", got.Status, got.Reason, engine.MaxWasmStringLen)
 	}

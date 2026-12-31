@@ -220,6 +220,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   previously bypassed E009. Use a direct call or a traceable local callback for those calls. Referenced bodies can also surface workflow errors
   such as E003, including when a named callback is passed to SideEffect.
 
+- **`POST /api/definitions` refuses a definition whose module requires a capability no worker in the pool has ever
+  served (cleat#4946).** A core-module guest's imported `env.cleat_*` functions are `call.*` capability requirements; each
+  is checked against `admin.registered_capabilities`, which workers write at registration and nothing deletes from. An id
+  with no row is refused `422` with `code: "tier-lacks-capability"`; one only ever recorded as disabled is refused
+  `disabled-by-deployment`, naming the flag or setting in `detail`. The refusal body is declared:
+  `{error, missing_capabilities: [{id, code, detail}]}`. `allow_missing_capabilities: true` on the request deploys anyway,
+  logs at `WARN` and writes one append-only row to `admin.capability_admission_overrides` (kept after a tenant drop); if that
+  row cannot be written, or the pool record cannot be read while there is something to check, the deploy is refused `501`
+  and nothing is written. Because the record is written by workers, **a first deploy of a core-module guest must come after
+  a worker serving what it calls has started once** — every core-module guest imports at least one `env.cleat_*` — or the
+  deploy must carry the override. A component's required set is not judged yet: it is admitted with
+  `capability_check: {status: "unmeasured", reason}` on the success body (201, or the 200 no-op), a `WARN`, and nothing
+  recorded.
+  **Scope, because it matters for reading this entry.** The check runs at `POST /api/definitions` only. `cleatctl deploy
+  workflow` and `deploy-workflow` are not capability-gated, and `cleat deploy` prints the unmeasured warning and admits.
+  The `--enable-workflow-fetch` case changes at the POST: a workflow importing `cleat_fetch` is refused
+  `disabled-by-deployment` only while the pool has never recorded `call.cleat_fetch` as served; once any worker has served
+  it, the deploy is admitted even if every current worker has the flag off, and a worker that cannot serve it then
+  releases the run when it claims it (the claim-time check, cleat#4991, under Changed below).
+  **The deploy check is advisory, not a gate.** It refuses the clearly unservable; a met check is not a promise that a run
+  will start. The claim-time check (cleat#4991, in this release and described under Changed below) re-derives a run's required
+  ids against a claiming worker's own served set, and it is the check that decides.
+
 ### Added
 - **`HostCalls.DeferPhase(on bool)` in Go and `HostCalls.defer_phase(on)` in Python, a public binding for the host's defer-phase bracket (cleat#5192).** The host call the SDKs' own defer drains make around each deferred function had no method a workflow could call: Go reached it only through the generated defer table, and Python bound only the module function `run_deferred` calls. Both are now public, low-level calls. Calling one outside a drain marks the events the host records while it is on as `in_defer_phase`, which dead-letter classification reads, and, after a suspension, exempts calls made while a phase that began earlier is on from the cleat#4285 refusal. Workflow code should not need either; pair every `true` with a `false`. Neither touches the SDK's own guard flag, and off WASM both are no-ops. The host's behaviour is unchanged.
 - **`HostCalls.SideEffectWrite(value)` in Go and `HostCalls.host_side_effect(value)` in Python, a direct binding of the side-effect write (cleat#5169).** `SideEffect`/`side_effect(fn)` ask the host for a recorded value first and, on a replay, answer from it without ever dispatching the write, so a workflow had no call that was the write alone. Both new methods dispatch only `cleat_side_effect`: no lookup and no function. The caller owns the lookup/replay pairing, the host returns the recorded value on replay whatever is passed (use the return value), and the argument is still evaluated on every replay, so a computation that must not run again belongs in `SideEffect`. `Caller` gains the Go method, so an external implementation of that interface must add it. The host's behaviour is unchanged.
@@ -353,28 +376,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Because a component guest can now receive the refusal, `create_promise` (`EventTypeCreatePromise`) is a
   defer-segment stop point, so a killed run whose last effect was a create cuts its defer segment at that call rather
   than at an earlier one.
-- **`POST /api/definitions` refuses a definition whose module requires a capability no worker in the pool has ever
-  served (cleat#4946).** A core-module guest's imported `env.cleat_*` functions are `call.*` capability requirements; each
-  is checked against `admin.registered_capabilities`, which workers write at registration and nothing deletes from. An id
-  with no row is refused `422` with `code: "tier-lacks-capability"`; one only ever recorded as disabled is refused
-  `disabled-by-deployment`, naming the flag or setting in `detail`. The refusal body is declared:
-  `{error, missing_capabilities: [{id, code, detail}]}`. `allow_missing_capabilities: true` on the request deploys anyway,
-  logs at `WARN` and writes one append-only row to `admin.capability_admission_overrides` (kept after a tenant drop); if that
-  row cannot be written, or the pool record cannot be read while there is something to check, the deploy is refused `501`
-  and nothing is written. Because the record is written by workers, **a first deploy of a core-module guest must come after
-  a worker serving what it calls has started once** — every core-module guest imports at least one `env.cleat_*` — or the
-  deploy must carry the override. A component's required set is not judged yet: it is admitted with
-  `capability_check: {status: "unmeasured", reason}` on the success body (201, or the 200 no-op), a `WARN`, and nothing
-  recorded.
-  **Scope, because it matters for reading this entry.** The check runs at `POST /api/definitions` only. `cleatctl deploy
-  workflow` and `deploy-workflow` are not capability-gated, and `cleat deploy` prints the unmeasured warning and admits.
-  The `--enable-workflow-fetch` case changes at the POST: a workflow importing `cleat_fetch` is refused
-  `disabled-by-deployment` only while the pool has never recorded `call.cleat_fetch` as served; once any worker has served
-  it, the deploy is admitted even if every current worker has the flag off, and the run is released at claim time by a
-  worker that cannot serve it.
-  **This is the design's advisory pass, not yet a gate.** The deploy check refuses the clearly unservable; a met check is
-  advisory until the claim-time backstop that re-derives a run's required ids against a claiming worker's own served set
-  lands. Between this change and that one, a met deploy is not a promise that a run will start.
 - **A claiming worker now refuses a run whose module requires a capability that worker does not serve, and a run no worker
   in the pool serves ends `failed` instead of cycling for ever (cleat#4946).** The claiming worker re-derives the run's
   required `call.*` ids from the module it loaded and checks them against its own served set. A miss releases the run for

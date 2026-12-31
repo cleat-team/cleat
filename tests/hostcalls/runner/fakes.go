@@ -334,8 +334,8 @@ var _ engine.ChildWorkflowStore = (*ChildStore)(nil)
 // Fetcher is a recording fake of engine.Fetcher, the `fetch` boundary. The answer is keyed by "<method> <url>" exactly as Fetch receives them:
 // the engine passes the guest's method and URL through verbatim (engine/lifecycle.go:648), so a case's args and this key are the same strings.
 // An unknown key answers FetchAnswer, the document the worker's own Fetcher returns; the fake answered "{}" until cleat#5240, which no typed
-// decoder can read. Fail is the failure mode, and it is reachable only from Go, because guard.Host has no fetch field and this task changes no
-// schema.
+// decoder can read. Fail is the failure mode; a case reaches both Responses and Fail through host.fetch (leg.go's fetchAnswer), and Go's own
+// tests set them directly.
 //
 // The fake does not read a tenant from ctx: the runner sets none (engine/plugin_call_context.go:97-100 returns ctx unchanged), so reading one
 // would record an absence rather than an observation.
@@ -487,8 +487,9 @@ var _ engine.ConcurrencyKeyStore = (*LockStore)(nil)
 // conformance/echo answers PluginEchoOutput, conformance/fail returns an error, conformance/chunks is the only streaming function, and
 // conformance/claim is the claim-shaped function `durable-wait-for-event` dispatches through.
 //
-// Exactly these four are registered, and that is deliberate: a name the runner did not register stays reachable, so the engine's "not
-// registered" path (engine/plugins.go:699) is measurable from a case too.
+// Exactly these four are registered by NewPlugins, and that is deliberate: a name the runner did not register stays reachable, so the engine's "not
+// registered" path (engine/plugins.go:699) is measurable from a case too. A case adds functions of its own only through host.plugin (answer below),
+// and parseHost refuses a name that is one of these four.
 const (
 	PluginName = "conformance"
 	// PluginEcho is the function that succeeds.
@@ -566,6 +567,31 @@ func NewPlugins() *Plugins {
 	return p
 }
 
+// answer registers one more function under PluginName in BOTH registries, answering what a case's host.plugin entry says: the response string, or
+// the error. The unary registry returns it whole; the streaming registry sends it as one finished chunk, so the engine's drain sees a stream whose
+// content is exactly that size. It is how a case sizes a plugin answer (L.response.over), which the four canned functions cannot do. Unexported
+// on purpose: the dead-export scan counts tests/ as production.
+func (p *Plugins) answer(fn string, a serviceAnswer) {
+	if err := p.Registry.Register(PluginName, fn, func(context.Context, string) (string, error) {
+		p.note("call", PluginName+"/"+fn)
+		return a.Response, a.Err
+	}); err != nil {
+		panic(err)
+	}
+	if err := p.Streams.Register(PluginName, fn, func(context.Context, string) (<-chan plugin.StreamEvent, error) {
+		p.note("stream", PluginName+"/"+fn)
+		if a.Err != nil {
+			return nil, a.Err
+		}
+		ch := make(chan plugin.StreamEvent, 1)
+		ch <- plugin.StreamEvent{Index: 0, Content: a.Response, Finish: true}
+		close(ch)
+		return ch, nil
+	}); err != nil {
+		panic(err)
+	}
+}
+
 // claimFound advances the claim counter and says whether this claim found the event: the first ClaimFoundAfter claims answer not-found, every
 // claim after them answers found.
 func (p *Plugins) claimFound() bool {
@@ -630,6 +656,14 @@ func (s *WorkflowStore) ListSchedules(context.Context) ([]engine.Schedule, error
 	}
 	slices.SortFunc(out, func(a, b engine.Schedule) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
+}
+
+// seedSchedule stores a schedule before the run, without recording an access: a seeded row is state, and the accesses a case asserts are the ones the
+// run made. Unexported on purpose (the dead-export scan counts tests/ as production).
+func (s *WorkflowStore) seedSchedule(sc engine.Schedule) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.schedules[sc.Name] = sc
 }
 
 // CreateSchedule implements engine.WorkflowStore.

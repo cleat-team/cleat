@@ -192,6 +192,7 @@ fraction reads ≈1 % even when every inversion sits in one tenant, which is the
 to that file's header shifts the lines, and the fidelity check compares text rather than line numbers), held in the
 measurement file itself at that revision and checked against the sweeper on every run:
 
+    -- ILLUSTRATION: the sweeper's statements, quoted verbatim from engine/store_change_feed_sweep.go at e6c4ca13; not an operator procedure.
     -- statement 2, find P
     SELECT xid::text, seq FROM workflow_changes
       WHERE tenant_id = $1 AND changed_at < $2 AND xid < $3::text::xid8

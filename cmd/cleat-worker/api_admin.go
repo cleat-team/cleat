@@ -54,6 +54,12 @@ func (s *apiServer) requireWorkerOperator(w http.ResponseWriter, r *http.Request
 // deliberately preserved: the cross-tenant capability lives in a URL that says
 // which tenant (see handleAdminRoutesForTenant) rather than in making every
 // existing route ambiently cross-tenant.
+//
+// The one exception is --tenant-resolver=header:<name>: its wrapper is the
+// outermost layer and puts the named tenant in the context before the operator
+// layer runs, so an operator credential on this family acts on that tenant
+// (callerOwnsTarget, cleat#3559). Without that resolver the 401 above stands,
+// which is why the inventory labels these routes authTenantOrOperator.
 func (s *apiServer) handleAdminRoutes(w http.ResponseWriter, r *http.Request) {
 	s.dispatchAdmin(w, r, adminInstancesRoute, strings.TrimPrefix(r.URL.Path, adminInstancesRoute.pattern), "")
 }

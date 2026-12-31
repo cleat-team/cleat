@@ -312,6 +312,30 @@ func TestOperationIDsAreUniqueAcrossTheDocument(t *testing.T) {
 	}
 }
 
+// TestSanitiseOnlyCollisionsAreDisambiguated covers the SECOND collision source:
+// sanitiseOperationID rewrites a hyphen or a dot to "_", so GET /api/a-b and
+// GET /api/a_b share a base id although neither goes near the by_<x> rewrite.
+// It also pins that the mapping is not the identity on a real template, which a
+// comment once claimed.
+func TestSanitiseOnlyCollisionsAreDisambiguated(t *testing.T) {
+	ops := []*apiOperation{
+		{method: http.MethodGet, template: "/api/a-b"},
+		{method: http.MethodGet, template: "/api/a_b"},
+	}
+	if operationIDBase(ops[0]) != operationIDBase(ops[1]) {
+		t.Fatalf("the fixture no longer collides (%q vs %q), so this test cannot exercise the collision path",
+			operationIDBase(ops[0]), operationIDBase(ops[1]))
+	}
+	ids := operationIDs(ops)
+	if ids[ops[0]] == ids[ops[1]] {
+		t.Errorf("both sanitise-colliding operations got the id %q; OpenAPI requires uniqueness", ids[ops[0]])
+	}
+	real := &apiOperation{method: http.MethodGet, template: "/api/openapi.json"}
+	if got, want := operationIDBase(real), "get_api_openapi_json"; got != want {
+		t.Errorf("operationIDBase(GET /api/openapi.json) = %q, want %q: the character rewrite is not the identity on a real template", got, want)
+	}
+}
+
 // TestCollidingOperationIDsAreBothDisambiguated covers the mapping's collision
 // path, which no real template reaches today.
 //
@@ -489,6 +513,27 @@ func TestTheDocumentCarriesThePinnedDetails(t *testing.T) {
 		t.Errorf("an admin operation carries %d security alternatives, want 3 (operator bearer, tenant bearer, "+
 			"tenant header -- a tenant key reaches /api/admin/* while --enable-admin-api is on): %v",
 			len(adminSec), adminSec)
+	}
+	// The COUNT alone is satisfied by three copies of one scheme, so name them.
+	gotAdmin := map[string]bool{}
+	for _, names := range adminSec {
+		for _, n := range names {
+			gotAdmin[n] = true
+		}
+	}
+	for _, want := range []string{"operatorBearer", "tenantBearer", "tenantHeader"} {
+		if !gotAdmin[want] {
+			t.Errorf("an admin operation's security does not offer %q (offers %v)", want, gotAdmin)
+		}
+	}
+
+	// info.description states what --require-auth=false does. The sentence is
+	// pinned because it is a claim about the served behaviour and was true only
+	// by reading: with auth off the worker installs no auth layer, so a presented
+	// key is ignored, not resolved (docs/reference/openapi.md says the same).
+	info, _ := dig(t, doc, "info", "description").(string)
+	if !strings.Contains(info, "With --require-auth=false the worker authenticates no caller") {
+		t.Errorf("info.description no longer says what --require-auth=false does: %q", info)
 	}
 
 	// The admin marking and its gate description.

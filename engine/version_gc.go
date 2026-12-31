@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"sort"
 	"time"
+
+	"github.com/cleat-team/cleat/engine/versionwire"
 )
 
 const (
@@ -48,19 +50,10 @@ func DefaultGCOptions() GCOptions {
 	}
 }
 
-// GCResult summarizes the outcome of a garbage collection run.
-type GCResult struct {
-	// VersionsRemoved is the number of workflow definition versions deleted.
-	VersionsRemoved int
-
-	// VersionsSkipped is the number of deprecated versions that were
-	// considered but skipped (e.g., because they still have active instances
-	// or are protected by MinVersionsToKeep).
-	VersionsSkipped int
-
-	// Errors holds per-version errors that did not abort the entire GC run.
-	Errors []error
-}
+// GCResult summarizes the outcome of a garbage collection run. It is the
+// declared type of POST /api/versions/gc, shared through versionwire (cleat#5005);
+// the field documentation lives there.
+type GCResult = versionwire.GCResult
 
 // GarbageCollectVersions removes deprecated workflow definition versions that
 // are no longer needed. It considers age, active instance counts, and the

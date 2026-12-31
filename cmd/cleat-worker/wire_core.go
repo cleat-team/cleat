@@ -39,7 +39,8 @@ package main
 //     because omitempty describes Go marshalling, not endpoint validation.
 //
 //   - UNTAGGED FIELDS emit their GO FIELD NAME as the property name
-//     (wire_schema.go's fallback). engine.GCResult is untagged on both sides, so
+//     (wire_schema.go's fallback). versionwire.GCResult, which the handler serves
+//     directly and the GCResultWire component is registered over, is untagged, so
 //     GCResultWire publishes VersionsRemoved/VersionsSkipped/Errors -- not
 //     snake_case, and no rename is permitted here. Errors []error emits
 //     `array of {}` (measured 2026-12-12:
@@ -67,6 +68,7 @@ import (
 
 	"github.com/cleat-team/cleat/contract"
 	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/engine/versionwire"
 	"github.com/cleat-team/cleat/internal/tenantdrop"
 	"github.com/cleat-team/cleat/plugin"
 )
@@ -191,37 +193,6 @@ type PluginStatusWire struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// VersionMetricsWire is the wire shape of engine.VersionMetrics.
-type VersionMetricsWire struct {
-	Name            string    `json:"name"`
-	Version         int       `json:"version"`
-	Deprecated      bool      `json:"deprecated"`
-	CreatedAt       time.Time `json:"created_at"`
-	Age             string    `json:"age"`
-	ActiveInstances int       `json:"active_instances"`
-	ABIVersion      int       `json:"abi_version"`
-	MinVersion      int       `json:"min_version"`
-}
-
-// VersionMetricsSummaryWire is the wire shape of engine.VersionMetricsSummary.
-type VersionMetricsSummaryWire struct {
-	TotalVersions        int                  `json:"total_versions"`
-	ActiveVersions       int                  `json:"active_versions"`
-	Deprecated           int                  `json:"deprecated"`
-	TotalActiveInstances int                  `json:"total_active_instances"`
-	Workflows            []VersionMetricsWire `json:"workflows"`
-}
-
-// StaleVersionAlertWire is the wire shape of engine.StaleVersionAlert.
-type StaleVersionAlertWire struct {
-	Name             string `json:"name"`
-	Version          int    `json:"version"`
-	Deprecated       bool   `json:"deprecated"`
-	ActiveInstances  int    `json:"active_instances"`
-	DaysSinceCreated int    `json:"days_since_created"`
-	Message          string `json:"message"`
-}
-
 // WorkflowMemoryStatsWire is the wire shape of engine.WorkflowMemoryStats. It is
 // registered as a VALUE so *WorkflowMemoryStatsWire emits the nullable $ref the
 // definitions list requires.
@@ -237,16 +208,6 @@ type WorkflowMemoryStatsWire struct {
 	P90         int64   `json:"p90"`
 	P99         int64   `json:"p99"`
 	SampleCount int     `json:"sample_count"`
-}
-
-// GCResultWire is the wire shape of engine.GCResult, which is UNTAGGED on both
-// sides: the property names are the GO FIELD NAMES. Errors []error is `array of
-// {}` -- the honest shape for an arbitrary error value. Do not rename these to
-// snake_case; see this file's doc comment.
-type GCResultWire struct {
-	VersionsRemoved int
-	VersionsSkipped int
-	Errors          []error
 }
 
 // ---------------------------------------------------------------------------
@@ -301,11 +262,18 @@ type AdminHealthDatabaseWire struct {
 
 // AdminHealthSchemaWire is the schema arm of AdminHealthWire.
 type AdminHealthSchemaWire struct {
-	Behind        bool     `json:"behind"`
-	LastError     string   `json:"last_error,omitempty"`
-	LatestShipped int      `json:"latest_shipped,omitempty"`
-	LatestApplied int      `json:"latest_applied,omitempty"`
-	Pending       []string `json:"pending,omitempty"`
+	Behind    bool   `json:"behind"`
+	LastError string `json:"last_error,omitempty"`
+	// LatestShipped, LatestApplied and Pending are present if and only if
+	// behind is true, and then ALWAYS -- a zero count and a nil pending list
+	// included (`pending` is then null). They are pointers so that omitempty
+	// means "not behind" and not "zero": with plain int/[]string fields a
+	// schema-behind worker that had applied nothing lost the keys (cleat#4996).
+	// The document types them nullable because they are pointers; the handler
+	// never sends null for the two counts.
+	LatestShipped *int      `json:"latest_shipped,omitempty"`
+	LatestApplied *int      `json:"latest_applied,omitempty"`
+	Pending       *[]string `json:"pending,omitempty"`
 }
 
 // KeyListWire carries the tenant keys and marks a complete live-only listing.
@@ -611,11 +579,16 @@ func init() {
 	registerMirror("InstallLibraryResultWire", InstallLibraryResultWire{}, engine.InstallLibraryResult{})
 	registerMirror("LibraryBundleSummaryWire", LibraryBundleSummaryWire{}, engine.LibraryBundleSummary{})
 	registerMirror("LibraryMemberSummaryWire", LibraryMemberSummaryWire{}, engine.LibraryMemberSummary{})
-	registerMirror("VersionMetricsSummaryWire", VersionMetricsSummaryWire{}, engine.VersionMetricsSummary{})
-	registerMirror("VersionMetricsWire", VersionMetricsWire{}, engine.VersionMetrics{})
-	registerMirror("StaleVersionAlertWire", StaleVersionAlertWire{}, engine.StaleVersionAlert{})
 	registerMirror("WorkflowMemoryStatsWire", WorkflowMemoryStatsWire{}, engine.WorkflowMemoryStats{})
-	registerMirror("GCResultWire", GCResultWire{}, engine.GCResult{})
+
+	// The versions API's declared types are NOT mirrors: engine/version_handler.go
+	// encodes these very types (through engine's aliases), so there is no second
+	// copy for a mirror row to compare (cleat#5005). The component names are
+	// unchanged because $refs and tests key on them.
+	registerComponent("VersionMetricsSummaryWire", versionwire.MetricsSummary{})
+	registerComponent("VersionMetricsWire", versionwire.Metrics{})
+	registerComponent("StaleVersionAlertWire", versionwire.StaleAlert{})
+	registerComponent("GCResultWire", versionwire.GCResult{})
 
 	// Extracted handler replies and hand-declared components.
 	registerComponent("HealthWire", HealthWire{})

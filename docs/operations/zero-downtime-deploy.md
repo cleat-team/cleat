@@ -253,7 +253,9 @@ When `workflows_running` reaches 0, the drain is complete.
 #### Handling long-running workflows
 
 Workflows with long timers or signal waits may not complete within a reasonable
-drain window. For these workflows, you have two options:
+drain window, and there is one supported approach for them, Option A below. A
+historical example follows it, kept so a reader who finds that SQL elsewhere knows
+why not to run it.
 
 **Option A: Wait for heartbeat expiry**
 

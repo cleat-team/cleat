@@ -856,3 +856,51 @@ func TestUnsupportedStepsComponentNoArm(t *testing.T) {
 		t.Errorf("python's NoArm does not list defer_phase, so nothing is named: got %q", got)
 	}
 }
+
+// TestParseHostAnswerBlocks: host.plugin, host.fetch and host.schedules each decode, each implies the store it answers through, and each refuses a shape
+// the fakes could not honour by the key or member that is wrong. The fetch rows are the load-bearing ones: a bare string or a partial document would
+// be raised by every binding's typed decode whether or not the answer was truncated, so the case could not tell the two apart.
+func TestParseHostAnswerBlocks(t *testing.T) {
+	ok, err := parseHost(guard.Host{
+		Plugin:    json.RawMessage(`{"conformance/sized":"x","conformance/down":{"error":"nope"}}`),
+		Fetch:     json.RawMessage(`{"GET http://h/a":{"status":200,"headers":{"Content-Type":"text/plain"},"body":"fetched"},"GET http://h/b":{"error":"unreachable"}}`),
+		Schedules: json.RawMessage(`{"cron-a":{"workflow_name":"w","cron_expr":"* * * * *","input":"{}"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok.Plugin || !ok.Fetcher || !ok.WorkflowStore {
+		t.Errorf("a block did not imply its store: plugin=%v fetcher=%v workflow-store=%v", ok.Plugin, ok.Fetcher, ok.WorkflowStore)
+	}
+	if ok.PluginAnswers["conformance/sized"].Response != "x" || ok.PluginAnswers["conformance/down"].Err == nil {
+		t.Errorf("plugin answers decoded as %+v", ok.PluginAnswers)
+	}
+	// The re-marshalled document is FetchAnswer's own bytes, so a fetch case that states the worker's document reads as the fake's default does.
+	same, err := parseHost(guard.Host{Fetch: json.RawMessage(`{"GET http://h/a":` + FetchAnswer + `}`)})
+	if err != nil || same.FetchAnswers["GET http://h/a"].Response != FetchAnswer {
+		t.Errorf("the FetchAnswer literal re-marshalled as %q (%v), want it unchanged", same.FetchAnswers["GET http://h/a"].Response, err)
+	}
+	if a := ok.FetchAnswers["GET http://h/b"]; a.Err == nil || a.Err.Error() != "unreachable" || a.Response != "" {
+		t.Errorf("the fetch error form decoded as %+v", a)
+	}
+	for _, tc := range []struct {
+		name string
+		host guard.Host
+		want string
+	}{
+		{"a plugin key with no slash", guard.Host{Plugin: json.RawMessage(`{"noslash":"x"}`)}, `"noslash" is not "<plugin>/<function>"`},
+		{"a plugin other than conformance", guard.Host{Plugin: json.RawMessage(`{"other/x":"x"}`)}, `names plugin "other"`},
+		{"a canned plugin function", guard.Host{Plugin: json.RawMessage(`{"conformance/echo":"x"}`)}, "one of the runner's canned functions"},
+		{"a plugin answer that is null", guard.Host{Plugin: json.RawMessage(`{"conformance/x":null}`)}, "not null"},
+		{"a fetch key with no space", guard.Host{Fetch: json.RawMessage(`{"GET":{"status":200,"headers":{},"body":""}}`)}, `is not "<METHOD> <url>"`},
+		{"a bare fetch string", guard.Host{Fetch: json.RawMessage(`{"GET http://h/a":"bare"}`)}, "fetch answer must be a reply document"},
+		{"a fetch document with no status", guard.Host{Fetch: json.RawMessage(`{"GET http://h/a":{"headers":{},"body":""}}`)}, "needs all of status, headers and body"},
+		{"a fetch answer that is null", guard.Host{Fetch: json.RawMessage(`{"GET http://h/a":null}`)}, "not null"},
+		{"a schedule with no cron expression", guard.Host{Schedules: json.RawMessage(`{"cron-a":{"workflow_name":"w","input":"{}"}}`)}, "needs a non-empty id, workflow_name and cron_expr"},
+		{"an unknown schedule member", guard.Host{Schedules: json.RawMessage(`{"cron-a":{"workflow_name":"w","cron_expr":"* * * * *","enabled":true}}`)}, "unknown field"},
+	} {
+		if _, err := parseHost(tc.host); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to contain %q", tc.name, err, tc.want)
+		}
+	}
+}

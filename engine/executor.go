@@ -633,8 +633,8 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 		return "", nil, nil, nil, nil, fmt.Errorf("host: no runtime available for WASM execution")
 	}
 	// The module is instantiated, and its _start run, only after every refusal below that needs no guest (cleat#5288). A Go guest's _start runs main(), which blocks, so InitModule
-	// returns at its grace with _start still live and the deferred mod.Close then races it inside wazero. Starting it first made a replay that was about to be refused run guest
-	// code and then close the module under it.
+	// returns at its grace with _start still live. Starting it first made a replay that was about to be refused run guest code and then close the module under it. A run that does
+	// go on to the guest closes the module through closeModule, which orders that close after _start (cleat#5292).
 
 	// If compaction state is set, merge virtual compacted events with tail history
 	// to produce a complete replay history for deterministic replay.
@@ -745,7 +745,9 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 	if err != nil {
 		return "", nil, nil, nil, nil, fmt.Errorf("host: instantiate module: %w", err)
 	}
-	defer mod.Close(ctx)
+	// Not mod.Close: InitModule returns at its grace with _start still live, and wazero's close writes the module's state beside the guest (cleat#5292). closeModule hands
+	// the close to the _start goroutine in that case.
+	defer e.rt.closeModule(ctx, mod)
 
 	if err := e.rt.InitModule(ctx, mod); err != nil {
 		return "", nil, nil, nil, nil, fmt.Errorf("host: init module: %w", err)
@@ -989,7 +991,7 @@ func (e *Engine) runDeferCompiledWithRT(ctx context.Context, rt *Runtime, compil
 	if err != nil {
 		return "", fmt.Errorf("host: instantiate module for defer: %w", err)
 	}
-	defer mod.Close(ctx)
+	defer rt.closeModule(ctx, mod) // see executeCompiled: the close is ordered after a live _start (cleat#5292)
 
 	if err := rt.InitModule(ctx, mod); err != nil {
 		return "", fmt.Errorf("host: init module for defer: %w", err)

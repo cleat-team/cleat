@@ -336,7 +336,13 @@ type hostBlock struct {
 		} `json:"updates"`
 	}
 	Service map[string]serviceAnswer
-	Stores  []string
+	// Plugin answers are keyed "conformance/<fn>" and sized by the case (L.response.over on plugin_call / plugin_call_streaming); each is registered as
+	// a function of the plugin fakes. FetchAnswers are keyed "<METHOD> <url>", as Fetcher.Fetch receives them.
+	PluginAnswers map[string]serviceAnswer
+	FetchAnswers  map[string]fetchAnswer
+	// Schedules are preloaded into the schedule store, by schedule id.
+	Schedules map[string]scheduleSeed
+	Stores    []string
 	// Signal and Update say which stores the case selects, so a case that names a signal delivery gets the signal store.
 	Signal, Update bool
 	// SignalFailing selects the signal store with every delivery failing (cleat#4102's shape).
@@ -354,8 +360,8 @@ type hostBlock struct {
 	NoCaller bool
 }
 
-// serviceAnswer is one host.service entry: a response string, or {"error": "..."} for a failed call. The guard's Host.Service is a
-// json.RawMessage, so the two-stage decode happens here and no schema changes.
+// serviceAnswer is one host.service or host.plugin entry: a response string, or {"error": "..."} for a failed call. The guard's Host fields are
+// json.RawMessage, so the two-stage decode happens here.
 type serviceAnswer struct {
 	Response string
 	Err      error
@@ -380,6 +386,57 @@ func (a *serviceAnswer) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+// fetchAnswer is one host.fetch entry: {"error": "..."} for a failed fetch, or the reply document the worker's Fetcher returns, {"status": N,
+// "headers": {...}, "body": "..."}. A bare string is refused, because every fetch binding decodes a typed result that requires `status`: a string
+// answer would be `raised` by the decode whether or not it was truncated, and the case could not tell the two apart. All three members are
+// required for the same reason, and Response is the document re-marshalled in FetchAnswer's field order.
+type fetchAnswer struct {
+	Response string
+	Err      error
+}
+
+func (a *fetchAnswer) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return fmt.Errorf("a fetch answer must be a reply document or {\"error\": \"...\"}, not null")
+	}
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if strictJSON(raw, &failure) == nil && failure.Error != "" {
+		a.Err = errors.New(failure.Error)
+		return nil
+	}
+	var reply struct {
+		Status  *int              `json:"status"`
+		Headers map[string]string `json:"headers"`
+		Body    *string           `json:"body"`
+	}
+	if err := strictJSON(raw, &reply); err != nil {
+		return fmt.Errorf("a fetch answer must be a reply document {\"status\", \"headers\", \"body\"} or {\"error\": \"...\"}: %w", err)
+	}
+	if reply.Status == nil || reply.Headers == nil || reply.Body == nil {
+		return fmt.Errorf("a fetch reply document needs all of status, headers and body: a bare or partial answer is refused by every binding's typed decode, so it could not say whether the answer was truncated")
+	}
+	out, err := json.Marshal(struct {
+		Status  int               `json:"status"`
+		Headers map[string]string `json:"headers"`
+		Body    string            `json:"body"`
+	}{*reply.Status, reply.Headers, *reply.Body})
+	if err != nil {
+		return err
+	}
+	a.Response = string(out)
+	return nil
+}
+
+// scheduleSeed is one host.schedules entry, named for the fields the guest's cron_list view shows (engine/schedules.go cronScheduleView). Input is
+// the stored input text, verbatim: the view carries it unparsed, which is why a sized input sizes the whole list.
+type scheduleSeed struct {
+	WorkflowName string `json:"workflow_name"`
+	CronExpr     string `json:"cron_expr"`
+	Input        string `json:"input"`
+}
+
 func parseHost(h guard.Host) (hostBlock, error) {
 	var out hostBlock
 	if len(h.Signals) != 0 {
@@ -398,6 +455,45 @@ func parseHost(h guard.Host) (hostBlock, error) {
 		if err := strictJSON(h.Service, &out.Service); err != nil {
 			return out, fmt.Errorf("host.service: %w", err)
 		}
+	}
+	if len(h.Plugin) != 0 {
+		if err := strictJSON(h.Plugin, &out.PluginAnswers); err != nil {
+			return out, fmt.Errorf("host.plugin: %w", err)
+		}
+		for key := range out.PluginAnswers {
+			plug, fn, ok := strings.Cut(key, "/")
+			switch {
+			case !ok || fn == "":
+				return out, fmt.Errorf("host.plugin: key %q is not \"<plugin>/<function>\"", key)
+			case plug != PluginName:
+				return out, fmt.Errorf("host.plugin: key %q names plugin %q, but the runner registers functions only under %q", key, plug, PluginName)
+			case slices.Contains([]string{PluginEcho, PluginFail, PluginChunks, PluginClaim}, fn):
+				return out, fmt.Errorf("host.plugin: key %q is one of the runner's canned functions; give the answer a function of its own", key)
+			}
+		}
+		out.Plugin = true
+	}
+	if len(h.Fetch) != 0 {
+		if err := strictJSON(h.Fetch, &out.FetchAnswers); err != nil {
+			return out, fmt.Errorf("host.fetch: %w", err)
+		}
+		for key := range out.FetchAnswers {
+			if method, url, ok := strings.Cut(key, " "); !ok || method == "" || url == "" {
+				return out, fmt.Errorf("host.fetch: key %q is not \"<METHOD> <url>\"", key)
+			}
+		}
+		out.Fetcher = true
+	}
+	if len(h.Schedules) != 0 {
+		if err := strictJSON(h.Schedules, &out.Schedules); err != nil {
+			return out, fmt.Errorf("host.schedules: %w", err)
+		}
+		for id, seed := range out.Schedules {
+			if id == "" || seed.WorkflowName == "" || seed.CronExpr == "" {
+				return out, fmt.Errorf("host.schedules: schedule %q needs a non-empty id, workflow_name and cron_expr", id)
+			}
+		}
+		out.WorkflowStore = true
 	}
 	for _, s := range h.Stores {
 		switch s {
@@ -493,9 +589,25 @@ func (e *Env) newStores(block hostBlock, seeds []SeedSpec) *stores {
 	}
 	if block.WorkflowStore {
 		st.WorkflowStore = NewWorkflowStore()
+		for id, seed := range block.Schedules {
+			st.WorkflowStore.seedSchedule(engine.Schedule{Name: id, DefName: seed.WorkflowName, CronExpression: seed.CronExpr, Input: json.RawMessage(seed.Input), Timezone: "UTC"})
+		}
 	}
 	if block.Fetcher {
 		st.Fetcher = NewFetcher()
+		for key, a := range block.FetchAnswers {
+			if a.Err != nil {
+				if st.Fetcher.Fail == nil {
+					st.Fetcher.Fail = make(map[string]error)
+				}
+				st.Fetcher.Fail[key] = a.Err
+				continue
+			}
+			if st.Fetcher.Responses == nil {
+				st.Fetcher.Responses = make(map[string]string)
+			}
+			st.Fetcher.Responses[key] = a.Response
+		}
 	}
 	if block.Plugin {
 		st.Plugins = NewPlugins()
@@ -504,6 +616,10 @@ func (e *Env) newStores(block hostBlock, seeds []SeedSpec) *stores {
 		// crediting something that never happened.
 		if block.ClaimLate {
 			st.Plugins.ClaimFoundAfter = 1
+		}
+		for key, a := range block.PluginAnswers {
+			_, fn, _ := strings.Cut(key, "/")
+			st.Plugins.answer(fn, a)
 		}
 	}
 	// A lock store is selected by host.stores or implied by any lock: seed: a case that seeds a held key means to run against it.
