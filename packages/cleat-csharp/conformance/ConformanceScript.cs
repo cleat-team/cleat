@@ -26,7 +26,7 @@ namespace Cleat.Conformance;
 /// <para>
 /// There is deliberately NO arm for the ops outside the C# (component) universe or without a tuple to drive one: the core-only K3 ops whose
 /// call-table rows have no WIT identity (<c>interrupt_requested</c>, <c>json_parse</c>, <c>json_stringify</c>), the core-only K1
-/// <c>start_detached</c>, and <c>defer_phase</c> (the only binding, <c>SetDeferPhase</c>, is <c>internal</c>). An arm for any of them would be a fabricated
+/// <c>start_detached</c>. An arm for any of them would be a fabricated
 /// <c>ok</c> rather than a conformance result.
 /// </para>
 /// <para>
@@ -150,6 +150,17 @@ public static partial class ConformanceScript
                 return (long)d;
         }
         throw new InvalidOperationException("cleat-hostcalls: argument " + name + " is not a number: " + raw.ToJsonString(Compact));
+    }
+
+    /// <summary>A boolean argument (the <c>on</c> of <c>defer_phase</c>); a missing one is the fallback, and any other JSON type is a guest error.</summary>
+    private static bool Bool(State state, JsonObject step, string name, bool fallback)
+    {
+        var raw = Arg(state, step, name);
+        if (raw is null)
+            return fallback;
+        if (raw is JsonValue v && v.TryGetValue<bool>(out var b))
+            return b;
+        throw new InvalidOperationException("cleat-hostcalls: argument " + name + " is not a bool: " + raw.ToJsonString(Compact));
     }
 
     /// <summary>

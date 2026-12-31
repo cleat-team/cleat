@@ -510,6 +510,11 @@ func TestOpTableRowsAreTheCSharpGuestsArms(t *testing.T) {
 	if body := arms["side_effect_recorded"]; !strings.Contains(body, "=>") {
 		t.Errorf("the side_effect_recorded arm passes no lambda to h.SideEffect, so it is not the Func<string> overload that asks the host's lookup first")
 	}
+	// `defer_phase`'s argument is the case's `on`: the case file's V.on is `n/a` (the leg does not read the argument the arm passed), so a constant
+	// in the arm would pass the leg and be wrong, and only this reads it (cleat#5206).
+	if body := arms["defer_phase"]; !strings.Contains(body, `"on"`) {
+		t.Errorf("the defer_phase arm does not read the step's \"on\" argument, so it passes a constant to h.DeferPhase")
+	}
 	plain, versioned := arms["continue_as_new"], arms["continue_as_new_versioned"]
 	if n := csharpCallArity(plain, "h.ContinueAsNew("); n != 1 {
 		t.Errorf("the continue_as_new arm calls h.ContinueAsNew with %d top-level argument(s), want 1 (the plain overload)", n)

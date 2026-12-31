@@ -266,8 +266,8 @@ var OpTable = map[string][]OpRow{
 	// SDK rounds a whole millisecond back up to itself). `side_effect_recorded` is not composite-only (see python): the row names SideEffect, whose
 	// Func<string> overload asks the host's recorded lookup first (HostCalls.G.cs); `side_effect` is the same method name's string overload, the direct write
 	// (cleat#5243), told apart by its argument: the arm test checks the call carries no lambda. `continue_as_new` and `continue_as_new_versioned` are two overloads
-	// of ONE method name, told apart by their arity: the arm test checks the two-argument call. `defer_phase` has no row (the SDK's SetDeferPhase is
-	// internal, #5206). `start_detached` has no row because it is a core-only identity (`cleat_start_detached`, no WIT identity) the component leg never
+	// of ONE method name, told apart by their arity: the arm test checks the two-argument call. `defer_phase`'s row is the public DeferPhase (cleat#5206), never the internal
+	// SetDeferPhase the drain calls. `start_detached` has no row because it is a core-only identity (`cleat_start_detached`, no WIT identity) the component leg never
 	// runs, so it needs no declaration or arm here. `fetch` is Fetch: HostCalls.Fetch decodes the reply into FetchResponse, and the arm re-serialises that
 	// into the worker's {status, headers, body} document, which the runner's fetcher fake answers (FetchAnswer, cleat#5223).
 	"csharp": {
@@ -287,6 +287,7 @@ var OpTable = map[string][]OpRow{
 		{Op: "poll_child", Method: "PollChild"},
 		{Op: "side_effect_recorded", Method: "SideEffect"},
 		{Op: "side_effect", Method: "SideEffect"},
+		{Op: "defer_phase", Method: "DeferPhase"},
 		{Op: "call", Method: "Call"},
 		{Op: "call_retry", Method: "CallWithRetry"},
 		{Op: "call_heartbeat", Method: "CallWithHeartbeat"},
@@ -391,7 +392,7 @@ var OpTable = map[string][]OpRow{
 
 // NoArm is, per SDK, the ops that deliberately have no arm. Three reasons, and an entry's comment says which: (1) the op is a K3 call-table row whose binding
 // does not dispatch the host call (an arm would be a fabricated `ok`, section 3.4), (2) the binding answers a different JSON type by design (TypeScript's `random` until cleat#5219, which made it a `bigint` and gave the guest an arm; no SDK is listed for it now), or (3) the binding is the SDK's own drain bracket and not a workflow-facing call, so the
-// guest deliberately has no arm (`defer_phase` on C#, #5206; Rust and Java bind it publicly since cleat#5242, and have an arm). Until cleat#5190 aligned the import, `continue_as_new_versioned` on Go was a further kind (a fourth, now gone): a guest that imported it could not
+// guest deliberately has no arm (`defer_phase` on TypeScript, cleat#5239; Rust, Java and C# bind it publicly since cleat#5242 and #5206, and have an arm). Until cleat#5190 aligned the import, `continue_as_new_versioned` on Go was a further kind (a fourth, now gone): a guest that imported it could not
 // be instantiated, so one arm would have made every Go tuple UNMEASURED; Go has the arm now and the op is no longer listed. Each is declared in the SDK's `expected_unsupported`. `fetch` has no arm on Go (the Go
 // guest's comment says so), but is not listed for Go here: Go's `core:cleat_fetch` is a `permanent:` record of its own, and Python's `fetch` row is
 // `host_fetch` (the `fetch()` method routes through call("http", "fetch") and is the durable-call row's op). Rust, Java and C# had `fetch` listed here
@@ -407,10 +408,8 @@ var NoArm = map[string][]string{
 	// `side_effect` and `random` are not listed since cleat#5243 and #5219: `ctx.sideEffectWrite` dispatches only the write, and `ctx.random()` answers a
 	// `bigint`, which the guest emits as a number.
 	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested", "defer_phase"},
-	// C#: a component guest has no import set, so unsupportedSteps reads this list for a defer-body step. `defer_phase`: C# binds the call only as the internal
-	// HostCalls.SetDeferPhase (#5206), so no arm exists, and the case's defer-segment tuple (cleat#5192) would otherwise read as "X did not enter the host".
-	// Declared as `wit:durable-defer-phase`. `side_effect` has an arm since cleat#5243 (HostCalls.SideEffect(string), the direct write) and is no longer listed.
-	"csharp": {"defer_phase"},
+	// C# lists nothing: `defer_phase` has an arm since cleat#5206 (the public DeferPhase) and `side_effect` since cleat#5243 (HostCalls.SideEffect(string), the
+	// direct write). A component guest has no import set, so unsupportedSteps would read a list here for a defer-body step; none does today.
 	// Java lists nothing: `interrupt_requested` has an arm since cleat#5210 (the public interruptRequested), and `defer_phase` and `side_effect`
 	// have arms since cleat#5242 and #5243 (the public deferPhase and sideEffect).
 }

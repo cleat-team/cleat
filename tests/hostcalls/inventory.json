@@ -9,9 +9,7 @@
         "text"
       ],
       "failure_gaps": {},
-      "expected_unsupported": {
-        "wit:durable-defer-phase": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206"
-      },
+      "expected_unsupported": {},
       "identities": {
         "wit:continue-as-new-versioned": {
           "status": "covered"
@@ -65,8 +63,7 @@
           "status": "covered"
         },
         "wit:durable-defer-phase": {
-          "status": "listed",
-          "reason": "pending: C# binds it only as the internal HostCalls.SetDeferPhase, called by the defer table and the entry wrapper, so no HostCalls method an arm can call dispatches it #5206"
+          "status": "covered"
         },
         "wit:durable-delete-cron": {
           "status": "covered"
