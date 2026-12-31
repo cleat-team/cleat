@@ -43,11 +43,29 @@ type Plugin struct {
 	config  Config
 	env     *plugin.Environment
 	secrets plugin.Secrets
+
+	// maxSourcesPerTenant is the ceiling on a tenant's live (not soft-deleted)
+	// webhook sources, resolved from Config by Init. 0 means no ceiling, which is
+	// also what a Plugin that never ran Init (a struct literal in a test) has.
+	maxSourcesPerTenant int64
 }
+
+// defaultMaxSourcesPerTenant is the ceiling when the config does not set one
+// (cleat#5299). A choice, not a measurement of real tenants: it is far above a
+// handful of integrations per tenant and far below a loop creating sources
+// without end. An operator changes it with webhook_ingest_max_sources_per_tenant.
+const defaultMaxSourcesPerTenant int64 = 100
+
+// maxSourcesConfigKey is the --plugin-config key that sets the ceiling. It is
+// prefixed because every plugin reads the same flat JSON blob.
+const maxSourcesConfigKey = "webhook_ingest_max_sources_per_tenant"
 
 // Config controls webhook-ingest plugin behaviour.
 type Config struct {
-	// No specific configuration options currently.
+	// MaxSourcesPerTenant caps the live webhook sources one tenant may have. Absent
+	// means defaultMaxSourcesPerTenant, 0 means no ceiling, and a negative value is
+	// refused at Init. It is a pointer so that absent and 0 differ.
+	MaxSourcesPerTenant *int64 `json:"webhook_ingest_max_sources_per_tenant"`
 }
 
 // Info returns plugin metadata for discovery and documentation.
@@ -82,6 +100,15 @@ func (p *Plugin) Init(ctx context.Context, env *plugin.Environment) error {
 		}
 	}
 
-	p.logger.Info("webhook-ingest: initialized")
+	p.maxSourcesPerTenant = defaultMaxSourcesPerTenant
+	if m := p.config.MaxSourcesPerTenant; m != nil {
+		if *m < 0 {
+			return fmt.Errorf("webhook-ingest: invalid config: %s is %d, want 0 (no ceiling) or more",
+				maxSourcesConfigKey, *m)
+		}
+		p.maxSourcesPerTenant = *m
+	}
+
+	p.logger.Info("webhook-ingest: initialized", "max_sources_per_tenant", p.maxSourcesPerTenant)
 	return nil
 }

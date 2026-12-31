@@ -16,12 +16,13 @@ import (
 	"github.com/cleat-team/cleat/internal/quotaversion"
 )
 
-// defaultQuotaResource is the only resource plugins/tenantquota meters today
-// (tenantquota.ResourceWorkflowStarts). Not imported from that package: it is
-// an HTTP plugin, and pulling it in for one string constant would run its
-// init() (plugin.Register) inside a DB CLI tool that never discovers plugins,
-// for no benefit. If tenantquota grows a second resource, --resource is
-// already how a caller names it.
+// defaultQuotaResource is the resource plugins/tenantquota counts over a window
+// (tenantquota.ResourceWorkflowStarts). It also reads "history_bytes"
+// (tenantquota.ResourceHistoryBytes, cleat#5299), a per-tenant ceiling in bytes
+// that --resource names. Not imported from that package: it is an HTTP plugin,
+// and pulling it in for one string constant would run its init()
+// (plugin.Register) inside a DB CLI tool that never discovers plugins, for no
+// benefit.
 const defaultQuotaResource = "workflow_starts"
 
 // ErrQuotaConflict is returned when a tenant_quota row changed between the
@@ -121,7 +122,9 @@ NOTE: --db is a GLOBAL flag and goes BEFORE the command name.
              [--limit-count N] [--window-seconds N] [--enforce=true|false]
   quota list [--tenant <uuid>]
 
---resource defaults to %q, the only resource cleat currently meters.
+--resource defaults to %q. The other resource cleat meters is "history_bytes":
+a per-tenant ceiling on stored history bytes (--limit-count is bytes;
+--window-seconds is ignored but must be positive).
 
 quota set is read-modify-write with an updated_at precondition, the same
 shape as set-tenant-setting: if the row changed since this command read it,

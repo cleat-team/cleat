@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/plugin"
 )
 
@@ -66,7 +65,7 @@ func TestIsDuplicateKey(t *testing.T) {
 func TestTenantQuotaInit(t *testing.T) {
 	p := &Plugin{}
 	env := &plugin.Environment{
-		DB:     &engine.SQLDBAdapter{DB: &sql.DB{}},
+		DB:     &fakeDB{},
 		Logger: slog.Default(),
 	}
 	if err := p.Init(context.Background(), env); err != nil {
@@ -83,7 +82,7 @@ func TestTenantQuotaInit(t *testing.T) {
 func TestTenantQuotaInitWithNilLoggerDefaults(t *testing.T) {
 	p := &Plugin{}
 	env := &plugin.Environment{
-		DB: &engine.SQLDBAdapter{DB: &sql.DB{}},
+		DB: &fakeDB{},
 	}
 	if err := p.Init(context.Background(), env); err != nil {
 		t.Fatalf("Init() returned error: %v", err)

@@ -1,6 +1,7 @@
 package webhookingest
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
@@ -534,6 +535,14 @@ func (p *Plugin) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The ceiling is checked BEFORE the secret is written: a refusal after
+	// secrets.Put would leave one orphaned secret per refused create. Not atomic
+	// with the INSERT below, so concurrent creates can each see max-1 and overshoot
+	// by the number in flight (a bound on growth, not a lock; cleat#5299).
+	if !p.checkSourceCeiling(w, r, tid) {
+		return
+	}
+
 	id := uuid.New()
 	now := time.Now()
 	const secretConfigured = true
@@ -589,6 +598,43 @@ func (p *Plugin) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 		"created_at":            now,
 		"updated_at":            now,
 	})
+}
+
+// liveSourceCount counts the tenant's webhook sources that are not soft-deleted.
+// Deleting a source sets deleted_at (handleDeleteSource), so a count that ignored
+// it would keep a tenant at its ceiling after it deleted sources.
+func (p *Plugin) liveSourceCount(ctx context.Context, tid uuid.UUID) (int64, error) {
+	var n int64
+	err := plugin.ScanRow(p.db.QueryRow(ctx,
+		`SELECT COUNT(*) FROM webhook_sources WHERE tenant_id = $1 AND deleted_at IS NULL`, tid), &n)
+	return n, err
+}
+
+// checkSourceCeiling answers a create that would exceed the tenant's source
+// ceiling, and reports whether the create may go on. It writes the response when
+// it returns false. A ceiling of 0 is off. A count that cannot be read refuses the
+// create (500): an unreadable count must not let the number grow unbounded.
+func (p *Plugin) checkSourceCeiling(w http.ResponseWriter, r *http.Request, tid uuid.UUID) bool {
+	limit := p.maxSourcesPerTenant
+	if limit <= 0 {
+		return true
+	}
+	n, err := p.liveSourceCount(r.Context(), tid)
+	if err != nil {
+		p.logger.Error("webhook-ingest: counting the tenant's sources failed; refusing the create",
+			"tenant", tid, "error", err)
+		p.writeError(w, 500, "failed to check the webhook source limit")
+		return false
+	}
+	if n >= limit {
+		p.logger.Warn("webhook-ingest: refused a source over the ceiling",
+			"tenant", tid, "sources", n, "limit", limit)
+		p.writeError(w, 429, fmt.Sprintf(
+			"webhook source limit reached: this tenant has %d of at most %d sources (%s)",
+			n, limit, maxSourcesConfigKey))
+		return false
+	}
+	return true
 }
 
 // ---- GET /ingest/sources/{id} ----

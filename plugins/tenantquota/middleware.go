@@ -24,7 +24,8 @@ type quota struct {
 	enforce       bool
 }
 
-// Middleware meters workflow starts and, where a quota says so, refuses them.
+// Middleware meters workflow starts and, where a quota says so, refuses them. It also
+// refuses a start for a tenant whose stored history is at its ceiling (history.go).
 //
 // # Why this sees a core route at all
 //
@@ -51,9 +52,10 @@ type quota struct {
 // start is not. plugins/ratelimiter makes the opposite trade for the opposite
 // reason.
 //
-// # Failing open
+// # Failing open (the start-rate quota, workflow_starts)
 //
-// A quota that cannot be read does not refuse: an infrastructure problem in the
+// The history ceiling that runs before it FAILS CLOSED instead (history.go).
+// A start-rate quota that cannot be read does not refuse: an infrastructure problem in the
 // metering path should not take down the ability to start workflows. It is
 // recorded, not silent. (The engine made the same choice for an unreadable
 // settings row until cleat#3565 and no longer does: there the fallback was
@@ -69,6 +71,11 @@ func (p *Plugin) Middleware(next http.Handler) http.Handler {
 		tid, ok := auth.TenantIDFromContext(r.Context())
 		if !ok {
 			next.ServeHTTP(w, r)
+			return
+		}
+		// The history ceiling FAILS CLOSED and runs first; everything below it is the
+		// start-rate quota, unchanged, and still fails open.
+		if p.refuseOverHistoryCeiling(w, r, tid) {
 			return
 		}
 		ctx := r.Context()
