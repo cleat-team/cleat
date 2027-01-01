@@ -3716,7 +3716,7 @@ public class HostCalls {
             Memory.OUTPUT_OFFSET, Memory.OUT_BUF_SIZE);
 
         // packSimpleResult, NOT the cleat_call layout (cleat#4039).
-        return simpleTextResult(result, HostCalls::readOutput);
+        return jsonTextResult(result, HostCalls::readOutput, "jsonParse");
     }
 
     /**
@@ -3738,7 +3738,56 @@ public class HostCalls {
             Memory.OUTPUT_OFFSET, Memory.OUT_BUF_SIZE);
 
         // packSimpleResult, NOT the cleat_call layout (cleat#4039).
-        return simpleTextResult(result, HostCalls::readOutput);
+        return jsonTextResult(result, HostCalls::readOutput, "jsonStringify");
+    }
+
+    /**
+     * Decode the host's answer to {@code cleat_json_parse} or
+     * {@code cleat_json_stringify}, substituting a fallback message when the
+     * host refused without one.
+     *
+     * <p>The engine refuses either call with a bare {@code packSimpleResult(1)}
+     * (engine/lifecycle.go): error code 1 and length 0. It refuses when the input
+     * does not parse, or when the result does not fit in the output buffer, or
+     * when the re-serialise fails. Both wrappers used to return {@code err("")}
+     * for every one of those (cleat#4062, cleat#5406), so a caller logging
+     * {@code getError()} saw nothing. The fallback names the operation and the
+     * host's error code, and points at the causes a caller can act on: the
+     * input is not valid JSON, or the input or the result is larger than the
+     * {@link Memory#OUT_BUF_SIZE}-byte buffer the wrapper can exchange. The
+     * list is a hint, not an exhaustive list of the host's causes.
+     *
+     * <p>A message the host does send wins. It is cut at the first NUL and used
+     * only if something is left, for the reason {@link #hostMessageOr} gives: a
+     * length decoded from a refusal that wrote nothing can read a buffer of
+     * zero bytes. That three-line cut is repeated here rather than calling
+     * {@code hostMessageOr}, because that method reads the output buffer
+     * itself and so no test could hand it a reader.
+     *
+     * <p>Success is returned unchanged, including an empty string. Package-private
+     * and static, taking the reader, so a test can reach it; the native imports
+     * underneath cannot be called from a unit test.
+     *
+     * @param result the value the host packed with {@code packSimpleResult}
+     * @param read   reads the output buffer for a given length
+     * @param op     the wrapper's name, {@code "jsonParse"} or {@code "jsonStringify"}
+     */
+    static CleatResult<String> jsonTextResult(
+            long result, java.util.function.IntFunction<String> read, String op) {
+        CleatResult<String> text = simpleTextResult(result, read);
+        if (text.isOk()) {
+            return text;
+        }
+        String raw = text.getError();
+        int nul = raw.indexOf('\0');
+        String msg = nul >= 0 ? raw.substring(0, nul) : raw;
+        if (!msg.isEmpty()) {
+            return CleatResult.err(msg);
+        }
+        return CleatResult.err(op + "() failed: host returned error code "
+            + Memory.decodeSimpleErrCode(result)
+            + ". Check that the input is valid JSON and that the input and the result each fit in the "
+            + Memory.OUT_BUF_SIZE + "-byte buffer.");
     }
 
     // ========================================================================

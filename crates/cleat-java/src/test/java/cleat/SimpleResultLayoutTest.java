@@ -101,19 +101,92 @@ class SimpleResultLayoutTest {
     /**
      * The engine's {@code JsonParse} and {@code JsonStringify} refuse with a bare
      * {@code packSimpleResult(1)}: error code 1 and length 0 (engine/lifecycle.go), so there
-     * is no host message to carry. A real failure is {@code err("")}. This test used to be
-     * named {@code aJsonErrorCarriesTheHostsMessage} and packed a length of 12, which the
-     * host does not send (cleat#4062). The fetch error row above pins the pass-through that
-     * does exist.
+     * is no host message to carry. The wrappers used to return {@code err("")} for every real
+     * failure (cleat#4062, cleat#5406). They now return the fallback that
+     * {@code HostCalls.jsonTextResult} builds. This test used to be named
+     * {@code aJsonErrorCarriesTheHostsMessage} and packed a length of 12, which the host does
+     * not send (cleat#4062). The fetch error row above pins the pass-through that does exist.
      */
     @Test
-    void aJsonErrorFromTheHostIsBareSoItsMessageIsEmpty() {
-        Reader reader = new Reader("");
-        CleatResult<String> res = HostCalls.simpleTextResult(packSimple(1, 0), reader);
+    void aBareJsonErrorFromTheHostGetsTheWrappersFallback() {
+        for (String op : JSON_OPS) {
+            Reader reader = new Reader("");
+            CleatResult<String> res = HostCalls.jsonTextResult(packSimple(1, 0), reader, op);
 
-        assertEquals(0, reader.asked.get());
-        assertTrue(res.isErr());
-        assertEquals("", res.getError());
+            assertEquals(0, reader.asked.get(), op);
+            assertTrue(res.isErr(), op);
+            assertEquals(expectedFallback(op, 1), res.getError(), op);
+        }
+    }
+
+    @Test
+    void aJsonErrorWithAHostMessageKeepsItVerbatim() {
+        String msg = "invalid character 'x' at offset 3";
+        for (String op : JSON_OPS) {
+            Reader reader = new Reader(msg);
+            CleatResult<String> res = HostCalls.jsonTextResult(packSimple(1, msg.length()), reader, op);
+
+            assertEquals(msg.length(), reader.asked.get(), op);
+            assertTrue(res.isErr(), op);
+            assertEquals(msg, res.getError(), op);
+        }
+    }
+
+    @Test
+    void aJsonErrorWhoseOutputIsOnlyNulsGetsTheFallback() {
+        for (String op : JSON_OPS) {
+            CleatResult<String> res = HostCalls.jsonTextResult(packSimple(1, 3), new Reader("\0\0\0"), op);
+
+            assertTrue(res.isErr(), op);
+            assertEquals(expectedFallback(op, 1), res.getError(), op);
+        }
+    }
+
+    @Test
+    void aJsonErrorKeepsTheTextBeforeTheFirstNul() {
+        for (String op : JSON_OPS) {
+            CleatResult<String> res = HostCalls.jsonTextResult(packSimple(1, 6), new Reader("bad\0xx"), op);
+
+            assertTrue(res.isErr(), op);
+            assertEquals("bad", res.getError(), op);
+        }
+    }
+
+    @Test
+    void aJsonErrorCarriesTheHostsErrorCodeInTheFallback() {
+        for (String op : JSON_OPS) {
+            CleatResult<String> res = HostCalls.jsonTextResult(packSimple(7, 0), new Reader(""), op);
+
+            assertTrue(res.isErr(), op);
+            assertEquals(expectedFallback(op, 7), res.getError(), op);
+        }
+    }
+
+    @Test
+    void aJsonSuccessIsNotTouchedByTheFallback() {
+        String canonical = "{\"a\":1}";
+        for (String op : JSON_OPS) {
+            CleatResult<String> res =
+                    HostCalls.jsonTextResult(packSimple(0, canonical.length()), new Reader(canonical), op);
+            assertTrue(res.isOk(), op);
+            assertEquals(canonical, res.getValue(), op);
+
+            CleatResult<String> empty = HostCalls.jsonTextResult(packSimple(0, 0), new Reader(""), op);
+            assertTrue(empty.isOk(), op);
+            assertEquals("", empty.getValue(), op);
+        }
+    }
+
+    private static final String[] JSON_OPS = {"jsonParse", "jsonStringify"};
+
+    /**
+     * The fallback spelled out literally. It does not call a production builder: if it did, a
+     * change to the wording would move both sides and stay green.
+     */
+    private static String expectedFallback(String op, int code) {
+        return op + "() failed: host returned error code " + code
+                + ". Check that the input is valid JSON and that the input and the result each fit in the "
+                + Memory.OUT_BUF_SIZE + "-byte buffer.";
     }
 
     /**
