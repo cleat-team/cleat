@@ -95,18 +95,58 @@ func TestRealTrapIsStillLabelledATrap(t *testing.T) {
 	}
 	defer rt.Close(ctx)
 
-	// Same shape as TestIntegrationWorkflowMaxDuration: a 2s budget so
-	// instantiation is a small fraction of it, and an iteration count no
-	// machine finishes.
+	// Same shape as TestIntegrationWorkflowMaxDuration: a 2s budget and an
+	// iteration count no machine finishes.
+	//
+	// The budget used to cover more than instantiation: the workflow deadline
+	// starts before the module is compiled, and every run compiled the spin
+	// module cold (a backend's module cache is per backend, and
+	// withWasmtimeBackend builds a new one each call). On a loaded runner the
+	// compile alone took longer than 2s, the deadline had passed before the
+	// guest started, and the engine reported that as a plain timeout with no
+	// trap in it (cleat#3746) -- which is correct, and is not what this test
+	// measures (cleat#5402). So the module is compiled once, by a first engine
+	// with no deadline that shares the backend, and the timed run below hits
+	// the cache.
 	const limit = 2 * time.Second
 	const iterations = 100000000000
 
-	eng := NewEngine(rt, &mockCaller{}, withWasmtimeBackend(t), WithDefaultWorkflowTimeout(limit))
+	wt := withWasmtimeBackend(t)
+
+	warm := NewEngine(rt, &mockCaller{}, wt)
+	if _, _, _, _, _, warmErr := warm.Execute(ctx, wasmBytes, "spin",
+		json.RawMessage(`{"iterations":1}`)); warmErr != nil {
+		t.Fatalf("PRECONDITION FAILED: the warm-up run of the spin fixture "+
+			"(1 iteration, no deadline) returned an error, so this test has not "+
+			"reached the epoch interruption it asserts on: %v", warmErr)
+	}
+
+	eng := NewEngine(rt, &mockCaller{}, wt, WithDefaultWorkflowTimeout(limit))
 
 	_, _, _, _, _, execErr := eng.Execute(ctx, wasmBytes, "spin",
 		json.RawMessage(fmt.Sprintf(`{"iterations":%d}`, iterations)))
 	if execErr == nil {
 		t.Fatal("expected the execution-time limit to fire")
+	}
+
+	// executor.go reports two different outcomes with exactly this text, "host:
+	// workflow <id>: execution timed out" and nothing after it, and neither is a
+	// trap. Name them here, so a failure of this test says which one it was
+	// instead of reading as a lost label.
+	var trapErr *wasmTrapError
+	if !errors.As(execErr, &trapErr) && !strings.Contains(execErr.Error(), "wasm trap") &&
+		strings.HasSuffix(execErr.Error(), "execution timed out") {
+		t.Fatalf("the execution limit fired without an epoch trap:\n  %T: %s\n\n"+
+			"Two causes give this text, and only the first is the environment:\n"+
+			"  1. the %s deadline had passed before the guest started (cleat#3746), "+
+			"so this run measured nothing about the label. The module was compiled "+
+			"by the warm-up above, so what is left in the budget is instantiation; "+
+			"look at what else held the process up before raising the budget.\n"+
+			"  2. the backend returned no error after the deadline. For a guest that "+
+			"never finishes that is an engine defect (for example the Go-path "+
+			"fall-through to \"ok\" in backend_wasmtime.go), not a load problem. "+
+			"Check this before raising the budget.",
+			execErr, execErr.Error(), limit)
 	}
 
 	if !strings.Contains(execErr.Error(), "wasm trap") {
@@ -121,7 +161,6 @@ func TestRealTrapIsStillLabelledATrap(t *testing.T) {
 	// even if the executor stops applying the trap envelope entirely --
 	// measured 2026-08-31 by disabling the resolveWasmTrap branch, which this
 	// test passed. What actually distinguishes the branches is the type.
-	var trapErr *wasmTrapError
 	if !errors.As(execErr, &trapErr) {
 		t.Errorf("a genuine trap did not go through the trap envelope:\n  %T: %s\n\n"+
 			"The DWARF-enriched message is built there, so losing this branch "+
