@@ -359,3 +359,40 @@ func TestExtractChildAnswerIsNotTheSimpleExtractorForTheSuspendWord(t *testing.T
 		t.Errorf("extractChildAnswer(ordinary) = %q, want {\"a\":1}", got)
 	}
 }
+
+// A pending child await is `err(suspended)` to the guest, and on the host-call trace it is `suspends` ALONE: the await suspends the run through
+// its own word (packAwaitChildResultSuspend), which is not the stop sentinel, and the core path's trace for the same await says the same, so the
+// conformance templates read `await_child suspends`. Writing the outcome through setResultCallOutcome recorded `stop` too (measured on the first
+// Python and C# legs of cleat#5185: `await_child stop suspends` where the template has `await_child suspends`, eleven tuples).
+func TestAPendingChildAwaitIsTracedAsSuspendsAndNotAsAStop(t *testing.T) {
+	for _, c := range []struct {
+		typ  cbType
+		name string
+		arg  string
+	}{
+		{cbTypeAwaitChild, "durable-await-child", "run-a"},
+		{cbTypeAwaitAllChildren, "durable-await-all-children", `["run-a"]`},
+		{cbTypeAwaitAnyChild, "durable-await-any-child", `["run-a"]`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pending := &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) { return ChildOutcome{}, nil }}
+			b, events := wordCodeBackend(t, WithChildWorkflowStore(pending))
+			scope := &cbScope{}
+			defer scope.release()
+			cb := scope.register(b, c.typ, c.name)
+			strPtr, _, free := cgotestMakeStrArgs(c.arg)
+			defer free()
+			result := cgotestAllocResult()
+			if err := cgotestGoComponentCallback(cb, strPtr, 1, result); err != nil {
+				t.Fatalf("%s trapped: %s", c.name, componentErrorMessage(err))
+			}
+			if kind, _, _ := cgotestReadCallOutcome(result); kind != "suspended" {
+				t.Fatalf("the guest read %q, want err(suspended)", kind)
+			}
+			e := traceEvent(t, *events, "wit:"+c.name)
+			if !e.Suspends || e.Stop {
+				t.Errorf("trace: suspends=%t stop=%t (source %q), want suspends alone", e.Suspends, e.Stop, e.StopSource)
+			}
+		})
+	}
+}

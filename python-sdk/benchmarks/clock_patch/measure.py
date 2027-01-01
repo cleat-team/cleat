@@ -106,7 +106,7 @@ class EngineClockHost(LocalHostCalls):
 
 
 class FreshEngineHost(EngineClockHost):
-    """The refused-park path: a fresh sleep raises ``SuspendSentinel`` (``host_calls.py:2024``)."""
+    """The refused-park path: a fresh sleep raises ``SuspendSentinel`` (``host_calls.py:2027``)."""
 
     def sleep_ms(self, timeout_ms: int) -> bool:
         if self._mode == "record" and timeout_ms > 0:

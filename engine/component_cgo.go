@@ -1207,6 +1207,11 @@ type callOutcome struct {
 	// dispatcher that knows its WIT type, never by decodeCallOutcome: the packed word cannot say whether the guest's ok carries a value.
 	// A field rather than a test on len(payload), so an `ok("")` of a result<string, ...> (a poll with nothing pending) is not read as one.
 	unit bool
+	// ownSuspendWord marks a `suspended` that came from the call's OWN suspension word, not from the stop sentinel (callSuspendSentinel): the
+	// three child awaits answer packAwaitChildResultSuspend (1<<62, ABI.md 2.22), which is the await suspending the run rather than a refusal.
+	// setResultCallOutcome writes the same `err(suspended)` for both, and does NOT record a `stop` on the host-call trace for this one: the
+	// core path's trace for the same await is `suspends` alone, and the conformance templates say so (cleat#5185).
+	ownSuspendWord bool
 }
 
 // decodeCallOutcome turns a packed host-call result into a callOutcome.
@@ -1293,7 +1298,7 @@ func setResultCallOutcome(results *C.wasmtime_component_val_t, nresults C.size_t
 	switch {
 	case out.suspended:
 		C.component_val_set_call_suspended(r)
-		if trace != nil {
+		if trace != nil && !out.ownSuspendWord {
 			trace.setStop("call-outcome")
 		}
 	case out.failed:

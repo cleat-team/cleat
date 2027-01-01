@@ -195,7 +195,7 @@ def _dispatch(h, state, step, path):
             return {"kind": "not_found"}
         return _ok_document(envelope)
     if op == "poll_child":
-        # The SDK's ChildResult carries no status (host_calls.py:2594-2633), so the guest
+        # The SDK's ChildResult carries no status (host_calls.py:2604-2643?), so the guest
         # reconstructs it from what the SDK does expose: None is running, an error is failed.
         result = h.poll_child(_string(h, state, step, "run_id", ""))
         if result is None:
@@ -420,7 +420,7 @@ def _dispatch(h, state, step, path):
         return {"kind": "ok", "value": {"result": result.result}}
     if op == "continue_as_new":
         # The run suspends with `continue_as_new` on the host's next call, so this arm's `ok` is never written. A str is passed through _marshal
-        # unchanged (host_calls.py:1494-1495).
+        # unchanged (host_calls.py:1497-1498).
         h.continue_as_new(_string(h, state, step, "input", "{}"))
         return {"kind": "ok"}
     if op == "continue_as_new_versioned":

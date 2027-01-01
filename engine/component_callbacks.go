@@ -484,7 +484,8 @@ func (b *wasmtimeBackend) dispatchAwaitChild(
 //   - The suspend word ("that child has not finished": the host has recorded the wait and set suspendErr) is answered `err(suspended)`
 //     in EVERY context -- an ordinary segment, a host defer segment, and the guest's own drain. It must be tested BEFORE the ordinary
 //     decode: bit 31 of 1<<62 is clear, so decodeCallOutcome would read it as an `ok`, and its length field (bits 32-63, 1<<30) would
-//     be clamped to the response buffer.
+//     be clamped to the response buffer. The outcome is marked ownSuspendWord, so the host-call trace records `suspends` and no `stop`,
+//     as it does for the same await on the core path (the conformance templates read `await_child suspends`).
 //   - Anything else is the simple layout these awaits pack (written<<32 | errCode, packAwaitChildResult): a non-zero low byte becomes
 //     `err(failed)` with code 0 and the text the host wrote, which covers a failed child, a store error, an invalid run-ID list, an
 //     answer that did not fit the response buffer, and a replay divergence. A guest cannot tell those apart by code, only by message.
@@ -493,7 +494,7 @@ func (b *wasmtimeBackend) dispatchAwaitChild(
 // (a defer segment, or the guest's own drain, where a trap ends the cleanup) and a failure arrived as the child's own result text.
 func decodeChildAwaitOutcome(packed int64, buf []byte) callOutcome {
 	if packed == packAwaitChildResultSuspend() {
-		return callOutcome{suspended: true}
+		return callOutcome{suspended: true, ownSuspendWord: true}
 	}
 	return decodeCallOutcome(packed, buf, simpleLayout)
 }
