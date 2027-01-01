@@ -26,8 +26,7 @@ import (
 //     spec fields with DurableCall.
 //   - Failure handling for a failed event write. It stays inside recordEvent (stopAfterFailedEventWrite orders the quota path before it sets
 //     eventWriteFailure, behind a re-entrancy latch). step never looks at the persistence outcome: a failed write stops the guest through
-//     stopBeforeNewWork on the NEXT step. cleat#5405 added one caller outside recordEvent, freshCallWithIntent's failed intent completion,
-//     which is not a dispatcher step.
+//     stopBeforeNewWork on the NEXT step (one caller outside recordEvent, freshCallWithIntent's failed intent completion, is not a step).
 
 // stepEffect says what a step does to the outside world. The only thing it decides today is whether stopBeforeNewWork applies.
 //

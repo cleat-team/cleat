@@ -225,6 +225,8 @@ func (s *execSession) freshCallWithIntent(ctx context.Context, service, operatio
 		// the same way (cleat#5405; this path does not go through recordEvent, the only other caller). Not for a lost fence, which another
 		// worker's ownership already answers, and not under a hard stop: callCtx is cancelled then, the store's error is the cancellation, and
 		// counting it would push a run toward MaxConsecutiveEventWriteFailures during a rolling deploy.
+		// That completion never reached s.history, so no segment-end write could persist it: a reclaimed run's replay finds the pending intent row
+		// instead and reports the call ambiguous.
 		if !errors.Is(err, ErrFenceLost) && !s.engine.hardStopObserved() {
 			s.stopAfterFailedEventWrite(rec, err)
 		}

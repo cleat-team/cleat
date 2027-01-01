@@ -210,9 +210,6 @@ const eventWriteRetryAfter = 5 * time.Second
 // event cap's continue-as-new, because a suspend would be refused again for ever. Anything else stops the session at its next fresh host call
 // (stopBeforeNewWork) and suspends the run; the segment-end write then persists the event if the database is back, and otherwise the run is
 // reclaimed and replays the persisted prefix, so one step runs again rather than everything after it.
-//
-// freshCallWithIntent calls it too, for a failed completion of a write-ahead intent (cleat#5405). That event never reached s.history, so no
-// segment-end write could persist it: a reclaimed run's replay finds the pending intent row instead and reports the call ambiguous.
 func (s *execSession) stopAfterFailedEventWrite(rec EventRecord, err error) {
 	if err == nil || s.eventWriteFailure != nil || s.handlingEventWriteFailure {
 		return
