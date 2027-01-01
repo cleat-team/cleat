@@ -1073,7 +1073,7 @@ func readU64Arg(args *C.wasmtime_component_val_t, i int, nargs C.size_t) uint64 
 }
 
 // readU64MsArg is readU64Arg for a millisecond timeout the guest supplies as a u64 (a wait's timeout): a value above 2^63-1 reads as 2^63-1, not as
-// a negative int64 that every wait takes to mean "do not wait" (cleat#5182, saturateU64ToMs). It is for the four wait imports only.
+// a negative int64 that every wait takes to mean "do not wait" (cleat#5182, saturateU64ToMs). It is for the four wait imports and sleep only.
 func readU64MsArg(args *C.wasmtime_component_val_t, i int, nargs C.size_t) int64 {
 	return saturateU64ToMs(readU64Arg(args, i, nargs))
 }

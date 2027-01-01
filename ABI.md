@@ -484,7 +484,7 @@ Suspend workflow execution for a duration.
 
 | Param | Type | Description |
 |---|---|---|
-| `duration_ms` | `i64` | Sleep duration in milliseconds. On the component ABI this is a `u64`: a value above 2^63-1 is read as 2^63-1 (`saturateU64ToMs`) and clamped like any other huge duration, so the sleep suspends; it is not wrapped negative and completed at once (cleat#5182). |
+| `duration_ms` | `i64` | Sleep duration in milliseconds. On the component ABI this is a `u64`: a value above 2^63-1 is read as 2^63-1 (`saturateU64ToMs`) and clamped like any other huge duration, so the sleep suspends; it is not wrapped negative and completed at once (cleat#5182). **A sleep records no event, and a replay is served by the clock, not from a record**: a component run that slept on a `u64` above 2^63-1 under the old read completed at once and went on to record later events, and a replay of that history now meets a deadline about 100 years out at that sleep and suspends with those events unread. Such a run does not resume (C#'s `SleepMs(ulong)` accepts one; no other SDK in the tree passes one). |
 
 **Return packing:**
 
@@ -2332,7 +2332,7 @@ expressing it in application code exports the internals into every app.
 | `input_len` | `i32` | Input JSON length |
 | `names_ptr` | `i32` | JSON array of signal names to suspend on |
 | `names_len` | `i32` | Signal-name array length |
-| `timeout_ms` | `i64` | Total budget for the whole wait, in milliseconds |
+| `timeout_ms` | `i64` | Total budget for the whole wait, in milliseconds. The deadline `now + timeout_ms` saturates at 2^63-1 instead of wrapping negative (cleat#5182). The timeout outcome is NOT recorded as an event, so a history written under the old wrapped read (a timeout of 2^63 or more, which no SDK in the tree can send) would replay against the saturated deadline and diverge. |
 | `out_ptr` | `i32` | Output buffer -- receives the claimed event |
 | `out_max_len` | `i32` | Output buffer capacity (1048576) |
 

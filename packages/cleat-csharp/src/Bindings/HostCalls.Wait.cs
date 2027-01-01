@@ -13,8 +13,8 @@ public sealed partial class HostCalls
 {
     /// <summary>
     /// The longest timeout a wait for an event may hand the host: 100 years in milliseconds (<c>_MAX_WAIT_TIMEOUT_MS</c> in the Python
-    /// SDK, cleat#4539). The host packs the wait's absolute deadline to resume it, and a larger timeout wraps that deadline negative, so the
-    /// wait would end at once on its first interruption. There is no unlimited form.
+    /// SDK, cleat#4539). There is no unlimited form, by policy: the host saturates the
+    /// deadline it packs for a resume rather than wrapping it negative (cleat#5182), so the cap is not a guard against a wrapped deadline.
     /// </summary>
     public const long MaxWaitForEventTimeoutMs = 100L * 365 * 24 * 60 * 60 * 1000;
 
@@ -40,8 +40,7 @@ public sealed partial class HostCalls
         var ms = WaitDuration.Ms(timeout);
         if (ms > (ulong)MaxWaitForEventTimeoutMs)
             throw new ArgumentOutOfRangeException(nameof(timeout), timeout,
-                "WaitForEvent has no timeout above 100 years: the host packs the wait's absolute deadline to resume it, and a larger " +
-                "timeout wraps that deadline negative (cleat#4539)");
+                "WaitForEvent has no timeout above 100 years and no unlimited form (cleat#4539)");
         return WaitForEventMs(pluginName, functionName, input, eventNames, (long)ms);
     }
 
@@ -70,8 +69,7 @@ public sealed partial class HostCalls
         // Validate BEFORE the dispatch: a refused argument must not run an update handler as a side effect on its way to the exception.
         if (timeoutMs > MaxWaitForEventTimeoutMs)
             throw new ArgumentOutOfRangeException(nameof(timeoutMs), timeoutMs,
-                "WaitForEventMs has no timeout above 100 years: the host packs the wait's absolute deadline to resume it, and a larger " +
-                "timeout wraps that deadline negative (cleat#4539)");
+                "WaitForEventMs has no timeout above 100 years and no unlimited form (cleat#4539)");
         var timeout = timeoutMs <= 0 ? 0UL : (ulong)timeoutMs;
         DispatchUpdates(); // a dispatch point: python's wait_for_event_ms serves pending updates before it waits
         var names = EntryJson.StringArray(eventNames);

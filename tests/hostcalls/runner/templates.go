@@ -108,8 +108,9 @@ var sentinelSuspend = map[string]string{
 	"await_promise": "engine/promises.go:297,324 (suspendingAwaitResult)",
 }
 
-// stopWordInADeferDrain is the ops whose X answers the stop word INSIDE a defer drain and an ordinary word outside one, so their `g1` and `h` token reads
-// `X stop suspends` and a non-drain case of the same op reads `X suspends`. The rule is drain-scoped, which is why this is not sentinelSuspend: that table's
+// stopWordInADeferDrain is the ops whose X answers the stop word INSIDE a defer drain, so their `g1` and `h` token reads `X stop suspends`. For a member whose
+// ordinary word differs (set_scope) a non-drain case of the op reads `X suspends`; wait_for_event_resumable has no ordinary-word mode and reads
+// `X stop suspends` in every mode it suspends in (see its entry). The rule is drain-scoped, which is why this is not sentinelSuspend: that table's
 // ops answer the word everywhere (and have no `h` template), while a contended set_scope is answered the ordinary word outside a drain and the stop word
 // inside one (cleat#5191; ABI.md section 2.10c). Like sentinelSuspend it is derived from the engine's code and a run that disagrees is a stop-and-file.
 var stopWordInADeferDrain = map[string]string{
