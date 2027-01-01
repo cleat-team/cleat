@@ -67,25 +67,43 @@ public sealed partial class HostCalls
     }
 
     /// <summary>
-    /// Waits for a child to finish and returns the host's answer as text. A pending wait stops the guest and does not return here.
-    /// The answer is empty ONLY inside a defer segment or the guest's own defer drain, where a stop would lose the cleanup.
+    /// Waits for a child to finish and returns its result as text. The import is a <c>result&lt;string, call-failure&gt;</c>: a child that
+    /// has not finished is <c>err(suspended)</c>, which throws <see cref="CleatSuspendException"/> in every context, so a drain this guest
+    /// runs stops there (ABI.md R1) and a drain the host runs carries on (R2). It is never read as an empty result (cleat#5185).
     /// </summary>
+    /// <exception cref="CleatSuspendException">The child has not finished and the run is suspending.</exception>
+    /// <exception cref="CleatCallException">The child failed, the host refused or could not answer, the answer did not fit the
+    /// response buffer, or the replay diverged.</exception>
     public string AwaitChild(string runId)
     {
         DispatchUpdates(); // a dispatch point: python's await_child serves pending updates before it waits
-        return IDurableChildrenImports.DurableAwaitChild(runId);
+        try { return IDurableChildrenImports.DurableAwaitChild(runId); }
+        catch (WitException e) when (e.Value is IOutcomesImports.CallFailure f) { throw Translate("child", "await_child", f); }
     }
 
-    /// <summary>Waits for every child. An empty answer (a defer body with children still pending) is an empty list.</summary>
+    /// <summary>
+    /// Waits for every child. A child still pending throws <see cref="CleatSuspendException"/> (cleat#5185); an empty answer is refused
+    /// like any document that is not the host's array, and is no longer read as "no children".
+    /// </summary>
     public IReadOnlyList<ChildResult> AwaitAllChildren(IReadOnlyList<string> runIds)
-        => ChildDocuments.ParseAll(IDurableChildrenImports.DurableAwaitAllChildren(EntryJson.StringArray(runIds)));
+    {
+        string json;
+        try { json = IDurableChildrenImports.DurableAwaitAllChildren(EntryJson.StringArray(runIds)); }
+        catch (WitException e) when (e.Value is IOutcomesImports.CallFailure f) { throw Translate("child", "await_all_children", f); }
+        return ChildDocuments.ParseAll(json);
+    }
 
     /// <summary>
-    /// Waits for the first child to finish. An empty answer, which only a defer body can see, throws: the host writes the
-    /// winner here, so nothing was awaited rather than nobody won.
+    /// Waits for the first child to finish. No child finished yet throws <see cref="CleatSuspendException"/> (cleat#5185); an empty
+    /// answer is refused like any document that is not the winner's.
     /// </summary>
     public ChildResult AwaitAnyChild(IReadOnlyList<string> runIds)
-        => ChildDocuments.ParseAny(IDurableChildrenImports.DurableAwaitAnyChild(EntryJson.StringArray(runIds)));
+    {
+        string json;
+        try { json = IDurableChildrenImports.DurableAwaitAnyChild(EntryJson.StringArray(runIds)); }
+        catch (WitException e) when (e.Value is IOutcomesImports.CallFailure f) { throw Translate("child", "await_any_child", f); }
+        return ChildDocuments.ParseAny(json);
+    }
 
     /// <summary>Checks a child without waiting: <c>null</c> while it is still running, otherwise its outcome.</summary>
     public ChildResult? PollChild(string runId)

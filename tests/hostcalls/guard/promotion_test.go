@@ -395,6 +395,12 @@ func TestPromotionBarWithoutAnArtifactIsUnmeasured(t *testing.T) {
 func TestPromotionBarCountsOnlyItsOwnSDKsLedgerEntries(t *testing.T) {
 	tree := promotionTree(t)
 	clearBar(t, &tree, "go")
+	// The real ledger has been empty since cleat#5185 closed its last entries (the child awaits' g1 and h tuples), so the per-SDK counting is
+	// pinned with two SYNTHETIC Python entries on a case that credits the bar's dimensions. They are never written to known-failures.json.
+	for _, mode := range []Mode{"g1", "h"} {
+		tree.Ledger.Entries = append(tree.Ledger.Entries, LedgerEntry{SDK: "python", Call: "durable-await-child",
+			Case: "await-child/defer-scaffold", Mode: mode, Issue: 5185})
+	}
 	bar := PromotionBar(tree, "go", artifact("go"))
 	assertPromotable(t, bar)
 

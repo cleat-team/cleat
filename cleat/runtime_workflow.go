@@ -1001,15 +1001,12 @@ func isNonRetryable(err error, nonRetryableErrors []string) bool {
 //
 // What it does, read from the engine and not from a run: it sets the host's
 // per-session defer-phase flag and answers 0 whatever the value; it records no
-// event and takes no step. Called outside a drain it has four consequences,
-// the second and the fourth on the component path only:
+// event and takes no step. Called outside a drain it has three consequences,
+// the last on the component path only:
 //
 //   - Events the host records while the flag is on carry in_defer_phase
 //     (recordEvent, engine/lifecycle.go), which dead-letter classification reads
 //     and which the stoppable-event scans skip.
-//   - On a component guest, a pending child await no longer stops a guest the
-//     host takes to be draining (guestIsDrainingDefers, engine/durablecalls.go).
-//     A Go core module's child awaits never read the flag.
 //   - After a suspension, calls made while a phase that began earlier is still on
 //     are exempt from the cleat#4285 refusal (guestDrainIsExempt,
 //     engine/durablecalls.go). The harm: a guest that keeps calling after a
@@ -1018,10 +1015,10 @@ func isNonRetryable(err error, nonRetryableErrors []string) bool {
 //     suspend between them.
 //   - On the component path only (which this Go binding does not use), while the
 //     flag is on, an invalid name or an oversize payload on durable-poll-signal,
-//     durable-await-child, durable-poll-child, durable-defer,
-//     durable-await-any-child, durable-await-all-children or uuid answers an
-//     empty string instead of trapping (refuseWithoutAResult,
-//     engine/component_cgo.go).
+//     durable-poll-child, durable-defer or uuid answers an empty string instead
+//     of trapping (refuseWithoutAResult, engine/component_cgo.go). The three
+//     child awaits are not among them: a pending child is err(suspended) and a
+//     refusal is err(failed) code 4 whatever the flag says (cleat#5185).
 //
 // The SDK's own guard flag (_cleatInDeferPhase, which makes ContinueAsNew and
 // DurableDeferFunc refuse inside a drain) is not touched: this method only

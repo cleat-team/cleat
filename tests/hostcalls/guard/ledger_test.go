@@ -61,7 +61,7 @@ func TestLedgerGuardRules(t *testing.T) {
 		{"abi_cite on a line without the issue", func(e *LedgerEntry) { e.ABICite = "ABI.md:1" }, "ABI.md:1 does not carry #5185"},
 		{"abi_cite past the end", func(e *LedgerEntry) { e.ABICite = "ABI.md:999999" }, "does not carry #5185"},
 		// The known-positive for cleat#5256: O1's tracker was the closed #4537, and the guard only checks the token on the cited line. This reads the real
-		// ABI.md, whose line 714 carries #5185, so an entry still naming #4537 is refused.
+		// ABI.md, whose line 714 (O1, closed by #5185) carries #5185, so an entry still naming #4537 is refused.
 		{"the closed tracker against O1's line", func(e *LedgerEntry) { e.Issue = 4537 }, "ABI.md:714 does not carry #4537"},
 		{"no issue", func(e *LedgerEntry) { e.Issue = 0 }, "issue must be a positive issue number"},
 		{"no departures", func(e *LedgerEntry) { e.Departures = nil }, "no departures"},

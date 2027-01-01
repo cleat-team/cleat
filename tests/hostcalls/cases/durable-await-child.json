@@ -21,7 +21,7 @@
   },
   "codes": {
     "0": {
-      "na": "n/a: a child await answers the child's own result, which carries no call classification of the host's, so no case can make the engine pack code 0 through it"
+      "na": "n/a: on the core path a child await answers the child's own result, which carries no call classification of the host's, so no case can make the engine pack code 0 through it; on the component path a failed child, an answer too large for the buffer or a replay divergence reports failed code 0 with the host's text, which no case here asserts (cleat#5185)"
     },
     "1": {},
     "2": {
@@ -229,7 +229,7 @@
     },
     {
       "id": "await-child/defer-scaffold",
-      "why": "the defer rule (ABI.md section 2.10c) with a child await as the suspending body call: the guest drain stops (D1.stop), the wake finishes (D1.wake), and the host drain continues (D2.continue). On a component the engine answers this await with an empty value inside a drain, not a stop (ABI.md:714, cleat#5185)",
+      "why": "the defer rule (ABI.md section 2.10c) with a child await as the suspending body call: the guest drain stops (D1.stop), the wake finishes (D1.wake), and the host drain continues (D2.continue).",
       "scaffold": "defer",
       "host": {
         "seed": {

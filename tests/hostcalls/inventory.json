@@ -20,16 +20,13 @@
           "status": "covered"
         },
         "wit:durable-await-all-children": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
+          "status": "covered"
         },
         "wit:durable-await-any-child": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
+          "status": "covered"
         },
         "wit:durable-await-child": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #5185"
+          "status": "covered"
         },
         "wit:durable-await-promise": {
           "status": "covered"
@@ -643,7 +640,7 @@
           "side_effect_recorded": [
             {
               "op": "@side-effect",
-              "reason": "HostCalls.side_effect asks durable-side-effect-recorded first and, on a fresh run, then writes the value with durable-side-effect inside the same step (python-sdk/cleat_sdk/host_calls.py:3496-3549, cleat#4113)"
+              "reason": "HostCalls.side_effect asks durable-side-effect-recorded first and, on a fresh run, then writes the value with durable-side-effect inside the same step (python-sdk/cleat_sdk/host_calls.py:3506-3559, cleat#4113)"
             }
           ],
           "wait_for_event_resumable": [
@@ -665,16 +662,13 @@
           "status": "covered"
         },
         "wit:durable-await-all-children": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
+          "status": "covered"
         },
         "wit:durable-await-any-child": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
+          "status": "covered"
         },
         "wit:durable-await-child": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #5185"
+          "status": "covered"
         },
         "wit:durable-await-promise": {
           "status": "covered"

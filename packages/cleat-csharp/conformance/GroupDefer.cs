@@ -123,9 +123,10 @@ public static class GroupDefer
     }
 
     /// <summary>
-    /// O1 (ABI.md section 2.10c): the guest's own drain, whose defer B awaits a child that has not finished, then calls. The body throws so
-    /// the guest drains itself (the shape of python-sdk/examples/pending_child_await_workflow.py's defer_drain_survives_a_pending_await).
-    /// Input {"pending": "<run id>"}. The method ends with the throw.
+    /// R1 (ABI.md section 2.10c): the guest's own drain, whose defer B awaits a child that has not finished, then calls. The await answers
+    /// err(suspended) (cleat#5185), so B throws CleatSuspendException and the drain STOPS: neither B's call nor A runs on that segment. The
+    /// body throws so the guest drains itself (the shape of python-sdk/examples/pending_child_await_workflow.py's
+    /// defer_drain_stops_at_a_pending_await). Input {"pending": "<run id>"}. The method ends with the throw.
     /// </summary>
     [CleatEntry("defer_drain_awaits_a_pending_child")]
     public static JsonNode DeferDrainAwaitsAPendingChild(HostCalls h, JsonElement input)

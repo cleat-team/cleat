@@ -304,7 +304,7 @@
     },
     {
       "id": "run-detached/bad-name",
-      "why": "a `name` that is not a service name (here a space) is refused BEFORE the child store is asked, so no child is started and no event is recorded: the core ABI answers errBadParam in wasmtimeReadServiceName (engine/wasmtime_hostfuncs_workflow.go:597-600) and the component ABI in dispatchRunDetached (engine/component_callbacks.go:1377-1379), a plain error word that carries no code and no message of its own",
+      "why": "a `name` that is not a service name (here a space) is refused BEFORE the child store is asked, so no child is started and no event is recorded: the core ABI answers errBadParam in wasmtimeReadServiceName (engine/wasmtime_hostfuncs_workflow.go:597-600) and the component ABI in dispatchRunDetached (engine/component_callbacks.go:1331-1333), a plain error word that carries no code and no message of its own",
       "steps": [
         {
           "op": "run_detached",

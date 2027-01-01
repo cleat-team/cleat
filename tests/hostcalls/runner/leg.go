@@ -1398,12 +1398,12 @@ func answerAt(o observation, path string) *string {
 
 // dropEmptyHostDrain removes a `drain host` that is followed directly by `end suspended continue_as_new`: a host drain that ran no body. Whether the host drains at all
 // after a continue-as-new depends on the ABI, not on the call. A component guest always exports its defer runner, and the host calls it when the
-// suspension is a continue-as-new (engine/component_cgo.go:2091), so the trace carries `drain host` even when no defer was registered; a core guest runs
+// suspension is a continue-as-new (engine/component_cgo.go:2120), so the trace carries `drain host` even when no defer was registered; a core guest runs
 // its own drain and reports it with cleat_defer_phase, which is an ambient dispatch and not a token. Measured 2026-12-22 (cleat#4193 S4d), the same case
 // on both legs: Go `1 service stop`, `end suspended continue_as_new`; Python `1 service stop`, `drain host`, `end suspended continue_as_new`. One literal
 // cannot state both, and a drain that ran nothing says nothing about the call. It is applied to want.trace only: the scaffold templates state their
 // drains, and a drain with a body (`drain host`, `open 0.0`, ...) is never dropped. It is limited to the continue-as-new end because the engine drains
-// after any other suspension only in a defer segment (engine/component_cgo.go:2089); an empty drain before `end suspended sleep` would be draining after an
+// after any other suspension only in a defer segment (engine/component_cgo.go:2118); an empty drain before `end suspended sleep` would be draining after an
 // ordinary suspension, the early cleanup of cleat#4194, and must stay visible.
 func dropEmptyHostDrain(tokens []string) []string {
 	out := make([]string, 0, len(tokens))

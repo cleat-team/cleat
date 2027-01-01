@@ -880,10 +880,10 @@ const (
 
 	// durable-children interface
 	cbTypeChildWorkflow            // (string,string) -> string
-	cbTypeAwaitChild               // (string) -> string
-	cbTypeAwaitAllChildren         // (string) -> string
+	cbTypeAwaitChild               // (string) -> result<string, call-failure>
+	cbTypeAwaitAllChildren         // (string) -> result<string, call-failure>
 	cbTypePollChild                // (string) -> string
-	cbTypeAwaitAnyChild            // (string) -> string
+	cbTypeAwaitAnyChild            // (string) -> result<string, call-failure>
 	cbTypeChildWorkflowWithOptions // (string,string,u64,u64,string) -> string
 
 	// durable-promises interface
@@ -1207,6 +1207,11 @@ type callOutcome struct {
 	// dispatcher that knows its WIT type, never by decodeCallOutcome: the packed word cannot say whether the guest's ok carries a value.
 	// A field rather than a test on len(payload), so an `ok("")` of a result<string, ...> (a poll with nothing pending) is not read as one.
 	unit bool
+	// ownSuspendWord marks a `suspended` that came from the call's OWN suspension word, not from the stop sentinel (callSuspendSentinel): the
+	// three child awaits answer packAwaitChildResultSuspend (1<<62, ABI.md 2.22), which is the await suspending the run rather than a refusal.
+	// setResultCallOutcome writes the same `err(suspended)` for both, and does NOT record a `stop` on the host-call trace for this one: the
+	// core path's trace for the same await is `suspends` alone, and the conformance templates say so (cleat#5185).
+	ownSuspendWord bool
 }
 
 // decodeCallOutcome turns a packed host-call result into a callOutcome.
@@ -1293,7 +1298,7 @@ func setResultCallOutcome(results *C.wasmtime_component_val_t, nresults C.size_t
 	switch {
 	case out.suspended:
 		C.component_val_set_call_suspended(r)
-		if trace != nil {
+		if trace != nil && !out.ownSuspendWord {
 			trace.setStop("call-outcome")
 		}
 	case out.failed:
@@ -1408,12 +1413,11 @@ func (b *wasmtimeBackend) refuseNameWithBadParam(results *C.wasmtime_component_v
 // refuseNameWithoutAResult refuses a name on an import whose WIT type has no
 // place for a failure: a bare `-> string`, or no result at all. Neither can
 // carry errBadParam as anything but text (the core path's answer), and an empty
-// string is a plausible answer, so the guest is stopped by TRAPPING -- the
-// reasoning stopAtPendingChildAwait gives for the same limitation.
+// string is a plausible answer, so the guest is stopped by TRAPPING.
 //
 // It answers "" instead in a defer segment or while the guest drains its own
-// defers, for the reason that function gives: a trap there loses the cleanup
-// the segment exists to run.
+// defers: a trap there ends the instance, so the host could not run
+// `run-deferred` and the cleanup the segment exists to run would be lost.
 func (b *wasmtimeBackend) refuseNameWithoutAResult(
 	call, param string, results *C.wasmtime_component_val_t, nresults C.size_t,
 ) *C.wasmtime_error_t {
@@ -1610,7 +1614,28 @@ const pre080ListCronsMessage = "cleat: this component was built against the pre-
 	"durable-list-crons import (func() -> string), which this host no longer " +
 	"serves (it is now result<string, call-failure>). Rebuild the workflow with the 0.8.0 Python SDK or later."
 
-// pre080ResultImports lists the imports that returned `-> string` or nothing before 0.8.0 and now return a `result<..., call-failure>`, each
+// preChildAwaitResultMessage is pre080PollUpdateMessage for the three child awaits (cleat#5185): durable-await-child,
+// durable-await-all-children and durable-await-any-child were `func(...) -> string`, so a pending await reached the guest as a trap or as
+// an empty answer it read as "no children"/"nothing came back". They now return `result<string, call-failure>`, and a pending await is
+// `err(suspended)`. Released 0.8.1 and earlier Python and C# SDKs built them the old way, so the text says "0.8.1 or earlier", not a
+// bare "pre-0.8.0" (0.8.0 has shipped with the old type).
+func preChildAwaitResultMessage(importName, oldSig string) string {
+	return "cleat: this component was built against the old signature of the " + importName + " import (" + oldSig +
+		"), which this host no longer serves (it is now result<string, call-failure>: a child that has not finished is err(suspended)). " +
+		"It was built with a Python or C# SDK at 0.8.1 or earlier; rebuild the workflow with a later SDK."
+}
+
+var (
+	preChildAwaitResultAwaitChildMessage = preChildAwaitResultMessage("durable-await-child",
+		"func(run-id: string) -> string")
+	preChildAwaitResultAwaitAllChildrenMessage = preChildAwaitResultMessage("durable-await-all-children",
+		"func(run-ids-json: string) -> string")
+	preChildAwaitResultAwaitAnyChildMessage = preChildAwaitResultMessage("durable-await-any-child",
+		"func(run-ids-json: string) -> string")
+)
+
+// pre080ResultImports lists the imports that returned `-> string` or nothing before they became a `result<..., call-failure>` (0.8.0 for
+// the first five rows, a later release for the child awaits, cleat#5185) and now return one, each
 // with the refusal a component built against the old type gets. One table, so another import of that shape is one row (cleat#5170, cleat#5145,
 // cleat#5176). component_func_result_is_result answers -1 for a void import and the check refuses on anything but 1, so both shapes need no more.
 var pre080ResultImports = map[cbType]string{
@@ -1619,6 +1644,10 @@ var pre080ResultImports = map[cbType]string{
 	cbTypeSetScope:      pre080SetScopeMessage,
 	cbTypeDeleteCron:    pre080DeleteCronMessage,
 	cbTypeListCrons:     pre080ListCronsMessage,
+
+	cbTypeAwaitChild:       preChildAwaitResultAwaitChildMessage,
+	cbTypeAwaitAllChildren: preChildAwaitResultAwaitAllChildrenMessage,
+	cbTypeAwaitAnyChild:    preChildAwaitResultAwaitAnyChildMessage,
 }
 
 // refusePre080ResultImport returns a trap for a component whose import of this

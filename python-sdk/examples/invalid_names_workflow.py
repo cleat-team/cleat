@@ -27,8 +27,8 @@ def probe(h: HostCalls, kind: str, name: str) -> str:
         # per result shape: result<string, call-failure> (call, plugin_call,
         # child_workflow, await_promise, create_promise since cleat#5170), u64
         # (signal_workflow, send, resolve_promise, run_detached) and a bare
-        # string (poll_signal, await_child), which can only be refused by
-        # trapping.
+        # string (poll_signal), which can only be refused by trapping.
+        # await_child is a result<string, call-failure> since cleat#5185.
         calls = {
             "call": lambda: h.call(name, "op", {}),
             "call_op": lambda: h.call("svc", name, {}),

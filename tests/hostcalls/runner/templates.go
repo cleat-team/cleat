@@ -92,7 +92,7 @@ func ScaffoldScript(mode guard.Mode, x guard.Step) ([]guard.Step, error) {
 // sentinelSuspend is the ops whose X suspends the run by returning the engine's suspend WORD, `callSuspendSentinel`, through
 // suspendingAwaitResult (engine/signaller.go:391-396, reached by awaitSuspendOrPark, :326-349, from engine/signaller.go:197-246 and
 // engine/promises.go:297-342). The trace records that word as `stop` as well as `suspends`, on core (engine/wasmtime_hostbudget.go:224-232) and on
-// the components whose result type can carry it (`result<…, call-failure>`, python-sdk/wit/cleat.wit:212,319; engine/component_cgo.go:1288-1292),
+// the components whose result type can carry it (`result<…, call-failure>`, python-sdk/wit/cleat.wit:212,319; engine/component_cgo.go:1293-1297),
 // so their g1 token is `1.1 X stop suspends`. A sleep and the child awaits return non-sentinel words (engine/helpers.go:64,99) and keep
 // `suspends`.
 //
@@ -468,7 +468,7 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 //	        (cleat/runtime_signals.go:282-287): the arm calls it on purpose, because AwaitSignals refuses a timeout under 1 ms without a host call.
 //	        WaitForEvent (op wait_for_event_resumable) dispatches updates before its first call (cleat/runtime_signals.go) and after each code-9 answer,
 //	        once its refused-timeout guard has passed (cleat#5183).
-//	python: sleep_ms, await_signals_ms, await_child, await_promise_ms and wait_for_event_ms (python-sdk/cleat_sdk/host_calls.py:2050,2315,2516,2754,
+//	python: sleep_ms, await_signals_ms, await_child, await_promise_ms and wait_for_event_ms (python-sdk/cleat_sdk/host_calls.py:2053,2318,2519,2764,
 //	        and wait_for_event_ms's own, after it validates the timeout). NOT
 //	        await_all_children or await_any_child, whose bodies call none.
 //	java:   cleatSleepMs, awaitChild, awaitPromiseMs and awaitSignalsMs (`dispatchUpdates();` in crates/cleat-java/src/main/java/cleat/HostCalls.java).

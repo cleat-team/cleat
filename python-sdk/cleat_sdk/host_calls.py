@@ -739,10 +739,13 @@ def _finite_wait_timeout_ms(timeout_ms: int | None) -> int:
 def _parse_child_document(call: str, text: str) -> dict:
     """Parse the JSON document a child call answered with.
 
-    A host error arrives as the host's plain-text message, because the WIT
-    function is typed ``-> string`` and has nowhere else to put one. Parsing it
-    raises ``ValueError`` (``JSONDecodeError`` is a subclass), which would
-    surface as a bare parse error and hide what the host said.
+    A host error no longer arrives here: the awaits are ``result<string,
+    call-failure>`` (cleat#5185) and ``err`` is raised before this parse. What
+    can still arrive is an ``ok`` that is not a JSON object -- ``poll_child``
+    is still typed ``-> string``, so a host error reaches it as the host's
+    plain-text message. Parsing it raises ``ValueError`` (``JSONDecodeError``
+    is a subclass), which would surface as a bare parse error and hide what
+    the host said.
     """
     try:
         data = json.loads(text)
@@ -2529,12 +2532,16 @@ class HostCalls:
         ------
         SuspendSentinel
             If the child has not yet completed and the workflow should
-            suspend.
-        RuntimeError
-            If the host reports an error.
+            suspend. The import answers ``err(suspended)`` in every context, so
+            the drain this runs in stops (ABI.md R1) or the host-run defer
+            segment carries on (R2); it is never read as an empty result
+            (cleat#5185).
+        CleatCallError
+            If the child failed, the host refused or could not answer, the
+            answer did not fit the response buffer, or the replay diverged.
         """
         self.dispatch_updates()  # dispatch point; see dispatch_updates
-        return _import_cleat_await_child(run_id)
+        return _call_or_raise("child", "await_child", _import_cleat_await_child, run_id)
 
     # --------------------------------------------------------------------
     # 17. await_all_children — batch await for children
@@ -2555,13 +2562,18 @@ class HostCalls:
 
         Raises
         ------
-        RuntimeError
-            If the host reports an error.
+        SuspendSentinel
+            If any child has not yet completed and the workflow should suspend
+            (``err(suspended)``, cleat#5185). It is never an empty list: a
+            pending wait and "no children" used to be the same empty answer.
+        CleatCallError
+            If the host refused the run-ID list, could not answer, or the
+            answer did not fit the response buffer.
         """
         run_ids_json = json.dumps(run_ids)
-        results_json = _import_cleat_await_all_children(run_ids_json)
-        if not results_json:
-            return []
+        results_json = _call_or_raise(
+            "child", "await_all_children", _import_cleat_await_all_children, run_ids_json
+        )
 
         results_data = json.loads(results_json)
         return [ChildResult(**item) for item in results_data]
@@ -2585,25 +2597,23 @@ class HostCalls:
 
         Raises
         ------
+        SuspendSentinel
+            If no child has completed yet and the workflow should suspend
+            (``err(suspended)``, cleat#5185).
+        CleatCallError
+            If the host refused the run-ID list, could not answer, or the
+            answer did not fit the response buffer.
         RuntimeError
-            If the host reports an error.
+            If the answer is not the winner's JSON document.
         """
-        result_json = _import_cleat_await_any_child(json.dumps(run_ids))
-        if not result_json:
-            # On a worker this is ALSO what a pending await looks like: the host
-            # has recorded the wait and is suspending the run, and the string-typed
-            # WIT function has no way to say so (cleat#3390). The suspension wins
-            # over this error, so the run waits rather than failing.
-            raise RuntimeError(
-                f"await_any_child(run_ids={run_ids!r}) returned nothing. "
-                "The host writes the winning child's result here, so an empty "
-                "response means no child was awaited rather than that none won."
-            )
+        result_json = _call_or_raise(
+            "child", "await_any_child", _import_cleat_await_any_child, json.dumps(run_ids)
+        )
         data = _parse_child_document("await_any_child", result_json)
-        # A host error that is itself a JSON document: the host answers an
-        # unparseable run-ID list with {"error": "invalid runIDs: ..."} and no
-        # run_id. A WINNER that failed carries both, so the absence of run_id is
-        # what separates "the call failed" from "the child did".
+        # The invalid-run-ID-list answer is `err(failed)` now and never reaches
+        # here. This guards a malformed `ok` document only: a WINNER that failed
+        # carries both run_id and error, so the absence of run_id is what
+        # separates a document that is an error from a child that failed.
         if "run_id" not in data and data.get("error"):
             raise RuntimeError(f"await_any_child failed: {data['error']}")
         return ChildResult(
@@ -4330,9 +4340,9 @@ class HostCalls:
         * Events the host records while the flag is on carry ``in_defer_phase``,
           which dead-letter classification reads and which the stoppable-event
           scans skip.
-        * On the component path (the one this binding uses; a Go core module
-          never reads the flag there), a pending child await no longer stops a
-          guest the host takes to be draining (``stopAtPendingChildAwait``).
+        * A pending child await answers ``err(suspended)`` whether or not the
+          flag is on (cleat#5185). Until then, on the component path, it
+          answered ``""`` to a guest the host took to be draining.
         * After a suspension, calls made while a phase that began earlier is
           still on are exempt from the cleat#4285 refusal. The harm: a guest
           that keeps calling after a swallowed suspension can record calls that
@@ -4340,12 +4350,12 @@ class HostCalls:
           ``defer_phase(False)`` and call nothing that can suspend between them.
         * On the component path (the one this binding uses), while the flag is
           on, an invalid name or an oversize payload on ``durable-poll-signal``,
-          ``durable-await-child``, ``durable-poll-child``, ``durable-defer``,
-          ``durable-await-any-child``, ``durable-await-all-children`` or
-          ``uuid`` answers an empty string instead of trapping
-          (``engine/component_cgo.go``'s ``refuseWithoutAResult``): a hard
-          failure becomes a plausible empty answer (``await_all_children`` reads
-          it as ``[]``). A Go core module does not reach that path.
+          ``durable-poll-child``, ``durable-defer`` or ``uuid`` answers an empty
+          string instead of trapping (``engine/component_cgo.go``'s
+          ``refuseWithoutAResult``): a hard failure becomes a plausible empty
+          answer. The three child awaits are not among them: a refusal there is
+          ``err(failed)`` code 4 whatever the flag says. A Go core module does
+          not reach that path.
 
         The SDK's own guard flag (:func:`~cleat_sdk.defer.in_defer_phase`, which
         makes ``continue_as_new`` and ``defer_func`` refuse inside a drain) is

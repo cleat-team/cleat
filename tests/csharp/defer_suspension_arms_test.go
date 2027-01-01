@@ -19,7 +19,8 @@ import (
 //   - TestCSharpDeferSuspensionRuleErrorPath: R1 when the body THREW (EntryHost.Run's generic catch runs the guest drain).
 //   - TestCSharpDeferSuspensionRuleAwaitSignals: R1 for a second suspension kind, a signal wait, with the wake's delivery proven.
 //   - the O2 test: a defer body that catches its own suspension and calls again (outside the rule; the SDK keeps no latch).
-//   - the O1 test: a pending-child await inside the guest's drain (outside the rule; an engine departure, cleat#4537).
+//   - the pending-child test: a pending-child await inside the guest's drain (R1: the await answers err(suspended) and the drain stops,
+//     cleat#5185; it was O1, answered with a value, until then).
 //
 // Every arm logs a bracketed precondition line, then its observation, before any assertion, so a run that measured nothing says so.
 
@@ -220,10 +221,10 @@ func TestCSharpADeferBodyThatCatchesItsSuspensionCallsAgainAndTheCallReachesTheH
 	}
 }
 
-// O1 (ABI.md section 2.10c, outside the rule; cleat#4537 measured it for Python): the guest's own drain, whose defer B awaits a child that
-// has not finished. Two segments, as the worker runs a suspended workflow: segment 1 executes with the child running; segment 2 replays
-// segment 1's history after the child finished. In-memory history and a fake child store: the database rows and chain verification that
-// cleat#4537 measured are NOT measured here.
+// The guest's own drain, whose defer B awaits a child that has not finished (ABI.md section 2.10c; O1 until cleat#5185, when the await began
+// answering err(suspended) in a drain). Two segments, as the worker runs a suspended workflow: segment 1 executes with the child running;
+// segment 2 replays segment 1's history after the child finished. In-memory history and a fake child store: the database rows and chain
+// verification that cleat#4537 measured for Python are NOT measured here.
 type csChildRun struct {
 	seg1, seg2  csDeferSuspensionArm
 	pendingStep int // the empty await_child step after segment 1, or -1
@@ -269,9 +270,10 @@ func runCSPendingChild(t *testing.T, entry, wf string) csChildRun {
 	return r
 }
 
-// If this test goes red because seg2's ops are no longer [B A], the wake no longer re-runs the guest's recorded defers (the engine side of
-// cleat#4537 changed, or the SDK's walk differs): rename it after the new outcome.
-func TestCSharpAGuestDrainBehindAPendingChildAwaitReRunsItsRecordedDefersOnTheWake(t *testing.T) {
+// If this test goes red because seg1 ran B's call or A, the pending await no longer stops the drain (the await answered a value, or the SDK
+// swallowed CleatSuspendException); if seg2's ops are no longer [B A], the wake no longer runs the drain's defers once each. Rename it after
+// the new outcome.
+func TestCSharpAGuestDrainStopsAtAPendingChildAwaitAndFinishesOnTheWake(t *testing.T) {
 	// Control first: the ordinary wake, the pending row last. It must answer the row and run the side effect, or the drain case below
 	// could not show that the finished child was seen.
 	ctl := runCSPendingChild(t, "defer_await_child_pending_control", "wf-defer-suspension-o1-control")
@@ -285,23 +287,24 @@ func TestCSharpAGuestDrainBehindAPendingChildAwaitReRunsItsRecordedDefersOnTheWa
 	}
 
 	d := runCSPendingChild(t, "defer_drain_awaits_a_pending_child", "wf-defer-suspension-o1-drain")
-	if d.pendingStep < 0 || d.drainRows != 2 {
-		t.Fatalf("PRECONDITION FAILED (UNMEASURED): segment 1 left no empty await_child row with exactly two defer-phase rows after it (pendingStep=%d drainRows=%d, want 2)", d.pendingStep, d.drainRows)
+	if d.pendingStep < 0 || d.rowsAfter != 0 || d.drainRows != 0 {
+		t.Fatalf("PRECONDITION FAILED (UNMEASURED): segment 1 left no empty await_child row as its LAST row (pendingStep=%d rowsAfter=%d drainRows=%d, want a row with none after it): "+
+			"a drain that ran on would have recorded B's and A's calls behind it", d.pendingStep, d.rowsAfter, d.drainRows)
 	}
 	if !d.answered {
 		t.Fatalf("UNMEASURED: the wake did not answer the pending row over with the finished child's result, so [B A] would not show that the finished child was seen")
 	}
-	// Segment 1: the drain did not stop at the pending await (it is answered with an empty value, O1), ran B's call and A's, and the
-	// segment is still recorded as suspended on the child.
-	if d.seg1.Res.Err != nil || d.seg1.Res.Suspended == nil || d.seg1.reason() != "await_child(run-pending)" || !slices.Equal(d.seg1.Ops, []string{"body", "B", "A"}) {
-		t.Errorf("csharp O1 seg1: err=%v suspended=%t reason=%q ops=%v, want a suspension on the child after [body B A]", d.seg1.Res.Err, d.seg1.Res.Suspended != nil, d.seg1.reason(), d.seg1.Ops)
+	// Segment 1: the drain STOPPED at the pending await (err(suspended), R1): only the body's call ran, and the segment is recorded as
+	// suspended on the child.
+	if d.seg1.Res.Err != nil || d.seg1.Res.Suspended == nil || d.seg1.reason() != "await_child(run-pending)" || !slices.Equal(d.seg1.Ops, []string{"body"}) {
+		t.Errorf("csharp seg1: err=%v suspended=%t reason=%q ops=%v, want a suspension on the child after [body] alone", d.seg1.Res.Err, d.seg1.Res.Suspended != nil, d.seg1.reason(), d.seg1.Ops)
 	}
-	// Segment 2: the Python-measured outcome (cleat#4537): the wake runs the two already-recorded defer calls AGAIN, then the replayed
-	// body's error comes back.
+	// Segment 2: the wake replays the body, answers the pending row, runs B's call and then A's (each once), and the replayed body's error
+	// comes back.
 	if !slices.Equal(d.seg2.Ops, []string{"B", "A"}) {
-		t.Errorf("csharp O1 seg2: ops = %v, want [B A], the Python-measured re-run of both recorded defers", d.seg2.Ops)
+		t.Errorf("csharp seg2: ops = %v, want [B A]: the wake runs each defer once", d.seg2.Ops)
 	}
 	if d.seg2.Res.Suspended != nil || d.seg2.Res.Err == nil || !strings.Contains(d.seg2.Res.Err.Error(), deferThrowMessage) {
-		t.Errorf("csharp O1 seg2: suspended=%t err=%v, want no suspension and the body's error", d.seg2.Res.Suspended != nil, d.seg2.Res.Err)
+		t.Errorf("csharp seg2: suspended=%t err=%v, want no suspension and the body's error", d.seg2.Res.Suspended != nil, d.seg2.Res.Err)
 	}
 }

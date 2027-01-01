@@ -923,6 +923,11 @@ func TestTheThreeStopSurfacesAgree(t *testing.T) {
 // exemptReason for an outcome WIT function that is not a stop site: the type carries failures only.
 const reasonCallFailureCarriesFailuresOnly exemptReason = "call-failure-carries-failures-only"
 
+// exemptReason for the three child awaits (cleat#5185): never refused, so never a bit-31 stop site, but they DO answer `err(suspended)`, through
+// their own packed word (packAwaitChildResultSuspend, 1<<62, ABI.md 2.22) and decodeChildAwaitOutcome. Not reasonCallFailureCarriesFailuresOnly,
+// which would be false for them.
+const reasonSuspendsOnItsOwnWord exemptReason = "suspends-on-its-own-word"
+
 // notAStopSite is one exemption from the "a call-failure function must be a declared stop site" rule: the WIT function, the step spec that
 // backs it, and why the host never makes it the `suspended` case.
 type notAStopSite struct {
@@ -930,16 +935,26 @@ type notAStopSite struct {
 	why  exemptReason
 }
 
-// outcomeWitNotAStopSite is the closed list of WIT functions typed result<..., call-failure> that the host can never answer with the
-// `suspended` case. The type is there for FAILURES: the call's packed word carries an errCode that a bare string discarded (cleat#5177).
+// outcomeWitNotAStopSite is the closed list of WIT functions typed result<..., call-failure> that the host can never make a bit-31 STOP SITE
+// (the refusal and the stop sentinel callSuspendSentinel that stopSurfaces declares). The type is there for FAILURES: the call's packed word
+// carries an errCode that a bare string discarded (cleat#5177). Two reasons are recorded, and they are not the same claim:
+// reasonCallFailureCarriesFailuresOnly says the call can never answer `suspended` at all, and reasonSuspendsOnItsOwnWord says it DOES, but from
+// its own word and not the stop sentinel (the three child awaits).
 //
 //   - durable-list-crons: listCronsStep is `Refuse: neverRefuse` and cannot answer the stop sentinel after a suspension either
 //     (engine/schedules.go), so it is not a host stop site and no stopSurfaces entry can honestly name it. It is typed result<string,
 //     call-failure> so a store failure is an err(failed) and not a successful string holding the message.
+//   - durable-await-child, durable-await-all-children, durable-await-any-child: their specs are `Refuse: neverRefuse` and call none of
+//     suspendingAwaitResult / callSuspendSentinel / awaitSuspendOrPark, so no stopSurfaces entry can honestly name them. A pending child is
+//     `err(suspended)` from packAwaitChildResultSuspend (decodeChildAwaitOutcome), in every context (cleat#5185).
 //
 // A row is held to what it says by outcomeWitExemptionErrors: it goes stale the moment its spec can refuse or answer the stop.
 var outcomeWitNotAStopSite = map[string]notAStopSite{
 	"durable-list-crons": {spec: "listCronsStep", why: reasonCallFailureCarriesFailuresOnly},
+
+	"durable-await-child":        {spec: "awaitChildStep", why: reasonSuspendsOnItsOwnWord},
+	"durable-await-all-children": {spec: "awaitAllChildrenStep", why: reasonSuspendsOnItsOwnWord},
+	"durable-await-any-child":    {spec: "awaitAnyChildStep", why: reasonSuspendsOnItsOwnWord},
 }
 
 // outcomeWitExemptionErrors is direction 6 of TestTheThreeStopSurfacesAgree over values already read, so each rule can be handed a
@@ -1027,9 +1042,14 @@ func TestOutcomeWitExemptionsRefuseAStaleRow(t *testing.T) {
 	if got := outcomeWitExemptionErrors(outcomeWit, declared, neverStopSpecs(t), outcomeWitNotAStopSite); len(got) != 0 {
 		t.Errorf("the real tree's exemptions report %v", got)
 	}
-	if len(outcomeWitNotAStopSite) != 1 || !outcomeWit["durable-list-crons"] {
-		t.Errorf("the real tree has %d exemption rows, and durable-list-crons outcome=%v; want one row for durable-list-crons",
-			len(outcomeWitNotAStopSite), outcomeWit["durable-list-crons"])
+	wantRows := []string{"durable-list-crons", "durable-await-child", "durable-await-all-children", "durable-await-any-child"}
+	if len(outcomeWitNotAStopSite) != len(wantRows) {
+		t.Errorf("the real tree has %d exemption rows, want exactly %v", len(outcomeWitNotAStopSite), wantRows)
+	}
+	for _, w := range wantRows {
+		if _, ok := outcomeWitNotAStopSite[w]; !ok || !outcomeWit[w] {
+			t.Errorf("want an exemption row for %s and it typed result<..., call-failure>: row=%v outcome=%v", w, ok, outcomeWit[w])
+		}
 	}
 }
 

@@ -21,6 +21,16 @@ import (
 // error and history.
 func runStaleStringCallback(t *testing.T, entry, newSig, oldSig string, opts ...EngineOption) ([]EventRecord, error) {
 	t.Helper()
+	in := json.RawMessage(`{}`)
+	if entry == "set_scope_outcome" {
+		in = setScopeInput
+	}
+	return runStaleComponent(t, stringCallbackOutcomeFixture, entry, in, newSig, oldSig, opts...)
+}
+
+// runStaleComponent is runStaleStringCallback for any fixture and input: cleat#5185's child awaits are built from the pending-child fixture.
+func runStaleComponent(t *testing.T, fixture, entry string, in json.RawMessage, newSig, oldSig string, opts ...EngineOption) ([]EventRecord, error) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping Python WASM integration test in short mode")
 	}
@@ -35,7 +45,7 @@ func runStaleStringCallback(t *testing.T, entry, newSig, oldSig string, opts ...
 
 	old := &pythonWasmTestHelper{t: t, repoRoot: helper.repoRoot,
 		sdkRoot: copyPythonSDKWithOneSignatureReverted(t, helper.sdkRoot, newSig, oldSig)}
-	wasmBytes, err := os.ReadFile(old.compileWorkflow(t, stringCallbackOutcomeFixture, entry))
+	wasmBytes, err := os.ReadFile(old.compileWorkflow(t, fixture, entry))
 	if err != nil {
 		t.Fatalf("read compiled WASM: %v", err)
 	}
@@ -53,10 +63,6 @@ func runStaleStringCallback(t *testing.T, entry, newSig, oldSig string, opts ...
 	t.Cleanup(func() { wt.Close(ctx) })
 	eng := NewEngine(rt, &mockCaller{}, append([]EngineOption{WithBackends(WasmtimeLanguages, wt)}, opts...)...)
 
-	in := json.RawMessage(`{}`)
-	if entry == "set_scope_outcome" {
-		in = setScopeInput
-	}
 	_, hist, _, _, _, err := eng.Execute(ctx, wasmBytes, entry, in)
 	if err == nil {
 		t.Fatal("a pre-0.8.0 component ran to completion against a host that no longer serves its import")
@@ -110,5 +116,44 @@ func TestPythonGuestBuiltBeforeSetScopeOutcomeIsRefusedByNameAndBeforeTheScopeIs
 	}
 	if len(store.acquired) != 0 {
 		t.Errorf("the host reached the concurrency-key store (%+v) before refusing the component", store.acquired)
+	}
+}
+
+// S3. cleat#5185: a component built with a Python SDK at 0.8.1 or earlier declares the three child awaits `-> string`. The host no longer serves
+// them, and the refusal has to name the import, the old and the new signature and the remedy -- BEFORE the host runs, so no await_* row
+// reaches the history (anchored on the event types, not on a string). Left to wasmtime the guest would get a type mismatch only after
+// AwaitChild had recorded its row.
+func TestPythonGuestBuiltBeforeTheChildAwaitResultIsRefusedByNameAndBeforeTheAwaitRuns(t *testing.T) {
+	for _, c := range []struct {
+		entry, importName, newSig, oldSig string
+	}{
+		{"await_child_pending", "durable-await-child",
+			"durable-await-child: func(run-id: string) -> result<string, call-failure>;",
+			"durable-await-child: func(run-id: string) -> string;"},
+		{"await_all_children_pending", "durable-await-all-children",
+			"durable-await-all-children: func(run-ids-json: string) -> result<string, call-failure>;",
+			"durable-await-all-children: func(run-ids-json: string) -> string;"},
+		{"await_any_child_pending", "durable-await-any-child",
+			"durable-await-any-child: func(run-ids-json: string) -> result<string, call-failure>;",
+			"durable-await-any-child: func(run-ids-json: string) -> string;"},
+	} {
+		t.Run(c.importName, func(t *testing.T) {
+			hist, err := runStaleComponent(t, pendingChildFixture, c.entry, pendingChildInput, c.newSig, c.oldSig,
+				WithChildWorkflowStore(&mockChildStore{}))
+			for _, want := range []string{c.importName, "-> string", "result<string, call-failure>", "0.8.1 or earlier", "rebuild the workflow"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error does not contain %q:\n%v", want, err)
+				}
+			}
+			if strings.Contains(err.Error(), "type mismatch") {
+				t.Errorf("the refusal is wasmtime's own type-mismatch message, not ours:\n%v", err)
+			}
+			for _, rec := range hist {
+				switch rec.EventType {
+				case EventTypeAwaitChild, EventTypeAwaitAllChildren, EventTypeAwaitAnyChild:
+					t.Errorf("the host recorded %s before refusing the component: %v", rec.EventType, rec)
+				}
+			}
+		})
 	}
 }

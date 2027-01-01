@@ -79,12 +79,13 @@ tier1:
     # What this rule governs, and what it does not. It governs the tier-1 Go test packages
     # (the Tier 1 Gate): none of them may carry a known failure. It does not govern the
     # cross-SDK conformance ledger, tests/hostcalls/known-failures.json, which the
-    # `hostcalls aggregate` context judges. That ledger holds Python entries under the one
+    # `hostcalls aggregate` context judges. That ledger may hold Python entries under the one
     # exception the conformance design (docs/design/cross-sdk-conformance.md, section 7.5)
     # allows: a departure ABI.md records as produced by the engine. The owner accepted that
-    # carve-out for tier 1 in cleat#4185, and the ledger's tracker (cleat#5185) is open. Re-derive
-    # the count: python3 -c "import json;print(sum(1 for e in json.load(open('tests/hostcalls/known-failures.json'))['entries'] if e['sdk']=='python'))"
-    # (six at the time of writing; the acceptance sentence in section 7.5 is cleat#5256's).
+    # carve-out for tier 1 in cleat#4185. Its last Python entries (six, tracked by cleat#5185) were
+    # deleted when that issue was fixed (2027-01-01). Re-derive the count:
+    # python3 -c "import json;print(sum(1 for e in json.load(open('tests/hostcalls/known-failures.json'))['entries'] if e['sdk']=='python'))"
+    # (zero at the time of writing; what section 7.5 records about the acceptance is cleat#5256's).
     dialects_must_connect: true   # assert the connection, do not infer it from `ok`
 
   # The only permitted exception to skips_allowed, and it is not a test.

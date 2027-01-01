@@ -84,7 +84,7 @@ func TestPythonGuestInvalidNamesAreRefusedAsTheCoreModulePathRefusesThem(t *test
 		{"run_detached", []string{"bad name!"}, refusedAsBadParam},
 		{"create_promise", []string{"", "bad name!"}, refusedAsCallError},
 		{"poll_signal", []string{"bad name!"}, refusedByTrap},
-		{"await_child", []string{"bad name!"}, refusedByTrap},
+		{"await_child", []string{"bad name!"}, refusedAsCallError},
 	}
 
 	for _, c := range cases {

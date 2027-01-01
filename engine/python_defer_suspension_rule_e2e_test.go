@@ -24,8 +24,8 @@ func compilePythonDeferSuspensionFixture(t *testing.T, h *pythonWasmTestHelper, 
 //   - R2, arm H: the WIT run-deferred export drains with propagate_suspend=False, so the later bodies still run;
 //   - R1, arms G1 and G2: the drain @cleat_entry runs after a body that RETURNED stops at the first body that suspends.
 //
-// The drain after a body that raised is TestPythonDeferSuspensionRuleErrorPath. A wait the engine answers with a value inside a drain
-// (a pending child await, O1) is outside the rule; TestPythonGuestsOwnDeferDrainSurvivesAPendingChildAwait and the cleat#4537 test pin it.
+// The drain after a body that raised is TestPythonDeferSuspensionRuleErrorPath. A pending child await inside a drain answers err(suspended) and
+// is inside the rule since cleat#5185 (it was O1, answered with a value); TestPythonGuestsOwnDeferDrainStopsAtAPendingChildAwait and the cleat#4537 test pin it.
 func TestPythonDeferSuspensionRule(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compiles a Python workflow with componentize-py")

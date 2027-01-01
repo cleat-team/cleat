@@ -20,7 +20,7 @@ import (
 //   - R2: a drain the HOST runs continues past a body that suspends.
 //
 // The fixture is the conformance entry defer_suspends_in_drain (packages/cleat-csharp/conformance/GroupDefer.cs). Not exercised here:
-// the error path (EntryHost.Run's catch), a second suspension kind, O1 (an await on a pending child inside a drain) and O2 (a body that
+// the error path (EntryHost.Run's catch), a second suspension kind, a pending-child await inside a drain (R1 since cleat#5185) and O2 (a body that
 // catches its own suspension). They are in defer_suspension_arms_test.go; the managed test
 // ADeferThatSuspendsOnTheFailurePathTurnsItIntoASuspension also holds the error path.
 
