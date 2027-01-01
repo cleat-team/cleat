@@ -7,6 +7,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -220,6 +221,13 @@ func (s *execSession) freshCallWithIntent(ctx context.Context, service, operatio
 		// that believed this succeeded would disagree with its own history.
 		s.engine.log().ErrorContext(ctx, "call intent completion failed",
 			"workflow_id", s.workflowID, "step", step, "service", service, "operation", operation, "error", err)
+		// The outcome not being durable is the hole cleat#4160 closed for an ordinary event, so it stops the session at its next fresh call
+		// the same way (cleat#5405; this path does not go through recordEvent, the only other caller). Not for a lost fence, which another
+		// worker's ownership already answers, and not under a hard stop: callCtx is cancelled then, the store's error is the cancellation, and
+		// counting it would push a run toward MaxConsecutiveEventWriteFailures during a rolling deploy.
+		if !errors.Is(err, ErrFenceLost) && !s.engine.hardStopObserved() {
+			s.stopAfterFailedEventWrite(rec, err)
+		}
 		return "", EventRecord{}, "", false, fmt.Errorf("completing write-ahead intent for %s.%s at step %d: %w", service, operation, step, err)
 	}
 
