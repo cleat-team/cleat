@@ -63,6 +63,19 @@ namespace Cleat.SchemaFixture
     public sealed class Derived2 : Base2 { public string Q { get; set; } = ""; }
     // A constructor parameter whose type differs from the property it feeds: STJ reads the parameter's type, so the property's is not what is read.
     public sealed class CtorTypeMismatch { [JsonConstructor] public CtorTypeMismatch(string age) { Age = age.Length; } public int Age { get; } public string Other { get; set; } = ""; }
+    // Members bound through a PARAMETERIZED constructor the decoder uses (cleat#5320 review): a positional record, a readonly record struct, a class whose only
+    // public constructor binds get-only properties, and a [JsonConstructor] one beside a parameterless one. Each is typed only if the emitter models the binding.
+    public sealed record Order(string Id, int Qty);
+    public readonly record struct Pt(int X, string? Label);
+    public sealed class CtorOnly { public CtorOnly(string name, int count) { Name = name; Count = count; } public string Name { get; } public int Count { get; } }
+    public sealed class Marked
+    {
+        public Marked() { }
+        [JsonConstructor] public Marked(string name, int extra) { Name = name; Extra = extra; }
+        public string Name { get; } = "";
+        public int Extra { get; }
+        public string Free { get; set; } = "";
+    }
     public sealed class FieldsDto { public int F; public readonly int RO; public string P { get; set; } = ""; }
     public struct StructRoot { public int A { get; set; } public string? B { get; set; } }
     public sealed class JeMember { public JsonElement? J { get; set; } public JsonNode? N { get; set; } }
@@ -104,7 +117,7 @@ namespace Cleat.SchemaFixture
 
     // ---- the contexts: one per set of options the emitter reads --------------------------------------------------
 
-    [JsonSerializable(typeof(Person))] [JsonSerializable(typeof(UrlNames))]
+    [JsonSerializable(typeof(Person))] [JsonSerializable(typeof(UrlNames))] [JsonSerializable(typeof(Order))] [JsonSerializable(typeof(CtorOnly))]
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
     public partial class Camel : JsonSerializerContext { }
 
@@ -116,6 +129,7 @@ namespace Cleat.SchemaFixture
     [JsonSerializable(typeof(byte[]))] [JsonSerializable(typeof(Ordered))] [JsonSerializable(typeof(Tree))] 
     [JsonSerializable(typeof(NH))] [JsonSerializable(typeof(D0))] [JsonSerializable(typeof(W0))] [JsonSerializable(typeof(List<Person>))]
     [JsonSerializable(typeof(Dictionary<string, int>))]
+    [JsonSerializable(typeof(Order))] [JsonSerializable(typeof(Pt))] [JsonSerializable(typeof(CtorOnly))] [JsonSerializable(typeof(Marked))]
     public partial class Plain : JsonSerializerContext { }
 
     // Each of these makes its context fail at its first use, so each has a context of its own and costs the others nothing.
@@ -180,6 +194,12 @@ namespace Cleat.SchemaFixture
         [CleatEntry("dto_required", JsonContext = typeof(Plain))] public static string DtoRequired(HostCalls h, Req v) => "ok";
         [CleatEntry("dto_sets_required_members", JsonContext = typeof(Plain))] public static string DtoSetsRequired(HostCalls h, SetsReq v) => "ok";
         [CleatEntry("getonly_unused_ctor", JsonContext = typeof(Plain))] public static string GetOnlyUnusedCtor(HostCalls h, GetOnly v) => "ok";
+        [CleatEntry("ctor_record", JsonContext = typeof(Plain))] public static string CtorRecord(HostCalls h, Order v) => "ok";
+        [CleatEntry("ctor_record_struct", JsonContext = typeof(Plain))] public static string CtorRecordStruct(HostCalls h, Pt v) => "ok";
+        [CleatEntry("ctor_only_class", JsonContext = typeof(Plain))] public static string CtorOnlyClass(HostCalls h, CtorOnly v) => "ok";
+        [CleatEntry("ctor_json_constructor", JsonContext = typeof(Plain))] public static string CtorJsonConstructor(HostCalls h, Marked v) => "ok";
+        [CleatEntry("ctor_record_camel", JsonContext = typeof(Camel))] public static string CtorRecordCamel(HostCalls h, Order v) => "ok";
+        [CleatEntry("ctor_only_class_camel", JsonContext = typeof(Camel))] public static string CtorOnlyClassCamel(HostCalls h, CtorOnly v) => "ok";
         [CleatEntry("private_setter", JsonContext = typeof(Plain))] public static string PrivateSetter(HostCalls h, PrivSet v) => "ok";
         [CleatEntry("struct_param_ctor", JsonContext = typeof(Plain))] public static string StructParamCtor(HostCalls h, SP v) => "ok";
         [CleatEntry("new_hiding", JsonContext = typeof(Plain))] public static string NewHiding(HostCalls h, DerivedH v) => "ok";

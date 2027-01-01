@@ -199,6 +199,15 @@ func TestCSharpSchemaEmitterRows(t *testing.T) {
 			"dto_required":              `{"type":["object","null"],"properties":{"A":` + tStrN + `,"B":` + tInt + `,"C":` + tStrN + `},"required":["A","B"]}`,
 			"dto_sets_required_members": `{"type":["object","null"],"properties":{"A":` + tStrN + `,"B":` + tInt + `},"required":["B"]}`}},
 		{"getonly_unused_ctor", map[string]string{"getonly_unused_ctor": `{"type":["object","null"],"properties":{"Real":` + tStrN + `}}`}},
+		// Members bound through a parameterized constructor the decoder uses: the positional record (init-only properties), the readonly record struct,
+		// a class whose only public constructor binds get-only properties, and a [JsonConstructor] one; the camel rows match parameters by JSON name.
+		{"ctor_bound", map[string]string{
+			"ctor_record":           `{"type":["object","null"],"properties":{"Id":` + tStrN + `,"Qty":` + tInt + `}}`,
+			"ctor_record_struct":    `{"type":"object","properties":{"X":` + tInt + `,"Label":` + tStrN + `}}`,
+			"ctor_only_class":       `{"type":["object","null"],"properties":{"Name":` + tStrN + `,"Count":` + tInt + `}}`,
+			"ctor_json_constructor": `{"type":["object","null"],"properties":{"Name":` + tStrN + `,"Extra":` + tInt + `,"Free":` + tStrN + `}}`,
+			"ctor_record_camel":     `{"type":["object","null"],"properties":{"id":` + tStrN + `,"qty":` + tInt + `}}`,
+			"ctor_only_class_camel": `{"type":["object","null"],"properties":{"name":` + tStrN + `,"count":` + tInt + `}}`}},
 		{"private_setter", map[string]string{"private_setter": `{"type":["object","null"],"properties":{"C":` + tStrN + `}}`}},
 		{"struct_param_ctor", map[string]string{"struct_param_ctor": `{"type":"object","properties":{"V":` + tInt + `}}`}},
 		{"shapes", map[string]string{
@@ -570,6 +579,12 @@ func agreementCorpus() []agreeCase {
 	add("dto_required", `{}`, `{"A":"a"}`, `{"A":"a","B":1}`, `{"B":1}`, `{"A":null,"B":1}`, `{"A":1,"B":1}`, `{"A":"a","B":"1"}`, `{"a":"a","B":1}`, `{"A":"a","B":1,"C":5}`, `{"A":"a","B":1,"C":null}`)
 	add("dto_sets_required_members", `{}`, `{"B":1}`, `{"A":"a"}`, `{"B":"x"}`, `{"A":1,"B":1}`)
 	add("getonly_unused_ctor", `{"Name":5,"Real":"x"}`, `{"Name":"a","Extra":"x","Real":"r"}`, `{"Real":5}`, `{}`)
+	add("ctor_record", `{"Id":"a","Qty":1}`, `{}`, `{"Id":5}`, `{"Id":null,"Qty":1}`, `{"Qty":"x"}`, `{"Qty":null}`, `{"Qty":1.5}`, `{"id":5,"qty":"x"}`, `{"Zzz":1}`)
+	add("ctor_record_struct", `{"X":1,"Label":"a"}`, `{}`, `{"X":"x"}`, `{"X":null}`, `{"Label":5}`, `{"Label":null}`, `{"x":"x"}`)
+	add("ctor_only_class", `{"Name":"a","Count":1}`, `{}`, `{"Name":5}`, `{"Count":"x"}`, `{"Count":null}`, `{"Count":1.5}`, `{"name":5,"count":"x"}`)
+	add("ctor_json_constructor", `{"Name":"a","Extra":1,"Free":"f"}`, `{}`, `{"Name":5}`, `{"Extra":"x"}`, `{"Extra":null}`, `{"Free":5}`, `{"name":5}`)
+	add("ctor_record_camel", `{"id":"a","qty":1}`, `{}`, `{"id":5}`, `{"qty":"x"}`, `{"Id":5,"Qty":"x"}`, `{"qty":null}`)
+	add("ctor_only_class_camel", `{"name":"a","count":1}`, `{}`, `{"name":5}`, `{"count":"x"}`, `{"Name":5,"Count":"x"}`)
 	add("private_setter", `{"A":5,"B":5,"C":"x"}`, `{"A":"a"}`, `{"C":5}`, `{}`)
 	add("struct_param_ctor", `{"V":1}`, `{"V":"x"}`, `{"Name":5,"V":1}`, `{}`, `{"V":null}`)
 	add("new_hiding", `{"A":1,"B":2,"D":"x"}`, `{"A":"s"}`, `{"B":"x"}`, `{"D":5}`, `{}`)
@@ -707,7 +722,7 @@ func TestCSharpSchemaDecoderAgreement(t *testing.T) {
 			t.Logf("%s: %d cases; decoder accepted %d, refused %d; the schema refused %d (all of them refused by the decoder too)", p.name, len(cases), accepted, refused, schemaRefused)
 		}
 		// The agreement is vacuous for an entry whose schema never refuses anything, so the typed entries must show a refusal.
-		for _, e := range []string{"dto_camel", "dto_plain", "dto_required", "dto_property_name", "struct_root", "scalar_int", "recursive", "new_hiding", "inheritance", "bcl"} {
+		for _, e := range []string{"dto_camel", "dto_plain", "dto_required", "dto_property_name", "struct_root", "scalar_int", "recursive", "new_hiding", "inheritance", "bcl", "ctor_record", "ctor_record_struct", "ctor_only_class", "ctor_json_constructor", "ctor_record_camel", "ctor_only_class_camel"} {
 			if teeth[e] == 0 {
 				t.Errorf("the schema of %q refused no corpus document: the agreement for it measured nothing", e)
 			}

@@ -46,6 +46,129 @@
     },
     "result": {}
   },
+  "ctor_json_constructor": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Extra": {
+          "type": "integer"
+        },
+        "Free": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "ctor_only_class": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Count": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "ctor_only_class_camel": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "count": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "ctor_record": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Qty": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "ctor_record_camel": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "qty": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "ctor_record_struct": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "X": {
+          "type": "integer"
+        },
+        "Label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
   "dict_root": {
     "params": {
       "type": [
