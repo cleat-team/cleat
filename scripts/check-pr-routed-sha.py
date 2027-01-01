@@ -19,12 +19,24 @@ it has no opinion about the FIRST miss (no comment posted at all) beyond `--requ
 which only asserts one exists somewhere in the PR's history, not that it was posted promptly, or
 that a cross-session message was also sent. Convention still carries that half.
 
+It reads only a comment's FIRST line, so a ROUTED line further down is not a routing comment and
+a sentence that mentions ROUTED mid-body does not count. "No ROUTED comment yet" and "a ROUTED line
+in a form this guard cannot read" are different states, though: cleat#4030 routed with
+`ROUTED ... <sha>` at the END of a summary body, the guard found no ROUTED comment, and Lint went
+green over a check that measured nothing. So when NO comment has a ROUTED first line, a comment
+with a later line that starts with `ROUTED` (no leading whitespace) AND carries a full 40-hex sha
+on that same line is reported (exit 1), naming the comment and line. A ROUTED line further down
+with no full sha, a quoted "ROUTED" mid-sentence, and an indented one are not reported: they read
+as prose. With `--require-routed` the exit status and message are unchanged (2, no first-line
+ROUTED); a misplaced line is not reported on that path.
+
 Exit status, and why there are three:
 
   0  the PR's latest ROUTED comment (if any, or if found when --require-routed is not passed)
      names the current head, verbatim, as a full 40-character sha
   1  a finding: a ROUTED comment exists and names something else -- a different sha, an
-     abbreviated one, or text that is not sha-shaped at all
+     abbreviated one, or text that is not sha-shaped at all; or no comment has a ROUTED first
+     line but one has a later line starting with ROUTED that carries a full sha (cleat#4034)
   2  this check could not establish what it measures: the PR could not be read (`gh` failed, no
      network, a bad PR number), or --require-routed was passed and no ROUTED comment exists at
      all. A scan that finds nothing agrees with every tree, correct or not -- see CLAUDE.md,
@@ -39,6 +51,9 @@ import subprocess
 import sys
 
 FULL_SHA = re.compile(r"\b([0-9a-f]{40})\b")
+# A line that starts with ROUTED, no leading whitespace -- the same anchoring as the first-line
+# `startswith` in latest_routed. Used with .match, on lines after a comment's first.
+MISPLACED_ROUTED = re.compile(r"ROUTED\b")
 # Any run of 7+ hex characters that is NOT part of a longer run -- used only to distinguish
 # "cited something sha-shaped but short" from "cited no sha at all" for the finding message.
 SHA_SHAPED = re.compile(r"\b([0-9a-f]{7,39})\b")
@@ -61,7 +76,19 @@ def latest_routed(bodies):
     return found
 
 
-def verdict(bodies, head_sha, require_routed):
+def misplaced_routed(bodies, labels=None):
+    """The first ROUTED line this guard cannot read: a line AFTER a comment's first that starts
+    with "ROUTED" and carries a full 40-hex sha on the same line. Returns (label, line_no) with a
+    1-based line number, in comment order then line order, or None. `labels` parallels `bodies`
+    (the comment's URL); without it a comment is labelled "#<1-based position>"."""
+    for i, body in enumerate(bodies):
+        for n, line in enumerate(body.split("\n")[1:], start=2):
+            if MISPLACED_ROUTED.match(line) and FULL_SHA.search(line.lower()):
+                return (labels[i] if labels else f"#{i + 1}"), n
+    return None
+
+
+def verdict(bodies, head_sha, require_routed, labels=None):
     """Returns (code, message). Pure: no I/O, so --self-test exercises this directly."""
     head_sha = head_sha.strip().lower()
     if not FULL_SHA.fullmatch(head_sha):
@@ -71,6 +98,11 @@ def verdict(bodies, head_sha, require_routed):
     if comment is None:
         if require_routed:
             raise Unmeasured("no comment whose first line starts with \"ROUTED\" was found on this PR")
+        hit = misplaced_routed(bodies, labels)
+        if hit:
+            label, line_no = hit
+            return 1, (f"a ROUTED line was found on line {line_no} of comment {label}; the convention is "
+                       "the FIRST line, so this guard cannot read it -- re-post it with ROUTED as the first line")
         return 0, "OK: no ROUTED comment on this PR (nothing to check; pass --require-routed to demand one)"
 
     full_matches = FULL_SHA.findall(comment.lower())
@@ -108,16 +140,18 @@ def gh_pr_comments(repo, pr):
         data = json.loads(out)
     except json.JSONDecodeError as e:
         raise Unmeasured(f"gh pr view returned unparseable JSON: {e}")
-    bodies = [c["body"] for c in data.get("comments", [])]
+    comments = data.get("comments", [])
+    bodies = [c["body"] for c in comments]
+    labels = [c.get("url") or c.get("id") or f"#{i + 1}" for i, c in enumerate(comments)]
     head = data.get("headRefOid", "")
     if not head:
         raise Unmeasured(f"gh pr view {pr} returned no headRefOid")
-    return bodies, head
+    return bodies, labels, head
 
 
 def main(repo, pr, require_routed):
-    bodies, head = gh_pr_comments(repo, pr)
-    code, message = verdict(bodies, head, require_routed)
+    bodies, labels, head = gh_pr_comments(repo, pr)
+    code, message = verdict(bodies, head, require_routed, labels)
     print(message)
     return code
 
@@ -125,9 +159,9 @@ def main(repo, pr, require_routed):
 def self_test():
     failures = []
 
-    def expect(name, bodies, head, require_routed, want_rc, want_in_message):
+    def expect(name, bodies, head, require_routed, want_rc, want_in_message, labels=None):
         try:
-            rc, msg = verdict(bodies, head, require_routed)
+            rc, msg = verdict(bodies, head, require_routed, labels)
         except Unmeasured as e:
             rc, msg = 2, f"UNMEASURED: {e}"
         ok = rc == want_rc and want_in_message in msg
@@ -173,10 +207,10 @@ def self_test():
            real_head, False,
            0, "OK: the latest ROUTED comment names the current head")
 
-    expect("ROUTED only as a substring mid-body does not count -- must be the first line",
+    expect("ROUTED on a later line, with a full sha, and no first-line ROUTED: now reported -- cleat#4034",
            [f"Something else first.\nROUTED — sent to cleat-review for a verdict on {real_head}."],
            real_head, False,
-           0, "no ROUTED comment")
+           1, "found on line 2 of comment #1")
 
     expect("a NOT A VERDICT comment that happens to quote a full sha is not itself a ROUTED comment",
            [f"NOT A VERDICT — cleat-review on #3293 at {real_head}, still checking."],
@@ -190,6 +224,43 @@ def self_test():
     expect("no sha-shaped text at all in the ROUTED comment: finding",
            ["ROUTED — sent to cleat-review for a verdict on the latest push."], real_head, False,
            1, "no sha-shaped text at all")
+
+    # cleat#4034: the #4030 shape -- ROUTED + a full sha on the LAST line of a summary body.
+    summary_4030 = ("Group D is ready for review.\n\nDetails of the change.\n"
+                    f"ROUTED — sent to cleat-review for a verdict on {real_head}")
+    expect("the #4030 shape: ROUTED + full sha on the last line: finding naming the line and comment",
+           [summary_4030], real_head, False,
+           1, "found on line 4 of comment #1")
+    expect("the #4030 shape: the message says how to fix it",
+           [summary_4030], real_head, False,
+           1, "re-post it with ROUTED as the first line")
+    expect("a FINAL body quoting ROUTED mid-sentence is not a ROUTED line",
+           [f"FINAL — approved.\nThe ROUTED comment named {real_head} earlier."], real_head, False,
+           0, "no ROUTED comment")
+    expect("not yet routed (no comment mentions ROUTED at all): pass",
+           ["just a comment", "NOT A VERDICT -- holding"], real_head, False,
+           0, "no ROUTED comment")
+    expect("a later ROUTED line with NO sha reads as prose: pass",
+           ["Summary.\nROUTED — sent for a verdict on the latest push."], real_head, False,
+           0, "no ROUTED comment")
+    expect("a later ROUTED line with a SHORT sha reads as prose: pass",
+           [f"Summary.\nROUTED — verdict on {real_head[:8]}."], real_head, False,
+           0, "no ROUTED comment")
+    expect("the misplaced line is in the 2nd comment: labelled by position",
+           ["chatter", f"Summary\nROUTED — on {real_head}"], real_head, False,
+           1, "of comment #2")
+    expect("a first-line ROUTED exists: a misplaced line elsewhere is ignored, normal path decides",
+           [f"Summary\nROUTED — on {stale_head}", f"ROUTED — on {real_head}"], real_head, False,
+           0, "OK: the latest ROUTED comment names the current head")
+    expect("an indented ROUTED line is not at line start: pass",
+           [f"x\n  ROUTED — on {real_head}"], real_head, False,
+           0, "no ROUTED comment")
+    expect("--require-routed with a misplaced line: status and message unchanged (UNMEASURED)",
+           [summary_4030], real_head, True,
+           2, "no comment whose first line")
+    expect("labels passed in are used in the message",
+           [summary_4030], real_head, False,
+           1, "#issuecomment-9", labels=["https://example.invalid/pull/1#issuecomment-9"])
 
     try:
         verdict(["ROUTED — x"], "not-a-sha", False)
