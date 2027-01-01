@@ -484,7 +484,7 @@ Suspend workflow execution for a duration.
 
 | Param | Type | Description |
 |---|---|---|
-| `duration_ms` | `i64` | Sleep duration in milliseconds. On the component ABI this is a `u64`: a value above 2^63-1 is read as 2^63-1 (`saturateU64ToMs`) and clamped like any other huge duration, so the sleep suspends; it is not wrapped negative and completed at once (cleat#5182). **A sleep records no event, and a replay is served by the clock, not from a record**: a component run that slept on a `u64` above 2^63-1 under the old read completed at once and went on to record later events, and a replay of that history now meets a deadline about 100 years out at that sleep and suspends with those events unread. Such a run does not resume (C#'s `SleepMs(ulong)` accepts one; no other SDK in the tree passes one). |
+| `duration_ms` | `i64` | Sleep duration in milliseconds. On the component ABI this is a `u64`: a value above 2^63-1 is read as 2^63-1 (`saturateU64ToMs`) and clamped like any other huge duration, so the sleep suspends; it is not wrapped negative and completed at once (cleat#5182). **A sleep records no event, and a replay is served by the clock, not from a record**: a component run that slept on a `u64` above 2^63-1 under the old read completed at once and went on to record later events, and a replay of that history now meets a deadline about 100 years out at that sleep and suspends with those events unread. Such a run suspends for about 100 years instead of resuming (C#'s `SleepMs(ulong)` and Python's `sleep_ms(int)`, which hands any value through to the `u64` import, can each send one). |
 
 **Return packing:**
 
