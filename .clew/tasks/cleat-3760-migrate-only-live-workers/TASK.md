@@ -1,0 +1,26 @@
+cleat#3760: cleat-worker --migrate-only refuses to migrate while live workers show recent heartbeats, for stop-first releases
+
+Read cleat#3760 (the idea: a binary-level guard protects every deployment shape that runs `--migrate-only` before the workers — the Helm hook, `k8s/migrate-job.yaml`, the `migrate` service in `docker-compose.cluster.yml`, `ExecStartPre` in the systemd unit), cleat#3758 and D79 (why a stop-first upgrade must have every old worker stopped before migrating; the 0.5.x chart guard from #3758 was removed by #5391), `docs/operations/upgrading.md` (the stop-first procedure; the rolling design "a schema ahead of the binary starts" that a guard must NOT break for additive releases), `cmd/cleat-worker/config.go:605` (`--migrate-only` flag and its help), `cmd/cleat-worker/main.go:2169-2200` (the `migrating` block and the existing `pluginDatabasePreflight` precedent: refuse BEFORE the migrator changes anything), `engine/worker_registry.go` (`admin.workers`: worker_id, hostname, pid, started_at, last_heartbeat_at, address; rows deleted on a clean shutdown), the migration runner that `migrator.Run` uses and the migration set in `migrations/{postgres,mssql,mysql}/`, and `docs/operations/upgrading.md`'s stop-first sentences for the other shapes.
+
+**What the issue requires.**
+1. **A rule for which releases are stop-first** — from the migration set itself or a release marker, NOT from a version-number guess; without it the guard would break the documented rolling design for additive releases. Design it, say where it lives and why it fits.
+2. **A staleness threshold** so a crashed worker's old row does not block a migration forever, and an explicit override flag for an operator who knows.
+3. **All three dialects** (PostgreSQL, MySQL, SQL Server): the worker registry exists on all three; the guard cannot be PostgreSQL only.
+4. A standard-tier Go change in the migration path with a negative control (live workers present → refused, nothing migrated) and a known-positive (no live worker / stale-only rows / override flag → migrates).
+
+**For this task.** ONE PR to `develop`, READY, `Closes #3760`, branch `feature/cleat-3760-migrate-only-live-workers`:
+
+1. **The rule and the guard.** Implement the stop-first rule where the issue says it must come from (the migration set or a release marker) and the preflight in the `--migrate-only` path: with stop-first in effect, refuse (non-zero exit, clear message naming the live workers and the exact next step) while `admin.workers` shows workers whose `last_heartbeat_at` is newer than the staleness threshold; an additive release migrates as today. The staleness threshold and the override flag are named, documented in `--help` and `docs/operations/upgrading.md`; the override is explicit (e.g. `--allow-live-workers`) and is never the default.
+2. **Tests**, per dialect (the repo's dialect harness/testcontainers): (a) negative control — a fresh live worker row on a stop-first migration → `--migrate-only` refuses before anything changes, and the schema is unchanged; (b) known-positive — no live rows; only a stale row (older than the threshold); the override flag → migrates; (c) additive release → migrates with a live worker row present; (d) all three dialects run the negative control. Mutants: disable the preflight → the negative control fails; make the rule always stop-first → the additive case fails; restore.
+3. **Docs.** `docs/operations/upgrading.md` (the stop-first rule, the threshold, the override flag, the other deployment shapes now guarded by the binary); the `--migrate-only` help text in `cmd/cleat-worker/config.go`; `changelog.d/3760-*.md` if `scripts/check-changelog-fragments.py` requires a fragment (user-visible change).
+4. **Verify** (each command with its result line): the new/updated tests per dialect, the migration-path package tests (`go test ./cmd/cleat-worker -run …`, `./engine/...` as applicable — name them), the mutants, `make lint` (go vet and the parts triggered), `scripts/pre-push-guards.sh` for the changed paths (a migration or plugin/guard fragment if triggered: `scripts/skip-ledger.d/3760-*.md` when a conditional skip or fixture needs one), the changelog guard.
+5. **Not in scope:** changing any existing migration, the chart (`charts/cleat/**`, the 0.5.x guard is gone), the plugin migration path's own preflight beyond what the issue asks, D79's docs beyond the lines the guard changes.
+
+## Safety
+
+- **This machine is shared.** Never run `go clean -cache`/`-modcache`; never prune Docker or Go caches; never stop or remove a container you did not create; never delete files this task did not create. Check `/Users/Shared/localssd/rcownie/DISK-LOW` before heavy work. Kill only a process you started, by its pid.
+- Use your own `git worktree`; never force-push; never seek or print a credential. **Review phases read and think:** they start no container, run no test, no build and no benchmark, and do not check out the branch.
+
+PR: READY; `Closes #3760` on its own line; body: the rule designed and where it lives, the flag and threshold, each command with its result line (per dialect), per-claim status (READ / MEASURED / UNMEASURED), the mutants, Deviations (or none), Not done, containers created (or none).
+
+CONTRACT.md is binding and wins where this file and it disagree.
