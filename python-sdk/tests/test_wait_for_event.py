@@ -223,3 +223,30 @@ def test_an_interruption_with_a_signed_value_is_a_call_error(monkeypatch: pytest
             h.wait_for_event_ms("webhook", "claim", {}, ["event"], 1000)
         assert "non-negative" in str(exc.value)
         assert text in str(exc.value)
+
+
+def test_a_wait_outside_an_update_handler_never_uses_the_plain_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The routing record behind the conformance suite's Python plain-wait listing (cleat#5181).
+
+    Only a wait made inside an update handler reaches ``durable-wait-for-event``; every other call goes to
+    the resumable import, so the script guest (which has no handler that waits) cannot exercise the plain one.
+    """
+    old_calls: list = []
+    resumable_calls: list = []
+    monkeypatch.setattr(
+        _OLD,
+        lambda *a: (old_calls.append(a), "{}")[1],
+    )
+    monkeypatch.setattr(
+        _RESUMABLE,
+        lambda *a: (resumable_calls.append(a), "{}")[1],
+    )
+
+    h = HostCalls()
+    monkeypatch.setattr(h, "dispatch_updates", lambda: None)
+    assert h.wait_for_event_ms("webhook", "claim", {}, ["event"], 1000) == "{}"
+
+    assert old_calls == []
+    assert len(resumable_calls) == 1

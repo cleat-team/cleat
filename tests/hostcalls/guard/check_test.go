@@ -42,7 +42,7 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 	// Every row this batch wrote is required WITH its file; every other row is not required. Every K1 row is written now (fetch left the
 	// pending set when cleat#5166 landed, and side-effect when cleat#5169 gave Go and Python a direct write).
 	// The K2 waits: the six written are required with their files, and the two with no reachable binding are pending on the issue that says why
-	// (neither SDK dispatches core:cleat_wait_for_event, #5181; the resumable wait's slot and re-entry are unwritable, #5183). The set is closed in
+	// (Go never dispatches core:cleat_wait_for_event and Python only inside an update handler, #5181 and #5424; the resumable wait's slot and re-entry are unwritable, #5183). The set is closed in
 	// both directions, so a K2 row that is neither is a regression and not an unchecked row.
 	writtenK2 := map[string]bool{
 		"durable-sleep":              true,
@@ -53,7 +53,7 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 		"durable-await-promise":      true,
 	}
 	pendingK2 := map[string]string{
-		"durable-wait-for-event":           "#5181",
+		"durable-wait-for-event":           "#5424",
 		"durable-wait-for-event-resumable": "#5183",
 	}
 	// The K4 lifecycle calls: S4d wrote nine and cleat#5192 wrote the tenth (durable-defer-phase), so every K4 row is required with its file

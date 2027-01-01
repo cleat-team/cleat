@@ -133,7 +133,7 @@
         },
         "wit:durable-wait-for-event": {
           "status": "listed",
-          "reason": "pending: the call row has no cases (no public binding on Go or Python dispatches core:cleat_wait_for_event), and C#'s WaitForEvent (HostCalls.Wait.cs, cleat#5202) has none yet #5181"
+          "reason": "pending: Go never dispatches it (permanent, cleat#5181) and Python reaches it only inside an update handler, so the row has no cases; C#'s WaitForEvent (HostCalls.Wait.cs, cleat#5202) has no arm yet #5424"
         },
         "wit:durable-wait-for-event-resumable": {
           "status": "listed",
@@ -198,7 +198,8 @@
         "core:cleat_interrupt_requested": "permanent: optional soft-kill poll; no Go SDK binding, so Go keeps the hard kill",
         "core:cleat_json_parse": "permanent: Go uses encoding/json; the SDK exposes no JSONParse method",
         "core:cleat_json_stringify": "permanent: Go uses encoding/json; the SDK exposes no JSONStringify method",
-        "core:cleat_uuid": "permanent: HostCallsImpl.UUID derives it in Go from workflowID+seed via SHA-256, deterministic without a host call"
+        "core:cleat_uuid": "permanent: HostCallsImpl.UUID derives it in Go from workflowID+seed via SHA-256, deterministic without a host call",
+        "core:cleat_wait_for_event": "permanent: HostCallsImpl.WaitForEvent dispatches the resumable hook first and a compiled Go module always sets both hooks (wasm/usage.go pairs the two imports), so the plain import is never dispatched on a worker; pinned by wasm TestWaitForEventImportsBothWaitHooks (cleat#5181)"
       },
       "identities": {
         "core:cleat_acquire_lock": {
@@ -363,7 +364,7 @@
         },
         "core:cleat_wait_for_event": {
           "status": "listed",
-          "reason": "pending: no public binding on Go dispatches core:cleat_wait_for_event; the public WaitForEvent dispatches the resumable import first #5181"
+          "reason": "permanent: HostCallsImpl.WaitForEvent dispatches the resumable hook first and a compiled Go module always sets both hooks (wasm/usage.go pairs the two imports), so the plain import is never dispatched on a worker; pinned by wasm TestWaitForEventImportsBothWaitHooks (cleat#5181)"
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
@@ -573,7 +574,7 @@
         },
         "core:cleat_wait_for_event": {
           "status": "listed",
-          "reason": "pending: the call row has no cases (no public binding on Go or Python dispatches core:cleat_wait_for_event), and Java's waitForEvent has none yet #5181"
+          "reason": "pending: Go never dispatches it (permanent, cleat#5181) and Python reaches it only inside an update handler, so the row has no cases; Java's waitForEvent has no arm yet #5424"
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
@@ -758,7 +759,7 @@
         },
         "wit:durable-wait-for-event": {
           "status": "listed",
-          "reason": "pending: no public binding on Python dispatches durable-wait-for-event outside an update handler, which the runner does not execute #5181"
+          "reason": "pending: Python dispatches durable-wait-for-event only inside an update handler (host_calls.py wait_for_event_ms), which the script guest cannot script #5424"
         },
         "wit:durable-wait-for-event-resumable": {
           "status": "listed",
@@ -968,7 +969,7 @@
         },
         "core:cleat_wait_for_event": {
           "status": "listed",
-          "reason": "pending: the call row has no cases (no public binding on Go or Python dispatches core:cleat_wait_for_event), and Rust's wait_for_event has none yet #5181"
+          "reason": "pending: Go never dispatches it (permanent, cleat#5181) and Python reaches it only inside an update handler, so the row has no cases; Rust's wait_for_event has no arm yet #5424"
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
@@ -1205,7 +1206,7 @@
         },
         "core:cleat_wait_for_event": {
           "status": "listed",
-          "reason": "pending: no public binding dispatches core:cleat_wait_for_event outside an update handler, which the runner does not execute #5181"
+          "reason": "pending: TypeScript's plain wait has no script-guest arm, and Go never dispatches the import (permanent, cleat#5181) #5424"
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
