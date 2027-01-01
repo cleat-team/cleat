@@ -923,7 +923,12 @@ tier2:
         of the 160 tests finished in the five where they were counted) and 53091343532
         (complete, 599.80 s, 160 of 160); re-derive each with `gh run download <id> -R cleat-team/cleat
         -p 'tier2-gate-*'`, then read the tests/csharp package-level (no Test field) event's
-        Elapsed in tier2-gate.json; artifacts expire, so the run ids are the durable record.
+        Elapsed in tier2-gate.json. The uncut duration (~670-780 s, the basis for the 20m
+        headroom) is DERIVED, for each of the five cut runs whose tests were counted: that
+        run's Elapsed plus the per-test Elapsed, read from the complete run 53091343532, of
+        every test the cut run has no result for (674-781 s across the five). Artifacts are
+        kept 30 days (retention-days: 30 in tier2-gate.yml, so about 2027-01-31); after that
+        the ids re-derive nothing, and the per-run table is in the body of PR #5426.
         A package that hits the timeout now FAILS the gate,
         and `scripts/tier2-gate.sh --self-test` (run by the Tier 2 Gate job) refuses an edit that
         drops the flag, lowers the default below 20m, or stops checking for timeouts), and the NON-required workflow

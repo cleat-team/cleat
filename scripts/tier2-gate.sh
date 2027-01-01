@@ -63,6 +63,10 @@ FAILED=0
 # with 123-146 of its 160 top-level tests finished (the issue measured 483 s of work
 # before #5421 added ~46 s of tests that run last; the missing tests' own timings put an
 # uncut run at ~670-780 s). The one complete run passed all 160 at 599.80 s.
+# The seven run ids and the `gh run download` command that re-derives each figure are in
+# tiers.yaml, in the C# entry's `why` ("Where its tests live"). The ~670-780 s is DERIVED
+# there too: per cut run, its package Elapsed plus the per-test Elapsed (taken from the
+# complete run) of every test the cut run has no result for, 674-781 s over five runs.
 #
 # Why that read green: `go test -json` reports a timeout as an output event
 # `panic: test timed out after <d>` (attributed to the test in flight) plus a
