@@ -4,102 +4,99 @@
 
 Base `develop`, after `cleat-5424-wfe-foundation-python-rust` has merged. One PR, READY, branch `feature/cleat-5424-wfe-ts-resumable`. The body says `Part of #5424` and never `Closes`.
 
-Budget: about 2-3 h (one TypeScript leg, a mutant, and the ABI.md record if the route needs it).
+Budget: about 1.5-2.5 h (one TypeScript leg with the arm, then one more without it on route B, plus the mutants).
 
 ## Consumes from the foundation
 
 - The `pollingOps` entry `typescript: wait_for_event_resumable`.
-- TypeScript's plain identity, already a permanent departure: the inventory listing, `expected_unsupported`, `permanentFor`, and `wait_for_event` in TypeScript's `NoArm` list.
+- TypeScript's plain identity, already recorded as a permanent departure: the inventory listing, `expected_unsupported`, `permanentFor`, and both plain ops in TypeScript's `NoArm` list.
 - The blank line after TypeScript's `NoArm` entry.
-- The shared timeout issue number: the `issue` of the foundation's Rust `wfer/*-timeout-core` entries in `known-failures.json` on `develop`. This is the same command as in the Java contract:
+- The shared timeout issue, which the foundation files. Find it by its exact title:
 
-      git show origin/develop:tests/hostcalls/known-failures.json | python3 -c 'import json,sys; print(sorted({e["issue"] for e in json.load(sys.stdin)["entries"] if e["sdk"]=="rust" and "-timeout-core" in e["case"]}))'
+      gh issue list --search 'in:title "wait-for-event: core-ABI SDKs disagree with Go"' --state all --json number,title
 
-  - If it prints `[]`, search (`gh issue list --search "wait-for-event timeout core" --state all`).
-  - File an issue only if none exists. If the token cannot create issues, escalate.
+  If the search finds zero or several matches, escalate. **This child never files the shared issue.**
+
+## Why this child has two routes, and why neither records a known failure
+
+- **TypeScript is tier 1** (`tiers.yaml:522`). The design lets a tier-1 SDK carry a known failure only for "a recorded departure … produced by the engine" (`docs/design/cross-sdk-conformance.md` §7.5, the "Tier 1." bullet; `tiers.yaml:79-87` states the same carve-out).
+- tiers.yaml's record of TypeScript's promotion rests on the ledger holding no TypeScript entry (`tiers.yaml:433-435`).
+- The departures expected here are produced by the SDK, not the engine (READ, `groups/plugins.ts:160-166`):
+  - TypeScript refuses a negative timeout with its own text, where the core half wants `rounds to 0ms`;
+  - it dispatches a zero timeout, where the core half wants empty brackets.
+- So a TypeScript entry for them is not allowed, even though the guard checks only the issue token on the cited ABI.md line (`guard/ledger.go:148-166`).
+- **Round 2's ABI.md route (old D4) is withdrawn.** This child edits neither `ABI.md` nor `known-failures.json`.
+- A case change cannot state both behaviours (the schema splits only by ABI; there is no `only_sdk`). A binding change is wait semantics, which TASK.md §5 rules out. So TypeScript gets no arm while a tuple departs.
 
 ## Delivers
 
-1. **Op-table row** in the TypeScript block of `runner/optable.go`: `{Op: "wait_for_event_resumable", Method: "waitForEvent"}`.
-   - Remove `"wait_for_event_resumable"` from TypeScript's `NoArm` list, and its sentence from the comment (`optable.go:412-415` at base).
-   - **Keep `"wait_for_event"`** and its permanent reason.
-   - `TestArmImportsDropsExactlyTheNoArmIdentities` (`optable_test.go:429`) must stay green.
-2. **Guest arm** in `tests/hostcalls/testdata/guests/typescript/workflow.ts`, in `dispatch` (`:146`):
-   - Call `await ctx.waitForEvent(plugin, function, names, { input, timeoutMs })` (`groups/plugins.ts:123,157`).
-   - `input` must be the PARSED case text. The SDK encodes `opts.input` itself (`:171`), so passing the raw `"{}"` would send `"\"{}\""`.
-   - The outcome is the value the SDK returns, already parsed (`:199`).
-   - `TestOpTableTypeScriptRowsAreTheGuestsArms` (`optable_test.go:261`) must pass.
-   - No plain arm (Deviation D2).
-3. **Inventory** (TypeScript block):
-   - `core:cleat_wait_for_event_resumable` becomes `covered`; delete its `expected_unsupported` entry on BOTH routes below.
-     - READ: once the arm exists, its tuples no longer read `unsupported`. The runner (`runner/leg.go:1849-1862`) and `CheckResults` (`guard/check.go:306-313`) both report a kept entry as `stale: … delete the expected_unsupported entry`.
-     - So a kept entry cannot land beside the arm.
-   - Add `ambient.in_step` for `wait_for_event_resumable`: `@durable-complete-update`, with the pattern `(target code=9 (@durable-complete-update)*)* target`, as Go and Python have it. If the TypeScript run shows no completion inside the step, omit it and say so.
-4. **Timeout departures: the route is decided now** (Deviation D4; the coordinator ratifies it with this DAG).
-   - **Why departures are expected (READ).** The resumable file's core halves assert Go's pre-host refusal: `rounds to 0ms`, with empty brackets. TypeScript departs on both:
-     - it refuses a negative timeout with its own text, before any dispatch (`groups/plugins.ts:160-166`);
-     - it dispatches a zero one, which the host then times out.
-   - **Why a case change cannot fix it (READ).** The case schema splits only by ABI. There is no `only_sdk`. So Go's core behaviour and TypeScript's cannot both be stated.
-   - **Why the binding is not changed.** That would be the wait semantics, which TASK.md §5 rules out of scope.
-   - **The route: an ABI.md-recorded departure.** TypeScript is tier 1 (`tiers.yaml:522`), so a known failure must cite an `ABI.md` line that carries the issue token (`guard/ledger.go:148-166`). For each departing tuple:
-     1. Append one sentence to an existing line of ABI.md §2.61 (from `ABI.md:2354`). It says what TypeScript does at a zero and at a negative timeout, and names the shared issue as `#<n>`. The `timeout_ms` row at `:2367` is the natural line.
-        - **The edit is line-neutral.** Append to the line; never insert one. ABI.md line numbers are cited across the tree (for example `ABI.md:714` in `known-failures.json`).
-        - Check: `git diff --stat ABI.md` shows equal insertions and deletions, and `git diff -U0 ABI.md | grep -c '^@@'` is 1.
-     2. Add a `known-failures.json` entry at the END of `entries`, with `issue` and `abi_cite: "ABI.md:<line>"`.
-   - **`max` is UNMEASURED.** `9223372036854775807` parses to a JS number that passes the finite check and is expected to saturate at the host. If it departs, record it the same way.
-   - If NO tuple departs, there is no ABI.md edit and no entry. Say so.
-5. **The promotion control** (`tests/hostcalls/guard/promotion_test.go:108-130`).
-   - Today the test requires every non-Go tier-1 SDK to carry an unmet PENDING clause.
-   - After item 3, TypeScript has no K1-K4 pending identity: its #4193 rows are K5, and the pending clause skips K5 (`guard/promotion.go:176-178`). So the test goes red, and its own message says to update it in the PR that made it so.
-   - Edit it so that:
-     - **Python** stays the pending-clause control: blocked, with `ClausePending` unmet on its #5185 identities, and counted in `blocked`.
-     - **TypeScript** asserts exactly what this PR produces:
-       - if item 4 recorded no entry, `assertPromotable(t, bar)`, as Go is;
-       - if it recorded entries, `bar.Promotable == false` with `ClauseKnownFailure` unmet, `ClausePending` met, and the unmet entries naming the recorded `wfer/*-timeout-core` cases.
-     - Rewrite the comment at `:101-110` to say which of the two.
-   - `blocked == 0` still fails the test, so the control never goes empty.
+1. **Measure first, with the arm in place.**
+   - Add the op row `{Op: "wait_for_event_resumable", Method: "waitForEvent"}` in the TypeScript block of `runner/optable.go`.
+   - Remove `"wait_for_event_resumable"` from TypeScript's `NoArm` list.
+   - Add the arm in `tests/hostcalls/testdata/guests/typescript/workflow.ts`, in `dispatch` (`:146`):
+     - call `await ctx.waitForEvent(plugin, function, names, { input, timeoutMs })` (`groups/plugins.ts:123,157`);
+     - `input` must be the PARSED case text. The SDK encodes `opts.input` itself (`:171`), so passing the raw `"{}"` would send `"\"{}\""`;
+     - the outcome is the value the SDK returns, already parsed (`:199`).
+   - Delete the resumable `expected_unsupported` entry; otherwise the run reports it stale (`runner/leg.go:1849-1862`).
+   - Run the TypeScript leg (Verification), and record every resumable tuple's status and, for a failure, its failed set `F`.
+2. **Route A: no resumable tuple departs.** Land the state from item 1:
+   - the row and the arm;
+   - `NoArm` keeps both plain ops, and the comment loses its resumable sentence (`optable.go:412-415`);
+   - `core:cleat_wait_for_event_resumable` becomes `covered`, with the `expected_unsupported` entry deleted;
+   - `ambient.in_step` for `wait_for_event_resumable`: `@durable-complete-update`, with the pattern `(target code=9 (@durable-complete-update)*)* target`, as Go and Python have it. If the run shows no completion inside the step, omit it and say so.
+   - `TestOpTableTypeScriptRowsAreTheGuestsArms` (`optable_test.go:261`) and `TestArmImportsDropsExactlyTheNoArmIdentities` (`:429`) must stay green.
+3. **Route B: any resumable tuple departs** (expected by READ: `wfer/zero-timeout-core` and `wfer/negative-timeout-core`). Land **without** the arm:
+   - Revert item 1's row, arm and `NoArm` removal. `TestOpTableTypeScriptRowsAreTheGuestsArms` pins that the guest has no `case` for a `NoArm` op, so the arm cannot stay behind.
+   - Keep the `expected_unsupported` entry. Re-point both it and the inventory listing from #5424 to the shared issue. They must cite the same issue (`guard/check.go:232`).
+   - The new reason says what departs, as measured: for example, `pending: TypeScript refuses a negative timeout with its own text and dispatches a zero one, where the core halves assert Go's pre-host refusal; an SDK-produced departure cannot be a tier-1 known failure (design 7.5) #<shared issue>`.
+   - Re-point the `NoArm` comment's `(cleat#5424)` to the shared issue.
+   - Put each departing tuple's measured `F` in the PR body, so the shared issue's owner has the evidence.
+   - A departure in `wfer/update-inside-slice` or `wfer/update-at-slice-expiry` is not a timeout departure: TypeScript's code-9 loop uses `dispatchResumeThen` (`groups/plugins.ts:185-196`). Stop and escalate with the tuple rather than filing it under the timeout issue.
+4. **The promotion control** (`tests/hostcalls/guard/promotion_test.go:108-130`).
+   - **Route B:** TypeScript keeps a `listed pending` K2 identity, which is not skipped (`guard/promotion.go:164-180`), so `ClausePending` stays unmet and the test stays green as written. Edit only its comment, to name the new issue.
+   - **Route A:** TypeScript has no K1-K4 pending identity left (its #4193 rows are K5, skipped at `promotion.go:176-178`), so the test goes red, and its message says to update it in the PR that made it so. Edit it:
+     - Python stays the pending-clause control: blocked, with `ClausePending` unmet on its #5185 identities, and counted in `blocked`;
+     - TypeScript asserts exactly what `PromotionBar` returns on this PR's tree: `assertPromotable` if it is promotable, otherwise the unmet clauses it names;
+     - `blocked == 0` still fails, so the control never goes empty.
 
 ## Files
 
-- `tests/hostcalls/runner/optable.go` (TypeScript block and TypeScript's `NoArm` entry)
-- `tests/hostcalls/testdata/guests/typescript/workflow.ts`
-- `tests/hostcalls/inventory.json` (TypeScript block)
-- `tests/hostcalls/guard/promotion_test.go` (item 5)
-- `tests/hostcalls/known-failures.json` (END of `entries`; only on the departure route)
-- `ABI.md` (one line-neutral append in §2.61; only on the departure route). This file is outside the parent contract's list: Deviation D4.
-- `packages/cleat-ts/groups/plugins.ts`: only if a binding defect blocks the arm. Then it gets a `changelog.d/5424-typescript-*.md` fragment.
+- `tests/hostcalls/runner/optable.go` (the TypeScript block and TypeScript's `NoArm` entry)
+- `tests/hostcalls/testdata/guests/typescript/workflow.ts` (route A only)
+- `tests/hostcalls/inventory.json` (the TypeScript block)
+- `tests/hostcalls/guard/promotion_test.go` (item 4)
+- `packages/cleat-ts/groups/plugins.ts`: only if a binding defect other than the timeout policy blocks the arm. Then add a `changelog.d/5424-typescript-*.md` fragment.
 - **Not:**
+  - `ABI.md` and `known-failures.json`;
   - the case files;
-  - `templates.go`, except TypeScript's own `pollingOps` line if the first run disproves it (state it as a finding);
+  - `templates.go`, except TypeScript's own `pollingOps` line if the first run disproves it (state that as a finding);
   - other `guard/` files.
 
 ## Coupling
 
-- `cleat-5424-wfe-csharp-arms`: MEDIUM.
-  - The two `NoArm` edits are separated by the foundation's blank line.
-  - C# inserts its `known-failures.json` entries before its `await-child` pair, and this child appends after that pair, so one two-entry pair of about 44 lines separates the two hunks.
-- `cleat-5424-wfe-java-resumable`: MEDIUM. Disjoint blocks; Java inserts before the csharp entries.
+- `cleat-5424-wfe-csharp-arms`: MEDIUM. The two `NoArm` edits are separated by the foundation's blank line.
+- `cleat-5424-wfe-java-resumable`: MEDIUM. The blocks are disjoint.
 - `cleat-5424-wfe-close`: consumes this child.
 
 ## Verification
 
 - **Database.** None (`runner/doc.go:24`); no container.
-- **Guard and runner tests.** `go test ./tests/hostcalls/... -count=1 -json`. Test-level and package-level fail events must both be 0. This includes `TestPromotionBarRealTreeIsBlocked` and the ledger check.
-- **TypeScript leg (the real cell, the merge gate).** `CLEAT_HOSTCALLS_SDK=typescript CLEAT_REQUIRE_TOOLCHAINS=typescript go test -count=1 -json -timeout 60m ./tests/hostcalls/...`.
-  - Every resumable tuple must pass, or read as its recorded entry.
-  - Watch `wfer/update-inside-slice` and `wfer/update-at-slice-expiry`: TypeScript's code-9 loop uses `dispatchResumeThen` (`groups/plugins.ts:185-196`). A departure there is not a timeout departure. Stop and escalate with the tuple; do not record it under the timeout issue.
-- **Mutants.** Each must be red for the stated reason. Restore it, check the restore by content, and re-run green.
-  - (a) Drop the `case`: the resumable tuples read `unarmed`, and `TestOpTableTypeScriptRowsAreTheGuestsArms` goes red.
-  - (b) On the departure route, change the `abi_cite` to a line without the token: the ledger check names "not a recorded departure".
-  - (c) Restore the pending-clause assertion for TypeScript: `TestPromotionBarRealTreeIsBlocked` goes red with its message.
-- **Lint and changelog.** `make lint`, `make guards`, `python3 scripts/check-changelog-fragments.py --base origin/develop --body-file <body>` (tests and ABI.md text only: `no-changelog:`), `python3 scripts/sdk-host-call-coverage.py --check` (it reports TypeScript as `n/a`).
-- **Sacrifice order.** At 2 h, drop mutant (c) to a reading of the test diff. Never drop the leg, the guard tests, or mutant (a).
+- **Guard and runner tests.** Run `go test ./tests/hostcalls/... -count=1 -json`. Test-level and package-level fail events must both be 0, including `TestPromotionBarRealTreeIsBlocked`.
+- **TypeScript leg (the real cell, and the merge gate).** Run `CLEAT_HOSTCALLS_SDK=typescript CLEAT_REQUIRE_TOOLCHAINS=typescript go test -count=1 -json -timeout 60m ./tests/hostcalls/...`.
+  - Run it once with the arm (item 1).
+  - On route B, run it again on the landed tree: the resumable tuples must read `unsupported`.
+- **Mutants.** Each must go red for the stated reason. Restore it, check the restore by content, and re-run green.
+  - Route A (a): drop the `case`. The resumable tuples read `unarmed`, and `TestOpTableTypeScriptRowsAreTheGuestsArms` goes red.
+  - Route A (b): restore the pending-clause assertion for TypeScript. `TestPromotionBarRealTreeIsBlocked` goes red with its message.
+  - Route B (c): make the `expected_unsupported` reason cite a different issue from the listing. The guard names "expected gap does not match the inventory" (`check.go:232`).
+- **Lint and changelog.** Run `make lint` and `make guards`. Run `python3 scripts/check-changelog-fragments.py --base origin/develop --body-file <body>`; tests only, so the body takes `no-changelog:`. Run `python3 scripts/sdk-host-call-coverage.py --check`, which reports TypeScript as `n/a`.
+- **Sacrifice order.** At 2 h, drop route A's mutant (b) to a reading of the test diff. Never drop the leg runs, the guard tests, or the one mutant of the route taken ((a) or (c)).
 
 ## Not in scope
 
-A TypeScript plain arm (permanent); engine semantics; any other ABI.md text; other SDKs; the docs.
+A TypeScript plain arm (permanent); any TypeScript known-failure entry; ABI.md; engine semantics and the TypeScript timeout policy; other SDKs; the docs.
 
 ## PR body and safety
 
-- As the parent contract requires: per-claim status, each command with its result line, the mutants, Deviations (D2, and D4 with the ABI.md line), Not done, containers (none).
+- As the parent contract requires: per-claim status, each command with its result line, which route was taken and why (the measured statuses), the mutants, the Deviations (D2; D4 on route B), Not done, and containers (none).
 - Public wording. `Signed-off-by:`. Check DISK-LOW. Never merge on red.
