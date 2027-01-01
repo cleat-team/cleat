@@ -35,6 +35,9 @@ var permanentFor = map[string]map[string]string{
 		"core:cleat_json_stringify":      "wasm/hostfunctions_completeness_test.go:46",
 		"core:cleat_interrupt_requested": "wasm/hostfunctions_completeness_test.go:40",
 		"core:cleat_fetch":               "wasm/hostfunctions_completeness_test.go:49",
+		// The plain wait is never dispatched from a Go module: the adapter sets both hooks and HostCallsImpl.WaitForEvent takes the resumable one first.
+		// The cite is the assertion that the build pairs the two imports, not a comment in runtime_signals.go, so it fails the day that stops being true.
+		"core:cleat_wait_for_event": "wasm/wait_for_event_hooks_test.go:13",
 	},
 	// TypeScript's permanent identities. interrupt_requested: the plugin's own interrupt handler polls it and no `__cleat_*` global does, so there is
 	// no binding to measure; the cite is the host-calls.json line that records the export unbound. The other five (cleat#5200, #5201, #5239) are
@@ -424,7 +427,7 @@ func (v *violations) checkCovered(t Tree, index indexedCalls, sdkName string, sd
 		return
 	}
 	for _, outcome := range file.Requires {
-		if sdk.ABI == Core && outcome == "D0.registration" {
+		if sdk.ABI == Core && componentOnly(outcome) {
 			continue
 		}
 		var known, missing, noEvidence []string

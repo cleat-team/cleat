@@ -1072,6 +1072,12 @@ func readU64Arg(args *C.wasmtime_component_val_t, i int, nargs C.size_t) uint64 
 	return uint64(C.component_val_get_u64(a))
 }
 
+// readU64MsArg is readU64Arg for a millisecond timeout the guest supplies as a u64 (a wait's timeout): a value above 2^63-1 reads as 2^63-1, not as
+// a negative int64 that every wait takes to mean "do not wait" (cleat#5182, saturateU64ToMs). It is for the four wait imports and sleep only.
+func readU64MsArg(args *C.wasmtime_component_val_t, i int, nargs C.size_t) int64 {
+	return saturateU64ToMs(readU64Arg(args, i, nargs))
+}
+
 // readBoolArg returns the i-th argument as a bool, or false if out of range or
 // not a bool. false is the safe default for the one call that reads it:
 // durable-defer-phase turning the phase OFF cannot make a defer body's call look

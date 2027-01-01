@@ -14,8 +14,8 @@ import (
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"
 )
 
-// wakeKeySettles is the closed set of `wake` block keys, and the seed kind each settlement names. `deliver_signal` and `advance_clock` are not
-// settlements of a seed: a signal is not seeded (`host.signals.deliveries` and the wake are its two sources) and the clock is the runner's. The
+// wakeKeySettles is the closed set of `wake` block keys, and the seed kind each settlement names. `deliver_signal`, `enqueue_update` and `advance_clock` are not
+// settlements of a seed: a signal is not seeded (`host.signals.deliveries` and the wake are its two sources), an update request is queued by the wake, and the clock is the runner's. The
 // design's replay table (cross-sdk-conformance.md §3.5) names the four expectations; the key set is the contract's and is what S4c writes against.
 var wakeKeySettles = map[string]string{
 	"complete_child":  "child",
@@ -25,6 +25,39 @@ var wakeKeySettles = map[string]string{
 	// free_lock is named for what the RUNNER does (frees a seeded key), not for a guest call: `release_lock` is already the step op of
 	// durable-release-lock, and a wake block that said it would read as the guest releasing.
 	"free_lock": "lock",
+}
+
+// wakeUpdate is one request of an `enqueue_update` wake key: an update request the runner queues between the fresh run and the replay, so the replay
+// meets a pending update that the fresh run's own poll did not (cleat#5183). RequestID and Name are required; the payload is the request's own text.
+type wakeUpdate struct {
+	RequestID string `json:"request_id"`
+	Name      string `json:"name"`
+	Payload   string `json:"payload"`
+}
+
+// parseWakeUpdates reads an enqueue_update value, a single object or a list of them, strictly (the settlements' shape, read off the first byte).
+func parseWakeUpdates(raw json.RawMessage) ([]wakeUpdate, error) {
+	var list []wakeUpdate
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) != 0 && trimmed[0] == '[' {
+		if err := strictJSON(raw, &list); err != nil {
+			return nil, fmt.Errorf("wake enqueue_update: %w", err)
+		}
+	} else {
+		var one wakeUpdate
+		if err := strictJSON(raw, &one); err != nil {
+			return nil, fmt.Errorf("wake enqueue_update: %w", err)
+		}
+		list = []wakeUpdate{one}
+	}
+	if len(list) == 0 {
+		return nil, fmt.Errorf("wake enqueue_update: the list is empty, so it queues nothing")
+	}
+	for _, u := range list {
+		if strings.TrimSpace(u.RequestID) == "" || strings.TrimSpace(u.Name) == "" {
+			return nil, fmt.Errorf("wake enqueue_update: an update needs a request_id and a name (got request_id %q, name %q), and a request with neither is not one the engine can complete", u.RequestID, u.Name)
+		}
+	}
+	return list, nil
 }
 
 // wakeSettlement is one object of a settlement list. The guard's wakeSettlements reads the same `name`, and the contract pins the same
@@ -164,7 +197,7 @@ func (e *Env) runWakeRules(ctx context.Context, c guard.Case, steps []guard.Step
 }
 
 // validateWake checks the wake block against the case's seeds and returns the clock offset it asks for. Every key must be one the runner has; a
-// settlement must name a seed the case declared, of the kind the key settles; deliver_signal must carry a name; advance_clock must carry a
+// settlement must name a seed the case declared, of the kind the key settles; deliver_signal must carry a name; enqueue_update must carry a request_id and a name; advance_clock must carry a
 // non-negative ms.
 func validateWake(wake map[string]json.RawMessage, seeds []SeedSpec) (int64, error) {
 	var clockMs int64
@@ -202,6 +235,10 @@ func validateWake(wake map[string]json.RawMessage, seeds []SeedSpec) (int64, err
 			if strings.TrimSpace(d.Name) == "" {
 				return 0, fmt.Errorf("wake deliver_signal: name is empty, and a delivery with no name wakes nothing")
 			}
+		case "enqueue_update":
+			if _, err := parseWakeUpdates(raw); err != nil {
+				return 0, err
+			}
 		case "advance_clock":
 			var a struct {
 				Ms int64 `json:"ms"`
@@ -214,7 +251,7 @@ func validateWake(wake map[string]json.RawMessage, seeds []SeedSpec) (int64, err
 			}
 			clockMs = a.Ms
 		default:
-			return 0, fmt.Errorf("wake %q is not a wake key (complete_child, fail_child, resolve_promise, reject_promise, free_lock, deliver_signal, advance_clock)", key)
+			return 0, fmt.Errorf("wake %q is not a wake key (complete_child, fail_child, resolve_promise, reject_promise, free_lock, deliver_signal, enqueue_update, advance_clock)", key)
 		}
 	}
 	return clockMs, nil
@@ -315,6 +352,19 @@ func applyWake(wake map[string]json.RawMessage, st *stores, caseID string, clock
 			// the replay's await finds it where a queued delivery is found. A case that also lists it under host.signals.deliveries delivers it
 			// twice, and the guard cannot warn: the two halves' deliveries are the case's to keep apart.
 			st.Signals.Deliver(d.Name, d.Payload)
+		case "enqueue_update":
+			updates, err := parseWakeUpdates(wake[key])
+			if err != nil {
+				return err
+			}
+			if st.Updates == nil {
+				return fmt.Errorf("wake enqueue_update: the case selects no update store (host.stores: [\"update\"]), so the request would be queued nowhere")
+			}
+			// After the fresh run, so the fresh run's own poll found nothing and the replay's is the first to meet the request: that ordering is the
+			// whole reason the key exists (check I needs an update that arrives after the wait began).
+			for _, u := range updates {
+				st.Updates.Enqueue(u.RequestID, u.Name, u.Payload)
+			}
 		case "advance_clock":
 			// The clock is Input.WakeMs, set by runWake from validateWake's answer; there is nothing to write here.
 		}

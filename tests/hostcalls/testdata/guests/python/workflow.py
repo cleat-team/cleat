@@ -385,6 +385,18 @@ def _dispatch(h, state, step, path):
             "kind": "ok",
             "value": _document({"name": result.name, "payload": result.payload}),
         }
+    if op == "wait_for_event_resumable":
+        # wait_for_event_ms, the millisecond form: outside an update handler it dispatches durable-wait-for-event-resumable (host_calls.py), the one
+        # import the script guest can reach; the plain one is reached only inside a handler (cleat#5181).
+        return _ok_document(
+            h.wait_for_event_ms(
+                _string(h, state, step, "plugin", ""),
+                _string(h, state, step, "function", ""),
+                _string(h, state, step, "input", ""),
+                _strings(h, state, step, "names"),
+                _int(h, state, step, "timeout_ms", 0),
+            )
+        )
     if op == "await_child":
         return _ok(h.await_child(_string(h, state, step, "run_id", "")))
     if op == "await_all_children":

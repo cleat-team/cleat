@@ -29,6 +29,26 @@ func clampGuestMs(ms int64) int64 {
 	return ms
 }
 
+// saturateU64ToMs reads a component ABI's u64 millisecond count as an int64 without wrapping: a value above math.MaxInt64 is math.MaxInt64, the largest wait an
+// int64 can carry, and not a negative number that every caller reads as "do not wait" (cleat#5182). The core ABI's argument is an i64 and cannot exceed it.
+// Nothing at or below MaxInt64 changes. It is saturation and not clampGuestMs, whose 100-year bound belongs to the waits' own arithmetic.
+func saturateU64ToMs(u uint64) int64 {
+	if u > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(u)
+}
+
+// saturatingDeadlineMs is now+timeout, or math.MaxInt64 when the sum would pass it (cleat#5182). A deadline that wrapped negative is not "a long time
+// from now": it is packed as the resume deadline a u64 cannot lower, and the carried-deadline checks read it as "took nothing". A sum that did not
+// overflow is returned exactly as `now + timeout` computed it.
+func saturatingDeadlineMs(now, timeout int64) int64 {
+	if now > 0 && timeout > math.MaxInt64-now {
+		return math.MaxInt64
+	}
+	return now + timeout
+}
+
 // guestMsDuration is clampGuestMs as a Duration, which is the only form in which a guest's milliseconds may meet time.Millisecond.
 func guestMsDuration(ms int64) time.Duration {
 	return time.Duration(clampGuestMs(ms)) * time.Millisecond

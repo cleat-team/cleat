@@ -88,6 +88,14 @@ func (v *violations) caseTargets(label string, row CallRow, c Case, index indexe
 				delete(targets, abi)
 			}
 		}
+	} else if c.OnlyABI != nil && componentOnlyCase(c) {
+		// A case whose every credit is one a core SDK has no tuple for (componentOnlyOutcomes) is the same kind of narrowing as the d0reg tuple's: the
+		// call table cannot bear it out, because the reason is the outcome and not an op. It is admitted and narrowed to the component ABI.
+		for abi := range targets {
+			if !declared[abi] {
+				delete(targets, abi)
+			}
+		}
 	} else if c.OnlyABI != nil {
 		if len(targets) == initialCount {
 			v.add("%s: only_abi is redundant; all ops target every ABI of the call", label)
@@ -99,6 +107,33 @@ func (v *violations) caseTargets(label string, row CallRow, c Case, index indexe
 		}
 	}
 	return targets
+}
+
+// componentOnlyOutcomes is the outcomes that exist on the component ABI only, each with the reason (design section 3.3). A core SDK has no tuple for
+// one, so the three places that require every required outcome to be credited on every ABI read this table instead of naming an outcome:
+// ExpectedSet, the cases check and the covered check. A case whose credits are all in it may declare `only_abi: [component]` with no split.
+var componentOnlyOutcomes = map[string]string{
+	"D0.registration": "a registration is never the stop point on a core module (engine/stop_at_last_stoppable.go:144-148)",
+	"L.timeout.wrap":  "a component timeout is a u64 and a core one an i64, so a value above 2^63-1 has no core spelling (cleat#5182)",
+}
+
+func componentOnly(outcome string) bool {
+	_, ok := componentOnlyOutcomes[outcome]
+	return ok
+}
+
+// componentOnlyCase says whether a case is narrowed to the component ABI by what it credits rather than by its ops: exactly `only_abi: [component]`,
+// no split, and every credit in componentOnlyOutcomes. A case that also credits an outcome a core SDK has is judged as any other only_abi.
+func componentOnlyCase(c Case) bool {
+	if c.OnlyABI == nil || c.OnlyABI.Split != "" || len(c.OnlyABI.ABIs) != 1 || c.OnlyABI.ABIs[0] != Component || len(c.Credits) == 0 {
+		return false
+	}
+	for _, credit := range c.Credits {
+		if !componentOnly(credit.Outcome) {
+			return false
+		}
+	}
+	return true
 }
 
 func scaffoldMode(mode Mode) bool {

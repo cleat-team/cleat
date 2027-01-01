@@ -425,7 +425,7 @@
       "ops": ["wait_for_event"],
       "step": null,
       "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/wait_for_event.go:139"},
-      "cases": "pending: no public binding on Go or Python dispatches core:cleat_wait_for_event #5181"
+      "cases": "pending: Go never dispatches it (declared permanent, cleat#5181); Python reaches it only inside an update handler the script guest cannot script #5424"
     },
     {
       "call": "durable-wait-for-event-resumable",
@@ -433,8 +433,8 @@
       "identities": {"wit": "durable-wait-for-event-resumable", "core": "cleat_wait_for_event_resumable"},
       "ops": ["wait_for_event_resumable"],
       "step": "wait_for_event_resumable",
-      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/wait_for_event_interrupt.go:131"},
-      "cases": "pending: its inline gate precedes its claimed step and no code-9 re-entry is reachable #5183"
+      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/wait_for_event.go:139"},
+      "cases": "required"
     },
     {
       "call": "durable-workflow-id",

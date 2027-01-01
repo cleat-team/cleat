@@ -332,16 +332,20 @@ func (h *HostCallsImpl) DurableAwaitSignals(signalNames []string, timeoutMs int6
 // dispatches on entry, after the claim and before its wait, so there an update that arrived
 // during a wait can be handled before this method returns.
 func (h *HostCallsImpl) WaitForEvent(pluginName, functionName, inputJSON string, signalNames []string, timeout time.Duration) (string, error) {
-	h.DispatchUpdates() // dispatch point; see DispatchUpdates
 	// Guard the CONVERTED value, not the Duration -- the same defect cleat#1331
 	// fixed for AwaitSignals: every value in (0, 1ms) truncates to 0, and a 0ms
 	// budget has no deadline to expire.
+	//
+	// BEFORE the dispatch point, and on purpose (cleat#5183): a refused argument must not run an update handler as a side effect on its way to the
+	// error, and the poll lands inside the call's own step bracket, which the conformance suite reads as the SDK having reached the host. Python
+	// validates first for the same reason (host_calls.py, wait_for_event_ms).
 	ms := timeout.Milliseconds()
 	if ms <= 0 {
 		return "", fmt.Errorf("WaitForEvent: a timeout of %s rounds to 0ms, and the durable wait has "+
 			"millisecond resolution -- a 0ms wait has no deadline to expire, so it would never "+
 			"return. Use at least 1ms.", timeout)
 	}
+	h.DispatchUpdates() // dispatch point; see DispatchUpdates
 	if h.waitForEventResumable != nil {
 		// The host returns "interrupted" when an update is pending at a wake: this dispatches it (a poll at the real frontier) and calls again with the ORIGINAL
 		// deadline and the next attempt. A host that never interrupts makes this one call.

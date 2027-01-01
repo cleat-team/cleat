@@ -392,3 +392,46 @@ func TestWakeCaseInTheTreeCheck(t *testing.T) {
 		}
 	}
 }
+
+// TestWakeEnqueueUpdateQueuesAfterTheFreshRun: `enqueue_update` (cleat#5183) is the runner's act between the halves. It needs the update store, a request_id
+// and a name, and the request it queues is in the store the replay reads and not in one the fresh run saw.
+func TestWakeEnqueueUpdateQueuesAfterTheFreshRun(t *testing.T) {
+	wake := map[string]json.RawMessage{"enqueue_update": json.RawMessage(`{"request_id":"r1","name":"bump","payload":"{}"}`)}
+	if _, err := validateWake(wake, nil); err != nil {
+		t.Fatalf("a well-formed enqueue_update was refused: %v", err)
+	}
+	for name, raw := range map[string]string{
+		"no request id":  `{"name":"bump"}`,
+		"no name":        `{"request_id":"r1"}`,
+		"an empty list":  `[]`,
+		"an unknown key": `{"request_id":"r1","name":"bump","paylod":"{}"}`,
+	} {
+		if _, err := validateWake(map[string]json.RawMessage{"enqueue_update": json.RawMessage(raw)}, nil); err == nil {
+			t.Errorf("%s: enqueue_update %s was accepted", name, raw)
+		}
+	}
+	if err := applyWake(wake, &stores{}, "c", 0); err == nil || !strings.Contains(err.Error(), "no update store") {
+		t.Errorf("an enqueue_update on a case with no update store: %v, want a refusal by name", err)
+	}
+	st := &stores{Updates: NewUpdateStore()}
+	ctx := context.Background()
+	if pending, _ := st.Updates.GetPendingUpdateRequests(ctx, "w"); len(pending) != 0 {
+		t.Fatalf("PRECONDITION: the store held %d request(s) before the wake", len(pending))
+	}
+	if err := applyWake(wake, st, "c", 0); err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := st.Updates.GetPendingUpdateRequests(ctx, "w")
+	if len(pending) != 1 || pending[0].RequestID != "r1" || pending[0].UpdateName != "bump" {
+		t.Errorf("after the wake the store holds %+v, want the one request r1/bump", pending)
+	}
+	// A list queues each, in order.
+	st = &stores{Updates: NewUpdateStore()}
+	list := map[string]json.RawMessage{"enqueue_update": json.RawMessage(`[{"request_id":"a","name":"x"},{"request_id":"b","name":"y"}]`)}
+	if err := applyWake(list, st, "c", 0); err != nil {
+		t.Fatal(err)
+	}
+	if pending, _ := st.Updates.GetPendingUpdateRequests(ctx, "w"); len(pending) != 2 || pending[0].RequestID != "a" || pending[1].RequestID != "b" {
+		t.Errorf("a list queued %+v, want a then b", pending)
+	}
+}

@@ -262,7 +262,7 @@ func (s *execSession) beginWaitForEvent(plugin, function, inputJSON, signals str
 	if resumedDeadlineMs != 0 {
 		return s.resumeWaitForEvent(plugin, function, inputJSON, signals, resumedDeadlineMs)
 	}
-	own := s.nowMs + timeoutMs
+	own := saturatingDeadlineMs(s.nowMs, timeoutMs) // saturates rather than wraps negative for a timeout near 2^63 (cleat#5182)
 	if timeoutMs <= 0 {
 		return &inFlightWait{carriedWait: carriedWait{DeadlineMs: own}, startStep: -1}
 	}

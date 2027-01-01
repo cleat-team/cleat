@@ -354,6 +354,9 @@ type hostBlock struct {
 	// loop and the resumable wait's code-9 re-entry. It implies Plugin: the knob is a property of that fake, and a case that sets it without the
 	// store would silently measure the engine's no-store refusal instead of the loop it named.
 	ClaimLate bool
+	// ClaimLateTwice is `claim-late-2`: two not-found claims before the found one. The wake run counts on from the fresh run's claims (the stores are
+	// the fresh run's), so a case whose wake must meet a second miss (an update pending at a slice's expiry, cleat#5183) needs it.
+	ClaimLateTwice bool
 	// NoPromiseStore selects a run with no promise store, for `N.no-store` on the promise calls.
 	NoPromiseStore bool
 	// NoCaller leaves the service caller unset, so the engine starts no goroutine for a send or a schedule invoke.
@@ -513,12 +516,14 @@ func parseHost(h guard.Host) (hostBlock, error) {
 			out.Plugin = true
 		case "claim-late":
 			out.Plugin, out.ClaimLate = true, true
+		case "claim-late-2":
+			out.Plugin, out.ClaimLate, out.ClaimLateTwice = true, true, true
 		case "lock":
 			out.Lock = true
 		case "no-promise-store":
 			out.NoPromiseStore = true
 		default:
-			return out, fmt.Errorf("host.stores: %q is not a store the runner has (update, signal, signal-failing, no-caller, workflow-store, fetcher, plugin, claim-late, lock, no-promise-store)", s)
+			return out, fmt.Errorf("host.stores: %q is not a store the runner has (update, signal, signal-failing, no-caller, workflow-store, fetcher, plugin, claim-late, claim-late-2, lock, no-promise-store)", s)
 		}
 	}
 	if out.NoCaller && len(out.Service) != 0 {
@@ -616,6 +621,9 @@ func (e *Env) newStores(block hostBlock, seeds []SeedSpec) *stores {
 		// crediting something that never happened.
 		if block.ClaimLate {
 			st.Plugins.ClaimFoundAfter = 1
+		}
+		if block.ClaimLateTwice {
+			st.Plugins.ClaimFoundAfter = 2
 		}
 		for key, a := range block.PluginAnswers {
 			_, fn, _ := strings.Cut(key, "/")

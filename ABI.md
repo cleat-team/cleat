@@ -484,7 +484,7 @@ Suspend workflow execution for a duration.
 
 | Param | Type | Description |
 |---|---|---|
-| `duration_ms` | `i64` | Sleep duration in milliseconds |
+| `duration_ms` | `i64` | Sleep duration in milliseconds. On the component ABI this is a `u64`: a value above 2^63-1 is read as 2^63-1 (`saturateU64ToMs`) and clamped like any other huge duration, so the sleep suspends; it is not wrapped negative and completed at once (cleat#5182). **A sleep records no event, and a replay is served by the clock, not from a record**: a component run that slept on a `u64` above 2^63-1 under the old read completed at once and went on to record later events, and a replay of that history now meets a deadline about 100 years out at that sleep and suspends with those events unread. Such a run suspends for about 100 years instead of resuming (C#'s `SleepMs(ulong)` and Python's `sleep_ms(int)`, which hands any value through to the `u64` import, can each send one). |
 
 **Return packing:**
 
@@ -721,7 +721,7 @@ A defer body can make a call that the host answers with a suspension: a durable 
 **The holding tests.** Each SDK's conformance is held by a test whose name contains `DeferSuspensionRule`; `go test -list DeferSuspensionRule ./engine/ ./tests/typescript/ ./tests/csharp/` lists them. The fixture registers OLDER, then NEWER (`newer_before`, a durable sleep of 60000 ms, `newer_after`), calls `work/body`, and returns `{"result":"done"}`. Arm H is a host drain (a defer segment, empty history), arm G1 a guest drain in the first segment, arm G2 the wake. The want-lists are the `deferSuspensionWant*` variables in `engine/defer_suspension_rule_test.go`.
 
 <!-- defer-suspension-conformance:begin -->
-**MEASURED, for a suspension by a durable sleep, the only suspension the fixture exercises.** C# is also **MEASURED** with a signal wait in NEWER in place of the sleep (cleat#4183, local run 2026-12-22 on base `c69f914e2` plus this change: `CLEAT_REQUIRE_TOOLCHAINS=csharp go test ./tests/csharp -run TestCSharpDeferSuspensionRuleAwaitSignals -count=1`). G1 stopped after `[body newer_before]` with reason `await_signals(["approve"], 3600000ms)`. With the signal queued, G2 ran `[newer_after older]`, `newer_after` carried `timed_out:false` and the history held a `signal_received` row for `approve`; the same wake with an empty store suspended again (the control, so the delivery was a signal and not a timeout). H continued with `[newer_before newer_after older]`, `newer_after` carrying `timed_out:true`: the host drain answers the wait with the timeout word, so R2's trigger does not occur for a signal wait. A promise wait is **UNMEASURED** for C#; a child await is covered under O1 below.
+**MEASURED, for a suspension by a durable sleep, the only suspension the fixture exercises.** C# is also **MEASURED** with a signal wait in NEWER in place of the sleep (cleat#4183, local run 2026-12-22 on base `c69f914e2` plus this change: `CLEAT_REQUIRE_TOOLCHAINS=csharp go test ./tests/csharp -run TestCSharpDeferSuspensionRuleAwaitSignals -count=1`). G1 stopped after `[body newer_before]` with reason `await_signals(["approve"], 3600000ms)`. With the signal queued, G2 ran `[newer_after older]`, `newer_after` carried `timed_out:false` and the history held a `signal_received` row for `approve`; the same wake with an empty store suspended again (the control, so the delivery was a signal and not a timeout). H continued with `[newer_before newer_after older]`, `newer_after` carrying `timed_out:true`: the host drain answers the wait with the timeout word, so R2's trigger does not occur for a signal wait. A promise wait is **UNMEASURED** for C#; a child await is covered under O1 below. **Inside a HOST-run drain the engine answers `await_signals` and `await_promise` with the timeout word on purpose** (`suspendingAwaitResult`, `engine/signaller.go`; cleat#933: a stop raised from inside a defer body would abandon the cleanup after it), so R2's trigger does not occur and `D2.continue` is inapplicable to them on every ABI: this is the rule, not a departure, and it is not O1's class (O1 is the child await, whose answer an SDK cannot read as a stop). Inside a guest drain, and outside any drain, they answer the stop sentinel, which the trace records as `stop` as well as `suspends` (`1.1 await_signals stop suspends`; MEASURED on the Go and Python legs, cleat#5184).
 
 The guest column gives the first segment (G1), then the wake (G2). The host column gives the defer segment (H).
 
@@ -808,7 +808,7 @@ Wait for one or more external signals, with a timeout.
 |---|---|---|
 | `names_ptr` | `i32` | JSON array of signal names, e.g. `["payment_received","order_cancelled"]` |
 | `names_len` | `i32` | JSON array length |
-| `timeout_ms` | `i64` | Timeout in milliseconds. Zero or negative means do not wait: an already-waiting signal is returned and otherwise `timedOut` is reported at once (cleat#1331). That outcome is recorded as one `await_signals` event and a replay returns it from the record (cleat#4153), so a loop of such polls records one event per iteration: prefer a positive timeout to a zero-timeout poll loop. |
+| `timeout_ms` | `i64` | Timeout in milliseconds. Zero or negative means do not wait: an already-waiting signal is returned and otherwise `timedOut` is reported at once (cleat#1331). That outcome is recorded as one `await_signals` event and a replay returns it from the record (cleat#4153), so a loop of such polls records one event per iteration: prefer a positive timeout to a zero-timeout poll loop. On the component ABI this is a `u64`: a value above 2^63-1 is read as 2^63-1 (`readU64MsArg`, `engine/guest_duration.go` `saturateU64ToMs`) and waits, it is not wrapped negative and read as "do not wait" (cleat#5182). |
 | `sig_name_ptr` | `i32` | Output buffer for received signal name |
 | `sig_name_max_len` | `i32` | Output buffer capacity (1048576) |
 | `payload_ptr` | `i32` | Output buffer for signal payload |
@@ -1338,7 +1338,7 @@ Wait for a promise to be resolved by an external caller. Blocks until resolved o
 |---|---|---|
 | `promise_id_ptr` | `i32` | Promise ID pointer |
 | `promise_id_len` | `i32` | Promise ID length |
-| `timeout_ms` | `i64` | Timeout in milliseconds. **Zero or negative means do not wait** (cleat#4144): a promise that is already settled is reported, and a pending one returns `timedOut` at once. It never suspends the run. The outcome is RECORDED as one `await_promise` event carrying the timeout, and a replay returns the timeout from that record without asking the store (cleat#4153), as `cleat_await_signals` now does. A loop of these records one event per iteration, so prefer a positive timeout to a zero-timeout poll loop. |
+| `timeout_ms` | `i64` | Timeout in milliseconds. **Zero or negative means do not wait** (cleat#4144): a promise that is already settled is reported, and a pending one returns `timedOut` at once. It never suspends the run. The outcome is RECORDED as one `await_promise` event carrying the timeout, and a replay returns the timeout from that record without asking the store (cleat#4153), as `cleat_await_signals` now does. A loop of these records one event per iteration, so prefer a positive timeout to a zero-timeout poll loop. On the component ABI this is a `u64`: a value above 2^63-1 is read as 2^63-1 (`readU64MsArg`, `engine/guest_duration.go` `saturateU64ToMs`) and waits, it is not wrapped negative and read as "do not wait" (cleat#5182). |
 | `result_out_ptr` | `i32` | Output buffer for result |
 | `result_out_max` | `i32` | Output buffer capacity (1048576) |
 
@@ -2332,7 +2332,7 @@ expressing it in application code exports the internals into every app.
 | `input_len` | `i32` | Input JSON length |
 | `names_ptr` | `i32` | JSON array of signal names to suspend on |
 | `names_len` | `i32` | Signal-name array length |
-| `timeout_ms` | `i64` | Total budget for the whole wait, in milliseconds |
+| `timeout_ms` | `i64` | Total budget for the whole wait, in milliseconds. The deadline `now + timeout_ms` saturates at 2^63-1 instead of wrapping negative (cleat#5182). The timeout outcome is NOT recorded as an event, so a history written under the old wrapped read (a timeout of 2^63 or more, which no SDK in the tree can send) would replay against the saturated deadline and diverge. |
 | `out_ptr` | `i32` | Output buffer -- receives the claimed event |
 | `out_max_len` | `i32` | Output buffer capacity (1048576) |
 
@@ -2364,7 +2364,7 @@ type is introduced.
 | Param | Type | Description |
 |---|---|---|
 | `plugin_ptr` .. `names_len` | `i32` x8 | as `cleat_wait_for_event` |
-| `timeout_ms` | `i64` | total budget for the whole wait; used only when `deadline_ms` is 0 |
+| `timeout_ms` | `i64` | total budget for the whole wait; used only when `deadline_ms` is 0. A deadline whose sum `now + timeout` would pass 2^63-1 saturates there; every deadline that did not overflow is unchanged (cleat#5182). |
 | `deadline_ms` | `i64` | 0 on a first call; on a resumed call, the absolute durable deadline the previous outcome returned, used unchanged |
 | `start_attempt` | `i64` | the recheck schedule's index to continue from; 0 on a first call, and on a resumed call the `K` the previous outcome returned |
 | `out_ptr` | `i32` | Output buffer -- receives the claimed event, or `D,K` on code 9 |

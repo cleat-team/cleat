@@ -174,13 +174,43 @@ func (f *fixture) evidence(tuple guard.Tuple) ([]guard.StepResult, []guard.Dispa
 		out []guard.StepResult
 		raw []guard.Dispatch
 	)
-	for i, s := range steps {
-		out = append(out, guard.StepResult{Path: s.path, Op: s.op, Outcome: guard.OK})
-		raw = append(raw,
-			guard.Dispatch{Seq: uint64(3 * i), Kind: "bracket", Bracket: "open " + s.path},
-			guard.Dispatch{Seq: uint64(3*i + 1), Kind: "dispatch", Identity: f.identityForOp(tuple.SDK, s.op)},
-			guard.Dispatch{Seq: uint64(3*i + 2), Kind: "bracket", Bracket: "close " + s.path},
-		)
+	// What the step's credits need to see (design section 5.4): an `I.*` credit a re-entry, a target dispatch answered code 9 with a later one after it
+	// (cleat#5183), and a credit whose only layer is the SDK's an empty bracket with a raised outcome (the sibling is the case's own passing tuple).
+	needs := func(path string) (reentry, sdkOnly bool) {
+		sdkOnly = true
+		credited := false
+		for _, credit := range c.Credits {
+			if guard.CreditPath(tuple.Mode, credit.Step) != path {
+				continue
+			}
+			credited = true
+			reentry = reentry || strings.HasPrefix(credit.Outcome, "I.")
+			sdkOnly = sdkOnly && len(credit.Layers) == 1 && credit.Layers[0] == "sdk"
+		}
+		return reentry, sdkOnly && credited
+	}
+	seq := uint64(0)
+	next := func() uint64 { seq++; return seq }
+	for _, s := range steps {
+		reentry, sdkOnly := needs(s.path)
+		outcome := guard.OK
+		if sdkOnly {
+			outcome = guard.Raised
+		}
+		out = append(out, guard.StepResult{Path: s.path, Op: s.op, Outcome: outcome})
+		raw = append(raw, guard.Dispatch{Seq: next(), Kind: "bracket", Bracket: "open " + s.path})
+		target := f.identityForOp(tuple.SDK, s.op)
+		switch {
+		case sdkOnly:
+		case reentry:
+			code := uint32(9)
+			raw = append(raw,
+				guard.Dispatch{Seq: next(), Kind: "dispatch", Identity: target, ABICode: &code, PairOut: &guard.Pair{Deadline: 100, Attempt: 2}},
+				guard.Dispatch{Seq: next(), Kind: "dispatch", Identity: target, PairIn: &guard.Pair{Deadline: 100, Attempt: 2}})
+		default:
+			raw = append(raw, guard.Dispatch{Seq: next(), Kind: "dispatch", Identity: target})
+		}
+		raw = append(raw, guard.Dispatch{Seq: next(), Kind: "bracket", Bracket: "close " + s.path})
 	}
 	return out, raw
 }

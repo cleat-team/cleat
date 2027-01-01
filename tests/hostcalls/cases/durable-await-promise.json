@@ -12,11 +12,11 @@
     "L.timeout.neg",
     "L.timeout.zero",
     "L.timeout.max",
+    "L.timeout.wrap",
     "N.no-store"
   ],
   "na": {
-    "D2.continue": "n/a: inside a host-run drain the engine answers this await with the TIMEOUT word and not a stop (engine/signaller.go:403-408, reached from engine/promises.go:297,324), so the body goes on past it and no suspension signal reaches the drain; that is an engine answer inside a drain that ABI.md:714 does not name (issue #5184)",
-    "L.timeout.wrap": "n/a: a timeout above 2^63-1 is a u64 on the component ABI and an i64 on core, so no one case states it for both; the schema has no per-ABI value (issue #5182)",
+    "D2.continue": "n/a: inside a host-run drain the engine answers this await with the TIMEOUT word and not a stop (engine/signaller.go:403-408, reached from engine/promises.go:297,324), so the body goes on past it and no suspension signal reaches the drain; ABI.md:724 states why: this is the rule inside a host-run drain, not a departure (cleat#5184)",
     "V.id": "n/a: an unknown promise id is not refused, it reads as pending (engine/store_promises.go:159-160) and the await suspends",
     "V.timeout-ms": "n/a: every timeout is accepted: zero or negative does not wait (ABI.md:1341) and a huge one is clamped, so the host refuses nothing"
   },
@@ -548,6 +548,85 @@
           "service": [],
           "promise": [
             "get await-promise_max-timeout-waits-p1"
+          ]
+        }
+      }
+    },
+    {
+      "id": "await-promise/wrapped-timeout-waits",
+      "why": "a timeout of 2^63, one more than the largest i64, on a wait that can never complete (L.timeout.wrap): the wait must suspend, not complete at once as a timeout that wrapped to -2^63 and read as 'do not wait' would, and a replay of that run suspends again. On the component ABI the timeout is a u64 and 2^63 is no i64, so no case states it for core: the case is component-only by `only_abi`, the way `D0.registration` is a component-only outcome (guard componentOnlyOutcomes, design section 3.3). The engine reads a u64 above 2^63-1 as 2^63-1 (`readU64MsArg`, engine/component_callbacks.go) and does not wrap it negative, which would read as a timeout of zero (ABI.md:811, cleat#5182)",
+      "only_abi": {
+        "abis": [
+          "component"
+        ],
+        "why": "2^63 is a u64 on the component ABI and no i64 on core, so the value has no core spelling; the outcome is component-only (guard componentOnlyOutcomes)"
+      },
+      "host": {
+        "seed": {
+          "promise:p1": {
+            "state": "pending"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "await_promise",
+          "args": {
+            "promise_id": {
+              "$handle": "p1"
+            },
+            "timeout_ms": 9223372036854775808
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.wrap",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "service": [],
+          "promise": [
+            "get await-promise_wrapped-timeout-waits-p1"
+          ]
+        },
+        "suspended": {
+          "reason_contains": "await_promise("
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 await_promise stop suspends",
+              "end suspended await_promise(await-promise_wrapped-timeout-waits-p1)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": [
+              "1"
+            ]
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "promise": [
+            "get await-promise_wrapped-timeout-waits-p1"
           ]
         }
       }
