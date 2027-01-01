@@ -240,10 +240,13 @@ jobs:
     if: ${{ !cancelled() && needs.edit-gate.outputs.skip != 'true' }}
     needs: [edit-gate]
     runs-on: ubuntu-latest
-    # The gate ran 1567 tests in six patterns plus one module when this was written,
-    # with -p 1, in well under two minutes of test time locally. 30 is generous; a gate
-    # that times out is indistinguishable from one that fails.
-    timeout-minutes: 30
+    # Go's own -timeout (TIER2_GO_TEST_TIMEOUT in scripts/tier2-gate.sh, 20m per test
+    # binary) must fire BEFORE this cap, or the workflow kills the run with no message.
+    # MEASURED 2027-01-01 (cleat#5423): run 53106674111's `Tier 2 Gate -- run` took 20.1
+    # min with tests/csharp cut at 600 s, so ~10 min of other work + up to 20 min for
+    # tests/csharp (an uncut run is est. ~13 min of it) needed more than the old 30.
+    # 40 leaves ~10 min after a genuine 20m timeout, which the gate reports by name.
+    timeout-minutes: 40
 
     services:
       postgres:
@@ -331,6 +334,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      # cleat#5423: the gate's own guards (a timed-out package fails it; the go test
+      # timeout cannot be dropped or lowered). Before this step nothing in CI ran them.
+      - name: Tier 2 gate self-test (offline)
+        run: scripts/tier2-gate.sh --self-test
 
       - name: Setup Go
         uses: actions/setup-go@v7

@@ -914,7 +914,24 @@ tier2:
         else, refuses a test that names the C# toolchain outside that package, and refuses to
         pass if tests/csharp/ holds none. The tests run in two places: the required Tier 2 Gate
         (./tests/csharp/... is in tier2.packages; its x86_64 runner cannot execute arm64, so the
-        linux/arm64 lock leg skips there), and the NON-required workflow
+        linux/arm64 lock leg skips there; the gate passes go test `-timeout 20m` per test binary
+        (TIER2_GO_TEST_TIMEOUT in scripts/tier2-gate.sh, refused at run time below 20m) because
+        Go's 10m default cut this package on 6 of 7 runs measured 2027-01-01 from the package
+        Elapsed in each run's tier2-gate.json artifact, cleat#5423, with every later test
+        silently absent from a green gate. The seven runs are 53106674111, 53071714924,
+        53074138933, 53101418899, 53095926021, 53051771353 (cut at 600.03-600.07 s; 123-146
+        of the 160 tests finished in the five where they were counted) and 53091343532
+        (complete, 599.80 s, 160 of 160); re-derive each with `gh run download <id> -R cleat-team/cleat
+        -p 'tier2-gate-*'`, then read the tests/csharp package-level (no Test field) event's
+        Elapsed in tier2-gate.json. The uncut duration (~670-780 s, the basis for the 20m
+        headroom) is DERIVED, for each of the five cut runs whose tests were counted: that
+        run's Elapsed plus the per-test Elapsed, read from the complete run 53091343532, of
+        every test the cut run has no result for (674-781 s across the five). Artifacts are
+        kept 30 days (retention-days: 30 in tier2-gate.yml, so about 2027-01-31); after that
+        the ids re-derive nothing, and the per-run table is in the body of PR #5426.
+        A package that hits the timeout now FAILS the gate,
+        and `scripts/tier2-gate.sh --self-test` (run by the Tier 2 Gate job) refuses an edit that
+        drops the flag, lowers the default below 20m, or stops checking for timeouts), and the NON-required workflow
         .github/workflows/csharp-tier2.yml, which also runs the SDK's managed unit tests in the
         pinned container with the toolchain DECLARED (a missing docker fails there, not skips),
         and a native linux/arm64 job. That workflow is deliberately not a required check: it
