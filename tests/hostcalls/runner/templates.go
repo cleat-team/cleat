@@ -97,9 +97,10 @@ func ScaffoldScript(mode guard.Mode, x guard.Step) ([]guard.Step, error) {
 // `suspends`.
 //
 // The same function is why `h` cannot be written for them: inside a host-run drain it returns the TIMEOUT word instead (a stop raised from inside a
-// defer body would abandon the cleanup after it), the SDKs decode that as a timeout and do not unwind, and the body goes on. That is
-// ABI.md section 2.10c's O1 class, an engine answer inside a drain, and HTemplate refuses these ops by name so a case that credits D2.continue for
-// one fails loud instead of comparing against a template the engine contradicts.
+// defer body would abandon the cleanup after it), the SDKs decode that as a timeout and do not unwind, and the body goes on. That is the rule
+// inside a host-run drain and not a departure from it (ABI.md:724 states why, cleat#5184), so R2's trigger does not occur and D2.continue is na for
+// these ops; HTemplate refuses them by name so a case that credits D2.continue for one fails loud instead of comparing against a template the
+// engine contradicts.
 //
 // The table is derived from the engine's code, not from a run; a run that disagrees is a stop-and-file, never an edit to this table.
 var sentinelSuspend = map[string]string{
@@ -171,7 +172,7 @@ func HTemplate(op, reason string) (tokens, omitted []string, err error) {
 		return nil, nil, err
 	}
 	if cite, sentinel := sentinelSuspend[op]; sentinel {
-		return nil, nil, fmt.Errorf("op %q has no h template: inside a host-run drain the engine answers it with the timeout word and not a stop (%s), so the body goes on past it; this is ABI.md section 2.10c's O1 class and a case declares D2.continue na for it", op, cite)
+		return nil, nil, fmt.Errorf("op %q has no h template: inside a host-run drain the engine answers it with the timeout word and not a stop (%s), so the body goes on past it; ABI.md:724 states why this is the rule and not a departure, and a case declares D2.continue na for it", op, cite)
 	}
 	return []string{
 		"open 0", "0 defer", "close 0",

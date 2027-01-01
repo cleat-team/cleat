@@ -663,7 +663,7 @@ state is part of the case and decides what the slot means: `durable-poll-child`'
 (`refused`, `stop`, `suspends`, `code=<n>`), which is the order the runner writes an observed token in, so a template token and an observed
 one are compared as strings. For `D0.refused` it is `refused stop` when `by` is `spec-refuse` or `spec-default`, and `stop` when `by` is
 `inline` (no dispatcher decision, so `refused` is absent); for `D0.suspends` it is `suspends`. So the `d0` row for `durable-call` (a
-`spec-default` call) reads `1 call refused stop`. For `g1`, `g2` and `h`, X is the suspending call and its flag is always `suspends`.
+`spec-default` call) reads `1 call refused stop`. For `g1`, `g2` and `h`, X is the suspending call and its flag is `suspends`, or `stop suspends` for an op in `sentinelSuspend` (`await_signals`, `await_promise`: their `g1` row is `1.1 X stop suspends`, the engine's suspend word recorded as a stop, cleat#5184) and for a contended `set_scope` inside a drain. Those two ops have no `h` row: a HOST-run drain is answered with the timeout word on purpose, so the body goes on and `D2.continue` is `na` for them (ABI.md:724 states why; cleat#933).
 
 **A flag with no source, wherever a template expects it.** The `stop` flag has a source only where the identity's return path can carry
 the stop: every core function, through the wrapper; and on a component, a callback whose result can carry one by either of two paths:
