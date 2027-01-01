@@ -41,7 +41,7 @@ func TestAFailedCallIntentCompletionStopsTheGuestAtItsNextHostCall(t *testing.T)
 			t.Fatal("the call whose event failed to write was itself refused")
 		}
 		if got := s.DurableCall(hostCtx(), nil, "work", "refund", `{}`, 0, 256); got != callSuspendSentinel {
-			t.Fatalf("the call after a failed flush returned %#x, want the stop %#x", got, int64(callSuspendSentinel))
+			t.Fatalf("the call after a failed flush returned %#x, want the stop %#x", got, callSuspendSentinel)
 		}
 		if len(caller.calls) != 1 {
 			t.Fatalf("%d calls executed, want 1", len(caller.calls))
@@ -65,7 +65,7 @@ func TestAFailedCallIntentCompletionStopsTheGuestAtItsNextHostCall(t *testing.T)
 		// The question, asserted FIRST: is the next fresh call refused, and does it dispatch nothing?
 		second := s.DurableCall(hostCtx(), nil, "work", "refund", `{}`, 0, 256)
 		if second != callSuspendSentinel {
-			t.Errorf("the call after a failed intent completion returned %#x, want the stop %#x: the guest went on past an undurable outcome", second, int64(callSuspendSentinel))
+			t.Errorf("the call after a failed intent completion returned %#x, want the stop %#x: the guest went on past an undurable outcome", second, callSuspendSentinel)
 		}
 		if len(caller.calls) != 1 {
 			t.Errorf("%d calls executed, want 1", len(caller.calls))
