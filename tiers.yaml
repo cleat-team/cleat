@@ -914,7 +914,13 @@ tier2:
         else, refuses a test that names the C# toolchain outside that package, and refuses to
         pass if tests/csharp/ holds none. The tests run in two places: the required Tier 2 Gate
         (./tests/csharp/... is in tier2.packages; its x86_64 runner cannot execute arm64, so the
-        linux/arm64 lock leg skips there), and the NON-required workflow
+        linux/arm64 lock leg skips there; the gate passes go test `-timeout 20m` per test binary
+        (TIER2_GO_TEST_TIMEOUT in scripts/tier2-gate.sh, refused at run time below 20m) because
+        Go's 10m default cut this package on 6 of 7 runs measured 2027-01-01 from the package
+        Elapsed in each run's tier2-gate.json artifact, cleat#5423, with every later test
+        silently absent from a green gate. A package that hits the timeout now FAILS the gate,
+        and `scripts/tier2-gate.sh --self-test` (run by the Tier 2 Gate job) refuses an edit that
+        drops the flag, lowers the default below 20m, or stops checking for timeouts), and the NON-required workflow
         .github/workflows/csharp-tier2.yml, which also runs the SDK's managed unit tests in the
         pinned container with the toolchain DECLARED (a missing docker fails there, not skips),
         and a native linux/arm64 job. That workflow is deliberately not a required check: it
