@@ -416,8 +416,8 @@ func runCatchUpAfterRestart(t *testing.T, c deployDialect, bin string, wasmBytes
 	if first.C.IsZero() {
 		t.Errorf("the first catch-up run never completed within %ds of H\n%s", drainSeconds, table)
 	}
-	// NOT asserted, printed: the port's own bound on this delivery. Measured on develop, a SQL Server or MySQL worker exceeds it here because the run waits for the dispatch loop's
-	// idle ladder (D-F), and a PostgreSQL worker does not (its NOTIFY wakes dispatch). The assertion is not committed because it is red on develop; the table above is the evidence.
+	// NOT asserted, printed: the port's own bound on this delivery. Measured on develop (2027-01-01), a SQL Server worker exceeds it here because the run waits for the dispatch loop's
+	// idle ladder (D-F of about 22 s). PostgreSQL does not (its NOTIFY wakes dispatch) and MySQL did not either (D-F 1.57 s, its per-tick fallback caps the idle sleep at 3 s). The assertion is not committed because it is red on develop; the table above is the evidence.
 	if first.C.Sub(H) > firstTickSeconds*time.Second {
 		t.Logf("[%s] PORT BOUND EXCEEDED: the first delivery completed %.2fs after H; the port test allows %ds (dispatch wait D-F = %s)", c.name, first.C.Sub(H).Seconds(), firstTickSeconds, diffOrNone(first.D, first.F))
 	}
