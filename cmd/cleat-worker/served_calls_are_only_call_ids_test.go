@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sort"
 	"strings"
 	"testing"
 
@@ -15,6 +16,18 @@ import (
 // filter: unfiltered, BuildServed puts guarantee.change-feed.cursor-expiry in served.Disabled
 // under a constant-false reader, and the helper would record a guarantee -- an id no workflow
 // can require -- as a disabled capability row.
+//
+// cleat#4979: assertions (a)-(d) hold equally for a filter that is NARROWER than "call.": one
+// that also dropped a served id would leave every row a call.* id and keep them green. So (e) and
+// (f) are positive controls, each reading the expected ids a different way:
+//
+//   - (e) rebuilds the expected set from contract.BuildServed with no row filter of its own, then
+//     keeps the ids starting with "call." and compares the two sets for EQUALITY. It catches any
+//     dropped or extra id, and shares the builder with the code under test.
+//   - (f) lists five ids by hand from deploy/capabilities/database.yaml and requires each to be a
+//     served row. It does not depend on the builder, and covers only those five. Two of them
+//     (call.set_query_state, call.plugin_call) carry no "cleat_" in the host name, which is what
+//     a filter narrowed to "call.cleat_" would drop.
 func TestServedCallsAreOnlyCallIDs(t *testing.T) {
 	store := &mockStore{}
 	factory := &fixedDialectFactory{dialect: engine.DialectPostgres}
@@ -57,6 +70,33 @@ func TestServedCallsAreOnlyCallIDs(t *testing.T) {
 			}
 		}
 
+		// (e) the rows are EXACTLY the call.* part of what the builder serves and disables.
+		wantServed, wantDisabled := expectedCallIDs(t, store, factory, fetchEnabled)
+		if len(wantServed) == 0 {
+			t.Fatalf("the unfiltered builder served no call.* id (fetch=%v), so (e) is vacuous", fetchEnabled)
+		}
+		gotServed, gotDisabled := map[string]bool{}, map[string]bool{}
+		for _, r := range rows {
+			if r.State == engine.CapabilityServed {
+				gotServed[r.ID] = true
+			} else {
+				gotDisabled[r.ID] = true
+			}
+		}
+		compareIDSets(t, fetchEnabled, "served rows", gotServed, wantServed)
+		compareIDSets(t, fetchEnabled, "disabled rows", gotDisabled, wantDisabled)
+		compareIDSets(t, fetchEnabled, "servedCallIDsFrom", servedCallIDsFrom(rows), wantServed)
+
+		// (f) five ids listed by hand, none of them read back from the builder.
+		for _, id := range mustServeCallIDs {
+			if r, ok := state[id]; !ok || r.State != engine.CapabilityServed || r.DisabledBy != "" {
+				t.Errorf("servedCalls(fetch=%v): %q = %+v (present=%v), want a served row with no source", fetchEnabled, id, r, ok)
+			}
+			if !servedCallIDsFrom(rows)[id] {
+				t.Errorf("servedCallIDsFrom(fetch=%v) does not include %q", fetchEnabled, id)
+			}
+		}
+
 		// (d) servedCallIDsFrom keeps the served rows only.
 		ids := servedCallIDsFrom(rows)
 		if len(ids) == 0 {
@@ -72,5 +112,74 @@ func TestServedCallsAreOnlyCallIDs(t *testing.T) {
 				t.Errorf("servedCallIDsFrom includes %q, which is a DISABLED row", r.ID)
 			}
 		}
+	}
+}
+
+// mustServeCallIDs are served by the database tier in deploy/capabilities/database.yaml under both
+// fetch settings. Keep the list short and hand-written: its value is that it does not come from the
+// builder.
+var mustServeCallIDs = []string{
+	"call.cleat_sleep",
+	"call.cleat_poll_work",
+	"call.cleat_complete",
+	"call.set_query_state",
+	"call.plugin_call",
+}
+
+// expectedCallIDs asks contract.BuildServed directly, so the expectation does not pass through
+// servedCalls' own filter, and returns the call.* served ids and the call.* disabled ids.
+func expectedCallIDs(t *testing.T, store engine.WorkflowStore, factory engine.StoreFactory, fetchEnabled bool) (served, disabled map[string]bool) {
+	t.Helper()
+	shape, err := processShape(store, factory)
+	if err != nil {
+		t.Fatalf("processShape: %v", err)
+	}
+	reg, err := loadedRegistry()
+	if err != nil {
+		t.Fatalf("loadedRegistry: %v", err)
+	}
+	ad, err := embeddedFileAd()
+	if err != nil {
+		t.Fatalf("embeddedFileAd: %v", err)
+	}
+	shape.WorkflowFetchEnabled = fetchEnabled
+	built, err := contract.BuildServed(reg, ad, shape,
+		effectiveLimits(nil, *maxBodySize, *maxPriorityMagnitude),
+		func() (bool, error) { return false, nil })
+	if err != nil {
+		t.Fatalf("BuildServed: %v", err)
+	}
+	served, disabled = map[string]bool{}, map[string]bool{}
+	for _, id := range built.Capabilities {
+		if strings.HasPrefix(id, "call.") {
+			served[id] = true
+		}
+	}
+	for _, e := range built.Disabled {
+		if strings.HasPrefix(e.ID, "call.") {
+			disabled[e.ID] = true
+		}
+	}
+	return served, disabled
+}
+
+// compareIDSets reports the ids missing from got and the ids extra in it, by name and sorted.
+func compareIDSets(t *testing.T, fetchEnabled bool, what string, got, want map[string]bool) {
+	t.Helper()
+	var missing, extra []string
+	for id := range want {
+		if !got[id] {
+			missing = append(missing, id)
+		}
+	}
+	for id := range got {
+		if !want[id] {
+			extra = append(extra, id)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(extra)
+	if len(missing) > 0 || len(extra) > 0 {
+		t.Errorf("servedCalls(fetch=%v) %s differ from the builder's call.* ids: missing %v, extra %v", fetchEnabled, what, missing, extra)
 	}
 }
