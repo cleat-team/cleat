@@ -1,10 +1,10 @@
 # The capability registry: the developer contract, as data (cleat#4946 slice 1).
 #
-# One `call.*` row per export of engine/imports.go, one to one; a `guarantee.*` row only
+# One live `call.*` row per export of engine/imports.go, one to one (a retired row has removed_registry set); a `guarantee.*` row only
 # where contract text in API terms exists. Do not edit an anchor by hand — run
 # scripts/check-capabilities.py, which resolves every `spec:` with ABI.md's own slugger.
 schema_version: 1
-registry_version: 1
+registry_version: 2
 abi_version: 1   # wasm.CurrentABIVersion
 capabilities:
   - id: call.cleat_call
@@ -152,8 +152,9 @@ capabilities:
   - id: call.cleat_register_query_handler
     kind: call
     role: legacy-noop
-    spec: ABI.md#225-cleat_register_query_handler
+    spec: ABI.md#5-changelog
     since_registry: 1
+    removed_registry: 2
     wit: ["cleat:host-calls/durable-handlers#durable-register-query-handler"]
   - id: call.cleat_register_update_handler
     kind: call

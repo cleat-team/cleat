@@ -9,7 +9,7 @@
 schema_version: 1
 deployment_tier: database
 implementation: cleat-worker
-registry_version: 1
+registry_version: 2
 capabilities:
   - call.cleat_call
   - call.cleat_call_retry
@@ -35,7 +35,6 @@ capabilities:
   - call.cleat_await_all_children
   - call.cleat_run_detached
   - call.cleat_start_detached
-  - call.cleat_register_query_handler
   - call.cleat_register_update_handler
   - call.cleat_poll_update
   - call.cleat_complete_update

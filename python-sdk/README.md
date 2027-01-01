@@ -123,7 +123,7 @@ places.
 
 There is no `register_query_handler`: it was removed 2026-08-09 because
 nothing ever routed an external query to a registered handler -- it worked
-only inside this SDK's own test harness. Use `set_query_state` to publish
+only inside this SDK's own test harness. The WIT function behind it was removed in cleat#4108. Use `set_query_state` to publish
 state that any caller can read via `GET /api/workflows/:id/query?key=X`.
 
 ### Lifecycle
@@ -1115,6 +1115,6 @@ A text search cannot tell a binding from a sentence denying one. (Measured
 comment denials plus `_import_cleat_extend_timeout`, a stub for a call that was
 never imported.)
 
-The WIT world in `wit/cleat.wit` declares **52** functions across 18 imported
-interfaces. The SDK binds 51 of them; the unbound one is
-`durable-register-query-handler`, matching the removal note above.
+The WIT world in `wit/cleat.wit` declares **51** functions across 18 imported
+interfaces. The SDK binds all 51 (`scripts/check-python-sdk-surface.py` prints both numbers);
+`durable-register-query-handler`, the one it used to leave unbound, was removed from the WIT in cleat#4108.

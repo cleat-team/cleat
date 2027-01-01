@@ -1001,23 +1001,6 @@ func (b *wasmtimeBackend) dispatchRegisterUpdateHandler(
 	return nil
 }
 
-// dispatchRegisterQueryHandler handles (string) -> u64.
-func (b *wasmtimeBackend) dispatchRegisterQueryHandler(
-	args *C.wasmtime_component_val_t, nargs C.size_t,
-	results *C.wasmtime_component_val_t, nresults C.size_t,
-) *C.wasmtime_error_t {
-	if int(nargs) < 1 || b.handler == nil {
-		return nil
-	}
-	name, ok := readNameArg(args, 0, nargs)
-	if !ok {
-		return b.refuseNameWithBadParam(results, nresults)
-	}
-	r := b.handler.RegisterQueryHandler(context.Background(), nil, name)
-	setResultU64(results, nresults, uint64(r), b.traceDispatch())
-	return nil
-}
-
 // ---------------------------------------------------------------------------
 // durable-messaging interface
 // ---------------------------------------------------------------------------
@@ -1841,7 +1824,7 @@ var witTypeMap = map[string]map[string]cbType{
 		"durable-register-update-handler": cbTypeRegisterUpdateHandler,
 		"durable-poll-update":             cbTypePollUpdate,
 		"durable-complete-update":         cbTypeCompleteUpdate,
-		"durable-register-query-handler":  cbTypeRegisterQueryHandler,
+		// durable-register-query-handler was removed in cleat#4108.
 	},
 	"cleat:host-calls/durable-messaging": {
 		"durable-send":            cbTypeDurableSend,

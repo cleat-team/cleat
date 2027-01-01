@@ -2948,7 +2948,7 @@ func (s *apiServer) handleGetQueryState(w http.ResponseWriter, r *http.Request, 
 	// ?key= stays a lookup because "" is a storable key. Nothing validates the
 	// key on the write path -- HostCallsImpl.SetQueryState passes it straight
 	// to the import (cleat/runtime_workflow.go:110), and set_query_state
-	// forwards it unchecked (engine/imports.go:372) -- and the column can hold
+	// forwards it unchecked (engine/imports.go:358) -- and the column can hold
 	// it: measured 2026-09-13 on PostgreSQL 16,
 	//
 	//	'{"":"v","a":"b"}'::jsonb ->> ''   -> 'v'

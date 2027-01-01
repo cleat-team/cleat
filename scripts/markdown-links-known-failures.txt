@@ -863,7 +863,6 @@ packages/cleat-csharp/README.md	path	HostCalls.Updates.cs
 packages/cleat-csharp/README.md	path	HostCalls.Wait.cs
 packages/cleat-csharp/README.md	path	HostCalls.cs
 packages/cleat-csharp/README.md	path	JsonResult.cs
-packages/cleat-csharp/README.md	path	e.txt
 packages/cleat-csharp/README.md	path	obj/cleat-entry-points.txt
 packages/cleat-csharp/README.md	path	test.sh
 packages/cleat-csharp/README.md	path	wait.txt

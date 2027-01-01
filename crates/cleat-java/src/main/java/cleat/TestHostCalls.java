@@ -723,7 +723,7 @@ public class TestHostCalls {
         return CleatResult.ok(null);
     }
 
-    // There is no registerQueryHandler here (removed 2026-08-09). See
+    // There is no registerQueryHandler here (removed 2026-08-09; the host call went in cleat#4108). See
     // docs/determinism.md, "Why there is no RegisterQueryHandler". Use
     // setQueryState instead.
 

@@ -469,10 +469,11 @@ tier1:
   #         durable-poll-update, durable-defer-phase and side-effect cases: await_child and
   #         child_workflow (cleat#5200), complete_update and poll_update (cleat#5201),
   #         defer_phase (cleat#5239), side_effect (cleat#5243).
-  #     Not part of the waiver and not blocking: the K5 handshake rows cleat_complete,
-  #     cleat_poll_work and cleat_register_query_handler (`pending:` on cleat#4193, excluded
-  #     from clause 1 by `pendingEntries` in tests/hostcalls/guard/promotion.go), and cleat_interrupt_requested (`permanent:`).
-  #     Those four are why the inventory lists 13 TypeScript rows while the waiver names 9.
+  #     Not part of the waiver and not blocking: the K5 handshake rows cleat_complete and
+  #     cleat_poll_work (`pending:` on cleat#4193, excluded from clause 1 by `pendingEntries` in
+  #     tests/hostcalls/guard/promotion.go), and cleat_interrupt_requested (`permanent:`). A third handshake
+  #     row, cleat_register_query_handler, left with the export in cleat#4108 (2026-12-31).
+  #     Those were four of the 13 TypeScript rows on 2026-12-24, which the waiver's 9 sat among.
   #     Measured: merge-group run 51481756181 (head a92f0d7b7, 2026-12-24) printed
   #     `promotion: typescript: BLOCKED -- pending: entries in K1-K4 (9, ...); pending:
   #     expected_unsupported entries (6, ...)`; re-derive with
@@ -886,7 +887,7 @@ tier2:
         function in python-sdk/wit/cleat.wit is either bound by the SDK or listed in
         tests/csharp/unbound.d/ (tests/csharp/unbound_drift_test.go fails if a function is
         neither bound nor listed). What is unbound is what tests/csharp/unbound.d/ lists:
-        durable-register-query-handler, which no SDK has and which stays in e.txt on purpose.
+        nothing since cleat#4108 removed durable-register-query-handler (which no SDK had) from the WIT.
         durable-wait-for-event and durable-wait-for-event-resumable, which cleat#4539 added for
         Python, were listed in wait.txt until cleat#5202 bound them (HostCalls.Wait.cs) and deleted
         that file. Read the files for the set; a count here is a census of a growing population;
@@ -2530,7 +2531,7 @@ tier3:
 #         cleat_complete     via _start/main, and reports the result. The other four SDKs
 #                            reach the guest by other means and must not bind these.
 #
-#         cleat_register_query_handler
+#         cleat_register_query_handler   (REMOVED in cleat#4108, 2026-12-31; recorded as it was)
 #                            A no-op kept ONLY so already-compiled guests still
 #                            instantiate. It does not make a workflow queryable, every
 #                            SDK's public wrapper was removed 2026-08-09, and

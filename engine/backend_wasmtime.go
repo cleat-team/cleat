@@ -1611,9 +1611,6 @@ func (b *wasmtimeBackend) registerAllImports(linker *wasmtime.Linker, completeRe
 	if err := b.registerCleatScheduleInvoke(linker); err != nil {
 		return err
 	}
-	if err := b.registerCleatRegisterQueryHandler(linker); err != nil {
-		return err
-	}
 	if err := b.registerCleatRunDetached(linker); err != nil {
 		return err
 	}

@@ -582,26 +582,6 @@ func (b *wasmtimeBackend) registerCleatSideEffectRecorded(linker *wasmtime.Linke
 	})
 }
 
-func (b *wasmtimeBackend) registerCleatRegisterQueryHandler(linker *wasmtime.Linker) error {
-	if b.skipIfNotNeeded("cleat_register_query_handler") {
-		return nil
-	}
-
-	return b.hostFunc(linker, "env", "cleat_register_query_handler", func(caller *wasmtime.Caller,
-		namePtr, nameLen int32) int64 {
-		h := b.handler
-		buf, _, err := callerMemBuf(caller)
-		if err != nil {
-			return errBadParamInt64
-		}
-		name, ok := wasmtimeReadServiceName(buf, namePtr, nameLen)
-		if !ok {
-			return errBadParamInt64
-		}
-		return h.RegisterQueryHandler(context.Background(), nil, name)
-	})
-}
-
 func (b *wasmtimeBackend) registerCleatRunDetached(linker *wasmtime.Linker) error {
 	if b.skipIfNotNeeded("cleat_run_detached") {
 		return nil

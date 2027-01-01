@@ -584,15 +584,6 @@ func (s *execSession) RunID(ctx context.Context, m api.Module, idPtr, idMaxLen u
 	return packSimpleResult(writtenEC, written)
 }
 
-func (s *execSession) RegisterQueryHandler(ctx context.Context, m api.Module, name string) int64 {
-	// Retained as a harmless ABI-compatibility no-op only -- see the
-	// RegisterQueryHandler doc comment on the HostHandler interface in
-	// imports.go. Nothing reads s.queryHandlers back out to dispatch a
-	// query to it; "invoked out-of-band by the worker" was never true.
-	s.queryHandlers = append(s.queryHandlers, name)
-	return 0
-}
-
 // ---- Stream R host functions ----
 
 // IncrState atomically increments a numeric state value.  It is NOT safe for

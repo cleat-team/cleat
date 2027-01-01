@@ -1788,7 +1788,7 @@ impl HostCalls {
     // docs/determinism.md, "Why there is no RegisterQueryHandler". Use
     // set_query_state instead, which any caller can read via
     // GET /api/workflows/:id/query?key=X regardless of whether a worker
-    // currently has the workflow loaded.
+    // currently has it loaded. The host call itself was removed in cleat#4108.
 
     /// Register an update handler. Mirrors Go's RegisterUpdateHandler (ABI 2.22).
     pub fn register_update_handler(&self, name: &str) {

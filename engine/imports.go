@@ -136,20 +136,6 @@ type HostHandler interface {
 	// DurableScheduleInvoke schedules a delayed one-shot invocation.
 	DurableScheduleInvoke(ctx context.Context, m api.Module, service, operation, requestJSON string, delayMs int64) int64
 
-	// RegisterQueryHandler records a query handler name for ABI compatibility
-	// with already-compiled guests. It does NOT make the workflow externally
-	// queryable: no worker code ever reads what this records back out and
-	// dispatches a query to it. Kept as a no-op (rather than removed from the
-	// ABI) only because removing the host import would break instantiation
-	// of guests already compiled against it -- see
-	// tests/plugin-harness/testdata/pythonworkflow/call_all_plugins.wasm.
-	// Every SDK's public wrapper around this call was removed 2026-08-09
-	// (see docs/determinism.md, "Why there is no RegisterQueryHandler"); do
-	// not add a new one, and do not build anything that assumes this call
-	// causes a query to be delivered later. Use SetQueryState/GetQueryState,
-	// which is: GET /api/workflows/:id/query?key=... in cmd/cleat-worker.
-	RegisterQueryHandler(ctx context.Context, m api.Module, name string) int64
-
 	// State operations (Stream R)
 
 	// Detached execution (Stream R)
@@ -843,18 +829,6 @@ func registerHostFunctions(builder wazero.HostModuleBuilder, rt *Runtime) {
 		}
 		return uint64(h.DurableScheduleInvoke(ctx, m, service, op, req, delayMs))
 	}).Export("cleat_schedule_invoke")
-
-	// cleat_register_query_handler: (ptr,len) -> i64
-	builder.NewFunctionBuilder().WithFunc(func(ctx context.Context, m api.Module,
-		namePtr, nameLen uint32) uint64 {
-		h := handlerFromContext(ctx)
-		mem := m.Memory()
-		name, ok := readServiceName(mem, namePtr, nameLen)
-		if !ok {
-			return errBadParam
-		}
-		return uint64(h.RegisterQueryHandler(ctx, m, name))
-	}).Export("cleat_register_query_handler")
 
 	// cleat_run_detached: (ptr,len x2) -> i64
 	builder.NewFunctionBuilder().WithFunc(func(ctx context.Context, m api.Module,

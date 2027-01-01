@@ -28,7 +28,7 @@ const (
 	fetchURL    = "https://example.test/a"
 )
 
-// fetchWat imports cleat_fetch and returns; the argument layout is the import's own (engine/imports.go:895-897).
+// fetchWat imports cleat_fetch and returns; the argument layout is the import's own (engine/imports.go:869-871).
 const fetchWat = `(module
   (import "env" "cleat_fetch" (func $fetch (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i64)))
   (memory (export "memory") 1)

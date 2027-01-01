@@ -135,9 +135,6 @@ func (h *stubHostHandler) DurableSend(_ context.Context, _ api.Module, _, _, _ s
 func (h *stubHostHandler) DurableScheduleInvoke(_ context.Context, _ api.Module, _, _, _ string, _ int64) int64 {
 	return 0
 }
-func (h *stubHostHandler) RegisterQueryHandler(_ context.Context, _ api.Module, _ string) int64 {
-	return 0
-}
 func (h *stubHostHandler) SetState(_ context.Context, _ api.Module, _, _ string) int64 { return 0 }
 func (h *stubHostHandler) GetState(_ context.Context, _ api.Module, _ string, _, _ uint32) int64 {
 	return 0

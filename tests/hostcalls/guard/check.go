@@ -14,10 +14,8 @@ var sdkABIs = map[string]ABI{
 }
 
 var permanent = map[string]bool{
-	"wit:durable-register-query-handler": true,
-	"core:cleat_poll_work":               true,
-	"core:cleat_complete":                true,
-	"core:cleat_register_query_handler":  true,
+	"core:cleat_poll_work": true,
+	"core:cleat_complete":  true,
 }
 
 // permanentFor records, per SDK, the identities that SDK deliberately never dispatches, each cited to
@@ -43,7 +41,7 @@ var permanentFor = map[string]map[string]string{
 	// dispatched only through the SDK's intended path, and each cite is the line of that path which carries the export's binding: `ctx.child` (starts
 	// AND awaits), `dispatchUpdates` (polls and completes), and `drainDefers` (the drain bracket).
 	"typescript": {
-		"core:cleat_interrupt_requested": "packages/cleat-ts/host-calls.json:62",
+		"core:cleat_interrupt_requested": "packages/cleat-ts/host-calls.json:61",
 		"core:cleat_child_workflow":      "packages/cleat-ts/index.ts:357",
 		"core:cleat_await_child":         "packages/cleat-ts/index.ts:357",
 		"core:cleat_poll_update":         "packages/cleat-ts/groups/updates.ts:103",

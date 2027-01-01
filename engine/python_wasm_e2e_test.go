@@ -547,11 +547,6 @@ var pythonUnboundBaseline = []string{
 	"cleat_complete",
 	"cleat_poll_work",
 
-	// Deliberately unbindable. See docs/determinism.md, "Why there is no
-	// RegisterQueryHandler" -- no engine version ever routed an external query
-	// to it. Every SDK carries a comment saying it is absent on purpose.
-	"cleat_register_query_handler",
-
 	// Not a gap either, and this took a correction to see. cleat_json_parse and
 	// cleat_json_stringify are covered by the `json` module -- host_calls.py
 	// imports it three times -- and engine/lifecycle.go's JsonParse and

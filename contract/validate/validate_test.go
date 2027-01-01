@@ -486,7 +486,6 @@ call.cleat_now
 call.cleat_poll_cancellation
 call.cleat_poll_signal
 call.cleat_random
-call.cleat_register_query_handler
 call.cleat_register_update_handler
 call.cleat_reject_promise
 call.cleat_release_lock
@@ -515,6 +514,7 @@ call.set_query_state
 	wantFindings := []string{
 		"cleat:host-calls/durable-signals#durable-send-signal-and-wait",
 		"cleat:host-calls/durable-signals#durable-reply-to-signal",
+		"cleat:host-calls/durable-handlers#durable-register-query-handler", // retired in cleat#4108
 		"cleat:host-calls/durable-stream-state#set-state",
 		"cleat:host-calls/durable-stream-state#get-state",
 		"cleat:host-calls/durable-stream-state#delete-state",

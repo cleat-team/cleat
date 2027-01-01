@@ -95,10 +95,6 @@
         "wit:durable-random": {
           "status": "covered"
         },
-        "wit:durable-register-query-handler": {
-          "status": "listed",
-          "reason": "permanent: the C# SDK deliberately has no register-query-handler binding; tests/csharp/unbound.d/e.txt lists it as a permanent entry (docs/determinism.md, \"Why there is no RegisterQueryHandler\"): use set-query-state"
-        },
         "wit:durable-register-update-handler": {
           "status": "covered"
         },
@@ -313,10 +309,6 @@
         "core:cleat_random": {
           "status": "covered"
         },
-        "core:cleat_register_query_handler": {
-          "status": "listed",
-          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
-        },
         "core:cleat_register_update_handler": {
           "status": "covered"
         },
@@ -528,10 +520,6 @@
         "core:cleat_random": {
           "status": "covered"
         },
-        "core:cleat_register_query_handler": {
-          "status": "listed",
-          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
-        },
         "core:cleat_register_update_handler": {
           "status": "covered"
         },
@@ -732,10 +720,6 @@
         "wit:durable-random": {
           "status": "covered"
         },
-        "wit:durable-register-query-handler": {
-          "status": "listed",
-          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
-        },
         "wit:durable-register-update-handler": {
           "status": "covered"
         },
@@ -930,10 +914,6 @@
         },
         "core:cleat_random": {
           "status": "covered"
-        },
-        "core:cleat_register_query_handler": {
-          "status": "listed",
-          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
         },
         "core:cleat_register_update_handler": {
           "status": "covered"
@@ -1171,10 +1151,6 @@
         },
         "core:cleat_random": {
           "status": "covered"
-        },
-        "core:cleat_register_query_handler": {
-          "status": "listed",
-          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
         },
         "core:cleat_register_update_handler": {
           "status": "covered"

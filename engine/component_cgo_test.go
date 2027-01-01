@@ -109,7 +109,7 @@ func TestCbTypeConstants(t *testing.T) {
 		cbTypeChildWorkflowWithOptions,
 		cbTypeCreatePromise, cbTypeAwaitPromise, cbTypeResolvePromise, cbTypeRejectPromise,
 		cbTypeWaitForEvent, cbTypeWaitForEventResumable,
-		cbTypeSetQueryState, cbTypeRegisterUpdateHandler, cbTypeRegisterQueryHandler,
+		cbTypeSetQueryState, cbTypeRegisterUpdateHandler,
 		cbTypeDurableSend, cbTypeScheduleInvoke, cbTypeWorkflowID, cbTypeRunID,
 		cbTypePluginCall, cbTypePluginCallStreaming, cbTypeAcquireLock, cbTypeReleaseLock,
 		cbTypeSetScope, cbTypeGetScope, cbTypeUUID,
@@ -235,7 +235,6 @@ func TestDispatchGuardsNilHandler(t *testing.T) {
 		{"SignalWorkflow", false, 17, strPtr, 3},
 		{"ScheduleInvoke", false, 19, strPtr, 4},
 		{"RegisterUpdateHandler", false, 20, strPtr, 1},
-		{"RegisterQueryHandler", false, 21, strPtr, 1},
 		{"ContinueAsNewVersioned", false, 22, strPtr, 2},
 		{"GetScope", true, 29, nil, 0},
 		{"AwaitSignals", true, 28, strPtr, 2},
@@ -301,7 +300,6 @@ func TestDispatchGuardsInsufficientArgs(t *testing.T) {
 		{"SignalWorkflow(0<3)", false, 17},
 		{"ScheduleInvoke(0<4)", false, 19},
 		{"RegisterUpdateHandler(0<1)", false, 20},
-		{"RegisterQueryHandler(0<1)", false, 21},
 		{"ContinueAsNewVersioned(0<2)", false, 22},
 		{"AwaitSignals(0<2)", true, 28},
 		{"RunDetached(0<2)", false, 26},
@@ -519,19 +517,6 @@ func TestDispatchRegisterUpdateHandler(t *testing.T) {
 	defer freeArgs()
 	resultPtr := cgotestAllocResult()
 	if err := b.cgotestDispatchU64(20, strPtr, 1, resultPtr); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got := cgotestReadResultU64(resultPtr); got != 1 {
-		t.Errorf("result = %d, want 1", got)
-	}
-}
-
-func TestDispatchRegisterQueryHandler(t *testing.T) {
-	b := &wasmtimeBackend{handler: &mockHostHandler{ret: 1}}
-	strPtr, _, freeArgs := cgotestMakeStrArgs("handler-name")
-	defer freeArgs()
-	resultPtr := cgotestAllocResult()
-	if err := b.cgotestDispatchU64(21, strPtr, 1, resultPtr); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if got := cgotestReadResultU64(resultPtr); got != 1 {

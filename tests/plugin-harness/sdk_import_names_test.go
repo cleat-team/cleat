@@ -281,14 +281,12 @@ func witEnvImportNames(t *testing.T, root string) map[string]string {
 // from every SDK is not a gap and must not be recorded as one.
 //
 // cleat_poll_work and cleat_complete are the worker handshake -- the runtime
-// calls them, a guest never does. cleat_register_query_handler is deliberately
-// unbindable: no engine version ever routed an external query to it, and every
-// SDK carries a comment saying it is absent on purpose (see
-// docs/determinism.md, "Why there is no RegisterQueryHandler").
+// calls them, a guest never does. (cleat_register_query_handler was a third,
+// deliberately unbindable, until cleat#4108 removed the export; see
+// docs/determinism.md, "Why there is no RegisterQueryHandler".)
 var notWorkflowFacing = map[string]bool{
-	"cleat_poll_work":              true,
-	"cleat_complete":               true,
-	"cleat_register_query_handler": true,
+	"cleat_poll_work": true,
+	"cleat_complete":  true,
 }
 
 // sdkUnreachedBaseline records, per SDK, the workflow-facing host exports that
@@ -407,8 +405,8 @@ var sdkUnreachedBaseline = map[string][]string{
 	//
 	// Note this is the WIT rewrite table (host-side), not python-sdk's own
 	// bindings. The two were compared on 2026-09-07 and agree on all 44 names
-	// they share, differing only on cleat_register_query_handler, which is in
-	// notWorkflowFacing above.
+	// they share, differing only on cleat_register_query_handler (then in
+	// notWorkflowFacing above; removed in cleat#4108).
 	"python (wasm/component_rewrite.go WitToEnvImport)": {
 		// Optional soft-kill poll, cleat#3922 -- see the note at the top of this
 		// map. Python keeps the hard kill until someone binds it.
@@ -465,6 +463,13 @@ func TestEverySDKReachesEveryHostExport(t *testing.T) {
 	exports := hostExportNames(t, root)
 	if len(exports) < 40 {
 		t.Fatalf("found only %d .Export( registrations in engine/imports.go", len(exports))
+	}
+	// An exemption for an export the engine no longer registers is a grant covering
+	// nothing (cleat#4108 left one behind that nothing noticed).
+	for name := range notWorkflowFacing {
+		if _, ok := exports[name]; !ok {
+			t.Errorf("notWorkflowFacing names %q, which engine/imports.go no longer exports: delete the entry", name)
+		}
 	}
 
 	for _, sdk := range sdkImportSources {

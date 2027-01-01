@@ -248,10 +248,14 @@ h.SetQueryState("order_status", "shipped")
 curl http://worker:8080/api/workflows/<id>/query?key=order_status
 ```
 
-The removed host call (`cleat_register_query_handler`) is still accepted by
-the engine as a no-op, purely so that guests already compiled against it
-still instantiate; no SDK exposes a way to call it going forward, and no new
-caller should be added on either side of that boundary.
+The removed host call (`cleat_register_query_handler`, and the component
+function `durable-register-query-handler`) was accepted by the engine as a
+no-op until cleat#4108 removed it (2026-12-31), so that guests already
+compiled against it would still instantiate. That compatibility is gone, by
+owner decision: a guest that still imports it fails at link, naming the
+import. Every Python workflow built before that change has to be rebuilt; see
+the ABI.md changelog row for 2026-12-31. No new caller should be added on
+either side of that boundary.
 
 ## Verifying Determinism
 

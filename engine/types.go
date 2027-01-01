@@ -845,8 +845,8 @@ type execSession struct {
 	// guard's trigger condition, `callerPluginName != ""`, is false on every
 	// real invocation, and Check is never actually consulted outside a test
 	// that sets this field by hand. See WithPluginCallGuard for why.
-	callerPluginName string   // for WASM plugins, the calling plugin's name (for call_plugin enforcement)
-	queryHandlers    []string // registered query handler names
+	callerPluginName string // for WASM plugins, the calling plugin's name (for call_plugin enforcement)
+	// queryHandlers was removed in cleat#4108 with RegisterQueryHandler.
 
 	// Scope management for virtual object instances.
 	scopePrefix  string   // "vo:<type>:<key>:" prefix, empty if no scope

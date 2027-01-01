@@ -916,8 +916,8 @@ func TestHostCallTraceRealTreeAgreement(t *testing.T) {
 	for id := range inTable {
 		t.Errorf("%s has a returns_word row in calls.json and no bare u64/s64 declaration in the WIT", id)
 	}
-	if len(numeric) < 20 {
-		t.Errorf("read %d numeric WIT declarations, the 20 measured on 2026-12-17 are a floor", len(numeric))
+	if len(numeric) < 19 {
+		t.Errorf("read %d numeric WIT declarations, the 19 measured on 2026-12-31 are a floor (20 on 2026-12-17, before cleat#4108 removed durable-register-query-handler)", len(numeric))
 	}
 	witText := hostCallWITExportFunc.ReplaceAllString(hostCallWITComment.ReplaceAllString(string(wit), ""), "")
 	decls := hostCallWITFunc.FindAllSubmatch([]byte(witText), -1)

@@ -547,7 +547,7 @@ func addHelperRow(f *fixture) {
 		Identities: guard.CallIdentities{WIT: "x-helper"},
 		Ops:        []string{"x"},
 		Step:       json.RawMessage("null"),
-		DSlot:      &guard.DeferSlot{ID: "D3.answers", By: "no-refusal", Cite: "engine/lifecycle.go:697"},
+		DSlot:      &guard.DeferSlot{ID: "D3.answers", By: "no-refusal", Cite: "engine/lifecycle.go:688"},
 		Cases:      "pending: fixture helper, no case file #4193",
 	})
 	for name, entry := range tree.Inventory.SDKs {
