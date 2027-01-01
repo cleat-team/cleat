@@ -339,10 +339,13 @@ func runCatchUpAfterRestart(t *testing.T, c deployDialect, bin string, wasmBytes
 					skipAdvancedAt = l.Time
 				}
 			}
-			if !skipAdvancedAt.IsZero() {
-				// The control: read the skip schedule's next_run_at right after the tick that advanced it, not at the end of the run.
-				skipNext = schedules(b)[skip].NextRunAt
-			}
+		}
+		// The control: read the skip schedule's next_run_at right after the tick that advanced it, not at the end of the run. The worker logs the
+		// "misfire policy is skip" line BEFORE it calls ClaimDueSchedule (setup.go), so a read made the moment the line appears can still see the old,
+		// past instant. Keep re-reading, on every observe(), until the row has moved past the logged tick; the row is then read within one 100 ms poll of the
+		// advance. If it never moves, the last value read is what the assertion reports.
+		if !skipAdvancedAt.IsZero() && !skipNext.After(skipAdvancedAt) {
+			skipNext = schedules(b)[skip].NextRunAt
 		}
 		for _, id := range order {
 			f := firings[id]
@@ -375,7 +378,7 @@ func runCatchUpAfterRestart(t *testing.T, c deployDialect, bin string, wasmBytes
 				done++
 			}
 		}
-		if done >= 2 && !skipAdvancedAt.IsZero() {
+		if done >= 2 && !skipAdvancedAt.IsZero() && skipNext.After(skipAdvancedAt) {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
