@@ -18,9 +18,9 @@ Svelte 5 single-page application for managing and monitoring Cleat durable workf
 | Layer              | Technology                        |
 |--------------------|-----------------------------------|
 | Framework          | Svelte 5 with runes (`$state`, `$derived`, `$effect`) |
-| Language           | TypeScript 5.5+                   |
-| Bundler            | Vite 6                            |
-| Test runner        | Vitest 2 + jsdom                  |
+| Language           | TypeScript 6                      |
+| Bundler            | Vite 8                            |
+| Test runner        | Vitest 5 + jsdom                  |
 | Testing library    | @testing-library/svelte 5         |
 | CSS                | Plain CSS (no framework)          |
 
