@@ -10,11 +10,11 @@
     "D1.wake",
     "D2.continue",
     "L.timeout.zero",
+    "L.timeout.neg",
     "L.timeout.max"
   ],
   "na": {
     "S.value": "n/a: a sleep returns nothing (cleat/runtime_workflow.go:15,19), so there is no value to state",
-    "L.timeout.neg": "UNMEASURED, not inapplicable: a negative duration is a case a sleep takes, and Go completes it at once (engine/durablecalls.go:998-1003) while Python's sleep_ms hands the raw int to the WIT u64 import and traps (OverflowError in wit_dylib_pop_u64, measured 2026-12-21). The case is held back until cleat#5186 clamps it; shipping it would be a tier-1 departure the contract allows no entry for",
     "L.timeout.wrap": "n/a: a sleep takes a duration, not a timeout; the wrapped-timeout row is filed for the waits that have one (issue #5182)",
     "N.no-store": "n/a: a sleep reads no store, so there is no store whose absence a case could assert",
     "V.duration-ms": "n/a: any duration is accepted; a huge one is clamped by clampGuestMs and zero completes at once, so the host refuses nothing"
@@ -68,6 +68,73 @@
         },
         {
           "outcome": "L.timeout.zero",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 sleep",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "sleep/negative-duration-completes",
+      "why": "a sleep of a negative duration completes at once, exactly as zero does: the deadline is the workflow's own start time plus a duration the engine floors at zero, and the real clock is not before it (engine/durablecalls.go:998-1003), so the run does not suspend and the later step runs. Python's sleep_ms clamps the duration with max(ms, 0) before the u64 import (python-sdk/cleat_sdk/host_calls.py:2073, cleat#5186); unclamped it trapped with OverflowError in wit_dylib_pop_u64. L.timeout.neg names the negative boundary of a duration",
+      "steps": [
+        {
+          "op": "sleep",
+          "args": {
+            "duration_ms": -1
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.neg",
           "step": "0"
         }
       ],
