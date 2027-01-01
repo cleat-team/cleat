@@ -124,3 +124,22 @@ func TestClaimFakeFoundThenTrue(t *testing.T) {
 		t.Errorf("the echo control claimed %d times through conformance/claim, want 0", got)
 	}
 }
+
+// TestClaimLateTwiceIsReachableFromACase: `claim-late-2` (cleat#5183) sets two not-found claims before the found one, and `claim-late` stays at one, so
+// the two shapes are different knobs of one fake and a case reaches each by name.
+func TestClaimLateTwiceIsReachableFromACase(t *testing.T) {
+	e := &Env{SDK: "go", Tree: loadTree(t)}
+	for store, want := range map[string]int{"plugin": 0, "claim-late": 1, "claim-late-2": 2} {
+		block, err := parseHost(guard.Host{Stores: []string{store}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := e.newStores(block, nil)
+		if st.Plugins == nil {
+			t.Fatalf("%s built no plugin store", store)
+		}
+		if st.Plugins.ClaimFoundAfter != want {
+			t.Errorf("%s: ClaimFoundAfter = %d, want %d", store, st.Plugins.ClaimFoundAfter, want)
+		}
+	}
+}

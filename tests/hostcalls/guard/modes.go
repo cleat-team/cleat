@@ -21,9 +21,13 @@ type outcomeModes struct {
 
 // Selectors ending with a dot match a family of outcome IDs.
 var modeTable = []outcomeModes{
-	{[]string{"S.", "F.", "L.", "V.", "N.", "I.", "R.recorded", "R.reenter", "R.diverge"}, []ModeRule{
+	{[]string{"S.", "F.", "L.", "V.", "N.", "R.recorded", "R.reenter", "R.diverge"}, []ModeRule{
 		{"fresh", "want.trace.fresh", ""}, {"replay", "want.trace.replay", "replay"},
 	}},
+	// An interruption (code 9) exists only where an update is pending at a wake, and only the wake replay applies a wake block (runner/replay.go), so an
+	// `I.*` credit is measured by the wake tuple alone: the fresh half of a wake tuple is the run that suspended, and a fresh or replay tuple of the same
+	// case would measure a wait that was never interrupted (cleat#5183).
+	{[]string{"I."}, []ModeRule{{"wake", "want.trace.wake", "wake"}}},
 	{[]string{"U.", "R.wake"}, []ModeRule{
 		{"fresh", "want.trace.fresh", ""}, {"wake", "want.trace.wake", "wake"},
 	}},

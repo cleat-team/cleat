@@ -316,8 +316,12 @@ func (v *violations) checkSlot(t Tree, row CallRow, spec stepSource, sites slotS
 			problem = "unrecognized custom Refuse condition"
 		}
 	case "inline":
-		if string(row.Step) != "null" || slot.ID != "D0.refused" || slot.When != nil || !sites.inline[slot.Cite] || sites.defaults[slot.Cite] {
-			problem = "requires a host stopBeforeNewWork() call, null step and D0.refused without when"
+		// A gate in the host function that runs AHEAD of a claimed step: the export refuses first, and the step only ever sees a call the gate let through.
+		// That is admitted only for a step that never refuses on its own (neverRefuse), so the row still names exactly one refusal site. Any other Refuse
+		// would be a second refusal the slot does not describe (cleat#5183).
+		stepOK := string(row.Step) == "null" || spec.refuse == "neverRefuse"
+		if !stepOK || slot.ID != "D0.refused" || slot.When != nil || !sites.inline[slot.Cite] || sites.defaults[slot.Cite] {
+			problem = "requires a host stopBeforeNewWork() call, D0.refused without when, and a null step or a neverRefuse step the gate sits ahead of"
 		}
 	case "no-refusal":
 		if string(row.Step) != "null" || (slot.ID != "D3.answers" && slot.ID != "D0.suspends") || slot.When != nil || !sites.funcs[slot.Cite] {

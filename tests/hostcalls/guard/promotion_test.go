@@ -104,10 +104,20 @@ func assertPromotable(t *testing.T, bar Bar) {
 // This asserts a property of TODAY's tree, so it is meant to be edited rather than deleted the day it stops holding: S3-S6
 // resolve the pending entries, and the SDK that gets there is promotable on the real tree, which is the outcome the bar
 // exists to report.
+//
+// Go became promotable on the real tree when its last pending identities left the set: the plain wait_for_event is a recorded permanent departure
+// (cleat#5181) and the resumable wait is covered (cleat#5183). That is the outcome the bar exists to report, so Go is asserted promotable here, and the
+// control still has a blocked SDK to measure the fixtures against: Python's plain wait stays pending on cleat#5424.
 func TestPromotionBarRealTreeIsBlocked(t *testing.T) {
 	tree := promotionTree(t)
+	blocked := 0
 	for _, sdk := range tree.Tier1 {
 		bar := PromotionBar(tree, sdk, artifact(sdk))
+		if sdk == "go" {
+			assertPromotable(t, bar)
+			continue
+		}
+		blocked++
 		if _, ok := unmetClause(bar, ClausePending); !ok {
 			t.Fatalf("%s's real-tree bar has no unmet pending clause, so the fixtures that clear pending coverage and "+
 				"expect PROMOTABLE no longer prove anything: %+v\nIf %s has genuinely become promotable, this control has "+
@@ -116,6 +126,9 @@ func TestPromotionBarRealTreeIsBlocked(t *testing.T) {
 		if bar.Promotable {
 			t.Fatalf("%s is promotable on the unmutated tree with a pending clause unmet: the bar reads nothing", sdk)
 		}
+	}
+	if blocked == 0 {
+		t.Fatal("no tier-1 SDK is blocked on the real tree, so the fixtures that clear pending coverage prove nothing")
 	}
 }
 

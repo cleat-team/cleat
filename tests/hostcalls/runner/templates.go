@@ -114,6 +114,10 @@ var sentinelSuspend = map[string]string{
 // inside one (cleat#5191; ABI.md section 2.10c). Like sentinelSuspend it is derived from the engine's code and a run that disagrees is a stop-and-file.
 var stopWordInADeferDrain = map[string]string{
 	"set_scope": "engine/scope.go:229-232 (freshSetScope, cleat#5191)",
+	// Not sentinelSuspend, though its `g1` token is the same: in a HOST-run drain the await answers the timeout word (suspendingAwaitResult), but the
+	// loop returns callSuspendSentinel once suspendErr is set, whatever the await answered (waitForEventLoop), so the guest sees a stop. The host drain
+	// swallows a per-body suspend and goes on to the next body, so an `h` template exists and the op earns D2.continue (cleat#5183).
+	"wait_for_event_resumable": "engine/wait_for_event.go:253-266 (waitForEventLoop returns the sentinel once the session is suspended)",
 }
 
 // drainFlags is X's flags in a scaffold drain: `stop suspends` for an op that answers the stop word there, `suspends` for the rest.
@@ -461,14 +465,17 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 //	go:     DurableSleepMs (cleat/runtime_workflow.go:22), AwaitChild, AwaitAllChildren, AwaitAnyChild (cleat/runtime_children.go:59,67,75) and
 //	        AwaitPromise (cleat/runtime_promises.go:65). NOT DurableAwaitSignals, which has no dispatch point
 //	        (cleat/runtime_signals.go:282-287): the arm calls it on purpose, because AwaitSignals refuses a timeout under 1 ms without a host call.
-//	python: sleep_ms, await_signals_ms, await_child and await_promise_ms (python-sdk/cleat_sdk/host_calls.py:2050,2315,2516,2754). NOT
+//	        WaitForEvent (op wait_for_event_resumable) dispatches updates before its first call (cleat/runtime_signals.go) and after each code-9 answer,
+//	        once its refused-timeout guard has passed (cleat#5183).
+//	python: sleep_ms, await_signals_ms, await_child, await_promise_ms and wait_for_event_ms (python-sdk/cleat_sdk/host_calls.py:2050,2315,2516,2754,
+//	        and wait_for_event_ms's own, after it validates the timeout). NOT
 //	        await_all_children or await_any_child, whose bodies call none.
 //	java:   cleatSleepMs, awaitChild, awaitPromiseMs and awaitSignalsMs (`dispatchUpdates();` in crates/cleat-java/src/main/java/cleat/HostCalls.java).
 //	        NOT awaitAllChildren or awaitAnyChild, whose bodies call none.
 //	csharp: SleepMs, AwaitSignalsMs, AwaitChild, AwaitPromiseMs and WaitForEventMs (packages/cleat-csharp/src/Bindings: HostCalls.cs,
 //	        HostCalls.Signals.cs, HostCalls.Children.cs, HostCalls.Promises.cs, HostCalls.Wait.cs, each calling DispatchUpdates() on its first
-//	        line, or after validating a refused argument). NOT AwaitAllChildren or AwaitAnyChild. WaitForEventMs has no op row (its cases are
-//	        pending, cleat#5181/#5183), so pollingOps gains no C# op for it.
+//	        line, or after validating a refused argument). NOT AwaitAllChildren or AwaitAnyChild. WaitForEventMs has no op row (no C# arm, cleat#5424), so
+//	        pollingOps gains no C# op for it.
 //	rust:   cleat_sleep_ms, await_child, await_signals_ms and await_promise_ms (crates/cleat-sdk/src/host_calls.rs:689,929,969,1297, each a
 //	        `self.dispatch_updates();` line). NOT await_all_children or await_any_child, whose bodies call none. (:1090 is wait_for_event_ms, no tuples.)
 //	typescript: sleep, waitForSignal, awaitPromise (packages/cleat-ts/index.ts) and awaitAll, awaitAny (packages/cleat-ts/groups/children.ts), each wrapping
@@ -482,8 +489,8 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 // table gets no tolerance: a poll inside a step that should not have one is a departure, not a note. The first run of each tuple is the measurement
 // that confirms the table; a tuple that disagrees fails, and the table is not edited to match it.
 var pollingOps = map[string][]string{
-	"go":         {"sleep", "await_child", "await_all_children", "await_any_child", "await_promise"},
-	"python":     {"sleep", "await_signals", "await_child", "await_promise"},
+	"go":         {"sleep", "await_child", "await_all_children", "await_any_child", "await_promise", "wait_for_event_resumable"},
+	"python":     {"sleep", "await_signals", "await_child", "await_promise", "wait_for_event_resumable"},
 	"java":       {"sleep", "await_signals", "await_child", "await_promise"},
 	"csharp":     {"sleep", "await_signals", "await_child", "await_promise"},
 	"rust":       {"sleep", "await_signals", "await_child", "await_promise"},

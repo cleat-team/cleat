@@ -70,6 +70,8 @@ var OpTable = map[string][]OpRow{
 		// forwards to it). AwaitPromise is the adapter field; AwaitPromiseMs is a method on the implementation only, so a script cannot call it.
 		{Op: "sleep", Method: "DurableSleepMs"},
 		{Op: "await_signals", Method: "DurableAwaitSignals"},
+		{Op: "wait_for_event_resumable", Method: "WaitForEvent", CompositeOnly: "WaitForEventResumable",
+			Reason: "HostCallsImpl.WaitForEvent dispatches the resumable hook first (wasm/usage.go:92); the hook is a field of the adapter and not a method a workflow calls"},
 		{Op: "await_child", Method: "AwaitChild"},
 		{Op: "await_all_children", Method: "AwaitAllChildren"},
 		{Op: "await_any_child", Method: "AwaitAnyChild"},
@@ -128,6 +130,7 @@ var OpTable = map[string][]OpRow{
 		// The K2 waits, in their millisecond forms where the SDK has both: the seconds-based twins dispatch the same WIT function.
 		{Op: "sleep", Method: "sleep_ms"},
 		{Op: "await_signals", Method: "await_signals_ms"},
+		{Op: "wait_for_event_resumable", Method: "wait_for_event_ms"},
 		{Op: "await_child", Method: "await_child"},
 		{Op: "await_all_children", Method: "await_all_children"},
 		{Op: "await_any_child", Method: "await_any_child"},
@@ -330,7 +333,7 @@ var OpTable = map[string][]OpRow{
 	// side_effect_recorded is side_effect_with, which asks the host's recorded lookup first and writes the value only on a fresh run (cleat#4113); it is
 	// not composite-only (see python). `defer_phase` is the public HostCalls::defer_phase, which delegates to the module function set_defer_phase the
 	// drain also calls (cleat#5242); `fetch` is cleat_fetch, whose FetchResult the arm re-serialises into the worker's document (FetchAnswer, cleat#5233);
-	// `side_effect` is the direct write side_effect(&str) (cleat#5169, #5243); the wait_for_event pair has no row because its cases are pending (#5181, #5183). `interrupt_requested` is the method of the same name (cleat#5199); it answers a bool the arm
+	// `side_effect` is the direct write side_effect(&str) (cleat#5169, #5243); neither wait_for_event import has a Rust arm (cleat#5424). `interrupt_requested` is the method of the same name (cleat#5199); it answers a bool the arm
 	// reports as 0 or 1.
 	"rust": {
 		{Op: "log", Method: "cleat_log"},

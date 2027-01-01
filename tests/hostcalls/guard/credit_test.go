@@ -505,3 +505,61 @@ func TestUnwindAfterAStopIsAmbient(t *testing.T) {
 		t.Errorf("a dispatch inside a step with no stop before it must stay a token: %q", got.Tokens)
 	}
 }
+
+// TestCreditPlacementForARepeatedTarget is the position rule of section 5.4 (cleat#5183): an `I.*` credit needs a re-entry (a target dispatch answered
+// code 9 with a later one after it), every other credit needs the LAST target dispatch not to be a code-9 answer, and an L credit with `layers: ["sdk"]`
+// is earned by empty brackets, a raised outcome and a passing sibling, exactly as a V credit is.
+func TestCreditPlacementForARepeatedTarget(t *testing.T) {
+	tree := treeFor(t, GatedMilestone)
+	const op, target = "wait_for_event_resumable", "core:cleat_wait_for_event_resumable"
+	sdk := tree.Inventory.SDKs["go"]
+	sdk.Identities[target] = Listing{Status: "covered"}
+	tree.Inventory.SDKs["go"] = sdk
+	mk := func(raw []Dispatch, outcome OutcomeKind) TupleResult {
+		return TupleResult{Tuple: Tuple{"go", "durable-wait-for-event-resumable", "c", "wake"}, Status: StatusPass, Steps: []StepResult{{Path: "0", Op: op, Outcome: outcome}}, Raw: raw}
+	}
+	placed := mk(trace("open 0", target+" code=9 pair_out=100,2", target+" pair_in=100,2", "close 0", "end completed"), OK)
+	single := mk(trace("open 0", target, "close 0", "end completed"), OK)
+	finalNine := mk(trace("open 0", target+" code=9 pair_out=100,2", "close 0", "end completed"), OK)
+	for _, tc := range []struct {
+		name    string
+		tuple   TupleResult
+		outcome string
+		want    string
+	}{
+		{"a placed repeat earns an I credit", placed, "I.update-inside-slice", ""},
+		{"a placed repeat earns an S credit at its final dispatch", placed, "S.value", ""},
+		{"an I credit with no code 9 is not earned", single, "I.update-inside-slice", "I.update-inside-slice needs a re-entry"},
+		{"an I credit whose only dispatch answered code 9 has no later dispatch", finalNine, "I.update-pending-at-start", "I.update-pending-at-start needs a re-entry"},
+		{"an S credit on a step whose last dispatch answered code 9 is not earned", finalNine, "S.value", "S.value is earned at a step's final"},
+		{"a single dispatch earns an S credit", single, "S.value", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, problems := EarnCredit(tree, []TupleResult{tc.tuple}, tc.tuple, Credit{Outcome: tc.outcome, Step: "0"})
+			if tc.want == "" {
+				assertViolations(t, problems)
+			} else {
+				assertViolations(t, problems, problems...)
+				if len(problems) != 1 || !strings.Contains(problems[0], tc.want) {
+					t.Errorf("problems %q, want one containing %q", problems, tc.want)
+				}
+			}
+		})
+	}
+	t.Run("an L credit with the sdk layer is earned at empty brackets with a passing sibling", func(t *testing.T) {
+		refusal := mk(trace("open 0", "close 0", "end completed"), Raised)
+		refusal.Tuple.Case, refusal.Tuple.Mode = "zero-core", "fresh"
+		sibling := mk(trace("open 0", target, "close 0", "end completed"), OK)
+		sibling.Tuple.Case, sibling.Tuple.Mode = "claimed", "fresh"
+		got, problems := EarnCredit(tree, []TupleResult{refusal, sibling}, refusal, Credit{Outcome: "L.timeout.zero", Step: "0", Layers: []string{"sdk"}})
+		assertViolations(t, problems)
+		if got.Layer != "sdk" {
+			t.Errorf("credit %+v: want the sdk layer", got)
+		}
+		_, problems = EarnCredit(tree, []TupleResult{refusal, sibling}, refusal, Credit{Outcome: "L.timeout.zero", Step: "0"})
+		assertViolations(t, problems, problems...)
+		if len(problems) == 0 {
+			t.Error("an L credit with no layers (host only) was earned by empty brackets")
+		}
+	})
+}

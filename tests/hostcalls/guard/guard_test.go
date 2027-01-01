@@ -317,9 +317,11 @@ func TestModeTable(t *testing.T) {
 			waits := []ModeRule{{"g1", "g1 template", ""}, {"g2", "g2 template", "wake"}}
 			for outcome, want := range map[string][]ModeRule{
 				"S.value": literalReplay, "F.code7": literalReplay, "L.timeout.zero": literalReplay,
-				"V.timeout-ms": literalReplay, "N.no-store": literalReplay, "I.attempt": literalReplay,
+				"V.timeout-ms": literalReplay, "N.no-store": literalReplay,
 				"R.recorded": literalReplay, "R.reenter": literalReplay, "R.diverge": literalReplay,
 				"U.wait": literalWake, "R.wake": literalWake,
+				// An interruption exists only in the wake replay, so an I.* credit derives that one tuple and no fresh or replay one (cleat#5183).
+				"I.attempt": {{"wake", "want.trace.wake", "wake"}}, "I.update-inside-slice": {{"wake", "want.trace.wake", "wake"}},
 				"D0.refused": d0, "D0.suspends": d0, "D3.answers": d0,
 				"D0.registration": {{"d0reg", "d0reg template", ""}},
 				"D1.stop":         waits, "D1.wake": waits,

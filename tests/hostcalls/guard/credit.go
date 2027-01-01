@@ -3,6 +3,7 @@ package guard
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // creditPath is the step a credit names in a tuple. The scaffolds' step `x` is the call under test, which the templates (section 3.6) put at step 1
@@ -20,6 +21,32 @@ func creditPath(mode Mode, step string) string {
 
 func holds(inside []Dispatch, identity string) bool {
 	return slices.ContainsFunc(inside, func(d Dispatch) bool { return d.Kind == "dispatch" && d.Identity == identity })
+}
+
+// placementProblem is the position rule of section 5.4: which of a step's target dispatches earns which credit. With `n` target dispatches in one step
+// (a re-entered resumable wait), an `I.*` credit is earned at the re-entries, so it needs a target dispatch answered code 9 that a LATER target
+// dispatch follows; every other credit is earned at the final dispatch, so the last one must not be a code-9 answer (a wait that was interrupted and
+// never called again). Code 9 is answered by no other call. It returns "" when the placement is right.
+func placementProblem(credit Credit, path, target string, inside []Dispatch) string {
+	var targets []Dispatch
+	for _, d := range inside {
+		if d.Kind == "dispatch" && d.Identity == target {
+			targets = append(targets, d)
+		}
+	}
+	isCode9 := func(d Dispatch) bool { return d.ABICode != nil && *d.ABICode == 9 }
+	if strings.HasPrefix(credit.Outcome, "I.") {
+		for i, d := range targets {
+			if isCode9(d) && i < len(targets)-1 {
+				return ""
+			}
+		}
+		return fmt.Sprintf("%s needs a re-entry: step %s holds no %s dispatch answered code 9 with a later %s dispatch after it, so the interruption the outcome names did not happen", credit.Outcome, path, target, target)
+	}
+	if n := len(targets); n > 0 && isCode9(targets[n-1]) {
+		return fmt.Sprintf("%s is earned at a step's final %s dispatch, and step %s's last one answered code 9: the wait was interrupted and never finished", credit.Outcome, target, path)
+	}
+	return ""
 }
 
 func hasLayer(c Credit, layer string) bool {
@@ -63,6 +90,9 @@ func EarnCredit(t Tree, o []TupleResult, tr TupleResult, credit Credit) (CreditR
 	case !ran:
 		return got, []string{fmt.Sprintf("step %s never opened", path)}
 	case holds(inside, target):
+		if problem := placementProblem(credit, path, target, inside); problem != "" {
+			return got, []string{problem}
+		}
 		if !hasLayer(credit, "host") {
 			return got, []string{fmt.Sprintf("credit %s allows only the sdk layer, and step %s's brackets hold a dispatch: not an SDK-side refusal", credit.Outcome, path)}
 		}

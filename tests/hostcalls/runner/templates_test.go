@@ -536,3 +536,26 @@ func TestAnswerOfReadsTheStepsTargetNotTheUpdatePoll(t *testing.T) {
 		t.Errorf("a bracket with no target dispatch must fall back to answerAt, got %v", got)
 	}
 }
+
+// TestAResumableWaitCarriesStopInG1AndInHAndHasAnHTemplate pins what separates it from the sentinelSuspend ops (cleat#5183): inside a HOST-run drain the await
+// answers the timeout word, but the loop returns the suspend sentinel once the session is suspended, so the guest sees a stop; the host drain swallows
+// the per-body suspend and goes on. Its g1 AND h tokens read `stop suspends`, and h has a template (the op earns D2.continue).
+func TestAResumableWaitCarriesStopInG1AndInHAndHasAnHTemplate(t *testing.T) {
+	const op = "wait_for_event_resumable"
+	g1, _, err := G1Template(op, "r")
+	if err != nil || !slices.Contains(g1, "1.1 "+op+" stop suspends") {
+		t.Errorf("G1Template(%s) = %q, %v; want `stop suspends`", op, g1, err)
+	}
+	h, _, err := HTemplate(op, "r")
+	if err != nil || !slices.Contains(h, "1.1 "+op+" stop suspends") || !slices.Contains(h, "open 0.0") {
+		t.Errorf("HTemplate(%s) = %q, %v; want `1.1 %s stop suspends` and the next body's `open 0.0`", op, h, err, op)
+	}
+	if _, inSentinel := sentinelSuspend[op]; inSentinel {
+		t.Errorf("%s is in sentinelSuspend, which would refuse its h template", op)
+	}
+	for _, sdk := range []string{"go", "python"} {
+		if !slices.Contains(pollingOps[sdk], op) {
+			t.Errorf("pollingOps[%s] lacks %s: its update poll inside the step would be an undeclared dispatch", sdk, op)
+		}
+	}
+}

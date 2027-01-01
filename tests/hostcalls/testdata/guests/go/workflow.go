@@ -779,6 +779,39 @@ func (g *guest) dispatch(s step, path string) outcome {
 		}
 		raw, _ := json.Marshal(map[string]string{"result": result})
 		return outcome{Kind: "ok", Value: raw}
+	case "wait_for_event_resumable":
+		// WaitForEvent is the public method, and it dispatches core:cleat_wait_for_event_resumable: the adapter sets both wait hooks and the resumable one
+		// is taken first (cleat/runtime_signals.go; wasm.TestWaitForEventImportsBothWaitHooks, cleat#5181). It takes a Duration, so the timeout is the
+		// saturating conversion the AwaitPromise arm uses: a timeout the Duration cannot hold is cleat.WaitForever (about 9.2e12 ms), not a wrapped negative.
+		plugin, err := g.str(s, "plugin", "")
+		if err != nil {
+			return raised(err)
+		}
+		function, err := g.str(s, "function", "")
+		if err != nil {
+			return raised(err)
+		}
+		input, err := g.str(s, "input", "")
+		if err != nil {
+			return raised(err)
+		}
+		names, err := g.strings(s, "names")
+		if err != nil {
+			return raised(err)
+		}
+		timeoutMs, err := g.int(s, "timeout_ms", 0)
+		if err != nil {
+			return raised(err)
+		}
+		timeout := cleat.WaitForever
+		if timeoutMs <= math.MaxInt64/int64(time.Millisecond) {
+			timeout = time.Duration(timeoutMs) * time.Millisecond
+		}
+		event, err := h.WaitForEvent(plugin, function, input, names, timeout)
+		if err != nil {
+			return raised(err)
+		}
+		return okDocument(event)
 	case "continue_as_new":
 		// The K4 lifecycle calls. ContinueAsNew arms a suspension the host reports as `continue_as_new`: the guest's next host call is refused and the
 		// run ends suspended, so this arm's `ok` is never written (the entry wrapper unwinds first). A Go error is the step's `raised`.

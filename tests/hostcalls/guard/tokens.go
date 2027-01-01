@@ -356,6 +356,12 @@ func CheckPatterns(t Tree) []string {
 						}
 					}
 				}
+				// An SDK that declares the row's identity an expected gap has no arm, so no tuple of this case can run on it and nothing can be credited to
+				// it: a pair is ambiguous only where a credit could be earned. The declaration is what leaves this check the day the SDK gets an arm
+				// (its entry is deleted), so the pattern is then demanded, by the same message (cleat#5183).
+				if _, gap := sdk.ExpectedUnsupported[row.Identities.name(sdk.ABI)]; gap {
+					continue
+				}
 				ops := make(map[string]string)
 				walkSteps(c.Steps, "", func(p string, s Step) { ops[p] = s.Op })
 				for mode, trace := range c.Want.Trace {
