@@ -8,4 +8,5 @@ section: upgrade
   the import, instead of instantiating; a run of an old build that is still in flight is expected to fail when it next resumes (derived, not exercised), so let those drain before upgrading the
   worker. Go, Rust, Java and TypeScript core modules emit no such import and are unaffected, as are the checked-in C# components. `CurrentABIVersion` is unchanged (a removal is not a new import, a
   changed arity or a changed layout; see the `ABI.md` changelog row of 2026-12-31). The capability registry moved to `registry_version: 2` and its row `call.cleat_register_query_handler` is retired
-  with `removed_registry: 2`; a deployment file that still claims it is refused. Publish queryable state with `set_query_state` instead.
+  with `removed_registry: 2`. The validator judges a deployment file against the ids live at the file's own `registry_version`, so a file that declares `registry_version: 2` (or later) and still
+  claims the id is refused, while one left at `registry_version: 1` is still judged against version 1, where the row is live, and is accepted: move such a file to `registry_version: 2` and drop the claim. Publish queryable state with `set_query_state` instead.

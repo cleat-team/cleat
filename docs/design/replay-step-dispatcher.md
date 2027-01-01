@@ -59,8 +59,8 @@ Forty places decide when replay ends. Each is a chance to leave it with history 
 
 `HostHandler` (`engine/imports.go`) is the one interface all three marshalling layers call: `engine/imports.go` for the wazero
 core path, `engine/wasmtime_hostfuncs*.go` for wasmtime, and `engine/component_callbacks.go` for components, which calls
-`b.handler.DurableCall(ctxWithMem(...), nil, ...)` and the like. **So there are 54 host-handler methods, not three times that,
-and a dispatcher placed at the `execSession` level reaches all three paths without touching any of them.** (Re-derive the 54
+`b.handler.DurableCall(ctxWithMem(...), nil, ...)` and the like. **So there are 53 host-handler methods (54 before cleat#4108 removed `RegisterQueryHandler`), not three times that,
+and a dispatcher placed at the `execSession` level reaches all three paths without touching any of them.** (Re-derive the 53
 with the script in appendix B.)
 
 Appendix A is the generated table: for each method, which of the five concerns appear in its body or in an `execSession`
@@ -141,7 +141,7 @@ and the dispatcher is, in full:
 
 **Superseded in two places by Revision 2 (end of this document):** `Fresh` is handed a recorder (`st.Record`) and does not return records, because several calls record first and act second; and `stepSpec` carries a park field from the start.
 
-The five questions become five lines. The properties the bugs violated become properties of this function, not of 54 callers:
+The five questions become five lines. The properties the bugs violated become properties of this function, not of 53 callers:
 
 - **No refusal is skippable.** A step with `Effect != Pure` is refused in a defer segment's body whichever way it arrived,
   because there is one arrival path after `leaveReplay`. #4143, #4152, #4158 and #4159 cannot recur *by construction*, which is
@@ -202,7 +202,7 @@ instead gives the awkward ones a **kind**, so the exception is in the spec and n
 `JsonStringify`, `SetQueryState`, `SetDeferPhase`, `DurableLog`, `ServeWasiSleep`) do not go through
 the dispatcher at all. The list is appendix A's "records" column read backwards: 19 methods record nothing (20 before cleat#4108 removed `RegisterQueryHandler`; derived by subtraction, not re-counted).
 
-**The count of exceptions is the honest cost of this design: nine kinds beyond `Single` (`Multi`, `Stream`, `Wait`, `Sleep`, `Terminal`, `Lookup`, `Live`, `Spawn`, `Poll`), and of 54 methods 19 are `Single`, 4 are `Spawn`.** If a reviewer thinks a kind should dissolve into `Single` plus a flag, that is the argument to have, and section 9
+**The count of exceptions is the honest cost of this design: nine kinds beyond `Single` (`Multi`, `Stream`, `Wait`, `Sleep`, `Terminal`, `Lookup`, `Live`, `Spawn`, `Poll`), and of 53 methods 19 are `Single`, 4 are `Spawn`.** If a reviewer thinks a kind should dissolve into `Single` plus a flag, that is the argument to have, and section 9
 lists the two I am least sure of.
 
 ### A composite call needs no kind: `cleat_wait_for_event` (G3, added 2026-11-22)
@@ -309,7 +309,7 @@ coexisting period is the one with the most checking.
 ## 7. What does not change
 
 - **ABI and WIT.** `HostHandler` keeps every method and signature. The three marshalling layers (wazero imports, wasmtime
-  hostfuncs, component callbacks) call the same 54 methods and are not edited. `ABI.md` and `scripts/check-doc-consistency.sh`
+  hostfuncs, component callbacks) call the same 53 methods and are not edited. `ABI.md` and `scripts/check-doc-consistency.sh`
   are unaffected; the export set is untouched.
 - **History format.** The dispatcher records through the existing `recordEvent`. `EventRecord`, `eventRecordToPayload`,
   `populateFromPayload`, the compaction state and the typed events are not edited, so the payload-carrier and
@@ -367,7 +367,7 @@ A guard is removed only after a mutation of the dispatcher makes its replacement
 5. **Performance.** A spec built per call allocates closures. A host call is already a database round trip when it records;
    there is **no host-call benchmark in the tree today** (`git grep -n 'func Benchmark' -- 'engine/*_test.go' 'benchmarks/*.go'` finds database, compilation and end-to-end ones only), so PR 1 adds one for `DurableCall` replayed and fresh, and PR 2 must show it unchanged within noise. If a spec allocation
    shows up, specs are package-level values and the per-call data goes in a small struct, not in closures.
-6. **A text scan for the inventory is a loose instrument** (section 2), and the 54-method count rests on one interface read.
+6. **A text scan for the inventory is a loose instrument** (section 2), and the 53-method count rests on one interface read.
    The cross-check is `go doc -all`-style: the `HostHandler` method set against the `Export` set (`scripts/check-doc-consistency.sh`
    compares exports against `ABI.md`), which is a different denominator. They differ by the exports with no handler method.
 
