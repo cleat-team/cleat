@@ -1,0 +1,1 @@
+Closer. Rewrites docs/design/cross-sdk-conformance.md:961-962 from the merged inventory, keeping the edit line-neutral. Sweeps live `#5424` pending listings and comments, with a known-positive grep. Runs all six hostcalls legs and the aggregate under one invocation id. Carries Closes #5424 and checks closingIssuesReferences.
