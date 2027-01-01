@@ -1785,6 +1785,18 @@ assertions and the exact values observed:
   and `gh issue view 4185 --json comments --jq '[.comments[].body|select(test("4537|5185|ABI\\.md:714|durable-await"))]|length'` both print 0). A closure is not
   the written acceptance the carve-out needs (section 3.4: "until it is fixed or #4185 accepts it in writing"), and `tiers.yaml` gives tier 1 `known_failures_allowed: false`; whether the owner accepts the carve-out is an open decision. Until
   cleat#5185 is fixed, the three Python identities are `listed pending: … #5185`, which makes no tier-1 support claim either way.
+  **What remains of cleat#5185, and why it was not closed by the residuals PR (read 2026-12-31, cleat#5185).** A Python guest's three child awaits
+  have no stop source inside a drain. The WIT types them `-> string` (`python-sdk/wit/cleat.wit:246,250,258`), so the suspend word has nowhere to
+  travel; outside a drain `stopAtPendingChildAwait` stops the guest by trapping, and inside a host-run defer segment or the guest's own drain a trap is
+  fatal (the instance dies and the host cannot run `run-deferred`, or every defer queued after it is lost), which is why it answers "" there
+  (`engine/component_callbacks.go:485-536`). There are exactly two ways to give the drain a stop: a **WIT result change** (`result<string, …>`), which
+  breaks the linking of every component built against the old signature, or a **host-readable suspended flag** the SDK checks after an empty answer,
+  which is a new import or export and a change to each component SDK's drain (Python and C#). A third route, **an existing u64-returning import that already answers the stop
+  word** once `suspendErr` is set in a guest drain, does not exist by **reading**: `guestDrainIsExempt` (`engine/durablecalls.go:83`) exempts a drain
+  that began before the suspension from the post-suspension refusal on purpose (cleat#3429: the later defers must run), so the next import in that drain
+  gets an ordinary answer, not the word. That reading is UNMEASURED by a run; a scratch copy of `engine/python_pending_child_await_e2e_test.go` would
+  settle it. Nothing in this PR changes the six ledger entries or the six `listed pending … #5185` lines, and the design's exception names all
+  three identities until the issue is fixed.
 - **It only shrinks.** The guard fails if an entry's tuple passed in this run (stale: delete it) and if a failing tuple is not listed. A PR
   that adds an entry says why in its body; that is a review rule, because no guard can see a PR body.
 
