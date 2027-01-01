@@ -424,7 +424,7 @@ func (v *violations) checkCovered(t Tree, index indexedCalls, sdkName string, sd
 		return
 	}
 	for _, outcome := range file.Requires {
-		if sdk.ABI == Core && outcome == "D0.registration" {
+		if sdk.ABI == Core && componentOnly(outcome) {
 			continue
 		}
 		var known, missing, noEvidence []string

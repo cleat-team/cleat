@@ -808,7 +808,7 @@ Wait for one or more external signals, with a timeout.
 |---|---|---|
 | `names_ptr` | `i32` | JSON array of signal names, e.g. `["payment_received","order_cancelled"]` |
 | `names_len` | `i32` | JSON array length |
-| `timeout_ms` | `i64` | Timeout in milliseconds. Zero or negative means do not wait: an already-waiting signal is returned and otherwise `timedOut` is reported at once (cleat#1331). That outcome is recorded as one `await_signals` event and a replay returns it from the record (cleat#4153), so a loop of such polls records one event per iteration: prefer a positive timeout to a zero-timeout poll loop. |
+| `timeout_ms` | `i64` | Timeout in milliseconds. Zero or negative means do not wait: an already-waiting signal is returned and otherwise `timedOut` is reported at once (cleat#1331). That outcome is recorded as one `await_signals` event and a replay returns it from the record (cleat#4153), so a loop of such polls records one event per iteration: prefer a positive timeout to a zero-timeout poll loop. On the component ABI this is a `u64`: a value above 2^63-1 is read as 2^63-1 (`readU64MsArg`, `engine/guest_duration.go` `saturateU64ToMs`) and waits, it is not wrapped negative and read as "do not wait" (cleat#5182). |
 | `sig_name_ptr` | `i32` | Output buffer for received signal name |
 | `sig_name_max_len` | `i32` | Output buffer capacity (1048576) |
 | `payload_ptr` | `i32` | Output buffer for signal payload |
@@ -1338,7 +1338,7 @@ Wait for a promise to be resolved by an external caller. Blocks until resolved o
 |---|---|---|
 | `promise_id_ptr` | `i32` | Promise ID pointer |
 | `promise_id_len` | `i32` | Promise ID length |
-| `timeout_ms` | `i64` | Timeout in milliseconds. **Zero or negative means do not wait** (cleat#4144): a promise that is already settled is reported, and a pending one returns `timedOut` at once. It never suspends the run. The outcome is RECORDED as one `await_promise` event carrying the timeout, and a replay returns the timeout from that record without asking the store (cleat#4153), as `cleat_await_signals` now does. A loop of these records one event per iteration, so prefer a positive timeout to a zero-timeout poll loop. |
+| `timeout_ms` | `i64` | Timeout in milliseconds. **Zero or negative means do not wait** (cleat#4144): a promise that is already settled is reported, and a pending one returns `timedOut` at once. It never suspends the run. The outcome is RECORDED as one `await_promise` event carrying the timeout, and a replay returns the timeout from that record without asking the store (cleat#4153), as `cleat_await_signals` now does. A loop of these records one event per iteration, so prefer a positive timeout to a zero-timeout poll loop. On the component ABI this is a `u64`: a value above 2^63-1 is read as 2^63-1 (`readU64MsArg`, `engine/guest_duration.go` `saturateU64ToMs`) and waits, it is not wrapped negative and read as "do not wait" (cleat#5182). |
 | `result_out_ptr` | `i32` | Output buffer for result |
 | `result_out_max` | `i32` | Output buffer capacity (1048576) |
 
@@ -2364,7 +2364,7 @@ type is introduced.
 | Param | Type | Description |
 |---|---|---|
 | `plugin_ptr` .. `names_len` | `i32` x8 | as `cleat_wait_for_event` |
-| `timeout_ms` | `i64` | total budget for the whole wait; used only when `deadline_ms` is 0 |
+| `timeout_ms` | `i64` | total budget for the whole wait; used only when `deadline_ms` is 0. A deadline whose sum `now + timeout` would pass 2^63-1 saturates there; every deadline that did not overflow is unchanged (cleat#5182). |
 | `deadline_ms` | `i64` | 0 on a first call; on a resumed call, the absolute durable deadline the previous outcome returned, used unchanged |
 | `start_attempt` | `i64` | the recheck schedule's index to continue from; 0 on a first call, and on a resumed call the `K` the previous outcome returned |
 | `out_ptr` | `i32` | Output buffer -- receives the claimed event, or `D,K` on code 9 |

@@ -105,7 +105,7 @@ func (v *violations) checkCaseFile(t Tree, f CaseFile, codes []codeRule, row Cal
 			v.add("%s: required outcome %s has no credit", f.Call, id)
 		}
 		for _, abi := range abis {
-			if row.Identities.name(abi) != "" && !(abi == Core && id == "D0.registration") && !byABI[abi][id] {
+			if row.Identities.name(abi) != "" && !(abi == Core && componentOnly(id)) && !byABI[abi][id] {
 				v.add("%s: required outcome %s has no credit in a case that applies on %s", f.Call, id, abi)
 			}
 		}

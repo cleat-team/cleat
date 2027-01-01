@@ -15,7 +15,7 @@
     "L.timeout.neg": "n/a: a child await takes no timeout (the WIT function has only run ids), so there is no deadline a negative value could reach",
     "L.timeout.zero": "n/a: a child await takes no timeout (the WIT function has only run ids), so there is no deadline a zero value could reach",
     "L.timeout.max": "n/a: a child await takes no timeout (the WIT function has only run ids), so there is no deadline a maximal value could reach",
-    "L.timeout.wrap": "n/a: a child await takes no timeout, so there is no u64 for a wrapped value to ride; the row's remaining wrapped-timeout gap is issue #5182",
+    "L.timeout.wrap": "n/a: a child await takes no timeout, so there is no u64 for a wrapped value to ride (the component-only L.timeout.wrap cases are on the waits that take one, cleat#5182)",
     "N.no-store": "n/a: the child store is always configured by the runner and the runner has no option that removes it, so no case can observe an await with no child store",
     "V.run-ids-json": "n/a: an unknown or malformed run id is not refused, it reads as a child that has not finished and the await suspends (engine/store_children.go:235-236); the list itself is the engine's JSON, which the SDK builds"
   },

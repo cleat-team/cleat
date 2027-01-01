@@ -164,7 +164,7 @@ func (b *wasmtimeBackend) dispatchDurableSleep(
 	if int(nargs) < 1 || b.handler == nil {
 		return nil
 	}
-	durationMs := int64(readU64Arg(args, 0, nargs))
+	durationMs := readU64MsArg(args, 0, nargs)
 	r := b.handler.DurableSleep(context.Background(), nil, durationMs)
 	setResultU64(results, nresults, uint64(r), b.traceDispatch())
 	return nil
@@ -347,7 +347,7 @@ func (b *wasmtimeBackend) dispatchAwaitSignals(
 	if !namesOK {
 		return b.refuseOversizeWithCallFailure(results, nresults, "durable-await-signals", "names", len(names))
 	}
-	timeoutMs := int64(readU64Arg(args, 1, nargs))
+	timeoutMs := readU64MsArg(args, 1, nargs)
 
 	// The name at offset 0, the payload straight after it.
 	buf := make([]byte, 2*signalHandOverMax)
@@ -726,7 +726,7 @@ func (b *wasmtimeBackend) dispatchAwaitPromise(
 	if !ok {
 		return b.refuseNameWithCallFailure(results, nresults, "durable-await-promise", "id")
 	}
-	timeoutMs := int64(readU64Arg(args, 1, nargs))
+	timeoutMs := readU64MsArg(args, 1, nargs)
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.AwaitPromise(respCtx, nil, id, timeoutMs, 0, hostCallResponseLimit())
@@ -797,7 +797,7 @@ func (b *wasmtimeBackend) dispatchWaitForEvent(
 	if !ok {
 		return b.refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event", "names", len(names))
 	}
-	timeoutMs := int64(readU64Arg(args, 4, nargs))
+	timeoutMs := readU64MsArg(args, 4, nargs)
 
 	// HostHandler has no WaitForEvent; both core registrations assert eventWaiter
 	// for the same reason (engine/wasmtime_hostfuncs_workflow.go:351-354).
@@ -864,7 +864,7 @@ func (b *wasmtimeBackend) dispatchWaitForEventResumable(
 	if !ok {
 		return b.refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "names", len(names))
 	}
-	timeoutMs := int64(readU64Arg(args, 4, nargs))
+	timeoutMs := readU64MsArg(args, 4, nargs)
 	deadlineMs := int64(readU64Arg(args, 5, nargs))
 	startAttempt := int64(readU64Arg(args, 6, nargs))
 

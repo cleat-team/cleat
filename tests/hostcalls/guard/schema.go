@@ -40,8 +40,9 @@ type Case struct {
 type OnlyABI struct {
 	ABIs []ABI  `json:"abis"`
 	Why  string `json:"why"`
-	// Split names the sibling case that is the other half of one probe the two ABIs answer differently (design section 3.3). It is the only way
-	// an only_abi may sit on a case whose every op targets every ABI of the call, which the call table cannot bear out by itself.
+	// Split names the sibling case that is the other half of one probe the two ABIs answer differently (design section 3.3). It is one of two ways
+	// an only_abi may sit on a case whose every op targets every ABI of the call, which the call table cannot bear out by itself; the other is a case
+	// that credits only componentOnlyOutcomes and declares exactly [component] (applicability.go).
 	Split string `json:"split"`
 }
 

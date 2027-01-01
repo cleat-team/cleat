@@ -113,7 +113,7 @@ func ExpectedSet(tree Tree, sdk string) ([]Tuple, []string) {
 		}
 		for _, id := range file.Requires {
 			// The runner's per-ABI na: registration is a component-only mode (section 3.6), so a core leg has no tuple that carries it.
-			if !credited[id] && !(abi == Core && id == "D0.registration") {
+			if !credited[id] && !(abi == Core && componentOnly(id)) {
 				v.add("required outcome %s of %s contributes no tuple to E on %s", id, row.Call, abi)
 			}
 		}

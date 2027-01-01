@@ -350,10 +350,16 @@ The guard fails, by case, step, op and ABI, when the two differ: an undeclared c
 table does not bear out. It then checks the floor **per ABI**: for every ABI the call has, every required outcome ID needs a credit in a
 case that applies on that ABI, so a case that stops applying on one ABI cannot leave that ABI's floor short while another case of the same
 call keeps the call in E ("`R.recorded` of `durable-version` has no credit in a case that applies on `core`"). The only per-ABI exception
-is the runner's own outcome table, which supplies `na` for `D0.registration` on `core` with its citation (section 3.6). The same per-ABI
+is the **component-only outcome table** (`componentOnlyOutcomes`, `guard/applicability.go`): `D0.registration` (section 3.6) and `L.timeout.wrap` (a `u64` above 2^63-1 has no `i64` spelling, cleat#5182), for which a core SDK has no tuple and the guard asks for no credit on `core`. The same per-ABI
 floor is checked against E in the leg and the aggregate (section 7.4 step 1). So a step's target can disappear only by editing the call
 table, where removing an identity fails the universe check (section 3.8), or by editing the case, where the change fails one of the two
 checks above by name.
+
+**A component-only outcome needs no split (cleat#5182).** A split is for one probe that both ABIs can state and answer differently. `L.timeout.wrap` is not that: 2^63 is no `i64`, so the
+core ABI cannot state the probe at all, and a split would need a core half that states something else. So the outcome joins `D0.registration` in the component-only table, and a
+non-split case that declares exactly `"only_abi": { "abis": ["component"] }` and credits **only** outcomes in that table is admitted and narrowed to the component ABI: the
+call-table refusals below (redundant, not borne out) do not apply to it, because the reason is the outcome and not an op. A case that also credits an outcome a core SDK has, or
+that declares `core`, is judged as any other `only_abi`. Every other `L.timeout.wrap` state on a core SDK stays `na` with its reason.
 
 **A split: one probe the two ABIs answer differently (cleat#5166).** The call table can bear an `only_abi` out only when an op has no target on an
 ABI. A call whose every op targets both (a fetch with an oversize body, an empty cron workflow name) has no such op, so `only_abi` on it was refused
@@ -1304,7 +1310,7 @@ every other row is a **tree** row and runs in both (section 6.5):
 | a credit whose step path is not in the script | the case and the step | every case file present |
 | an op in no call-table row's `ops`, or in two; a K1-K4 row with no op | the op, or the call | from S1b-1 |
 | **case applicability** (section 3.3): a case that uses, at any step (top level, defer body, helper or marker), an op with no target on an ABI its call has, without an `only_abi` naming exactly the ABIs it does apply to; an `only_abi` the call table does not bear out, or with a reason under 16 characters | the case, the step, the op and the ABI | every case file present |
-| **per-ABI floor**: for an ABI the call has, a required outcome ID with no credit in a case that applies on that ABI (the runner's per-ABI `na` for `D0.registration` on `core` excepted, section 3.6) | the call, the outcome ID and the ABI | every case file present |
+| **per-ABI floor**: for an ABI the call has, a required outcome ID with no credit in a case that applies on that ABI (a component-only outcome on `core` excepted, section 3.3) | the call, the outcome ID and the ABI | every case file present |
 | **handles** (section 3.3): a `$handle` naming no seed; a `$from` naming a step that is not earlier in the same body, or in a case whose credits derive a scaffold mode; a `$unknown` in a case crediting any `U.*` or `D*` ID; a `D3.answers` credit whose X's handle is seeded in a non-terminal state; a `U.wait`, `D1.*` or `D2.continue` credit whose X's handle is not settled by name in the case's `wake` block; a child seed carrying a `completed_at` field (the instant is the runner's); a `poll_child` step whose handle a `wake` block settles | the case, the step and the handle | every case file present |
 | a `d_slot` with a `when` whose condition a case crediting that slot does not meet (for `durable-poll-update`, a case with no update store in `host`) | the call, the case and the `when` | every case file present |
 | a credit whose derived modes need a block (`replay` for a `replay` mode; `wake` for a `wake` or a `g2` mode, section 3.3), in a case without it. `d0`, `d0reg`, `g1` and `h` need none: their scaffold is the runner's | the case and the mode | every case file present |
@@ -1697,7 +1703,7 @@ run time. So the runner answers it itself, in the same process, and the aggregat
      shorten its own modes, because it does not list them.
 
    **An empty E fails** whenever a leg is selected (section 6.4). **So does a `required` row with an identity on `a` and no tuple in E (its file
-   deleted), or, for any of its required outcome IDs, no tuple in E that carries a credit for it** (the runner's per-ABI `na` for `D0.registration` on `core` excepted):
+   deleted), or, for any of its required outcome IDs, no tuple in E that carries a credit for it** (a component-only outcome on `core` excepted, section 3.3):
    E is built from the case files, so a deleted file, or a case that stopped applying on `a`, would otherwise shrink E silently, and the
    call table (section 3.8) with the case's own `requires` is the list it is checked against. Checking per outcome and not per call is what
    stops a call's success case from vouching for its replay case (section 3.8). The check is over exactly the rows the first bullet admits,

@@ -11,11 +11,11 @@
     "D2.continue",
     "L.timeout.zero",
     "L.timeout.neg",
-    "L.timeout.max"
+    "L.timeout.max",
+    "L.timeout.wrap"
   ],
   "na": {
     "S.value": "n/a: a sleep returns nothing (cleat/runtime_workflow.go:15,19), so there is no value to state",
-    "L.timeout.wrap": "n/a: a sleep takes a duration, not a timeout; the wrapped-timeout row is filed for the waits that have one (issue #5182)",
     "N.no-store": "n/a: a sleep reads no store, so there is no store whose absence a case could assert",
     "V.duration-ms": "n/a: any duration is accepted; a huge one is clamped by clampGuestMs and zero completes at once, so the host refuses nothing"
   },
@@ -202,6 +202,69 @@
       "credits": [
         {
           "outcome": "L.timeout.max",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "service": []
+        },
+        "suspended": {
+          "reason_contains": "cleat_sleep("
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 sleep suspends",
+              "end suspended cleat_sleep(9223372036854775807ms)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": [
+              "1"
+            ]
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "sleep/wrapped-duration-suspends",
+      "why": "a duration of 2^63, one more than the largest i64, is a sleep that SUSPENDS (L.timeout.wrap): the component ABI hands the host a u64, the engine reads a value above 2^63-1 as 2^63-1 (readU64MsArg) and the host clamps that (clampGuestMs, cleat#4105), where a wrap to -2^63 would floor at zero and complete the sleep at once. 2^63 is no i64, so the case is component-only by only_abi (guard componentOnlyOutcomes, design section 3.3); a core SDK states L.timeout.max with the largest i64. A replay of that run suspends again with no new access",
+      "only_abi": {
+        "abis": [
+          "component"
+        ],
+        "why": "2^63 is a u64 on the component ABI and no i64 on core, so the value has no core spelling; the outcome is component-only (guard componentOnlyOutcomes)"
+      },
+      "steps": [
+        {
+          "op": "sleep",
+          "args": {
+            "duration_ms": 9223372036854775808
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.wrap",
           "step": "0"
         }
       ],
