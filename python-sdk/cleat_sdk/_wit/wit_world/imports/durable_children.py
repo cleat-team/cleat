@@ -24,24 +24,30 @@ def durable_child_workflow(name: str, input: str) -> str:
     raise NotImplementedError
 def durable_await_child(run_id: str) -> str:
     """
-    Wait for a single child workflow to complete.
-    Returns the child result JSON string.
+    Wait for a single child workflow to complete. `ok` is the child result JSON string;
+    `err(suspended)` is a child still pending, the run suspending (cleat#5185).
+    
+    Raises: `componentize_py_types.Err(wit_world.imports.outcomes.CallFailure)`
     """
     raise NotImplementedError
 def durable_await_all_children(run_ids_json: str) -> str:
     """
-    Wait for multiple child workflows to complete (batch).
-    Returns the combined results JSON string.
+    Wait for multiple child workflows to complete (batch). `ok` is the combined results JSON
+    string; `err(suspended)` is a child still pending, the run suspending (cleat#5185).
+    
+    Raises: `componentize_py_types.Err(wit_world.imports.outcomes.CallFailure)`
     """
     raise NotImplementedError
 def durable_await_any_child(run_ids_json: str) -> str:
     """
     Wait for the FIRST of several child workflows to complete.
-    Returns that child's result JSON string.
+    `ok` is that child's result JSON string; `err(suspended)` is no child done, the run suspending.
     
     Distinct from durable-await-all-children, which waits for every one:
     this returns as soon as any single child finishes, which is the
     primitive a race or a first-wins fan-out needs.
+    
+    Raises: `componentize_py_types.Err(wit_world.imports.outcomes.CallFailure)`
     """
     raise NotImplementedError
 def durable_poll_child(run_id: str) -> str:

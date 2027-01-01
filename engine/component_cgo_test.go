@@ -1066,29 +1066,36 @@ func TestDispatchFetch(t *testing.T) {
 }
 
 func TestDispatchAwaitChild(t *testing.T) {
-	b := &wasmtimeBackend{handler: &mockHostHandler{fill: 8, ret: packStrLen(8)}}
+	b := &wasmtimeBackend{handler: &mockHostHandler{fill: 8, ret: packSimpleStrLen(8)}}
 	strPtr, _, freeArgs := cgotestMakeStrArgs("run-id")
 	defer freeArgs()
 	resultPtr := cgotestAllocResult()
 	if err := b.cgotestDispatchStr(17, strPtr, 1, resultPtr); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !cgotestHasResultString(resultPtr) {
-		t.Error("expected non-nil string result")
-	}
+	wantCallOutcome(t, resultPtr, "ok", 8, 0)
 }
 
 func TestDispatchAwaitAllChildren(t *testing.T) {
-	b := &wasmtimeBackend{handler: &mockHostHandler{fill: 10, ret: packStrLen(10)}}
+	b := &wasmtimeBackend{handler: &mockHostHandler{fill: 10, ret: packSimpleStrLen(10)}}
 	strPtr, _, freeArgs := cgotestMakeStrArgs(`["id1","id2"]`)
 	defer freeArgs()
 	resultPtr := cgotestAllocResult()
 	if err := b.cgotestDispatchStr(18, strPtr, 1, resultPtr); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !cgotestHasResultString(resultPtr) {
-		t.Error("expected non-nil string result")
+	wantCallOutcome(t, resultPtr, "ok", 10, 0)
+}
+
+func TestDispatchAwaitAnyChild(t *testing.T) {
+	b := &wasmtimeBackend{handler: &mockHostHandler{fill: 12, ret: packSimpleStrLen(12)}}
+	strPtr, _, freeArgs := cgotestMakeStrArgs(`["id1","id2"]`)
+	defer freeArgs()
+	resultPtr := cgotestAllocResult()
+	if err := b.cgotestDispatchStr(27, strPtr, 1, resultPtr); err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
+	wantCallOutcome(t, resultPtr, "ok", 12, 0)
 }
 
 func TestDispatchPluginCallStreaming(t *testing.T) {

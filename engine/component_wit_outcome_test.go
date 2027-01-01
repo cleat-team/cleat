@@ -64,6 +64,7 @@ func TestEveryWitCallOutcomeHasADispatcherThatBuildsOne(t *testing.T) {
 		"durable-create-promise",
 		"durable-poll-update", "set-scope",
 		"durable-delete-cron", "durable-list-crons",
+		"durable-await-child", "durable-await-all-children", "durable-await-any-child",
 	} {
 		if !outcome[fn] {
 			t.Fatalf("%s must parse as returning result<string, call-failure>: it is an anchor, "+

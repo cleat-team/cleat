@@ -146,8 +146,8 @@ func TestPythonGuestPollsAndRacesChildrenThroughTheComponentBoundary(t *testing.
 }
 
 // The pending case: no child has finished, the host records the wait and
-// suspends the run. The WIT function is a bare string, so the guest sees an
-// empty answer and raises; the suspension has to win over that error.
+// suspends the run. The WIT function answers `err(suspended)` (cleat#5185), which
+// the SDK raises as SuspendSentinel, so the run waits instead of failing.
 func TestPythonGuestAwaitingOnlyPendingChildrenSuspendsInsteadOfFailing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping Python WASM integration test in short mode")

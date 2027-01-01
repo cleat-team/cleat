@@ -62,10 +62,16 @@ class TestAwaitAnyChildDecodesTheHostsDocument:
         got = _await_any(monkeypatch, json.dumps({"run_id": "run-b", "error": "boom"}))
         assert got == ChildResult(run_id="run-b", result="", error="boom")
 
-    def test_a_pending_await_raises_rather_than_returning_a_result(
+    def test_an_empty_ok_is_a_malformed_document_not_a_pending_await(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        with pytest.raises(RuntimeError, match="returned nothing"):
+        """A pending await is ``err(suspended)`` now (cleat#5185) and never reaches this parse.
+
+        Before, the empty answer was what a pending await looked like, and this
+        raised "returned nothing" for it. An empty ``ok`` is just a document that
+        is not the winner's.
+        """
+        with pytest.raises(RuntimeError, match="await_any_child failed"):
             _await_any(monkeypatch, "")
 
     def test_a_host_error_message_is_reported(self, monkeypatch: pytest.MonkeyPatch) -> None:

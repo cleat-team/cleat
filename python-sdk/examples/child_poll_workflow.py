@@ -44,9 +44,9 @@ def child_await_pending(h: HostCalls, pending: str) -> str:
     """Race children none of which has finished.
 
     The host records the wait and suspends the run. The WIT function is typed
-    ``-> string``, so the suspension reaches this guest as an empty answer and
-    ``await_any_child`` raises; the host's suspension wins over that error, so
-    the run waits instead of failing. The test asserts exactly that.
+    ``result<string, call-failure>`` and answers ``err(suspended)``, which the
+    SDK raises as ``SuspendSentinel`` (cleat#5185), so the run waits instead of
+    failing. The test asserts exactly that.
     """
     winner = h.await_any_child([pending])
     return winner.run_id

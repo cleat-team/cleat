@@ -49,6 +49,16 @@ public static class GroupC
         catch (CleatCallException e) { return Raised(e); }
     }
 
+    [CleatEntry("c_await_child")]
+    public static JsonNode AwaitOne(HostCalls h, JsonElement input)
+    {
+        string result;
+        try { result = h.AwaitChild(S(input, "run_id")); }
+        catch (CleatCallException e) { return Raised(e); }
+        h.Call("svc", "after_await", "{}");
+        return new JsonObject { ["result"] = result };
+    }
+
     [CleatEntry("c_await_all_children")]
     public static JsonNode AwaitAll(HostCalls h, JsonElement input)
     {

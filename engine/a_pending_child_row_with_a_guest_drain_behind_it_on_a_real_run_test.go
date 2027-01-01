@@ -3,7 +3,8 @@
 package engine
 
 // cleat#4537, the part that was left after #4536 shipped the stray-answer guard: does a REAL run reach the drain shape, a pending await_child row with the
-// guest's own defer drain recorded behind it, and what does the answer over that row do to the chain?
+// guest's own defer drain recorded behind it, and what does the answer over that row do to the chain? Since cleat#5185 the answer is that a real run does NOT
+// reach it: the await answers err(suspended) and the drain stops at it, so the test below measures that instead.
 //
 // Scope, stated so the result is not read as more than it is: a real engine execution (a Python component on wasmtime) against a real store, with the
 // child store mocked, run as two segments the way the worker runs a suspended workflow. The worker's claim and finalize are READ, not run
@@ -183,12 +184,13 @@ func (r twoSegmentRun) String() string {
 		r.seg2Err, r.seg2Suspended, r.seg2Ops, r.memAnswered, r.stepKAnswered, r.rowsRewritten, r.seg2Verify)
 }
 
-// The measured outcome, identical on PostgreSQL, MySQL and SQL Server (cleat#4537, 2026-12-08): segment 1 suspends on an empty await_child with the guest's own
-// drain recorded behind it (two InDeferPhase rows) and its history verifies; the wake answers the row over those rows and the chain no longer verifies, at the
-// step right after the answered one. The wake also runs both of the guest's already-recorded defer calls AGAIN (ops=[B A]): a duplicated side effect on a real run, which step_dispatcher.go's
-// leaveReplayAtPending comment calls "a quiet, harmless re-read" and which is therefore measured false for the guest-drain case. The fix is not in the store: it is where the engine answers a pending
-// row that records follow (step_dispatcher.go, OverPending), shared with cleat#4728 part 1.
-func TestAGuestDrainBehindAPendingChildRowOnARealRunIsAnsweredOverOnTheWakeBreaksTheChainAndRerunsItsDefers(t *testing.T) {
+// The measured outcome (cleat#5185, 2027-01-01; it was cleat#4537's defect until then): segment 1 suspends on an empty await_child and the guest's own drain
+// STOPS there, so the pending row is the LAST row, with no defer-phase rows behind it, and the history verifies. The wake answers the row, runs the guest's two
+// defer bodies once each (ops=[B A]) and reports the body's error. Before cleat#5185 the await answered an empty value inside the drain, so the drain ran on and
+// recorded two InDeferPhase rows behind the pending one; the wake answered the row over them, broke the chain at the next step, and re-ran both defer calls.
+// That the chain now verifies on the wake is a consequence of the drain not running on, which is measured here and not argued from the code: if the chain
+// breaks again with no drain rows behind the pending one, the defect is cleat#4728's and not this test's.
+func TestAGuestDrainStopsAtAPendingChildRowOnARealRunAndTheWakeRunsItsDefersOnce(t *testing.T) {
 	eachDialectDB(t, func(t *testing.T, d testutil.Dialect, db *sql.DB, store WorkflowStore) {
 		// Positive control: the ordinary wake. The pending row is the last row, so its answer-over is the normal path and must land and verify.
 		ctl := runTwoSegments(t, d, store, "await_child_pending")
@@ -200,30 +202,39 @@ func TestAGuestDrainBehindAPendingChildRowOnARealRunIsAnsweredOverOnTheWakeBreak
 			t.Fatalf("CONTROL FAILED: the ordinary wake did not write its answer-over and verify, so a result on the drain shape means nothing: %s", ctl)
 		}
 
-		drain := runTwoSegments(t, d, store, "defer_drain_survives_a_pending_await")
+		drain := runTwoSegments(t, d, store, "defer_drain_stops_at_a_pending_await")
 		t.Logf("[d=%s DRAIN] %s", d, drain)
-		if drain.seg1Err != nil || !drain.seg1Suspended || drain.rowsAfter < 1 || drain.drainStamped < 1 {
-			t.Fatalf("segment 1 no longer reaches the drain shape (pending await_child with InDeferPhase rows behind it): %s", drain)
+		if drain.seg1Err != nil || !drain.seg1Suspended {
+			t.Fatalf("PRECONDITION FAILED (UNMEASURED): segment 1 did not suspend on the pending await_child: %s", drain)
+		}
+		// The drain STOPPED: nothing is recorded behind the pending row, and only the body's call ran.
+		if drain.rowsAfter != 0 || drain.drainStamped != 0 {
+			t.Errorf("segment 1's drain ran past the pending await_child: %d row(s) behind it, %d in a defer phase: %s", drain.rowsAfter, drain.drainStamped, drain)
+		}
+		if got := strings.Join(drain.seg1Ops, ","); got != "body" {
+			t.Errorf("segment 1 made %v, want [body] alone: B's call and A ran behind an unfinished wait", drain.seg1Ops)
 		}
 		if drain.seg1Verify != nil {
 			t.Errorf("segment 1's own history does not verify: %v", drain.seg1Verify)
 		}
 		if !drain.memAnswered {
-			t.Fatalf("the engine did not answer over the pending row on the wake, so the store was never asked: %s", drain)
+			t.Fatalf("the engine did not answer the pending row on the wake, so the store was never asked: %s", drain)
 		}
 		if !drain.stepKAnswered {
 			t.Fatalf("the engine answered step %d in memory and the database row is still empty (the flush did not write it): %s", drain.pendingStep, drain)
 		}
-		// The duplicated side effect, asserted so a partial fix that mends the chain and still double-executes does not read as the defect fixed.
+		// The wake runs each defer once, and nothing it wrote is rewritten.
 		if got := strings.Join(ctl.seg2Ops, ","); got != "side_effect" {
 			t.Errorf("control wake: want exactly the guest's first fresh call [side_effect], got %v", ctl.seg2Ops)
 		}
 		if got := strings.Join(drain.seg2Ops, ","); got != "B,A" {
-			t.Errorf("drain wake: want the measured duplicated defer calls [B A] (the engine re-runs both already-recorded defers), got %v. If this changed, the double execution is fixed or has moved: rename this test", drain.seg2Ops)
+			t.Errorf("drain wake: want the defers [B A] once each, got %v", drain.seg2Ops)
 		}
-		want := fmt.Sprintf("step %d:", drain.pendingStep+1)
-		if drain.seg2Verify == nil || !strings.Contains(drain.seg2Verify.Error(), want) {
-			t.Errorf("want the chain broken at %q (the row after the answered one), got verify=%v. If verify now passes, the defect is fixed: rename this test", want, drain.seg2Verify)
+		if len(drain.rowsRewritten) != 0 {
+			t.Errorf("the wake rewrote rows %v that segment 1 had written", drain.rowsRewritten)
+		}
+		if drain.seg2Verify != nil {
+			t.Errorf("the wake's history does not verify: %v. The drain left no rows behind the pending one, so a chain break here is cleat#4728's defect and is a finding, not this test's to hide", drain.seg2Verify)
 		}
 	})
 }

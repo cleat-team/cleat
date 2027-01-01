@@ -458,7 +458,7 @@ func (b *wasmtimeBackend) dispatchChildWorkflow(
 	return nil
 }
 
-// dispatchAwaitChild handles (string) -> string.
+// dispatchAwaitChild handles (string) -> result<string, call-failure>.
 func (b *wasmtimeBackend) dispatchAwaitChild(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -468,67 +468,34 @@ func (b *wasmtimeBackend) dispatchAwaitChild(
 	}
 	runID, ok := readNameArg(args, 0, nargs)
 	if !ok {
-		return b.refuseNameWithoutAResult("durable-await-child", "runID", results, nresults)
+		return b.refuseNameWithCallFailure(results, nresults, "durable-await-child", "runID")
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.AwaitChild(respCtx, nil, runID, 0, hostCallResponseLimit())
-	if packed == packAwaitChildResultSuspend() {
-		return b.stopAtPendingChildAwait("await_child", results, nresults)
-	}
-	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response, b.traceDispatch())
+	setResultCallOutcome(results, nresults, decodeChildAwaitOutcome(packed, resp.bytes()), b.traceDispatch())
 	return nil
 }
 
-// stopAtPendingChildAwait is what the three child awaits do when the host
-// answered "that child has not finished": it has recorded the wait and set
-// suspendErr, and the guest has to STOP, not run on.
+// decodeChildAwaitOutcome maps the packed word one of the three child awaits returned onto the WIT result they declare, `result<string,
+// call-failure>` (cleat#5185). It is the only place that reads packAwaitChildResultSuspend for a component.
 //
-// WIT types these calls `-> string`, so the suspend word cannot carry a stop.
-// Before cleat#3429 it was flattened to 65536 zero bytes (extractStringFromSimplePacked
-// reads the word's length field as 1<<30 and clamps it to the buffer) and the
-// guest ran on: past a pending await_child it made the next side effect, and
-// finished and drained its own defers, so a cleanup fired while the run was
-// only suspended. await_all_children looked safe only because json.loads raised
-// on the zeros.
+//   - The suspend word ("that child has not finished": the host has recorded the wait and set suspendErr) is answered `err(suspended)`
+//     in EVERY context -- an ordinary segment, a host defer segment, and the guest's own drain. It must be tested BEFORE the ordinary
+//     decode: bit 31 of 1<<62 is clear, so decodeCallOutcome would read it as an `ok`, and its length field (bits 32-63, 1<<30) would
+//     be clamped to the response buffer.
+//   - Anything else is the simple layout these awaits pack (written<<32 | errCode, packAwaitChildResult): a non-zero low byte becomes
+//     `err(failed)` with code 0 and the text the host wrote, which covers a failed child, a store error, an invalid run-ID list, an
+//     answer that did not fit the response buffer, and a replay divergence. A guest cannot tell those apart by code, only by message.
 //
-// RETURNING "" IS NOT THE ANSWER outside the cases below, and was the issue's
-// first suggestion: the Python SDK reads an empty await_all_children answer as
-// [] (no children), so the guest would run on to its next side effect, and an
-// empty string is a plausible child result besides.
-//
-// So the guest is stopped by TRAPPING: returning an error from the callback
-// unwinds the guest at the call, the executor already lets a suspension win
-// over a call error when suspendErr is set (executor.go), and no WIT or ABI
-// changes, so components built against the old signatures keep linking.
-//
-// A trap kills the instance, and the host cannot then run `run-deferred`.
-// That is harmless for an ordinary suspension, which deliberately drains
-// nothing, and fatal in two places, where this answers "" instead:
-//
-//   - a DEFER SEGMENT (b.deferPhase): the workflow was terminated while it
-//     waited on a child and the host replays it to run its defers. Measured:
-//     the plain trap lost the cleanup (ops=[]) where today's code ran it.
-//   - the guest's OWN drain (the session's inDeferPhase, which the guest sets
-//     through durable-defer-phase, cleat#3428): a defer body that itself waits
-//     on a pending child. A trap there ends every defer queued after it.
-//
-// What a defer body that awaits a pending child therefore sees: await_child
-// returns "", await_all_children returns [] (Python's reading of ""), and
-// await_any_child raises (Python's reading of ""). TestPythonGuestsDeferBodyAwaitingPendingChildren
-// pins it. The run is still suspended: suspendErr was set by the host.
-func (b *wasmtimeBackend) stopAtPendingChildAwait(
-	call string, results *C.wasmtime_component_val_t, nresults C.size_t,
-) *C.wasmtime_error_t {
-	if !b.deferPhase && !b.guestIsDrainingDefers() {
-		msg := C.CString("cleat: workflow suspended awaiting a child (" + call + ")")
-		defer C.free(unsafe.Pointer(msg))
-		return C.wasmtime_error_new(msg)
+// Before cleat#5185 WIT typed these calls `-> string`, so the suspend word could only be a trap (ordinary segment) or an empty answer
+// (a defer segment, or the guest's own drain, where a trap ends the cleanup) and a failure arrived as the child's own result text.
+func decodeChildAwaitOutcome(packed int64, buf []byte) callOutcome {
+	if packed == packAwaitChildResultSuspend() {
+		return callOutcome{suspended: true}
 	}
-	setResultString(results, nresults, "", b.traceDispatch())
-	return nil
+	return decodeCallOutcome(packed, buf, simpleLayout)
 }
 
 // guestIsDrainingDefers reports whether the handler's session says the guest is
@@ -538,22 +505,15 @@ func (b *wasmtimeBackend) guestIsDrainingDefers() bool {
 	return ok && d.guestIsDrainingDefers()
 }
 
-// extractChildAnswer is extractStringFromSimplePacked for the two child calls
-// that answer with a JSON document, PollChild and AwaitAnyChild.
+// extractChildAnswer is extractStringFromSimplePacked for PollChild, the one child call still typed `-> string`.
 //
-// It exists for one packed word. AwaitAnyChild answers "no child has finished,
-// the run is suspending" with packAwaitChildResultSuspend (1<<62), whose length
-// field (bits 32-63) reads as 1<<30. extractStringFromSimplePacked clamps that
-// to the buffer and returns 64 KiB of zero bytes, which a guest would hand to a
-// JSON parser as if it were the winner's document. The empty string is what
-// the Python SDK already treats as "nothing came back".
+// It exists for one packed word. The suspend word packAwaitChildResultSuspend (1<<62) has a length field (bits 32-63) that reads as
+// 1<<30; extractStringFromSimplePacked clamps that to the buffer, which a guest would hand to a JSON parser as if it were a document.
+// The empty string is what the Python SDK already treats as "nothing came back". The three awaits no longer use this: they answer
+// a `result<string, call-failure>` through decodeChildAwaitOutcome (cleat#5185).
 //
-// WIT declares both functions `-> string`, so neither a suspend nor a host
-// error (errCode in the low bits, the message in the buffer) can reach the
-// guest as anything but text. An error therefore arrives as the host's message
-// and fails the guest's JSON parse loudly, which is the most this signature
-// can do; carrying them as a case of the type is what cleat#3425 did for
-// durable-await-promise, and these two calls have not had it done.
+// WIT declares durable-poll-child `-> string`, so neither a suspend nor a host error (errCode in the low bits, the message in the
+// buffer) can reach the guest as anything but text.
 func extractChildAnswer(packed int64, buf []byte) string {
 	if packed == packAwaitChildResultSuspend() {
 		return ""
@@ -581,7 +541,7 @@ func (b *wasmtimeBackend) dispatchPollChild(
 	return nil
 }
 
-// dispatchAwaitAnyChild handles (string) -> string.
+// dispatchAwaitAnyChild handles (string) -> result<string, call-failure>.
 func (b *wasmtimeBackend) dispatchAwaitAnyChild(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -591,20 +551,17 @@ func (b *wasmtimeBackend) dispatchAwaitAnyChild(
 	}
 	runIDsJSON, runIDsJSONOK := readPayloadArg(args, 0, nargs)
 	if !runIDsJSONOK {
-		return b.refuseOversizeWithoutAResult("durable-await-any-child", "runIDsJSON", len(runIDsJSON), results, nresults)
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-await-any-child", "runIDsJSON", len(runIDsJSON))
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.AwaitAnyChild(respCtx, nil, runIDsJSON, 0, hostCallResponseLimit())
-	if packed == packAwaitChildResultSuspend() {
-		return b.stopAtPendingChildAwait("await_any_child", results, nresults)
-	}
 
-	setResultString(results, nresults, extractChildAnswer(packed, resp.bytes()), b.traceDispatch())
+	setResultCallOutcome(results, nresults, decodeChildAwaitOutcome(packed, resp.bytes()), b.traceDispatch())
 	return nil
 }
 
-// dispatchAwaitAllChildren handles (string) -> string.
+// dispatchAwaitAllChildren handles (string) -> result<string, call-failure>.
 func (b *wasmtimeBackend) dispatchAwaitAllChildren(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
 	results *C.wasmtime_component_val_t, nresults C.size_t,
@@ -614,17 +571,13 @@ func (b *wasmtimeBackend) dispatchAwaitAllChildren(
 	}
 	runIDsJSON, runIDsJSONOK := readPayloadArg(args, 0, nargs)
 	if !runIDsJSONOK {
-		return b.refuseOversizeWithoutAResult("durable-await-all-children", "runIDsJSON", len(runIDsJSON), results, nresults)
+		return b.refuseOversizeWithCallFailure(results, nresults, "durable-await-all-children", "runIDsJSON", len(runIDsJSON))
 	}
 
 	resp, respCtx := newResponseBuf(context.Background())
 	packed := b.handler.AwaitAllChildren(respCtx, nil, runIDsJSON, 0, hostCallResponseLimit())
-	if packed == packAwaitChildResultSuspend() {
-		return b.stopAtPendingChildAwait("await_all_children", results, nresults)
-	}
-	response := extractStringFromSimplePacked(packed, resp.bytes())
 
-	setResultString(results, nresults, response, b.traceDispatch())
+	setResultCallOutcome(results, nresults, decodeChildAwaitOutcome(packed, resp.bytes()), b.traceDispatch())
 	return nil
 }
 

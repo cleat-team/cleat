@@ -16,13 +16,13 @@ namespace Cleat.Runtime
 {
     /// <summary>
     /// Reads the JSON documents the host writes for the child calls, as python-sdk/cleat_sdk/host_calls.py does. Pure, so the quirks
-    /// are unit-tested: the three string-typed awaits cannot carry a stop, and an EMPTY answer means different things for each.
+    /// are unit-tested.
     /// </summary>
     /// <remarks>
-    /// A pending child await on a component is not an empty answer at all: the engine traps the guest and lets the recorded suspension
-    /// win (engine/component_callbacks.go, stopAtPendingChildAwait). An empty string reaches the guest ONLY from a defer segment or the
-    /// guest's own defer drain, where a trap would lose the cleanup. So an empty answer here means "nothing finished, and you are
-    /// cleaning up", and each call reads it the way Python does.
+    /// A pending child await is not an empty answer: the three awaits are <c>result&lt;string, call-failure&gt;</c> and a pending one is
+    /// <c>err(suspended)</c>, which <c>HostCalls</c> throws before any document is read (cleat#5185). Until then WIT typed them
+    /// <c>-&gt; string</c> and an empty answer reached a defer body, read as no children or as a raised error. An empty string here is
+    /// now just a document that is not the host's, and fails like any other malformed one.
     /// </remarks>
     internal static class ChildDocuments
     {
@@ -46,10 +46,9 @@ namespace Cleat.Runtime
         private static string? Str(JsonElement obj, string name)
             => obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
-        /// <summary><c>await_all_children</c>: an empty answer is no children, as Python's <c>if not results_json: return []</c>.</summary>
+        /// <summary><c>await_all_children</c>: the host's array of per-child documents. Anything else, an empty answer included, is refused.</summary>
         internal static IReadOnlyList<ChildResult> ParseAll(string json)
         {
-            if (json.Length == 0) return Array.Empty<ChildResult>();
             using var doc = Parse("await_all_children", json);
             if (doc.RootElement.ValueKind != JsonValueKind.Array)
                 throw Failed("await_all_children", $"expected a JSON array, got {json}");
@@ -64,14 +63,11 @@ namespace Cleat.Runtime
         }
 
         /// <summary>
-        /// <c>await_any_child</c>: an empty answer is an ERROR, not "none won", since the host writes the winner here; a document
-        /// with an <c>error</c> and NO <c>run_id</c> is the host refusing the call, while a WINNER that failed carries both.
+        /// <c>await_any_child</c>: the winner's document. A document with an <c>error</c> and NO <c>run_id</c> is not a winner (a
+        /// malformed <c>ok</c>; the host's refusal is <c>err(failed)</c> and never reaches here), while a WINNER that failed carries both.
         /// </summary>
         internal static ChildResult ParseAny(string json)
         {
-            if (json.Length == 0)
-                throw Failed("await_any_child", "the host returned nothing. It writes the winning child's result here, so an empty " +
-                    "response means no child was awaited rather than that none won");
             using var doc = Parse("await_any_child", json);
             var obj = Object("await_any_child", json, doc);
             var id = Str(obj, "run_id");

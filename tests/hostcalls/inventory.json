@@ -20,16 +20,13 @@
           "status": "covered"
         },
         "wit:durable-await-all-children": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
+          "status": "covered"
         },
         "wit:durable-await-any-child": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
+          "status": "covered"
         },
         "wit:durable-await-child": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #5185"
+          "status": "covered"
         },
         "wit:durable-await-promise": {
           "status": "covered"
@@ -665,16 +662,13 @@
           "status": "covered"
         },
         "wit:durable-await-all-children": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
+          "status": "covered"
         },
         "wit:durable-await-any-child": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714), and the same engine helper serves this await #5185"
+          "status": "covered"
         },
         "wit:durable-await-child": {
-          "status": "listed",
-          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #5185"
+          "status": "covered"
         },
         "wit:durable-await-promise": {
           "status": "covered"

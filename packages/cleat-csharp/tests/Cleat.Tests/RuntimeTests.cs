@@ -944,8 +944,13 @@ public class ChildDocumentTests
     }
 
     [Fact]
-    public void AllReadsAnEmptyAnswerAsNoChildren()
-        => Assert.Empty(ChildDocuments.ParseAll(""));
+    public void AllRefusesAnEmptyAnswer()
+    {
+        // An empty answer used to mean "no children", and was also what a pending wait looked like in a defer body. A pending wait is
+        // err(suspended) now (cleat#5185) and never reaches the parse, so an empty one is just a document that is not the host's.
+        var e = Assert.Throws<CleatCallException>(() => ChildDocuments.ParseAll(""));
+        Assert.Contains("await_all_children failed", e.Message);
+    }
 
     [Theory]
     [InlineData("not json")]
@@ -980,10 +985,12 @@ public class ChildDocumentTests
     }
 
     [Fact]
-    public void AnyThrowsOnAnEmptyAnswerBecauseTheHostWritesTheWinnerThere()
+    public void AnyRefusesAnEmptyAnswer()
     {
+        // The host writes the winner here, and a pending wait is err(suspended) (cleat#5185), so an empty answer is a malformed document.
         var e = Assert.Throws<CleatCallException>(() => ChildDocuments.ParseAny(""));
-        Assert.Contains("returned nothing", e.Message);
+        Assert.Contains("await_any_child failed", e.Message);
+        Assert.DoesNotContain("returned nothing", e.Message);
     }
 
     [Fact]

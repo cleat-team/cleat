@@ -45,6 +45,21 @@ func dispatchChildCall(t *testing.T, b *wasmtimeBackend, method int, arg string)
 	return got
 }
 
+// dispatchChildOutcome dispatches one of the three child awaits and reads its `result<string, call-failure>`: the kind ("ok", "suspended",
+// "failed"), the payload, the failure code, and the callback's own error (a trap). A dispatcher that wrote no result at all reads as kind "".
+func dispatchChildOutcome(t *testing.T, b *wasmtimeBackend, method int, arg string) (kind, payload string, code uint32, trap error) {
+	t.Helper()
+	strPtr, _, free := cgotestMakeStrArgs(arg)
+	defer free()
+	resultPtr := cgotestAllocResult()
+	trap = b.cgotestDispatchStr(method, strPtr, 1, resultPtr)
+	if trap != nil {
+		return "", "", 0, trap
+	}
+	kind, payload, code = cgotestReadCallOutcome(resultPtr)
+	return kind, payload, code, nil
+}
+
 const (
 	dispatchAwaitChildMethod       = 17
 	dispatchAwaitAllChildrenMethod = 18
@@ -105,7 +120,10 @@ func TestDispatchAwaitAnyChildReturnsTheWinner(t *testing.T) {
 		return ChildOutcome{Completed: true, Result: `{"v":1}`}, nil
 	}}
 	b, s := childDispatchSession(done)
-	got := dispatchChildCall(t, b, dispatchAwaitAnyChildMethod, `["run-b","run-a"]`)
+	kind, got, _, trap := dispatchChildOutcome(t, b, dispatchAwaitAnyChildMethod, `["run-b","run-a"]`)
+	if trap != nil || kind != "ok" {
+		t.Fatalf("await_any_child answered kind %q (trap %v), want ok carrying the winner's document", kind, trap)
+	}
 	var doc struct {
 		RunID  string `json:"run_id"`
 		Result string `json:"result"`
@@ -121,14 +139,11 @@ func TestDispatchAwaitAnyChildReturnsTheWinner(t *testing.T) {
 	}
 }
 
-// The pending case is the one packAwaitChildResultSuspend (1<<62) answers, and
-// all three child awaits answer it. extractStringFromSimplePacked reads that
-// word's length field as 1<<30, clamps it to the buffer, and returns 64 KiB of
-// zero bytes, which the guest then ran on with (cleat#3429). Outside a defer
-// the dispatcher now stops the guest by trapping, so the call returns an error
-// and writes no string; inside one it answers "" so the guest can finish its
-// cleanup.
-func TestPendingChildAwaitsStopTheGuestOrderlyInsideAnyDefer(t *testing.T) {
+// The pending case is the one packAwaitChildResultSuspend (1<<62) answers, and all three child awaits answer it. It was flattened to 64 KiB
+// of zero bytes until cleat#3429, then to a trap (ordinary segment) or an empty answer (a defer segment, the guest's own drain) because WIT
+// typed the calls `-> string`. They now return `result<string, call-failure>` and a pending await is `err(suspended)` in EVERY context
+// (cleat#5185): the callback returns no error, so the instance survives to run its defers, and the SDK unwinds on the value.
+func TestPendingChildAwaitsAnswerSuspendedInEveryContext(t *testing.T) {
 	pending := func() *mockChildStore {
 		return &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) {
 			return ChildOutcome{}, nil
@@ -143,36 +158,183 @@ func TestPendingChildAwaitsStopTheGuestOrderlyInsideAnyDefer(t *testing.T) {
 		{"await_all_children", dispatchAwaitAllChildrenMethod, `["run-a"]`},
 		{"await_any_child", dispatchAwaitAnyChildMethod, `["run-a"]`},
 	}
+	contexts := []struct {
+		name  string
+		setup func(*wasmtimeBackend, *execSession)
+	}{
+		{"ordinary segment", func(*wasmtimeBackend, *execSession) {}},
+		{"host defer segment", func(b *wasmtimeBackend, _ *execSession) { b.deferPhase = true }},
+		{"guests own defer drain", func(_ *wasmtimeBackend, s *execSession) { s.SetDeferPhase(context.Background(), true) }},
+	}
 	for _, c := range calls {
-		t.Run(c.name+"/ordinary segment traps", func(t *testing.T) {
-			b, s := childDispatchSession(pending())
-			strPtr, _, free := cgotestMakeStrArgs(c.arg)
-			defer free()
-			err := b.cgotestDispatchStr(c.method, strPtr, 1, cgotestAllocResult())
-			if err == nil {
-				t.Fatalf("a pending %s returned normally; the guest would run on past a suspend", c.name)
+		for _, cx := range contexts {
+			t.Run(c.name+"/"+cx.name, func(t *testing.T) {
+				b, s := childDispatchSession(pending())
+				cx.setup(b, s)
+				kind, payload, _, trap := dispatchChildOutcome(t, b, c.method, c.arg)
+				if trap != nil {
+					t.Fatalf("a pending %s trapped (%v): the instance would die and the host could not run its defers", c.name, trap)
+				}
+				if kind != "suspended" {
+					t.Errorf("a pending %s answered %q (payload %d bytes), want err(suspended)", c.name, kind, len(payload))
+				}
+				if s.suspendErr == nil {
+					t.Errorf("a pending %s did not suspend the run", c.name)
+				}
+			})
+		}
+	}
+}
+
+// What is NOT a stop stays what it was, and what used to arrive as text now arrives as a failure. Each row is one of the answers that changed
+// arm (cleat#5185): a failed child, an invalid run-ID list, an answer too large for the response buffer, and a replay divergence. A completed
+// child and a failed any-child WINNER stay ok: the winner's document carries its own error.
+func TestChildAwaitOutcomesOkAndFailed(t *testing.T) {
+	completed := func(result string) *mockChildStore {
+		return &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) {
+			return ChildOutcome{Completed: true, Result: result}, nil
+		}}
+	}
+	failedChild := &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) {
+		return ChildOutcome{Failed: true, Error: "child exploded"}, nil
+	}}
+	storeDown := &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) {
+		return ChildOutcome{}, fmt.Errorf("connection refused")
+	}}
+
+	want := func(t *testing.T, b *wasmtimeBackend, method int, arg, wantKind, wantSubstr string) {
+		t.Helper()
+		kind, payload, code, trap := dispatchChildOutcome(t, b, method, arg)
+		if trap != nil {
+			t.Fatalf("trapped: %v", trap)
+		}
+		if kind != wantKind {
+			t.Fatalf("answered %q (payload %q), want %q", kind, payload, wantKind)
+		}
+		if wantKind == "failed" && code != 0 {
+			t.Errorf("failed code = %d, want 0: the simple layout carries no classification", code)
+		}
+		if !strings.Contains(payload, wantSubstr) {
+			t.Errorf("payload %q does not contain %q", payload, wantSubstr)
+		}
+	}
+
+	t.Run("a completed child is ok with its result", func(t *testing.T) {
+		b, _ := childDispatchSession(completed(`{"v":1}`))
+		want(t, b, dispatchAwaitChildMethod, "run-a", "ok", `{"v":1}`)
+	})
+	t.Run("a completed child is ok with an EMPTY result too", func(t *testing.T) {
+		// An empty string is a plausible child result; it is `ok("")`, which only a different ARM can now be told apart from.
+		b, _ := childDispatchSession(completed(""))
+		want(t, b, dispatchAwaitChildMethod, "run-a", "ok", "")
+	})
+	t.Run("a failed child is err(failed) with its message", func(t *testing.T) {
+		b, _ := childDispatchSession(failedChild)
+		want(t, b, dispatchAwaitChildMethod, "run-a", "failed", "child exploded")
+	})
+	t.Run("a store error is err(failed) with its message", func(t *testing.T) {
+		b, _ := childDispatchSession(storeDown)
+		want(t, b, dispatchAwaitChildMethod, "run-a", "failed", "connection refused")
+	})
+	t.Run("await_all_children over completed children is ok", func(t *testing.T) {
+		b, _ := childDispatchSession(completed(`{"v":1}`))
+		want(t, b, dispatchAwaitAllChildrenMethod, `["run-a"]`, "ok", "run-a")
+	})
+	t.Run("await_any_child with a failed winner is still ok", func(t *testing.T) {
+		failedWinner := &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) {
+			return ChildOutcome{Completed: true, Failed: true, Error: "child exploded"}, nil
+		}}
+		b, _ := childDispatchSession(failedWinner)
+		want(t, b, dispatchAwaitAnyChildMethod, `["run-a"]`, "ok", "child exploded")
+	})
+	t.Run("an invalid run-ID list is err(failed)", func(t *testing.T) {
+		for name, method := range map[string]int{"await_all_children": dispatchAwaitAllChildrenMethod, "await_any_child": dispatchAwaitAnyChildMethod} {
+			b, _ := childDispatchSession(completed(`{}`))
+			t.Run(name, func(t *testing.T) { want(t, b, method, `not json`, "failed", "") })
+		}
+	})
+	t.Run("an answer over the response buffer is err(failed), not a truncated ok", func(t *testing.T) {
+		huge := strings.Repeat("x", int(hostCallResponseLimit())+1)
+		for name, method := range map[string]int{"await_child": dispatchAwaitChildMethod, "await_any_child": dispatchAwaitAnyChildMethod} {
+			arg := "run-a"
+			if method == dispatchAwaitAnyChildMethod {
+				arg = `["run-a"]`
 			}
-			if s.suspendErr == nil {
-				t.Errorf("a pending %s did not suspend the run", c.name)
-			}
-		})
-		t.Run(c.name+"/host defer segment answers empty", func(t *testing.T) {
-			b, s := childDispatchSession(pending())
-			b.deferPhase = true
-			if got := dispatchChildCall(t, b, c.method, c.arg); got != "" {
-				t.Errorf("answered %d bytes, want the empty string so the cleanup can finish", len(got))
-			}
-			if s.suspendErr == nil {
-				t.Errorf("a pending %s did not suspend the run", c.name)
-			}
-		})
-		t.Run(c.name+"/guests own defer drain answers empty", func(t *testing.T) {
-			b, s := childDispatchSession(pending())
-			s.SetDeferPhase(context.Background(), true)
-			if got := dispatchChildCall(t, b, c.method, c.arg); got != "" {
-				t.Errorf("answered %d bytes, want the empty string: a trap would end every defer queued after this one", len(got))
-			}
-		})
+			b, _ := childDispatchSession(completed(huge))
+			t.Run(name, func(t *testing.T) {
+				kind, payload, _, trap := dispatchChildOutcome(t, b, method, arg)
+				if trap != nil {
+					t.Fatalf("trapped: %v", trap)
+				}
+				if kind != "failed" {
+					t.Fatalf("a %d-byte answer over the %d-byte limit reached the guest as %q, want err(failed)", len(huge), hostCallResponseLimit(), kind)
+				}
+				if len(payload) == 0 {
+					t.Error("the failure carries no text")
+				}
+			})
+		}
+	})
+	t.Run("a replay divergence is err(failed) with its text", func(t *testing.T) {
+		for name, c := range map[string]struct {
+			method int
+			arg    string
+		}{
+			"await_child":        {dispatchAwaitChildMethod, "run-a"},
+			"await_all_children": {dispatchAwaitAllChildrenMethod, `["run-a"]`},
+			"await_any_child":    {dispatchAwaitAnyChildMethod, `["run-a"]`},
+		} {
+			b, s := childDispatchSession(completed(`{}`))
+			s.isReplay = true
+			s.history = []EventRecord{{Step: 0, EventType: EventTypeCall, Service: "svc", Op: "op", Response: `{}`}}
+			t.Run(name, func(t *testing.T) { want(t, b, c.method, c.arg, "failed", "replay divergence") })
+		}
+	})
+}
+
+// The name and oversize refusals on the three awaits are call failures too, classified invalid-request (4), where they used to trap outside
+// a defer and answer "" inside one. No handler method runs, so nothing is recorded.
+func TestChildAwaitRefusalsAreCallFailures(t *testing.T) {
+	done := &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) {
+		return ChildOutcome{Completed: true, Result: `{}`}, nil
+	}}
+	old := MaxWasmStringLen
+	MaxWasmStringLen = 64
+	t.Cleanup(func() { MaxWasmStringLen = old })
+	oversize := strings.Repeat("x", 65)
+	cases := []struct {
+		name   string
+		method int
+		arg    string
+	}{
+		{"await_child with a NUL name", dispatchAwaitChildMethod, "run\x00a"},
+		{"await_all_children over the request limit", dispatchAwaitAllChildrenMethod, oversize},
+		{"await_any_child over the request limit", dispatchAwaitAnyChildMethod, oversize},
+	}
+	for _, c := range cases {
+		for _, cx := range []struct {
+			name  string
+			setup func(*wasmtimeBackend, *execSession)
+		}{
+			{"ordinary", func(*wasmtimeBackend, *execSession) {}},
+			{"host defer segment", func(b *wasmtimeBackend, _ *execSession) { b.deferPhase = true }},
+		} {
+			t.Run(c.name+"/"+cx.name, func(t *testing.T) {
+				b, s := childDispatchSession(done)
+				cx.setup(b, s)
+				before := len(s.history)
+				kind, payload, code, trap := dispatchChildOutcome(t, b, c.method, c.arg)
+				if trap != nil {
+					t.Fatalf("a refused %s trapped: %v", c.name, trap)
+				}
+				if kind != "failed" || code != uint32(callErrorInvalidRequest) {
+					t.Errorf("answered %q code %d (%q), want err(failed) code %d", kind, code, payload, callErrorInvalidRequest)
+				}
+				if len(s.history) != before || s.suspendErr != nil {
+					t.Errorf("a refusal recorded an event or suspended the run")
+				}
+			})
+		}
 	}
 }
 
