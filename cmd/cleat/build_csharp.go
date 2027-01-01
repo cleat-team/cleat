@@ -19,15 +19,22 @@ package main
 // The logic is in csharpBuild, which returns the exit code and writes to a writer, so it is tested without docker.
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
+	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/internal/jsonschema"
 	"github.com/cleat-team/cleat/wasm"
 )
 
@@ -37,6 +44,175 @@ var csharpToolchainSubdir = filepath.Join("packages", "cleat-csharp")
 // csharpEntryPointsFile is what build.sh copies out of the project: the names the SDK's generator wrote to obj/cleat-entry-points.txt
 // (WS-cleat3's contract, cleat#4080): UTF-8 without a BOM, LF line endings, one name per line, no blank lines, a final newline.
 const csharpEntryPointsFile = "entry-points.txt"
+
+// csharpEntrySchemasFile is the params schema of every entry, which the SDK's generator writes beside the entry-point list (cleat#5320) and
+// build.sh copies out when it exists. It is OPTIONAL: a build without it, or with one this file refuses, writes no <wasm>.schema.json and the
+// entries start untyped, which is how a C# build behaved before the schemas existed.
+const csharpEntrySchemasFile = "entry-schemas.json"
+
+// The limits the worker's deploy applies to a stored schema document (cmd/cleat-worker/definition_upload_fields.go: maxStoredJSONDepth,
+// mysqlMaxKeyBytes, maxStoredSchemaBytes). A sidecar over one is refused HERE, so the build says why and the module stays deployable; at
+// deploy time the same document would fail the whole upload.
+const (
+	csharpSchemaMaxDepth    = 100
+	csharpSchemaMaxKeyBytes = 65535
+	csharpSchemaMaxBytes    = 16 << 20
+)
+
+// readCSharpEntrySchemas validates the generator's schema file against the entry list the stamp will carry, and returns the canonical text of
+// <wasm>.schema.json: {name: {"params": ..., "result": {}}} with the entry names as keys, sorted, indented, ending in a newline, and no
+// exposure key (a C# entry declares none). It returns nil and the reason when the file must not be shipped: absent, unreadable, not UTF-8,
+// carrying a NUL or a surrogate escape the stores refuse, not the shape below, naming other entries than the stamp, a params that is not a
+// JSON Schema object, a result that is not {}, or deeper, wider or larger than the deploy accepts. A violation of the schema by the empty
+// instance is normal and is not a reason; an error from the validator is (the worker could not read it either).
+func readCSharpEntrySchemas(path string, entries []string) (out []byte, why string) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "the build wrote no entry-point schemas"
+		}
+		return nil, fmt.Sprintf("could not read the entry-point schemas: %v", err)
+	}
+	if !utf8.Valid(raw) {
+		return nil, "the entry-point schemas are not valid UTF-8"
+	}
+	if why := csharpSchemaEscapes(raw); why != "" {
+		return nil, "the entry-point schemas " + why
+	}
+	var doc map[string]struct {
+		Params json.RawMessage `json:"params"`
+		Result json.RawMessage `json:"result"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return nil, fmt.Sprintf("the entry-point schemas are not the {name: {params, result}} document: %v", err)
+	}
+	if dec.More() {
+		return nil, "the entry-point schemas hold more than one JSON document"
+	}
+	want := map[string]bool{}
+	for _, e := range entries {
+		want[e] = true
+	}
+	var extra, missing []string
+	for k := range doc {
+		if !want[k] {
+			extra = append(extra, k)
+		}
+	}
+	for _, e := range entries {
+		if _, ok := doc[e]; !ok {
+			missing = append(missing, e)
+		}
+	}
+	if len(extra) > 0 || len(missing) > 0 {
+		sort.Strings(extra)
+		return nil, fmt.Sprintf("the entry-point schemas' keys do not equal the entry points (not in the list: %q, without a schema: %q)", extra, missing)
+	}
+	schemas := make(map[string]engine.EntryPointSchema, len(doc))
+	for name, e := range doc {
+		if p := bytes.TrimSpace(e.Params); len(p) == 0 || p[0] != '{' {
+			return nil, fmt.Sprintf("the params schema of %q is not a JSON object", name)
+		}
+		if _, err := jsonschema.Validate(e.Params, json.RawMessage(`{}`)); err != nil {
+			return nil, fmt.Sprintf("the params schema of %q cannot be read by the worker: %v", name, err)
+		}
+		var compact bytes.Buffer
+		if json.Compact(&compact, e.Result) != nil || compact.String() != "{}" {
+			return nil, fmt.Sprintf("the result schema of %q is not {}", name)
+		}
+		schemas[name] = engine.EntryPointSchema{Params: e.Params, Result: json.RawMessage(`{}`)}
+	}
+	canon, err := json.Marshal(schemas)
+	if err != nil {
+		return nil, fmt.Sprintf("could not re-encode the entry-point schemas: %v", err)
+	}
+	if why := csharpSchemaShape(canon); why != "" {
+		return nil, "the entry-point schemas " + why
+	}
+	out, err = json.MarshalIndent(schemas, "", "  ")
+	if err != nil {
+		return nil, fmt.Sprintf("could not re-encode the entry-point schemas: %v", err)
+	}
+	return append(out, '\n'), ""
+}
+
+// csharpSchemaEscapes finds what the stores refuse in JSON TEXT: a \u0000 escape or a surrogate escape (none of the stores keeps either
+// faithfully). It walks string contents tracking the backslash, so `\\u0000` (an escaped backslash then the letters) is not one.
+func csharpSchemaEscapes(b []byte) string {
+	in := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if !in {
+			in = c == '"'
+			continue
+		}
+		switch c {
+		case '"':
+			in = false
+		case '\\':
+			i++
+			if i >= len(b) || b[i] != 'u' {
+				continue
+			}
+			if i+4 >= len(b) {
+				return "end inside a \\u escape"
+			}
+			r, err := strconv.ParseUint(string(b[i+1:i+5]), 16, 16)
+			if err != nil {
+				return "have a malformed \\u escape"
+			}
+			i += 4
+			if r == 0 {
+				return "contain a NUL (\\u0000), which the stores refuse"
+			}
+			if r >= 0xD800 && r <= 0xDFFF {
+				return fmt.Sprintf("contain a surrogate escape (\\u%04X), which the stores refuse", r)
+			}
+		}
+	}
+	return ""
+}
+
+// csharpSchemaShape walks the canonical text as tokens, so brackets inside strings are text, and reports a depth, key or size over what the
+// deploy accepts.
+func csharpSchemaShape(b []byte) string {
+	if len(b) > csharpSchemaMaxBytes {
+		return fmt.Sprintf("are %d bytes; the deploy accepts %d", len(b), csharpSchemaMaxBytes)
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var open []bool // true for an object
+	wantKey := false
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return ""
+		}
+		if err != nil {
+			return fmt.Sprintf("are not JSON the store can read: %v", err)
+		}
+		if k, ok := tok.(string); ok && wantKey {
+			if len(k) > csharpSchemaMaxKeyBytes || strings.ContainsRune(k, 0) {
+				return "have an object key the store cannot hold (over 65535 bytes, or holding NUL)"
+			}
+			wantKey = false
+			continue
+		}
+		if d, ok := tok.(json.Delim); ok {
+			if d == '{' || d == '[' {
+				if open = append(open, d == '{'); len(open) > csharpSchemaMaxDepth {
+					return fmt.Sprintf("nest %d deep; the deploy accepts %d", len(open), csharpSchemaMaxDepth)
+				}
+				wantKey = d == '{'
+				continue
+			}
+			open = open[:len(open)-1]
+		}
+		wantKey = len(open) > 0 && open[len(open)-1]
+	}
+}
 
 // parseCSharpEntryPoints reads the entry-point list strictly. It REFUSES what the contract forbids rather than tolerating it: a BOM
 // would turn the first name into "U+FEFF Hello", a stamp that names an entry nothing can call, with no error anywhere; a CRLF would do
@@ -229,6 +405,9 @@ func csharpBuild(spec, outDir string, workflowVersion int, stderr io.Writer) int
 		return 1
 	}
 
+	// The optional start-input schema (cleat#5320), judged BEFORE anything is written so a refusal can only mean "untyped", never a half-write.
+	schemaDoc, schemaWhy := readCSharpEntrySchemas(filepath.Join(stage, csharpEntrySchemasFile), entries)
+
 	// The mandatory stamp. Unlike the Rust and Java builds, a failure here is NOT tolerated: see this file's header.
 	name := strings.TrimSuffix(filepath.Base(wasms[0]), ".wasm")
 	scan, scanErr := scanCSharpPluginDeps(projectDir)
@@ -263,6 +442,19 @@ func csharpBuild(spec, outDir string, workflowVersion int, stderr io.Writer) int
 		return 1
 	}
 	fmt.Fprintf(stderr, "  Wrote %s (%s), entry points: %s\n", dst, formatSize(int64(len(stamped))), strings.Join(entries, ", "))
+	// A schema from an earlier build must not outlive the module it described: remove it first, then write this one's, if there is one.
+	sidecar := dst + ".schema.json"
+	if err := os.Remove(sidecar); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(stderr, "  Warning: could not remove the old %s: %v; entries may be validated against an earlier build's schema\n", sidecar, err)
+	}
+	if schemaDoc == nil {
+		fmt.Fprintf(stderr, "  Warning: %s; building without a schema (entries start untyped)\n", schemaWhy)
+	} else if err := os.WriteFile(sidecar, schemaDoc, 0o644); err != nil {
+		os.Remove(sidecar)
+		fmt.Fprintf(stderr, "  Warning: writing %s: %v; building without a schema (entries start untyped)\n", sidecar, err)
+	} else {
+		fmt.Fprintf(stderr, "  Wrote %s\n", sidecar)
+	}
 	return 0
 }
 

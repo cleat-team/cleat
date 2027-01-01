@@ -58,17 +58,19 @@ public sealed class EntryGenerator : IIncrementalGenerator
             .Collect();
         // The path of the entry-point list, from the compiler-visible MSBuild property (build/Cleat.Sdk.targets).
         var listPath = context.AnalyzerConfigOptionsProvider.Select(static (p, _) =>
-            p.GlobalOptions.TryGetValue("build_property.CleatEntryPointsFile", out var v) ? v : "");
+            (List: p.GlobalOptions.TryGetValue("build_property.CleatEntryPointsFile", out var v) ? v : "",
+             Schemas: p.GlobalOptions.TryGetValue("build_property.CleatEntrySchemasFile", out var s) ? s : ""));
         context.RegisterSourceOutput(entries.Combine(listPath), static (ctx, pair) =>
         {
             Emit(ctx, pair.Left);
-            WriteEntryList(ctx, pair.Left, pair.Right);
+            WriteEntryList(ctx, pair.Left, pair.Right.List);
+            WriteEntrySchemas(ctx, pair.Left, pair.Right.Schemas);
         });
     }
 
     // ---- model ------------------------------------------------------------------------------------------------
 
-    private enum Kind { None, Element, Node, Raw, String, Bool, Int, Long, Double, Typed }
+    internal enum Kind { None, Element, Node, Raw, String, Bool, Int, Long, Double, Typed }
 
     private sealed class Entry
     {
@@ -82,6 +84,9 @@ public sealed class EntryGenerator : IIncrementalGenerator
         public string OutputType = "";
         public bool IsAsync;
         public string? Context;           // fully qualified JsonSerializerContext
+        // The params schema (EntrySchema.cs) and its shallow form, which stands in when the full one is too large.
+        public string ParamsSchema = "{}";
+        public string ParamsShallow = "{}";
         public List<Diagnostic> Diagnostics = new();
     }
 
@@ -123,6 +128,7 @@ public sealed class EntryGenerator : IIncrementalGenerator
         if (e.Name.Length == 0 || e.Name.IndexOfAny(new[] { ',', '\n', '\r' }) >= 0)
             e.Diagnostics.Add(Diagnostic.Create(EmptyName, e.Location, m.Name));
 
+        INamedTypeSymbol? ctxSymbol = null;
         foreach (var named in attr.NamedArguments)
         {
             if (named.Key != "JsonContext" || named.Value.Value is not ITypeSymbol ctxType) continue;
@@ -132,6 +138,7 @@ public sealed class EntryGenerator : IIncrementalGenerator
             if (!derives)
                 e.Diagnostics.Add(Diagnostic.Create(BadContext, e.Location, m.Name, ctxType.ToDisplayString()));
             e.Context = Display(ctxType);
+            ctxSymbol = ctxType as INamedTypeSymbol;
         }
 
         var accessible = m.DeclaredAccessibility == Accessibility.Public && m.IsStatic && !m.IsGenericMethod;
@@ -189,6 +196,8 @@ public sealed class EntryGenerator : IIncrementalGenerator
             if (e.Output == Kind.Typed)
                 e.Diagnostics.Add(Diagnostic.Create(NeedsContext, e.Location, m.Name, e.OutputType));
         }
+        if (e.Diagnostics.Count == 0)
+            (e.ParamsSchema, e.ParamsShallow) = EntrySchema.ForEntry(e.Input, m.Parameters.Length == 2 ? m.Parameters[1].Type : null, ctxSymbol, ct);
         return e;
     }
 
@@ -246,6 +255,51 @@ public sealed class EntryGenerator : IIncrementalGenerator
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ctx.ReportDiagnostic(Diagnostic.Create(ListNotWritten, Location.None, path, ex.Message));
+        }
+    }
+
+    private static readonly DiagnosticDescriptor SchemasNotWritten = new("CLEAT010",
+        "The entry-point schemas could not be written",
+        "Could not write the entry-point schemas '{0}': {1}. Entries start untyped (no start-input validation).", "Cleat",
+        DiagnosticSeverity.Warning, isEnabledByDefault: true);
+    private static readonly DiagnosticDescriptor StaleSchemas = Error("CLEAT011",
+        "A stale entry-point schema file could not be removed",
+        "Could not write the entry-point schemas '{0}' ({1}) or remove the old file, so the build chain would ship a schema that no longer matches the entries");
+
+    /// <summary>The schemas beyond this size are written in their shallow form: half of the deploy's 16 MiB cap on stored schemas.</summary>
+    private const int MaxSchemasBytes = 8 << 20;
+
+    /// <summary>
+    /// Writes <c>{"&lt;entry&gt;":{"params":&lt;schema&gt;,"result":{}},...}</c> beside the entry-point list (cleat#5320): the sidecar
+    /// `cleat build` turns into &lt;wasm&gt;.schema.json. Same guards as <see cref="WriteEntryList"/>, and the same rule that it
+    /// writes only when the content changed. A failure to write it is a warning (entries start untyped), but a stale file that
+    /// cannot be removed is an error, because the build chain would copy it out beside the module.
+    /// </summary>
+    private static void WriteEntrySchemas(SourceProductionContext ctx, ImmutableArray<Entry> entries, string path)
+    {
+        if (string.IsNullOrEmpty(path) || entries.IsDefaultOrEmpty) return;
+        if (entries.Any(e => e.Diagnostics.Count > 0) || entries.GroupBy(e => e.Name).Any(g => g.Count() > 1)) return;
+        string Doc(bool shallow) => "{" + string.Join(",", entries.Select(e =>
+            EntrySchema.Quote(e.Name) + ":{\"params\":" +
+            (shallow || Encoding.UTF8.GetByteCount(e.ParamsSchema) > EntrySchema.MaxEntryBytes ? e.ParamsShallow : e.ParamsSchema) +
+            ",\"result\":{}}")) + "}\n";
+        var text = Doc(shallow: false);
+        if (Encoding.UTF8.GetByteCount(text) > MaxSchemasBytes) text = Doc(shallow: true);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            if (!File.Exists(path) || File.ReadAllText(path) != text)
+                File.WriteAllText(path, text, new UTF8Encoding(false));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(path); }
+            catch (Exception del) when (del is IOException or UnauthorizedAccessException)
+            {
+                ctx.ReportDiagnostic(Diagnostic.Create(StaleSchemas, Location.None, path, ex.Message));
+                return;
+            }
+            ctx.ReportDiagnostic(Diagnostic.Create(SchemasNotWritten, Location.None, path, ex.Message));
         }
     }
 

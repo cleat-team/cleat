@@ -17,13 +17,25 @@
     Format: UTF-8 without a BOM, LF line endings, one entry name per line, in the compiler's declaration order,
     no blank lines, a final newline. A name never contains a comma or a line break (the generator refuses one), so
     the file can be split on lines or joined with commas without ambiguity.
+
+    The entry-point schemas (cleat#5320). The same generator pass writes $(CleatEntrySchemasFile), the params schema of every
+    entry, which the csharp target of `cleat build` turns into <wasm>.schema.json so the worker can refuse a bad start input
+    before a run exists. Ask MSBuild for the path:
+        dotnet msbuild -getProperty:CleatEntrySchemasFile
+    Format: UTF-8 without a BOM, one JSON object, one key per entry (the exact entry name), each
+    {"params": <JSON Schema>, "result": {}}, in declaration order, a final LF. Only the keywords the worker's validator enforces
+    are written (type, properties, required, items); what the build cannot prove is {} (accept anything), never a stricter schema
+    than the decoder. Unlike the entry-point list it is OPTIONAL: nothing checks that it exists, and without it the entries start
+    untyped.
   -->
   <PropertyGroup>
     <CleatEntryPointsFile Condition="'$(CleatEntryPointsFile)' == ''">$(MSBuildProjectDirectory)/$(BaseIntermediateOutputPath)cleat-entry-points.txt</CleatEntryPointsFile>
+    <CleatEntrySchemasFile Condition="'$(CleatEntrySchemasFile)' == ''">$(MSBuildProjectDirectory)/$(BaseIntermediateOutputPath)cleat-entry-schemas.json</CleatEntrySchemasFile>
   </PropertyGroup>
 
   <ItemGroup>
     <CompilerVisibleProperty Include="CleatEntryPointsFile" />
+    <CompilerVisibleProperty Include="CleatEntrySchemasFile" />
   </ItemGroup>
 
   <!-- The file is written when the compiler runs the generator. If the compiler was skipped as up to date and the

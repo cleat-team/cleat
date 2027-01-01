@@ -1371,8 +1371,8 @@ func (s *apiServer) handleStartWorkflow(w http.ResponseWriter, r *http.Request, 
 	//
 	// On by default for a definition that carries a schema for THIS entry
 	// point -- the owner decision recorded on the issue. A definition with
-	// no schema at all (Rust/Java/AssemblyScript, or any build from before
-	// cleat#1980) starts untyped, exactly as it did before this feature
+	// no schema at all (a Rust or Java build, or a Go, Python, TypeScript or
+	// C# build from before its language's emitter) starts untyped, exactly as it did before this feature
 	// existed: EntryPointSchemas is nil for those, so the lookup below finds
 	// nothing and validation is skipped, not refused. That is NOT the same
 	// case as a schema that IS present but fails to decode -- jsonschema.Validate

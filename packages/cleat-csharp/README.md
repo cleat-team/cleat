@@ -48,7 +48,7 @@ public static class Orders
 ```
 
 - `[CleatEntry("Name")]` goes on a `public static` method. The first parameter is `HostCalls`; an optional second
-  parameter is the input. The generator refuses a method that does not fit, naming it (`CLEAT001` to `CLEAT009`).
+  parameter is the input. The generator refuses a method that does not fit, naming it (`CLEAT001` to `CLEAT011`; `CLEAT010` is a warning: the start-input schemas could not be written, so the entries start untyped).
 - **Input and result forms that need nothing more:** `JsonElement`, `JsonNode`, `string` (the raw input JSON as input;
   a JSON string as result), and `bool`, `int`, `long`, `double` for results. A method may return `T`, `Task<T>`,
   `ValueTask<T>` or nothing (the result is `null`).
@@ -190,7 +190,11 @@ runs each entry point on the wasmtime backend with the engine's default memory l
 
 `dotnet msbuild -getProperty:CleatEntryPointsFile` prints the path of the entry-point list
 (`obj/cleat-entry-points.txt`: UTF-8, LF, one name per line, no blank lines) that the build chain reads into
-`cleat.metadata.entry_points`.
+`cleat.metadata.entry_points`. The same generator pass writes `$(CleatEntrySchemasFile)` (a JSON file beside that list), the params schema of every
+entry; `cleat build --target csharp` turns it into `<wasm>.schema.json`, so the worker refuses a bad start input before a run exists. A schema says only
+what the build can prove from the entry's input type and the context's System.Text.Json options (`type`, `properties`, `required`, `items`, the keywords the
+worker's validator enforces) and is `{}` for the rest, so it is never stricter than the decoder. A `string` input is `{}` (it is read as the raw text of any
+JSON value), as are `JsonElement` and `JsonNode`. Without the file, or if the CLI refuses it, the entries start untyped.
 
 ## What `HostCalls` binds
 

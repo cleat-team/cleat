@@ -1,0 +1,1162 @@
+{
+  "bcl": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "V": {},
+        "M": {},
+        "N": {},
+        "U": {},
+        "Ok": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "camel_names": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "urlValue": {
+          "type": "integer"
+        },
+        "ioStream": {
+          "type": "integer"
+        },
+        "x": {
+          "type": "integer"
+        },
+        "_Under": {
+          "type": "integer"
+        },
+        "éCole": {
+          "type": "integer"
+        },
+        "a1B": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "ctor_json_constructor": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Extra": {
+          "type": "integer"
+        },
+        "Free": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "ctor_only_class": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Count": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "ctor_only_class_camel": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "count": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "ctor_record": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Qty": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "ctor_record_camel": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "qty": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "ctor_record_struct": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "X": {
+          "type": "integer"
+        },
+        "Label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "dict_root": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "result": {}
+  },
+  "disallow": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Age": {
+          "type": "integer"
+        },
+        "Tags": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "Home": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "City": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "Lines": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "Score": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "Id": {
+          "type": "string"
+        },
+        "State": {
+          "type": "integer"
+        },
+        "Map": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "Raw": {},
+        "Node": {},
+        "Obj": {},
+        "Flag": {
+          "type": "boolean"
+        },
+        "When": {
+          "type": "string"
+        }
+      }
+    },
+    "result": {}
+  },
+  "dropped_names": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Keep": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "dropped_surrogate": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Keep": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "dto_camel": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "age": {
+          "type": "integer"
+        },
+        "tags": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "home": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "city": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "lines": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "score": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "integer"
+        },
+        "map": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "raw": {},
+        "node": {},
+        "obj": {},
+        "flag": {
+          "type": "boolean"
+        },
+        "when": {
+          "type": "string"
+        }
+      }
+    },
+    "result": {}
+  },
+  "dto_ignore": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Keep": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Maybe": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "dto_plain": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Age": {
+          "type": "integer"
+        },
+        "Tags": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "Home": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "City": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "Lines": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "Score": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "Id": {
+          "type": "string"
+        },
+        "State": {
+          "type": "integer"
+        },
+        "Map": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "Raw": {},
+        "Node": {},
+        "Obj": {},
+        "Flag": {
+          "type": "boolean"
+        },
+        "When": {
+          "type": "string"
+        }
+      }
+    },
+    "result": {}
+  },
+  "dto_property_name": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "full_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "n": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "dto_required": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "A": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "B": {
+          "type": "integer"
+        },
+        "C": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "A",
+        "B"
+      ]
+    },
+    "result": {}
+  },
+  "dto_sets_required_members": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "A": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "B": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "B"
+      ]
+    },
+    "result": {}
+  },
+  "element": {
+    "params": {},
+    "result": {}
+  },
+  "fields": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "F": {
+          "type": "integer"
+        },
+        "P": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "getonly_unused_ctor": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Real": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "inheritance": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "P": {
+          "type": "integer"
+        },
+        "Q": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "jsonelement_member": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "J": {},
+        "N": {}
+      }
+    },
+    "result": {}
+  },
+  "lenient": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Age": {
+          "type": "integer"
+        },
+        "Tags": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "Home": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "City": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "Lines": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "Score": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "Id": {
+          "type": "string"
+        },
+        "State": {
+          "type": "integer"
+        },
+        "Map": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "Raw": {},
+        "Node": {},
+        "Obj": {},
+        "Flag": {
+          "type": "boolean"
+        },
+        "When": {
+          "type": "string"
+        }
+      }
+    },
+    "result": {}
+  },
+  "list_root": {
+    "params": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Age": {
+            "type": "integer"
+          },
+          "Tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Home": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "City": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Lines": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "Score": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "Id": {
+            "type": "string"
+          },
+          "State": {
+            "type": "integer"
+          },
+          "Map": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "Raw": {},
+          "Node": {},
+          "Obj": {},
+          "Flag": {
+            "type": "boolean"
+          },
+          "When": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "result": {}
+  },
+  "new_hiding": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "B": {
+          "type": "integer"
+        },
+        "A": {
+          "type": "integer"
+        },
+        "D": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "node": {
+    "params": {},
+    "result": {}
+  },
+  "none": {
+    "params": {},
+    "result": {}
+  },
+  "nullable_struct_root": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "A": {
+          "type": "integer"
+        },
+        "B": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "numstr": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Xs": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {}
+        },
+        "Arr": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {}
+        },
+        "N": {},
+        "Es": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {}
+        },
+        "Plain": {}
+      }
+    },
+    "result": {}
+  },
+  "o_ctor_type_mismatch": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "result": {}
+  },
+  "o_dup_name": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "result": {}
+  },
+  "o_insensitive": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "result": {}
+  },
+  "o_snake": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "result": {}
+  },
+  "o_type_number_handling": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "result": {}
+  },
+  "o_web": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "result": {}
+  },
+  "private_setter": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "C": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "probe_bool": {
+    "params": {},
+    "result": {}
+  },
+  "probe_camel": {
+    "params": {},
+    "result": {}
+  },
+  "probe_decode": {
+    "params": {},
+    "result": {}
+  },
+  "probe_double": {
+    "params": {},
+    "result": {}
+  },
+  "probe_int": {
+    "params": {},
+    "result": {}
+  },
+  "probe_long": {
+    "params": {},
+    "result": {}
+  },
+  "property_order": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "A": {
+          "type": "integer"
+        },
+        "B": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "recursive": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Next": {},
+        "Kids": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {}
+        }
+      }
+    },
+    "result": {}
+  },
+  "scalar_bool": {
+    "params": {
+      "type": "boolean"
+    },
+    "result": {}
+  },
+  "scalar_double": {
+    "params": {
+      "type": "number"
+    },
+    "result": {}
+  },
+  "scalar_int": {
+    "params": {
+      "type": "integer"
+    },
+    "result": {}
+  },
+  "scalar_long": {
+    "params": {
+      "type": "integer"
+    },
+    "result": {}
+  },
+  "str_enum": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "S": {},
+        "L": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {}
+        }
+      }
+    },
+    "result": {}
+  },
+  "string_rule": {
+    "params": {},
+    "result": {}
+  },
+  "struct_param_ctor": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "V": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "struct_root": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "A": {
+          "type": "integer"
+        },
+        "B": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {}
+  },
+  "w_bytes": {
+    "params": {},
+    "result": {}
+  },
+  "w_conv_context": {
+    "params": {},
+    "result": {}
+  },
+  "w_custom_enumerable": {
+    "params": {},
+    "result": {}
+  },
+  "w_future": {
+    "params": {},
+    "result": {}
+  },
+  "w_member_converter": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "X": {},
+        "Y": {
+          "type": "integer"
+        }
+      }
+    },
+    "result": {}
+  },
+  "w_polymorphic": {
+    "params": {},
+    "result": {}
+  },
+  "w_type_converter": {
+    "params": {},
+    "result": {}
+  },
+  "w_undeclared": {
+    "params": {},
+    "result": {}
+  },
+  "web_nums": {
+    "params": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "result": {}
+  },
+}

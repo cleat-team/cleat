@@ -12,7 +12,7 @@
 #                modify any file in the checkout. This build verifies the TOOLCHAIN (image, wasi-sdk, packages); it does not sandbox
 #                the PROJECT, so build only a project you would be willing to run.
 #   project-dir  the project's directory, relative to mount-root (a .csproj must be the only one in it).
-#   out-dir      where to write <name>.wasm and entry-points.txt. Created if absent.
+#   out-dir      where to write <name>.wasm, entry-points.txt and, when the project writes them, entry-schemas.json. Created if absent.
 #
 # Exit statuses (CLAUDE.md, "give 'I could not look' its own exit status"), the same three the TypeScript build keeps:
 #   0  built
@@ -196,6 +196,10 @@ ep=$(dotnet msbuild -getProperty:CleatEntryPointsFile -p:Configuration=Release 2
 [ -n "$ep" ] || fail 1 "Error: the project does not define CleatEntryPointsFile, so there is no entry-point list to stamp. A workflow project imports the Cleat C# SDK, which defines it."
 [ -f "$ep" ] || fail 1 "Error: the project defines CleatEntryPointsFile=$ep but the build did not write it."
 cp "$ep" /out/entry-points.txt
+# The entry-point schemas (cleat#5320) are OPTIONAL: the same generator pass writes them, and a build without them (an older SDK, a
+# path that does not resolve) produces an untyped module, not a failure. cleat build decides what to do with the file.
+sp=$(dotnet msbuild -getProperty:CleatEntrySchemasFile -p:Configuration=Release 2>/dev/null | tr -d "\r")
+if [ -n "$sp" ] && [ -f "$sp" ]; then cp "$sp" /out/entry-schemas.json; else echo "note: no entry-point schemas were written; the entries start untyped." >&2; fi
 cp "$pub"/*.wasm /out/
 chown -R "$HOST_UID:$HOST_GID" /out "/mnt/$PROJ/obj" "/mnt/$PROJ/bin" 2>/dev/null || true
 exit 0
