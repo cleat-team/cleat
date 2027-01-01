@@ -4350,12 +4350,12 @@ class HostCalls:
           ``defer_phase(False)`` and call nothing that can suspend between them.
         * On the component path (the one this binding uses), while the flag is
           on, an invalid name or an oversize payload on ``durable-poll-signal``,
-          ``durable-await-child``, ``durable-poll-child``, ``durable-defer``,
-          ``durable-await-any-child``, ``durable-await-all-children`` or
-          ``uuid`` answers an empty string instead of trapping
-          (``engine/component_cgo.go``'s ``refuseWithoutAResult``): a hard
-          failure becomes a plausible empty answer (``await_all_children`` reads
-          it as ``[]``). A Go core module does not reach that path.
+          ``durable-poll-child``, ``durable-defer`` or ``uuid`` answers an empty
+          string instead of trapping (``engine/component_cgo.go``'s
+          ``refuseWithoutAResult``): a hard failure becomes a plausible empty
+          answer. The three child awaits are not among them: a refusal there is
+          ``err(failed)`` code 4 whatever the flag says. A Go core module does
+          not reach that path.
 
         The SDK's own guard flag (:func:`~cleat_sdk.defer.in_defer_phase`, which
         makes ``continue_as_new`` and ``defer_func`` refuse inside a drain) is
