@@ -484,7 +484,7 @@ Suspend workflow execution for a duration.
 
 | Param | Type | Description |
 |---|---|---|
-| `duration_ms` | `i64` | Sleep duration in milliseconds |
+| `duration_ms` | `i64` | Sleep duration in milliseconds. On the component ABI this is a `u64`: a value above 2^63-1 is read as 2^63-1 (`saturateU64ToMs`) and clamped like any other huge duration, so the sleep suspends; it is not wrapped negative and completed at once (cleat#5182). |
 
 **Return packing:**
 

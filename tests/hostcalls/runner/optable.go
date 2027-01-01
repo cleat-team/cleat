@@ -410,9 +410,14 @@ var NoArm = map[string][]string{
 	// drain-bracket case (cleat#5239): drainDefers calls __cleat_defer_phase around each drain, and no Ctx member does, so the guest has no arm for it.
 	// `side_effect` and `random` are not listed since cleat#5243 and #5219: `ctx.sideEffectWrite` dispatches only the write, and `ctx.random()` answers a
 	// `bigint`, which the guest emits as a number.
-	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested", "defer_phase"},
-	// C# lists nothing: `defer_phase` has an arm since cleat#5206 (the public DeferPhase) and `side_effect` since cleat#5243 (HostCalls.SideEffect(string), the
-	// direct write). A component guest has no import set, so unsupportedSteps would read a list here for a defer-body step; none does today.
+	// `wait_for_event_resumable` is listed for the same reason as `await_child`: the module links the whole runtime, so its import set would say the guest
+	// can dispatch it, and the guest has no arm yet (cleat#5424), so a stopped run would read as a failure where the declared gap says `unsupported`.
+	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested", "defer_phase", "wait_for_event_resumable"},
+	// C# lists the resumable wait, which has no arm yet (cleat#5424): `defer_phase` has an arm since cleat#5206 (the public DeferPhase) and `side_effect` since
+	// cleat#5243 (HostCalls.SideEffect(string), the direct write), but `WaitForEventMs` is bound (HostCalls.Wait.cs) and the guest does not call it. A component
+	// guest has no import set, so unsupportedSteps reads this list for a defer-body step: without the entry the scaffold tuples of the resumable wait
+	// would read "X did not enter the host" (a failure) where the declared gap says `unsupported`.
+	"csharp": {"wait_for_event_resumable"},
 	// Java lists nothing: `interrupt_requested` has an arm since cleat#5210 (the public interruptRequested), and `defer_phase` and `side_effect`
 	// have arms since cleat#5242 and #5243 (the public deferPhase and sideEffect).
 }
