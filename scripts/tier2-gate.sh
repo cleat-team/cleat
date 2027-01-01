@@ -349,7 +349,6 @@ sys.exit(0 if eval(sys.argv[2]) else 1)" "$1" "$2"; }
   # OUTPUT event attributed to the test in flight, no pass/fail/skip event exists for that
   # test, and the package gets one fail event with no Test. Three packages, three places the
   # panic line can land: a top-level test, a SUBTEST, and no test at all.
-  P="github.com/cleat-team/cleat/tests"
   cat > "$TD/to.json" <<'JSON'
 {"Action":"run","Package":"github.com/cleat-team/cleat/tests/tA","Test":"TestA1"}
 {"Action":"pass","Package":"github.com/cleat-team/cleat/tests/tA","Test":"TestA1"}
@@ -474,15 +473,20 @@ PYDERIVE
 
   out=$(static_check "$REPO_ROOT/scripts/tier2-gate.sh" 2>&1); rc=$?
   expect "T6 the real script: every go test has the flag, the default is at the floor, both functions are called" 0 "$rc" "$out"
+  # shellcheck disable=SC2016  # single quotes on purpose: these are literal text to search for
   O7='-time''out "$TIER2_GO_TEST_TIMEOUT" $ROOT_PKGS'
+  # shellcheck disable=SC2016
   out=$(derive F7 "$O7" '$ROOT_PKGS' && static_check "$TD/F7.sh" 2>&1); rc=$?
   expect "T7 dropping the flag from the root invocation must be refused" 1 "$rc" "$out" "has no timeout flag"
+  # shellcheck disable=SC2016
   O8=':-2''0m}'
   out=$(derive F8 "$O8" ':-10m}' && static_check "$TD/F8.sh" 2>&1); rc=$?
   expect "T8 lowering the default below the floor must be refused" 1 "$rc" "$out" "below the recorded floor"
+  # shellcheck disable=SC2016
   O9='check_time''outs "$VERDICT"'
   out=$(derive F9 "$O9" 'true' && static_check "$TD/F9.sh" 2>&1); rc=$?
   expect "T9 a judge that is never asked about timeouts must be refused" 1 "$rc" "$out" "check_timeouts is not called"
+  # shellcheck disable=SC2016
   O10='timeout_''ok "$TIER2_GO_TEST_TIMEOUT" ||'
   out=$(derive F10 "$O10" 'true ||' && static_check "$TD/F10.sh" 2>&1); rc=$?
   expect "T10 an override floor that is never enforced must be refused" 1 "$rc" "$out" "timeout_ok is not called"
