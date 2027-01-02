@@ -422,7 +422,7 @@ var NoArm = map[string][]string{
 	// `side_effect` and `random` are not listed since cleat#5243 and #5219: `ctx.sideEffectWrite` dispatches only the write, and `ctx.random()` answers a
 	// `bigint`, which the guest emits as a number.
 	// `wait_for_event_resumable` is listed for the same reason as `await_child`: the module links the whole runtime, so its import set would say the guest
-	// can dispatch it, and the guest has no arm yet (cleat#5424), so a stopped run would read as a failure where the declared gap says `unsupported`.
+	// can dispatch it, and the guest has no arm yet (cleat#5437: the core timeout halves depart, and an SDK-produced departure cannot be a tier-1 known failure), so a stopped run would read as a failure where the declared gap says `unsupported`.
 	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested", "defer_phase", "wait_for_event_resumable", "wait_for_event", "wait_for_event_in_handler"},
 
 	// C# lists the waits, which have no arm yet (cleat#5424): `defer_phase` has an arm since cleat#5206 (the public DeferPhase) and `side_effect` since
