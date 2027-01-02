@@ -278,6 +278,9 @@ func TestG3dDurableCallBehavesAsRecordedBeforeTheDispatcher(t *testing.T) {
 	}
 }
 
+// intent_completion_fails and intent_completion_fails_then_the_next_call moved on purpose in cleat#5405: a failed completion of a write-ahead intent now
+// sets the event-write failure (suspension=event write failed ...), so the next fresh call is refused (0x80000000, no second attempt, eventCount stays 1).
+// Before, both read suspension=none and the second call ran (attempts=2). The step is still 0 and nothing is recorded: the completion never reached the history.
 // replay_one_then_the_frontier is eventCount=2 since cleat#5108: the row seeds a count of 0 under a history of one call, a seed below its own history that
 // production never produces (the claim seeds from event_count, which the segment-end append sets to the highest step + 1). Replay ending raises the count to
 // the history's length, 1, and the frontier call counts itself, so 2 is the number the rule gives. It was 1 only because the seed was short.
@@ -299,8 +302,8 @@ var g3dGolden = map[string]string{
 	"fresh_in_a_defer_segment":                   "res=[0x80000000] wrote=[\"\"] isReplay=false step=0 recorded=[] attempts=0 others=0 keysFromStep=[] suspension=none autoCAN=false eventCount=0 intent=0/0",
 	"fresh_service_error":                        "res=[0x180000000201] wrote=[\"TRY_AGAIN: 503 try again\"] isReplay=false step=1 recorded=[call/step=0/attempt=0/svc.op/err=\"TRY_AGAIN: 503 try again\"/nonretry=false/exhausted=false/code=\"\"] attempts=1 others=0 keysFromStep=[0] suspension=none autoCAN=false eventCount=1 intent=0/0",
 	"fresh_when_already_suspended":               "res=[0x80000000] wrote=[\"\"] isReplay=false step=0 recorded=[] attempts=0 others=0 keysFromStep=[] suspension=earlier autoCAN=false eventCount=0 intent=0/0",
-	"intent_completion_fails":                    "res=[0x4d0000000201] wrote=[\"completing write-ahead intent for svc.op at step 0: intent completion refused\"] isReplay=false step=0 recorded=[] attempts=1 others=0 keysFromStep=[0] suspension=none autoCAN=false eventCount=1 intent=1/1",
-	"intent_completion_fails_then_the_next_call": "res=[0x4d0000000201 0x4d0000000201] wrote=[\"completing write-ahead intent for svc.op at step 0: intent completion refused\" \"completing write-ahead intent for svc.op at step 0: intent completion refused\"] isReplay=false step=0 recorded=[] attempts=2 others=0 keysFromStep=[0 0] suspension=none autoCAN=false eventCount=2 intent=2/2",
+	"intent_completion_fails":                    "res=[0x4d0000000201] wrote=[\"completing write-ahead intent for svc.op at step 0: intent completion refused\"] isReplay=false step=0 recorded=[] attempts=1 others=0 keysFromStep=[0] suspension=event write failed at step 0 (call): intent completion refused autoCAN=false eventCount=1 intent=1/1",
+	"intent_completion_fails_then_the_next_call": "res=[0x4d0000000201 0x80000000] wrote=[\"completing write-ahead intent for svc.op at step 0: intent completion refused\" \"\"] isReplay=false step=0 recorded=[] attempts=1 others=0 keysFromStep=[0] suspension=event write failed at step 0 (call): intent completion refused autoCAN=false eventCount=1 intent=1/1",
 	"intent_declared_but_no_store":               "res=[0x600000000201] wrote=[\"call svc.op is declared write-ahead-intent but this engine cannot honour it: no store configured\"] isReplay=false step=0 recorded=[] attempts=0 others=0 keysFromStep=[] suspension=none autoCAN=false eventCount=1 intent=0/0",
 	"intent_is_still_refused_in_a_defer":         "res=[0x80000000] wrote=[\"\"] isReplay=false step=0 recorded=[] attempts=0 others=0 keysFromStep=[] suspension=none autoCAN=false eventCount=0 intent=0/0",
 	"intent_ok":                                  "res=[0xb0000000000] wrote=[\"{\\\"ok\\\":true}\"] isReplay=false step=1 recorded=[call/step=0/attempt=0/svc.op/err=\"\"/nonretry=false/exhausted=false/code=\"\"] attempts=1 others=0 keysFromStep=[0] suspension=none autoCAN=false eventCount=1 intent=1/1",
