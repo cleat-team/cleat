@@ -1,0 +1,1 @@
+test-go/commands	2	^TestACatchUpScheduleDeliversAfterARestartOnEveryDialect/(mysql|mssql)$	dialect-gated per SUBTEST, same shape as TestAPlainTextUpdateResultFailsTheUpdateOnEveryDialect in the same package: PostgreSQL runs, MySQL and SQL Server skip in this PostgreSQL-only job -- two. Measured by NAME with each of the three DSNs set alone. cleat#4133.

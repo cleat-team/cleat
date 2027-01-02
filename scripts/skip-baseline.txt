@@ -84,6 +84,7 @@ cmd/cleat-worker	TestABootedWorkerDisablesAnExpiredOAuthMintedKey	2
 cmd/cleat-worker	TestABootedWorkerMintsAnOAuthAPIKeyOnARealLogin	2
 cmd/cleat-worker	TestABootedWorkerSuspendsAnExpiredTrial	2
 cmd/cleat-worker	TestABootedWorkerSweepsAnAbandonedLogin	2
+cmd/cleat-worker	TestACatchUpScheduleDeliversAfterARestartOnEveryDialect	1
 cmd/cleat-worker	TestACrashedTenantsRunIsReclaimedUnderRLSOnSQLServer	1
 cmd/cleat-worker	TestADropWaitsForAResumeAndForASecondDropOnPostgres	1
 cmd/cleat-worker	TestADropWaitsForAResumeAndForASecondDropOnSQLServer	1
