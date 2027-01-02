@@ -424,7 +424,6 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
-        "core:cleat_wait_for_event_resumable": "pending: Java's waitForEvent has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424",
         "core:cleat_wait_for_event": "permanent: cleat#4539 retired the plain import: waitForEventMs runs cleat_wait_for_event_resumable and the import is declared and no longer called (crates/cleat-java HostCalls.java:274-276), so the binding never dispatches it and the in-handler wait is a resumable wait the host does not interrupt while an update is open (engine/wait_for_event_interrupt.go:36, the shape of Go's cleat#5181)"
       },
       "identities": {
@@ -589,7 +588,7 @@
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
-          "reason": "pending: Java's waitForEvent has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424"
+          "reason": "pending: Java dispatches a zero or a negative timeout to the host where Go's core halves assert a refusal before it (wfer/zero-timeout-core and wfer/negative-timeout-core, four tuples in known-failures.json) #5437"
         },
         "core:cleat_workflow_id": {
           "status": "covered"
@@ -620,7 +619,16 @@
               "op": "@side-effect",
               "reason": "HostCalls.sideEffectOnce asks cleat_side_effect_recorded first and, on a fresh run, then writes the value with cleat_side_effect inside the same step (crates/cleat-java HostCalls.sideEffectOnce, cleat#4113)"
             }
+          ],
+          "wait_for_event_resumable": [
+            {
+              "op": "@durable-complete-update",
+              "reason": "HostCalls.waitForEventMs dispatches pending updates before its first call and after each code-9 answer (crates/cleat-java HostCalls.java), and with no handler registered for the request it completes it with an error inside the same step (cleat#5183, cleat#5424)"
+            }
           ]
+        },
+        "pattern": {
+          "wait_for_event_resumable": "(target code=9 (@durable-complete-update)*)* target"
         }
       }
     },
