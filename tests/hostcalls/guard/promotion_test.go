@@ -107,10 +107,11 @@ func assertPromotable(t *testing.T, bar Bar) {
 //
 // Go became promotable on the real tree when its last pending identities left the set: the plain wait_for_event is a recorded permanent departure
 // (cleat#5181) and the resumable wait is covered (cleat#5183). Python joined it when the plain wait was measured (cleat#5424), its last pending
-// row, so both tier-1 SDKs are asserted promotable here. The control still has blocked SDKs to measure the fixtures against: the tier-2 and
-// component SDKs whose resumable or plain wait has no script-guest arm yet (Java and C#, cleat#5424; TypeScript, whose resumable wait departs on
-// the core timeout halves with an SDK-produced departure, cleat#5437). The loop reads every required SDK,
-// not only tier 1, because tier 1 no longer has one to offer. The day the last of them is armed, this is the test to edit.
+// row, so those two are asserted promotable here. TypeScript is tier 1 as well (tiers.yaml lists go, python and typescript), and it is still
+// blocked: its resumable wait has no arm, because it departs on the core timeout halves with an SDK-produced departure that tier 1 cannot carry as
+// a known failure (cleat#5437). Java and C# are blocked too, on a resumable or plain wait with no script-guest arm yet (cleat#5424). So the
+// control still has blocked SDKs to measure the fixtures against. The loop reads every required SDK, not only tier 1, so that a tier-2 or
+// component SDK that gets there is not asserted either way. The day the last of them is armed, this is the test to edit.
 func TestPromotionBarRealTreeIsBlocked(t *testing.T) {
 	tree := promotionTree(t)
 	blocked := 0
