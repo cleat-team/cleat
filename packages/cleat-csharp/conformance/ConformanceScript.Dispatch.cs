@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Cleat;
+using Cleat.Runtime;
 
 namespace Cleat.Conformance;
 
@@ -200,6 +201,43 @@ public static partial class ConformanceScript
                 if (result.TimedOut)
                     return new JsonObject { ["kind"] = "timed_out" };
                 return OkValue(Document(("name", result.Name), ("payload", result.Payload)));
+            }
+            case "wait_for_event_resumable":
+                // Outside any handler, so the binding takes its resumable loop: the import that the host may interrupt for a pending update.
+                // The timeout is passed through TimeoutMs, not Ms, so the binding's own `<= 0 -> 0` and 100-year cap are what is measured.
+                return OkDocument(h.WaitForEventMs(Str(state, step, "plugin", ""), Str(state, step, "function", ""), Str(state, step, "input", ""),
+                    Strs(state, step, "names"), TimeoutMs(state, step, "timeout_ms", 0)));
+            case "wait_for_event":
+                // The plain import with no handler and no poll (cleat#5424): the internal overload's inertDispatch flag skips the dispatch and
+                // takes the branch a running handler takes, as Python's flag and Rust's set_external_dispatch do. The same method as above.
+                return OkDocument(h.WaitForEventMs(Str(state, step, "plugin", ""), Str(state, step, "function", ""), Str(state, step, "input", ""),
+                    Strs(state, step, "names"), TimeoutMs(state, step, "timeout_ms", 0), inertDispatch: true));
+            case "wait_for_event_in_handler":
+            {
+                // The route a real workflow takes to the plain import: an update handler that waits, served by DispatchUpdates. The handler's own
+                // return completes the update and is not the step's outcome, so the answer or the failure is kept in these locals. A stop is not
+                // caught here: UpdateHandlers.RunCore rethrows it and completes nothing, and RunStep lets it through to the entry wrapper.
+                string? value = null;
+                Exception? error = null;
+                h.RegisterUpdateHandler(Str(state, step, "update", "wfe"), _ =>
+                {
+                    try
+                    {
+                        value = h.WaitForEventMs(Str(state, step, "plugin", ""), Str(state, step, "function", ""), Str(state, step, "input", ""),
+                            Strs(state, step, "names"), TimeoutMs(state, step, "timeout_ms", 0));
+                    }
+                    catch (Exception e) when (!ExceptionInfo.IsSuspend(e))
+                    {
+                        error = e;
+                    }
+                    return null;
+                });
+                h.DispatchUpdates();
+                if (error is not null)
+                    return Raised(error);
+                if (value is null)
+                    throw new InvalidOperationException("cleat-hostcalls: the update handler never ran, so the wait was never reached");
+                return OkDocument(value);
             }
             case "await_child":
                 return Ok(h.AwaitChild(Str(state, step, "run_id", "")));

@@ -61,6 +61,17 @@ public sealed partial class HostCalls
     /// <exception cref="CleatCallException">The wait timed out (code 2, <see cref="CleatCallTransientException"/>), or the plugin or the
     /// host failed it. An interruption whose payload is not two non-negative integers is also this, with code 9.</exception>
     public string WaitForEventMs(string pluginName, string functionName, string input, IReadOnlyList<string> eventNames, long timeoutMs)
+        => WaitForEventMs(pluginName, functionName, input, eventNames, timeoutMs, inertDispatch: false);
+
+    /// <summary>
+    /// <see cref="WaitForEventMs(string, string, string, IReadOnlyList{string}, long)"/> with a choice of route, for the conformance guest
+    /// (cleat#5424) and nothing else. With <paramref name="inertDispatch"/> set it reaches the plain <c>durable-wait-for-event</c> import
+    /// with no handler running and no poll, as Python's <c>set_external_dispatch</c> flag and Rust's do: it serves no update and takes the
+    /// branch a running update handler takes. With it clear this is the public method, unchanged. Internal because no workflow has a
+    /// reason to choose the route, and the SDK is a source package, so the guest assembly compiles this member in.
+    /// </summary>
+    internal string WaitForEventMs(string pluginName, string functionName, string input, IReadOnlyList<string> eventNames, long timeoutMs,
+        bool inertDispatch)
     {
         ArgumentNullException.ThrowIfNull(pluginName);
         ArgumentNullException.ThrowIfNull(functionName);
@@ -71,9 +82,10 @@ public sealed partial class HostCalls
             throw new ArgumentOutOfRangeException(nameof(timeoutMs), timeoutMs,
                 "WaitForEventMs has no timeout above 100 years and no unlimited form (cleat#4539)");
         var timeout = timeoutMs <= 0 ? 0UL : (ulong)timeoutMs;
-        DispatchUpdates(); // a dispatch point: python's wait_for_event_ms serves pending updates before it waits
+        if (!inertDispatch)
+            DispatchUpdates(); // a dispatch point: python's wait_for_event_ms serves pending updates before it waits
         var names = EntryJson.StringArray(eventNames);
-        if (_updates.Dispatching)
+        if (inertDispatch || _updates.Dispatching)
         {
             // Inside an update handler this dispatch is inert, so a resumed call would be interrupted with no poll to answer it. The host
             // never interrupts the handler's own request (ABI.md 2.61, last paragraph).

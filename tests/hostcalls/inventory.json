@@ -9,10 +9,7 @@
         "text"
       ],
       "failure_gaps": {},
-      "expected_unsupported": {
-        "wit:durable-wait-for-event-resumable": "pending: C#'s WaitForEventMs (HostCalls.Wait.cs, cleat#5202) has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424",
-        "wit:durable-wait-for-event": "pending: the plain wait is measured on Python and Rust now, and C#'s WaitForEvent (HostCalls.Wait.cs, cleat#5202) has no script-guest arm yet, so it reads unsupported here #5424"
-      },
+      "expected_unsupported": {},
       "identities": {
         "wit:continue-as-new-versioned": {
           "status": "covered"
@@ -132,12 +129,10 @@
           "status": "covered"
         },
         "wit:durable-wait-for-event": {
-          "status": "listed",
-          "reason": "pending: the plain wait is measured on Python and Rust now, and C#'s WaitForEvent (HostCalls.Wait.cs, cleat#5202) has no script-guest arm yet, so it reads unsupported here #5424"
+          "status": "covered"
         },
         "wit:durable-wait-for-event-resumable": {
-          "status": "listed",
-          "reason": "pending: C#'s WaitForEventMs (HostCalls.Wait.cs, cleat#5202) has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424"
+          "status": "covered"
         },
         "wit:durable-workflow-id": {
           "status": "covered"
@@ -180,7 +175,26 @@
               "op": "@side-effect",
               "reason": "HostCalls.SideEffect(Func<string>) asks durable-side-effect-recorded first and, on a fresh run, then writes the value with durable-side-effect inside the same step (packages/cleat-csharp/src/Bindings/HostCalls.G.cs:117-130, cleat#4113)"
             }
+          ],
+          "wait_for_event_resumable": [
+            {
+              "op": "@durable-complete-update",
+              "reason": "HostCalls.WaitForEventMs dispatches pending updates before its first call and after each code-9 answer (packages/cleat-csharp/src/Bindings/HostCalls.Wait.cs), and with no handler registered for the request UpdateHandlers.RunCore completes it with an error inside the same step (cleat#5183)"
+            }
+          ],
+          "wait_for_event_in_handler": [
+            {
+              "op": "@durable-register-update-handler",
+              "reason": "the arm registers the update handler that waits with HostCalls.RegisterUpdateHandler, which records the registration with the host inside the step (packages/cleat-csharp/src/Bindings/HostCalls.Updates.cs, cleat#5424)"
+            },
+            {
+              "op": "@durable-complete-update",
+              "reason": "HostCalls.DispatchUpdates completes the request the handler served with the handler's answer (UpdateHandlers.RunCore, packages/cleat-csharp/src/Runtime/UpdateDispatch.cs), inside the same step (cleat#5424)"
+            }
           ]
+        },
+        "pattern": {
+          "wait_for_event_resumable": "(target code=9 (@durable-complete-update)*)* target"
         }
       }
     },

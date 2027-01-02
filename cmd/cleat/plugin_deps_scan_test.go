@@ -453,7 +453,9 @@ func TestPluginMethodTablesMatchWhatReachesTheRawImport(t *testing.T) {
 		{lang: "csharp", got: func() []string {
 			src := readCSharpBindings(t, root)
 			code := string(csharpCodeOnly([]byte(src)))
-			b := bodies(code, regexp.MustCompile(`\bpublic\s+[\w<>\[\], .?]+?\s+(\w+)\s*(?:<[^()]*>)?\s*\(`))
+			// `internal` too (cleat#5424): WaitForEventMs's public form is an expression-bodied call of an internal overload, so the
+			// raw import is in a member this reading would otherwise not look at, and bodies() drops the expression-bodied one.
+			b := bodies(code, regexp.MustCompile(`\b(?:public|internal)\s+[\w<>\[\], .?]+?\s+(\w+)\s*(?:<[^()]*>)?\s*\(`))
 			return fixpoint(b, []string{"IPluginImports.PluginCall", "IPluginImports.PluginCallStreaming",
 				"IDurableWaitImports.DurableWaitForEvent", "IDurableWaitImports.DurableWaitForEventResumable"}, func(string) bool { return false })
 		}()},
