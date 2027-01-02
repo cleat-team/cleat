@@ -16,8 +16,8 @@ import (
 //
 //	CLEAT_WRITE_ERROR_STACKS_GOLDEN=1 go test ./tests/typescript/ -run TestTypeScriptBuiltinErrorStacksMatchTheUnpatchedQuickJS
 //
-// That rebuilds the shared plugin as the control, so the next build.sh run rebuilds it again only if a source is newer: run
-// `REBUILD_PLUGIN=1 packages/cleat-ts/build.sh` or touch the vendor directory afterwards.
+// That builds the control plugin into its own file under packages/cleat-ts/.work (cleat#3897), so the shipped plugin there is
+// untouched and the next ordinary build uses it.
 func TestTypeScriptBuiltinErrorStacksMatchTheUnpatchedQuickJS(t *testing.T) {
 	root := needToolchain(t)
 	src := "tests/typescript/testdata/conformance/error_stacks.ts"
@@ -27,7 +27,7 @@ func TestTypeScriptBuiltinErrorStacksMatchTheUnpatchedQuickJS(t *testing.T) {
 		if err := os.WriteFile(golden, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		t.Skipf("wrote %s from the control build; rebuild the plugin before the next run", golden)
+		t.Skipf("wrote %s from the control build", golden)
 	}
 	want, err := os.ReadFile(golden)
 	if err != nil {

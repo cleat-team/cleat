@@ -126,8 +126,9 @@ module with nothing on the command line to show it). So `SOURCEMAP=0 cleat build
 - `JAVY_DETERMINISTIC` controls Javy's deterministic mode, which is **on** when it is unset.
 - `SUSPEND_MODE`, `RESULT_CANONICAL`, `NAN_POLICY`, `CLEAT_SHIMS_OFF` and `CLEAT_FAULT` are determinism-test red controls, empty in a
   shipped build (the `build.sh` header). `CLEAT_SHIMS_OFF` and `CLEAT_FAULT` are compiled into the plugin, so a `build.sh` run with them
-  leaves that plugin in `.work/`, and later builds reuse it until one runs with `REBUILD_PLUGIN=1` (cleat#3897; `DIVERGENCES.md`).
-- `PLUGIN` replaces the embedded plugin.
+  compiles its own plugin into `.work/cleat-plugin.control-<k>.wasm` and leaves the shipped `.work/cleat-plugin.wasm` alone (cleat#3897;
+  `DIVERGENCES.md`).
+- `PLUGIN` replaces the embedded plugin. It is used as is, so `PLUGIN` together with `CLEAT_SHIMS_OFF` or `CLEAT_FAULT` is refused (exit 2).
 
 A non-default `--version` prints "`--version` is not stamped by the TypeScript target", and a `--channel` other than `latest` or
 `stable` prints "`--channel` has no meaning for the TypeScript target"; neither changes the build. A warning for a stripped variable

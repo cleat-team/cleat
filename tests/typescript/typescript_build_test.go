@@ -255,8 +255,8 @@ func TestTypeScriptBuildIsIndependentOfWhereAnImportLives(t *testing.T) {
 // TestTypeScriptAFailedBuildStepIsUNMEASUREDNotAFinding pins the exit-status contract: 1 means the source was refused (a finding
 // about the workflow) and 2 means the build could not look (a failure of the setup). A Python step that fails inside build.sh is
 // the second, never the first: with `set -e` an uncaught failure exits with the step's own status, which for a Python exception is
-// 1, so a broken environment would read as "your workflow was refused". Each of the three Python steps (the entry generator, the
-// path relabelling, the engine pin) is made to fail in turn by a `python3` on PATH that fails when it is handed that step's script
+// 1, so a broken environment would read as "your workflow was refused". Each of the four Python steps (the entry generator, the
+// plugin variant, the path relabelling, the engine pin) is made to fail in turn by a `python3` on PATH that fails when it is handed that step's script
 // and runs the real one otherwise.
 func TestTypeScriptAFailedBuildStepIsUNMEASUREDNotAFinding(t *testing.T) {
 	root := needToolchain(t)
@@ -264,10 +264,15 @@ func TestTypeScriptAFailedBuildStepIsUNMEASUREDNotAFinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build.sh needs python3 and there is none on PATH: %v", err) // a prerequisite of the toolchain, not an optional resource
 	}
-	for _, step := range []struct{ name, marker string }{
-		{"the entry generator", "camel = lambda"},
-		{"the path relabelling", "def label("},
-		{"the engine pin", "pin_version"},
+	for _, step := range []struct {
+		name, marker string
+		env          []string
+	}{
+		{"the entry generator", "camel = lambda", nil},
+		{"the path relabelling", "def label(", nil},
+		{"the engine pin", "pin_version", nil},
+		// Only a control build runs this step, so the row asks for one; it fails before cargo is reached.
+		{"the plugin variant", "json.dumps([", []string{"CLEAT_SHIMS_OFF=nativepoll"}},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -278,7 +283,8 @@ func TestTypeScriptAFailedBuildStepIsUNMEASUREDNotAFinding(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "python3"), []byte(wrapper), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			res := build(t, root, "tests/typescript/testdata/workflows/hello.ts", "hello", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			env := append([]string{"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")}, step.env...)
+			res := build(t, root, "tests/typescript/testdata/workflows/hello.ts", "hello", env...)
 			if res.exit != 2 {
 				t.Fatalf("a failing %s: exit = %d, want 2 (UNMEASURED, a failure of the setup)\n%s", step.name, res.exit, res.output)
 			}

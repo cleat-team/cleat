@@ -198,7 +198,8 @@ func TestTSBuildDoesNotPassTheCallersBuildControlsToTheScript(t *testing.T) {
 // from the list is invisible to it.
 //
 //  1. A literal set of the build controls, written here. It includes the two the plugin crate reads (they never appear in
-//     build.sh's code, only in its header comment), so parsing the script could not find them.
+//     build.sh's code, only in its header comment, and build.sh reads them only to pick the plugin path), so parsing the script could not
+//     find them.
 //  2. Every upper-case variable build.sh itself references. Each must be scrubbed or classified below as something that is not a
 //     build control. A variable added to build.sh later fails here until someone decides which it is.
 func TestTSScrubListCoversEveryBuildControlBuildShReads(t *testing.T) {
@@ -215,7 +216,7 @@ func TestTSScrubListCoversEveryBuildControlBuildShReads(t *testing.T) {
 
 	notAControl := map[string]string{
 		"OUT_DIR": "set by tsBuild", "SRC_ROOT": "set by tsBuild",
-		"REBUILD_PLUGIN": "only forces a rebuild of the shipped plugin",
+		"REBUILD_PLUGIN": "only forces a rebuild of the selected plugin variant",
 		"HOME":           "plumbing", "CARGO_HOME": "plumbing", "RUSTFLAGS": "plumbing", "NODE_PATH": "plumbing", "BASH_SOURCE": "plumbing",
 		"HERE": "local", "ROOT": "local", "W": "local", "J": "local", "E": "local", "LINK_DIR": "local", "PLUGIN_DIR": "local", "SRC_ABS": "local",
 	}
