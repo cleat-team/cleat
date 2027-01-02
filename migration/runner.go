@@ -63,6 +63,12 @@ type migration struct {
 	version int
 	name    string
 	sql     string
+	// stopFirst is set by a "-- cleat-stop-first: <reason>" line in the file's
+	// leading comment block: the release that ships this file cannot run beside
+	// the previous release's workers, so the deploy step must refuse while any
+	// is live. stopFirstReason is the text after the colon. cleat#3760.
+	stopFirst       bool
+	stopFirstReason string
 }
 
 // migrationsLockKey is the pg_advisory_lock key used to serialise migration
@@ -367,6 +373,20 @@ type SchemaState struct {
 	LatestApplied int
 	// Ahead are applied versions this binary does not ship, ascending.
 	Ahead []int
+	// PendingStopFirst are the pending migrations, in order, whose leading comment
+	// block carries "-- cleat-stop-first:". A release whose pending set includes
+	// one cannot be applied while the previous release's workers run; the
+	// --migrate-only preflight uses this to refuse. Empty for an additive
+	// release and for a database that has applied them all. cleat#3760.
+	PendingStopFirst []StopFirstMigration
+}
+
+// StopFirstMigration is a pending migration marked "-- cleat-stop-first:".
+type StopFirstMigration struct {
+	// Name is the file name, e.g. "037_drop_legacy_column.sql".
+	Name string
+	// Reason is the one line the author gave after the marker.
+	Reason string
 }
 
 // Behind reports whether a shipped migration is not applied.
@@ -442,6 +462,10 @@ func (r *Runner) Verify(ctx context.Context) (SchemaState, error) {
 	for _, m := range migrations {
 		if !applied[m.version] {
 			st.Pending = append(st.Pending, m.name)
+			if m.stopFirst {
+				st.PendingStopFirst = append(st.PendingStopFirst,
+					StopFirstMigration{Name: m.name, Reason: m.stopFirstReason})
+			}
 		}
 	}
 	for v := range applied {
@@ -813,10 +837,17 @@ func (r *Runner) readMigrations() ([]migration, error) {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
 
+		stopFirst, reason, err := parseStopFirst(string(data))
+		if err != nil {
+			return nil, fmt.Errorf("migration %s: %w", name, err)
+		}
+
 		migrations = append(migrations, migration{
-			version: version,
-			name:    name,
-			sql:     string(data),
+			version:         version,
+			name:            name,
+			sql:             string(data),
+			stopFirst:       stopFirst,
+			stopFirstReason: reason,
 		})
 	}
 
@@ -825,6 +856,56 @@ func (r *Runner) readMigrations() ([]migration, error) {
 	})
 
 	return migrations, nil
+}
+
+// stopFirstDirective matches the marker line. It is anchored at column 0, so prose
+// that merely mentions it ("-- see cleat-stop-first: ...") or an indented copy is
+// not a directive; the optional blanks after "--" mean "--cleat-stop-first:" is
+// read as the directive it was meant to be rather than silently ignored.
+var stopFirstDirective = regexp.MustCompile(`^--[ \t]*cleat-stop-first:(.*)$`)
+
+// parseStopFirst reads the stop-first marker from a migration file (cleat#3760).
+//
+// The marker is one line, "-- cleat-stop-first: <reason>", in the file's LEADING
+// comment block: the lines from the top up to the first line that is neither blank
+// nor a column-0 "--" comment. It is loud rather than lenient, because a marker
+// that is silently not read is a guard that silently does not fire:
+//
+//   - an empty reason is an error (the refusal shows the reason to an operator);
+//   - a second marker in one file is an error;
+//   - a marker AFTER the leading block is an error, not an ignored comment.
+//
+// It is part of the file, so it is part of the file's checksum (chain_identity.go):
+// a marker is added when a migration first ships, never to one already applied.
+func parseStopFirst(sql string) (bool, string, error) {
+	lines := strings.Split(sql, "\n")
+	inLeading := true
+	found := false
+	reason := ""
+	for i, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		if inLeading && strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "--") {
+			inLeading = false
+		}
+		m := stopFirstDirective.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if !inLeading {
+			return false, "", fmt.Errorf("line %d: \"-- cleat-stop-first:\" is misplaced; it must be in the "+
+				"leading comment block, before the first statement", i+1)
+		}
+		if found {
+			return false, "", fmt.Errorf("line %d: a second \"-- cleat-stop-first:\" line; a file carries one", i+1)
+		}
+		reason = strings.TrimSpace(m[1])
+		if reason == "" {
+			return false, "", fmt.Errorf("line %d: \"-- cleat-stop-first:\" has no reason; say in one line "+
+				"why the previous release's workers cannot run against this file", i+1)
+		}
+		found = true
+	}
+	return found, reason, nil
 }
 
 // getAppliedVersions returns the set of version numbers that are already

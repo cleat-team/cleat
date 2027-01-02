@@ -610,7 +610,18 @@ var (
 			"or a --migrate-on-start worker migrates the same database: they queue on a named lock on every dialect. "+
 			"Exits BEFORE the worker registers or reads the secrets, so it needs no master key. Plugin migrations follow "+
 			"the same rule, and a plugin migration that fails fails the run. With --shards-file the core migrations run on EVERY "+
-			"shard, plugin migrations on the first (the admin shard), and a shard that cannot be migrated fails the run, naming it. cleat#2117, cleat#3718")
+			"shard, plugin migrations on the first (the admin shard), and a shard that cannot be migrated fails the run, naming it. "+
+			"If a pending migration is marked stop-first (a \"-- cleat-stop-first:\" line in its leading comment block), it "+
+			"REFUSES, before changing anything, while any worker has heartbeated within --live-worker-window, naming them; "+
+			"--allow-live-workers overrides. An additive release is never refused. cleat#2117, cleat#3718, cleat#3760")
+	liveWorkerWindow = flag.Duration("live-worker-window", engine.SecretKeyLiveWindow,
+		"--migrate-only only. How recently a worker must have heartbeated to count as live when a pending migration is "+
+			"marked stop-first. A crashed worker's row stops blocking the migration this long after its last heartbeat. "+
+			"Keep it at least twice the fleet's --heartbeat (a shorter window can miss a live worker); above 0 and at most 24h. "+
+			"The default is the window the secret-key gate already uses for \"could this worker still be serving\". cleat#3760")
+	allowLiveWorkers = flag.Bool("allow-live-workers", false,
+		"--migrate-only only. Migrate a stop-first release without checking for live workers. Never the default: use it "+
+			"once you know every worker is stopped, for instance a crashed worker's row you do not want to wait out. cleat#3760")
 	migrateOnStart = flag.Bool("migrate-on-start", false,
 		"Let this worker apply pending migrations at startup, as every worker did before cleat#2117. Off by default: a "+
 			"normal start VERIFIES the schema and refuses to start, with the remediation in the message, if a migration "+
