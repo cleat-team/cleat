@@ -1089,7 +1089,7 @@
         "core:cleat_defer_phase": "permanent: core:cleat_defer_phase is the SDK's own drain bracket, set by drainDefers in the entry wrapper (packages/cleat-ts/index.ts) and mirrored by the guest's inDeferPhase flag, and that is the intended path; a public toggle would let the host's flag and the guest's disagree, so no Ctx member dispatches it",
         "core:cleat_interrupt_requested": "permanent: polled by the plugin's own QuickJS interrupt handler (crates/cleat-js-plugin/src/lib.rs), never through a __cleat_* global (packages/cleat-ts/host-calls.json)",
         "core:cleat_poll_update": "permanent: an update is delivered by the SDK's own dispatch (dispatchUpdates in groups/updates.ts polls, runs the handler and completes in one pass), and that is the intended path; a public poll would take a delivery dispatchUpdates owns, so no member dispatches core:cleat_poll_update alone",
-        "core:cleat_wait_for_event_resumable": "pending: TypeScript's waitForEvent has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424",
+        "core:cleat_wait_for_event_resumable": "pending: TypeScript's waitForEvent refuses a negative timeout with its own text and dispatches a zero one, where the core halves (wfer/zero-timeout-core and wfer/negative-timeout-core) assert Go's refusal before the host; the departure is produced by the SDK, so it cannot be a tier-1 known failure (design 7.5), and the arm waits for the timeout policy #5437",
         "core:cleat_wait_for_event": "permanent: cleat#4539 retired the plain import: waitForEvent runs cleat_wait_for_event_resumable and __cleat_wait_for_event is declared and no longer called (packages/cleat-ts/groups/plugins.ts:13-17), so the binding never dispatches it and the in-handler wait is a resumable wait the host does not interrupt while an update is open (engine/wait_for_event_interrupt.go:36, the shape of Go's cleat#5181)"
       },
       "ambient": {
@@ -1277,7 +1277,7 @@
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
-          "reason": "pending: TypeScript's waitForEvent has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424"
+          "reason": "pending: TypeScript's waitForEvent refuses a negative timeout with its own text and dispatches a zero one, where the core halves (wfer/zero-timeout-core and wfer/negative-timeout-core) assert Go's refusal before the host; the departure is produced by the SDK, so it cannot be a tier-1 known failure (design 7.5), and the arm waits for the timeout policy #5437"
         },
         "core:cleat_workflow_id": {
           "status": "covered"
