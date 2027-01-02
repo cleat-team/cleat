@@ -131,6 +131,9 @@ var OpTable = map[string][]OpRow{
 		{Op: "sleep", Method: "sleep_ms"},
 		{Op: "await_signals", Method: "await_signals_ms"},
 		{Op: "wait_for_event_resumable", Method: "wait_for_event_ms"},
+		// The plain wait_for_event import, two ops for its two routes (cleat#5424). Both arms call wait_for_event_ms; what differs is where the binding is when they do.
+		{Op: "wait_for_event", Method: "wait_for_event_ms"},
+		{Op: "wait_for_event_in_handler", Method: "wait_for_event_ms"},
 		{Op: "await_child", Method: "await_child"},
 		{Op: "await_all_children", Method: "await_all_children"},
 		{Op: "await_any_child", Method: "await_any_child"},
@@ -333,7 +336,7 @@ var OpTable = map[string][]OpRow{
 	// side_effect_recorded is side_effect_with, which asks the host's recorded lookup first and writes the value only on a fresh run (cleat#4113); it is
 	// not composite-only (see python). `defer_phase` is the public HostCalls::defer_phase, which delegates to the module function set_defer_phase the
 	// drain also calls (cleat#5242); `fetch` is cleat_fetch, whose FetchResult the arm re-serialises into the worker's document (FetchAnswer, cleat#5233);
-	// `side_effect` is the direct write side_effect(&str) (cleat#5169, #5243); neither wait_for_event import has a Rust arm (cleat#5424). `interrupt_requested` is the method of the same name (cleat#5199); it answers a bool the arm
+	// `side_effect` is the direct write side_effect(&str) (cleat#5169, #5243); the waits are one method, wait_for_event_ms, and three ops: the resumable loop when it is called at the top level, and the plain import on the inert route and the handler route (cleat#5424). `interrupt_requested` is the method of the same name (cleat#5199); it answers a bool the arm
 	// reports as 0 or 1.
 	"rust": {
 		{Op: "log", Method: "cleat_log"},
@@ -378,6 +381,11 @@ var OpTable = map[string][]OpRow{
 		{Op: "defer", Method: "defer_func"},
 		{Op: "sleep", Method: "cleat_sleep_ms"},
 		{Op: "await_signals", Method: "await_signals_ms"},
+		// wait_for_event_ms is the one public wait. Outside an update handler it runs the resumable loop (cleat_wait_for_event_resumable); inside one (or with
+		// the dispatch set inert by set_external_dispatch) it takes the plain import. The ops are the routes, as for python (cleat#5424).
+		{Op: "wait_for_event_resumable", Method: "wait_for_event_ms"},
+		{Op: "wait_for_event", Method: "wait_for_event_ms"},
+		{Op: "wait_for_event_in_handler", Method: "wait_for_event_ms"},
 		{Op: "await_child", Method: "await_child"},
 		{Op: "await_all_children", Method: "await_all_children"},
 		{Op: "await_any_child", Method: "await_any_child"},
@@ -393,15 +401,18 @@ var OpTable = map[string][]OpRow{
 	},
 }
 
-// NoArm is, per SDK, the ops that deliberately have no arm. Three reasons, and an entry's comment says which: (1) the op is a K3 call-table row whose binding
+// NoArm is, per SDK, the ops that deliberately have no arm. Four reasons, and an entry's comment says which: (1) the op is a K3 call-table row whose binding
 // does not dispatch the host call (an arm would be a fabricated `ok`, section 3.4), (2) the binding answers a different JSON type by design (TypeScript's `random` until cleat#5219, which made it a `bigint` and gave the guest an arm; no SDK is listed for it now), or (3) the binding is the SDK's own drain bracket and not a workflow-facing call, so the
-// guest deliberately has no arm (`defer_phase` on TypeScript, cleat#5239; Rust, Java and C# bind it publicly since cleat#5242 and #5206, and have an arm). Until cleat#5190 aligned the import, `continue_as_new_versioned` on Go was a further kind (a fourth, now gone): a guest that imported it could not
+// guest deliberately has no arm (`defer_phase` on TypeScript, cleat#5239; Rust, Java and C# bind it publicly since cleat#5242 and #5206, and have an arm), or (4) the binding never dispatches the import, a recorded permanent departure (the plain `wait_for_event` ops on Go, Java and TypeScript, whose `permanent:` inventory entries give the cites). Until cleat#5190 aligned the import, `continue_as_new_versioned` on Go was a further kind (now gone): a guest that imported it could not
 // be instantiated, so one arm would have made every Go tuple UNMEASURED; Go has the arm now and the op is no longer listed. Each is declared in the SDK's `expected_unsupported`. `fetch` has no arm on Go (the Go
 // guest's comment says so), but is not listed for Go here: Go's `core:cleat_fetch` is a `permanent:` record of its own, and Python's `fetch` row is
 // `host_fetch` (the `fetch()` method routes through call("http", "fetch") and is the durable-call row's op). Rust, Java and C# had `fetch` listed here
 // until cleat#5233 and #5223, when their arms began re-serialising the typed reply into the worker's document; no SDK lists it now.
 var NoArm = map[string][]string{
-	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested"},
+	// Go and Java (and TypeScript below) list both plain waits as a fourth kind of entry: the binding never dispatches the import, a recorded permanent
+	// departure (cleat#5181 for Go, cleat#4539 for Java and TypeScript). Go's module still imports cleat_wait_for_event, because its resumable arm calls
+	// HostCalls.WaitForEvent, so unsupportedSteps reads this list on a core leg too (it is what names a defer-body step of the plain op).
+	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested", "wait_for_event", "wait_for_event_in_handler"},
 	// Rust has an arm for every op it binds: `defer_phase` and `side_effect` have arms since cleat#5242 and #5243, so it has no NoArm entry (as Python has none).
 	// TypeScript: no public member dispatches the op's own identity alone. `ctx.child` starts a child AND awaits it (so neither child_workflow nor
 	// await_child has a member that is only that call), `dispatchUpdates` polls AND completes an update (poll_update and complete_update likewise), and
@@ -412,14 +423,17 @@ var NoArm = map[string][]string{
 	// `bigint`, which the guest emits as a number.
 	// `wait_for_event_resumable` is listed for the same reason as `await_child`: the module links the whole runtime, so its import set would say the guest
 	// can dispatch it, and the guest has no arm yet (cleat#5424), so a stopped run would read as a failure where the declared gap says `unsupported`.
-	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested", "defer_phase", "wait_for_event_resumable"},
-	// C# lists the resumable wait, which has no arm yet (cleat#5424): `defer_phase` has an arm since cleat#5206 (the public DeferPhase) and `side_effect` since
+	"typescript": {"child_workflow", "await_child", "poll_update", "complete_update", "interrupt_requested", "defer_phase", "wait_for_event_resumable", "wait_for_event", "wait_for_event_in_handler"},
+
+	// C# lists the waits, which have no arm yet (cleat#5424): `defer_phase` has an arm since cleat#5206 (the public DeferPhase) and `side_effect` since
 	// cleat#5243 (HostCalls.SideEffect(string), the direct write), but `WaitForEventMs` is bound (HostCalls.Wait.cs) and the guest does not call it. A component
 	// guest has no import set, so unsupportedSteps reads this list for a defer-body step: without the entry the scaffold tuples of the resumable wait
 	// would read "X did not enter the host" (a failure) where the declared gap says `unsupported`.
-	"csharp": {"wait_for_event_resumable"},
-	// Java lists nothing: `interrupt_requested` has an arm since cleat#5210 (the public interruptRequested), and `defer_phase` and `side_effect`
-	// have arms since cleat#5242 and #5243 (the public deferPhase and sideEffect).
+	"csharp": {"wait_for_event_resumable", "wait_for_event", "wait_for_event_in_handler"},
+	// Java lists the plain waits only (a permanent departure: HostCalls.java declares the import and no longer calls it, cleat#4539). `interrupt_requested`
+	// has an arm since cleat#5210 (the public interruptRequested), and `defer_phase` and `side_effect` have arms since cleat#5242 and #5243 (the public
+	// deferPhase and sideEffect).
+	"java": {"wait_for_event", "wait_for_event_in_handler"},
 }
 
 // ArmImports is ImportsOf's answer narrowed to the bindings the SDK's script guest has an arm for. A Go module links only what it calls, so its import

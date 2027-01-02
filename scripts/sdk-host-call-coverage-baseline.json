@@ -7,12 +7,12 @@
   "python": {
     "covered": 71,
     "surface": 71,
-    "executed": 50
+    "executed": 51
   },
   "rust": {
-    "covered": 69,
+    "covered": 70,
     "surface": 81,
-    "executed": 61
+    "executed": 62
   },
   "java": {
     "covered": 77,

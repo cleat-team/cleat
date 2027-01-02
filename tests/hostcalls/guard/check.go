@@ -50,6 +50,14 @@ var permanentFor = map[string]map[string]string{
 		"core:cleat_poll_update":         "packages/cleat-ts/groups/updates.ts:103",
 		"core:cleat_complete_update":     "packages/cleat-ts/groups/updates.ts:144",
 		"core:cleat_defer_phase":         "packages/cleat-ts/index.ts:446",
+		// The plain wait is declared and not called since cleat#4539: waitForEvent runs the resumable import, and the declaration stays for a test fixture's
+		// "old" mode. The cite is that declaration, which carries the export name (cleat#5424).
+		"core:cleat_wait_for_event": "packages/cleat-ts/groups/plugins.ts:17",
+	},
+	// Java's one permanent identity is the same plain wait: the import is declared and no longer called (cleat#4539), kept because a guest built before
+	// that change links only it. The cite is the declaration's own @Import line (cleat#5424).
+	"java": {
+		"core:cleat_wait_for_event": "crates/cleat-java/src/main/java/cleat/HostCalls.java:276",
 	},
 }
 

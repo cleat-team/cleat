@@ -871,6 +871,35 @@ func TestUnsupportedStepsComponentNoArm(t *testing.T) {
 	}
 }
 
+// TestUnsupportedStepsCoreNoArm pins the core half of the NoArm rule (cleat#5424): a core module can import an identity its guest has no arm for, and
+// the step of such an op that opened in a defer body is then named from NoArm, exactly as on a component. Go's resumable arm calls HostCalls.WaitForEvent,
+// so its module imports BOTH wait identities (wasm/usage.go:91-92) while the plain op has no arm (a permanent departure); without this rule Go's
+// defer-scaffold tuples of the plain wait would read as a failure or UNMEASURED. Synthetic observation, real table, no toolchain.
+//
+//   - 1.0, the plain wait that opened: named;
+//   - 1.1, the same op that never opened: not;
+//   - 1.2, the resumable wait that opened: not, because Go has an arm for it (it is not in NoArm) and imports the identity.
+func TestUnsupportedStepsCoreNoArm(t *testing.T) {
+	tree := loadTree(t)
+	env := &Env{Tree: tree, SDK: "go"}
+	for _, op := range []string{"wait_for_event", "wait_for_event_resumable"} {
+		name, ok := strings.CutPrefix(env.target(op), "core:")
+		if !ok {
+			t.Fatalf("%s has no core identity on go's table (%q): the test needs one", op, env.target(op))
+		}
+		if env.Imports == nil {
+			env.Imports = map[string]bool{}
+		}
+		env.Imports[name] = true
+	}
+	steps := []guard.ScriptStep{{Path: "1.0", Op: "wait_for_event"}, {Path: "1.1", Op: "wait_for_event"}, {Path: "1.2", Op: "wait_for_event_resumable"}}
+	opened := guard.TokenResult{Inside: map[string][]guard.Dispatch{"1.0": {}, "1.2": {}}}
+	got := env.unsupportedSteps(guard.Tuple{}, guard.Case{}, observation{steps: steps, tokens: opened})
+	if len(got) != 1 || !strings.Contains(got[0], "op wait_for_event step 1.0 ") {
+		t.Errorf("a plain wait that opened in a defer body on a module that imports it: got %q, want exactly step 1.0", got)
+	}
+}
+
 // TestParseHostAnswerBlocks: host.plugin, host.fetch and host.schedules each decode, each implies the store it answers through, and each refuses a shape
 // the fakes could not honour by the key or member that is wrong. The fetch rows are the load-bearing ones: a bare string or a partial document would
 // be raised by every binding's typed decode whether or not the answer was truncated, so the case could not tell the two apart.

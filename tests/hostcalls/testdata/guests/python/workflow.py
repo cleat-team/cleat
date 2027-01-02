@@ -397,6 +397,54 @@ def _dispatch(h, state, step, path):
                 _int(h, state, step, "timeout_ms", 0),
             )
         )
+    if op == "wait_for_event":
+        # The plain wait_for_event import, reached the way a running update handler reaches it but with no handler and no poll (cleat#5424). The
+        # binding dispatches the plain import only while `_dispatching_updates` is set (host_calls.py:2913-2929), and it is set only inside
+        # dispatch_updates (:3202), which is the route wait_for_event_in_handler takes. Here the arm sets the flag itself around the one public call and
+        # restores it on every exit path, a stop included, so the binding takes its plain branch with the same import and arguments and
+        # dispatches no update poll (dispatch_updates returns at once on the flag, :3195-3201).
+        saved = h._dispatching_updates
+        h._dispatching_updates = True
+        try:
+            return _ok_document(
+                h.wait_for_event_ms(
+                    _string(h, state, step, "plugin", ""),
+                    _string(h, state, step, "function", ""),
+                    _string(h, state, step, "input", ""),
+                    _strings(h, state, step, "names"),
+                    _int(h, state, step, "timeout_ms", 0),
+                )
+            )
+        finally:
+            h._dispatching_updates = saved
+    if op == "wait_for_event_in_handler":
+        # The real-world route: register an update handler that waits, then dispatch the pending updates. The earlier limitation was in this guest and
+        # not in the SDK: it only ever registered a handler that answers nothing (`register_update_handler`, below). The handler's body calls the
+        # public millisecond wait and keeps the answer or the failure in `box`, because the handler's own return value completes the update and
+        # is not the step's outcome. A stop raised inside the handler is kept too and re-raised here, where the entry wrapper owns it.
+        box = {}
+
+        def _wait_in_handler(_payload):
+            try:
+                box["value"] = h.wait_for_event_ms(
+                    _string(h, state, step, "plugin", ""),
+                    _string(h, state, step, "function", ""),
+                    _string(h, state, step, "input", ""),
+                    _strings(h, state, step, "names"),
+                    _int(h, state, step, "timeout_ms", 0),
+                )
+            except Exception as err:  # noqa: BLE001 - the step reports it; the update is completed with no result
+                box["error"] = err
+
+        h.register_update_handler(_string(h, state, step, "update", "wfe"), _wait_in_handler)
+        h.dispatch_updates()
+        if "error" in box:
+            if isinstance(box["error"], SuspendSentinel):
+                raise box["error"]
+            return _raised(box["error"])
+        if "value" not in box:
+            raise RuntimeError("hostcallsscript: the update handler never ran, so the wait was never reached")
+        return _ok_document(box["value"])
     if op == "await_child":
         return _ok(h.await_child(_string(h, state, step, "run_id", "")))
     if op == "await_all_children":

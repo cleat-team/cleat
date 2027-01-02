@@ -423,8 +423,19 @@ func TestPollToleranceIsPerSDKAndPerOp(t *testing.T) {
 		{"python", "await_promise", true},
 		{"python", "await_all_children", false},
 		{"python", "await_any_child", false},
+		// The plain wait has two ops (cleat#5424): only the handler route polls. The inert route is in no SDK's table, so that a poll inside its bracket
+		// stays an untolerated token (the no-poll claim of the case could otherwise never fail), and it is the known-positive for that.
+		{"python", "wait_for_event_in_handler", true},
+		{"python", "wait_for_event", false},
+		{"rust", "wait_for_event_in_handler", true},
+		{"rust", "wait_for_event", false},
+		{"rust", "wait_for_event_resumable", true},
+		{"csharp", "wait_for_event_in_handler", true},
+		{"csharp", "wait_for_event", false},
+		{"java", "wait_for_event", false},
+		{"typescript", "wait_for_event", false},
 		// C#'s dispatch points are Python's four (HostCalls.cs, .Signals.cs, .Children.cs, .Promises.cs call DispatchUpdates() first) and, since cleat#5202,
-		// WaitForEventMs (HostCalls.Wait.cs), a fifth that has no op row and so no tuple here.
+		// WaitForEventMs (HostCalls.Wait.cs), a fifth that is the ops wait_for_event_resumable and wait_for_event_in_handler (cleat#5424).
 		{"csharp", "sleep", true},
 		{"csharp", "await_signals", true},
 		{"csharp", "await_child", true},
