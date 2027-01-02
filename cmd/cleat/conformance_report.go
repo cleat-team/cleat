@@ -4,8 +4,8 @@ package main
 //
 // It links a run of tests/contractsuite to a capability set: for each id the form
 // advertises it reports demonstrated (a passing tagged scenario), failed (a tagged
-// scenario failed) or unmeasured (no scenario carries the tag, or none ran to a
-// verdict in this run). It lives in this binary, beside capability-check, so the
+// scenario failed) or unmeasured (for one of the confReason* reasons: no scenario carries
+// the tag, or none that does ran to a verdict in this run). It lives in this binary, beside capability-check, so the
 // `Test Go (commands)` shards run its tests with no CI-script change.
 
 import (
@@ -40,17 +40,30 @@ printed as not judged.
 
 States:
   demonstrated  a tagged scenario passed in every declared leaf of at least one dialect
-                (a file-form "only:" qualifier is printed, not resolved)
+                (a file-form "only:" qualifier is printed, not resolved). A declared
+                leaf is the exact test name T/<dialect> or T/<dialect>/<case> from the
+                tag row: a parent's pass is never evidence, and a pass counts only
+                when no stream check failed.
   failed        a tagged scenario failed
-  unmeasured    no scenario carries the tag, or none that does ran to a verdict here
+  unmeasured    with one of these reasons: no scenario carries the tag; a carrier
+                started and did not finish; every carrier skipped, was filtered out, or
+                did not run; a carrier's results are outside the tag table's declared
+                shape or were repeated; pass withheld (the results failed a stream check)
 
 Exit status (first row that holds):
   2  usage error, or the results file cannot be read
-  1  any test in the suite package failed (a tagged scenario or not)
+  1  any test in the suite package failed (a tagged scenario or not). This wins
+     over every check failure below, which are still printed, with one exception:
+     a --registry or --tags table that does not load is printed alone beside
+     FAILED:, because the tool stops there, before any other check runs
   2  UNMEASURED: the tool could not establish what it measures (the stream is cut
-     short, malformed, repeated, a build or timeout failure, a form that fails R1/R3/R4(i), ...)
+     short, has no start event, is malformed, repeated, a build or timeout failure,
+     a form file that cannot be read or fails R1/R3/R4(i), a --registry or --tags
+     table that does not load, ...)
   2  NOT DEMONSTRATED: --require-demonstrated and some judged id is unmeasured
-  0  otherwise; unmeasured ids are printed as a table, not fatal
+  0  otherwise; unmeasured ids are printed as a table, not fatal. A complete run in
+     which no tagged scenario passed or failed (no database set, or only untagged
+     scenarios ran) also exits 0, with a NOTE: on stderr and every id unmeasured
 Exit 2 has two meanings; they are told apart only by the stderr prefix
 (UNMEASURED: is a failure of the check, NOT DEMONSTRATED: is a finding).
 
@@ -76,6 +89,7 @@ const (
 	confReasonUnfinished = "a carrier started and did not finish"
 	confReasonNotRun     = "every carrier skipped, was filtered out, or did not run"
 	confReasonInvalid    = "a carrier's results are outside the tag table's declared shape or were repeated"
+	confReasonWithheld   = "pass withheld: the results failed a stream check"
 )
 
 type confIDReport struct {
@@ -341,6 +355,19 @@ func confReport(a confArgs, res *confResults, stdout, stderr io.Writer) int {
 	var reg *contract.Registry
 	var tab *capabilitytags.Table
 	var err error
+	// overrideFailed reports a --registry or --tags table that did not load. The per-id
+	// report and every other check need that table, so none runs: the tool stops here.
+	// A failing test the results parser already observed still outranks it (exit 1,
+	// as it does over every other check failure below); with none, it is exit 2.
+	overrideFailed := func(msg string) int {
+		if res.FailedLeaves > 0 {
+			fmt.Fprintf(stderr, "FAILED: %d failing leaf test(s); the per-id report was not computed\n", res.FailedLeaves)
+			fmt.Fprintf(stderr, "UNMEASURED: %s\n", msg)
+			return 1
+		}
+		fmt.Fprintf(stderr, "UNMEASURED: %s\n", msg)
+		return 2
+	}
 	if a.registryPath != "" {
 		var b []byte
 		if b, err = os.ReadFile(a.registryPath); err == nil {
@@ -350,20 +377,17 @@ func confReport(a confArgs, res *confResults, stdout, stderr io.Writer) int {
 		reg, err = contract.Load()
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "UNMEASURED: the registry did not load: %v\n", err)
-		return 2
+		return overrideFailed(fmt.Sprintf("the registry did not load: %v", err))
 	}
 	tagBytes, tagSrc := capabilitytags.Bytes(), "embedded tests/contractsuite/capabilitytags/tags.yaml"
 	if a.tagsPath != "" {
 		if tagBytes, err = os.ReadFile(a.tagsPath); err != nil {
-			fmt.Fprintf(stderr, "UNMEASURED: the tag table did not load: %v\n", err)
-			return 2
+			return overrideFailed(fmt.Sprintf("the tag table did not load: %v", err))
 		}
 		tagSrc = a.tagsPath
 	}
 	if tab, err = capabilitytags.Parse(tagBytes, reg); err != nil {
-		fmt.Fprintf(stderr, "UNMEASURED: the tag table did not load: %v\n", err)
-		return 2
+		return overrideFailed(fmt.Sprintf("the tag table did not load: %v", err))
 	}
 
 	outs := confOutcomes(res, tab, contract.Dialects)
@@ -398,7 +422,7 @@ func confReport(a confArgs, res *confResults, stdout, stderr io.Writer) int {
 			for i := range reports {
 				if reports[i].State == confStateDemonstrated {
 					reports[i].State = confStateUnmeasured
-					reports[i].Reason = "pass withheld: the results failed a stream check"
+					reports[i].Reason = confReasonWithheld
 				}
 			}
 		}

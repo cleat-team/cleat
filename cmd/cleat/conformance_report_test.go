@@ -261,7 +261,7 @@ func TestAPassingRunOfAnUntaggedScenarioIsExitZero(t *testing.T) {
 	s := new(confStream).start().pass("TestTheSuitesRoutesAreDocumented/postgres", "TestTheSuitesRoutesAreDocumented").final("pass")
 	r := runReport(t, s, "--deployment-tier", form)
 	r.want(t, 0, "unmeasured", "call.cleat_now")
-	if strings.Contains(r.stderr, "UNMEASURED:") {
+	if strings.Contains(r.stderr, "UNMEASURED:") || !strings.Contains(r.stderr, "NOTE: no tagged scenario passed or failed") {
 		t.Fatalf("stderr: %s", r.stderr)
 	}
 }
@@ -284,6 +284,8 @@ func TestATaggedFailureInACutStreamStillExitsOne(t *testing.T) {
 	if r.code != 1 || !strings.Contains(r.stderr, "FAILED:") || !strings.Contains(r.stderr, "no final result") {
 		t.Fatalf("exit %d stderr %s", r.code, r.stderr)
 	}
+	// An observed failure stands: it is not rewritten to "pass withheld".
+	r.want(t, 1, "failed", "call.cleat_now")
 }
 
 func TestACompletedRunFollowedByATruncatedOneIsACheckFailure(t *testing.T) {
@@ -306,6 +308,8 @@ func TestTwoCompleteInvocationsAreACheckFailure(t *testing.T) {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	} else if _, ok := r.inSection("demonstrated", "call.cleat_now"); ok {
 		t.Fatal("a stream that failed a check still reports demonstrated")
+	} else if l, ok := r.inSection("unmeasured", "call.cleat_now"); !ok || !strings.Contains(l, confReasonWithheld) {
+		t.Fatalf("the withheld pass is not reported unmeasured with its reason: %q\n%s", l, r.stdout)
 	}
 }
 
@@ -326,6 +330,71 @@ func TestAFailureWithAnUnreadableFormStillExitsOne(t *testing.T) {
 	r := runReport(t, s, "--deployment-tier", filepath.Join(t.TempDir(), "nope.yaml"))
 	if r.code != 1 || !strings.Contains(r.stderr, "cannot read the form") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+}
+
+func TestAnUnreadableFormWithNoFailureIsACheckFailure(t *testing.T) {
+	// The other half of the test above: nothing failed, so the same unreadable form is
+	// a failure of the check (exit 2), not a finding.
+	s := new(confStream).start().pass(timerT+"/postgres", timerT).final("pass")
+	r := runReport(t, s, "--deployment-tier", filepath.Join(t.TempDir(), "nope.yaml"))
+	if r.code != 2 || !strings.Contains(r.stderr, "UNMEASURED: cannot read the form") || strings.Contains(r.stderr, "FAILED:") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+}
+
+// A test failure outranks an override that does not load (cleat#5026). Only the
+// override error path was exit 2 regardless of what the results held.
+func TestAFailureWithAnOverrideThatDoesNotLoadStillExitsOne(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	badSchema := write("schema.yaml", "schema_version: 999\n")
+	badTagSchema := write("tags.yaml", "schema_version: 2\n")
+	missing := filepath.Join(dir, "nope.yaml")
+	form := writeForm(t, "call.cleat_now")
+	failing := func() *confStream {
+		return new(confStream).start().ev("run", signalT).fail(signalT+"/mysql", signalT).final("fail")
+	}
+	passing := func() *confStream {
+		return new(confStream).start().pass(timerT+"/postgres", timerT).final("pass")
+	}
+	for _, row := range []struct {
+		name  string
+		args  []string
+		unmsg string
+	}{
+		{"registry missing", []string{"--registry", missing}, "UNMEASURED: the registry did not load"},
+		{"registry schema", []string{"--registry", badSchema}, "UNMEASURED: the registry did not load"},
+		{"tags missing", []string{"--tags", missing}, "UNMEASURED: the tag table did not load"},
+		{"tags schema", []string{"--tags", badTagSchema}, "UNMEASURED: the tag table did not load"},
+	} {
+		args := append([]string{"--deployment-tier", form}, row.args...)
+		lines := func(r confRun) []string {
+			var out []string
+			for _, l := range strings.Split(r.stderr, "\n") {
+				if strings.TrimSpace(l) != "" {
+					out = append(out, l)
+				}
+			}
+			return out
+		}
+		r := runReport(t, failing(), args...)
+		ls := lines(r)
+		if r.code != 1 || len(ls) != 2 || !strings.HasPrefix(ls[0], "FAILED: 1 failing leaf test(s)") || !strings.HasPrefix(ls[1], row.unmsg) || r.stdout != "" {
+			t.Errorf("%s, failing run: exit %d, want 1; stdout %q; stderr:\n%s", row.name, r.code, r.stdout, r.stderr)
+		}
+		// Control: nothing failed, so the override error is a failure of the check.
+		r = runReport(t, passing(), args...)
+		ls = lines(r)
+		if r.code != 2 || len(ls) == 0 || !strings.HasPrefix(ls[0], row.unmsg) || strings.Contains(r.stderr, "FAILED:") || r.stdout != "" {
+			t.Errorf("%s, passing run: exit %d, want 2; stdout %q; stderr:\n%s", row.name, r.code, r.stdout, r.stderr)
+		}
 	}
 }
 
@@ -352,6 +421,9 @@ func TestARepeatedExecutionIsNotCombinedIntoEvidence(t *testing.T) {
 	r.want(t, 2, "unmeasured", "call.cleat_call")
 	if !strings.Contains(r.stderr, "executed more than once") {
 		t.Fatalf("stderr: %s", r.stderr)
+	}
+	if l, _ := r.inSection("unmeasured", "call.cleat_call"); !strings.Contains(l, confReasonInvalid) {
+		t.Fatalf("reason: %q", l)
 	}
 	if _, ok := r.inSection("demonstrated", "call.cleat_call"); ok {
 		t.Fatal("repeated executions were combined into evidence")
@@ -551,7 +623,8 @@ func TestConformanceReportUsageAndHelp(t *testing.T) {
 	if code := runConformanceReport([]string{"-h"}, strings.NewReader(""), &out, &errb); code != 0 {
 		t.Fatalf("-h: exit %d", code)
 	}
-	for _, want := range []string{"holds no served form", "does not apply R4(ii)", "R2", "stderr prefix", "--require-demonstrated"} {
+	for _, want := range []string{"holds no served form", "does not apply R4(ii)", "R2", "stderr prefix", "--require-demonstrated",
+		"pass withheld", "NOTE:", "no start event", "never evidence", "does not load is printed alone"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("--help lacks %q", want)
 		}
