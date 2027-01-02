@@ -30,13 +30,19 @@ package main
 //     run prepared, which is the thing the deploy step is for.
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/migration"
 )
 
 func TestMigrateOnlyMigratesEveryShard(t *testing.T) {
@@ -277,6 +283,72 @@ func TestMigrateOnlyMigratesEveryShard(t *testing.T) {
 		}
 		if !strings.Contains(out, "refusing to start (shard shard-1)") {
 			t.Errorf("the refusal must be the chain check and must name the shard; got:\n%s", out)
+		}
+	})
+
+	// cleat#3760: the stop-first preflight reads EVERY shard's pending set, and a shard
+	// that was never migrated contributes none. Both halves are measured against the real
+	// binary, because a unit test of the preflight passes with the shard loop deleted from
+	// main.go. The registry is the admin shard's.
+	stopFirstSetup := func(t *testing.T, adminThrough, shardThrough string) (adminDSN, shardDSN string, adminDB, shardDB *sql.DB, tree string) {
+		t.Helper()
+		adminDSN, adminDB = deployScratchNamed(t, c, "cleat_3760_s0_")
+		shardDSN, shardDB = deployScratchNamed(t, c, "cleat_3760_s1_")
+		tree = stopFirstTree(t, stopFirstFileA)
+		apply := func(db *sql.DB, through string) {
+			if through == "" {
+				return
+			}
+			dir := stopFirstTree(t, through)
+			if err := migration.NewRunner(db, migration.DialectPostgres, dir).WithLockTimeout(30 * time.Second).Run(context.Background()); err != nil {
+				t.Fatalf("apply %s: %v", through, err)
+			}
+		}
+		apply(adminDB, adminThrough)
+		apply(shardDB, shardThrough)
+		reg := &engine.WorkerRegistry{DB: adminDB, Dialect: engine.DialectPostgres}
+		w := "w-shard-3760-" + fmt.Sprint(time.Now().UnixNano()%1_000_000_000)
+		if err := reg.Register(context.Background(), engine.WorkerRegistration{WorkerID: w, Hostname: "host", PID: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Heartbeat(context.Background(), w); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	t.Run("a stop-first migration pending only on a non-admin shard is refused while a worker is live", func(t *testing.T) {
+		// admin at T1 (nothing pending there), shard-1 at T0 (the marked file pending), a live worker.
+		dsn0, dsn1, _, db1, tree := stopFirstSetup(t, stopFirstFileA, stopFirstAdditiveFile)
+		if n := tableCount(t, db1, "postgres", "cleat3760_additive"); n != 1 {
+			t.Fatalf("precondition: shard-1 should be migrated through the additive file (count %d)", n)
+		}
+		code, out := runWorker(t, bin, nil, "--driver=postgres", "--shards-file="+shardsFile(t, dsn0, dsn1),
+			"--live-worker-window=1h", "--migrate-only", "--migrations-dir="+tree)
+		if code == 0 {
+			t.Fatalf("a stop-first migration pending only on shard-1 ran with a live worker:\n%s", out)
+		}
+		for _, want := range []string{"shard shard-1", stopFirstFileA, "refusing to migrate (stop-first)"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the refusal lacks %q:\n%s", want, out)
+			}
+		}
+		if n := tableCount(t, db1, "postgres", "cleat3760_a"); n != 0 {
+			t.Errorf("the refusal left shard-1 changed (cleat3760_a count %d)", n)
+		}
+	})
+
+	t.Run("a brand-new shard added to a live fleet is migrated, not refused", func(t *testing.T) {
+		// admin at T1, shard-1 never migrated, a live worker: the marked files in shard-1's
+		// whole history are not a hazard to a worker that never read it.
+		dsn0, dsn1, _, db1, tree := stopFirstSetup(t, stopFirstFileA, "")
+		code, out := runWorker(t, bin, nil, "--driver=postgres", "--shards-file="+shardsFile(t, dsn0, dsn1),
+			"--live-worker-window=1h", "--migrate-only", "--migrations-dir="+tree)
+		if code != 0 {
+			t.Fatalf("a never-migrated shard was refused while a worker is live (exit %d):\n%s", code, out)
+		}
+		if n := tableCount(t, db1, "postgres", "cleat3760_a"); n != 1 {
+			t.Errorf("shard-1 was not migrated (cleat3760_a count %d):\n%s", n, out)
 		}
 	})
 }

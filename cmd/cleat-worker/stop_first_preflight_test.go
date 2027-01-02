@@ -202,3 +202,45 @@ func TestPreflightCapsTheListedWorkers(t *testing.T) {
 		t.Errorf("want 10 listed and \"and 2 more\":\n%s", msg)
 	}
 }
+
+// cleat#3760: a shard or tenant database that has never been migrated holds nothing a
+// previous release's worker could read, so the marked files in its whole history are not
+// counted -- only the admin database's "never migrated" short-circuits the run, and a
+// later database's only drops its own contribution.
+func TestPreflightDoesNotCountANeverMigratedNonAdminDatabase(t *testing.T) {
+	never := func(trackingMissing bool) migration.SchemaState {
+		s := marked("001_a.sql", "037_drop.sql")
+		s.LatestApplied = 0
+		s.TrackingTableMissing = trackingMissing
+		return s
+	}
+	for _, name := range []string{"shard s2", "tenant database"} {
+		for _, missing := range []bool{true, false} {
+			reg := &fakeLister{live: []engine.WorkerRegistration{worker("w1")}}
+			l, err := runPreflight([]namedVerifier{{v: fakeVerifier{st: applied()}}, {name: name, v: fakeVerifier{st: never(missing)}}},
+				reg, time.Minute, false)
+			if err != nil || reg.calls != 0 {
+				t.Errorf("%s (tracking missing=%v): err=%v registry calls=%d, want a run that neither refuses nor reads the registry", name, missing, err, reg.calls)
+			}
+			if len(l.info) != 1 || !strings.Contains(l.info[0], "never been migrated") || !strings.Contains(l.info[0], name) {
+				t.Errorf("%s: want one never-migrated line naming it, got %q", name, l.info)
+			}
+		}
+	}
+}
+
+// The control for the test above, and the case it must not swallow: a never-migrated shard
+// beside a migrated shard whose marker IS pending still refuses, and only the migrated
+// one is named.
+func TestPreflightStillCountsAMigratedShardBesideANeverMigratedOne(t *testing.T) {
+	newShard := marked("037_drop.sql")
+	newShard.LatestApplied = 0
+	newShard.TrackingTableMissing = true
+	reg := &fakeLister{live: []engine.WorkerRegistration{worker("w1")}}
+	_, err := runPreflight([]namedVerifier{{v: fakeVerifier{st: applied()}},
+		{name: "shard new", v: fakeVerifier{st: newShard}},
+		{name: "shard old", v: fakeVerifier{st: marked("037_drop.sql")}}}, reg, time.Minute, false)
+	if err == nil || !strings.Contains(err.Error(), "shard old") || strings.Contains(err.Error(), "shard new") {
+		t.Fatalf("want a refusal naming shard old only, got %v", err)
+	}
+}

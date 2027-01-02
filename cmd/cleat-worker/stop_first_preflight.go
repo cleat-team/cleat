@@ -79,8 +79,21 @@ func stopFirstPreflight(ctx context.Context, runners []namedVerifier, reg liveWo
 		if err != nil {
 			return fmt.Errorf("read the migration state%s before checking for live workers: %w", whereSuffix(nv.name), err)
 		}
-		if i == 0 && (st.TrackingTableMissing || st.LatestApplied == 0) {
+		neverMigrated := st.TrackingTableMissing || st.LatestApplied == 0
+		if i == 0 && neverMigrated {
 			adminNeverMigrated = true
+		}
+		if i > 0 && neverMigrated {
+			// A shard (or the MySQL tenant database) that has never been migrated
+			// holds nothing a previous release's worker could read, so the history
+			// of marked files it is about to apply is not a hazard to a live worker.
+			// Without this, a brand-new shard added to a running fleet would report
+			// every marked file ever shipped as pending and refuse the whole run.
+			if len(st.PendingStopFirst) > 0 {
+				info("the database has never been migrated, so no previous-release worker can depend on it; its stop-first migration(s) are not counted"+whereSuffix(nv.name),
+					"migrations", stopFirstNames(st.PendingStopFirst))
+			}
+			continue
 		}
 		for _, m := range st.PendingStopFirst {
 			pending = append(pending, pendingStopFirst{where: nv.name, StopFirstMigration: m})
@@ -117,6 +130,14 @@ func stopFirstPreflight(ctx context.Context, runners []namedVerifier, reg liveWo
 		return nil
 	}
 	return fmt.Errorf("%s", refusalMessage(pending, live, window))
+}
+
+func stopFirstNames(ms []migration.StopFirstMigration) []string {
+	names := make([]string, len(ms))
+	for i, m := range ms {
+		names[i] = m.Name
+	}
+	return names
 }
 
 func whereSuffix(where string) string {

@@ -504,6 +504,7 @@ reasons, and the next step. Then:
 | a pending stop-first migration and a worker within the window | **refused** |
 | `--allow-live-workers` | migrates without reading the registry, and says so |
 | the database has never been migrated | migrates: no worker can have registered |
+| a shard (or the MySQL tenant database) that has never been migrated, added to a running fleet | its own marked files are not counted: no previous-release worker reads it. The run still refuses if another database has a pending marked file |
 | the registry cannot be read | refused (it fails closed); fix the read or use `--allow-live-workers` |
 
 - **`--live-worker-window`** (default `5m`, above 0 and at most `24h`). A worker that was stopped
