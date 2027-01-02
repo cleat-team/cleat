@@ -878,10 +878,11 @@ type execSession struct {
 	// poll. Used to throttle checks to at most once per interval.
 	lastCancellationCheck time.Time
 
-	// eventWriteFailure is the first failure to persist a recorded event that is not a lost fence (cleat#4160). While it is set the
-	// session is stopping: stopBeforeNewWork answers true, so the NEXT fresh host call refuses the guest instead of doing more work
-	// on top of a hole in the durable record. It is cleared by nothing: the run suspends and is reclaimed, and the segment-end write
-	// persists the event if the database is back.
+	// eventWriteFailure is the first failure to persist a recorded event that is not a lost fence (cleat#4160), or to complete a
+	// write-ahead intent outside a hard stop (cleat#5405). While it is set the session is stopping: stopBeforeNewWork answers true, so the
+	// NEXT fresh host call refuses the guest instead of doing more work on top of a hole in the durable record. It is cleared by nothing:
+	// the run suspends and is reclaimed, and for a recorded event the segment-end write persists it if the database is back. A failed intent
+	// completion has no such event in the history: a reclaimed run's replay finds the pending intent row instead.
 	eventWriteFailure error
 
 	// stepViolations are the spec disagreements step() noted (a spec that recorded other than it declared, a step that left replay with history
