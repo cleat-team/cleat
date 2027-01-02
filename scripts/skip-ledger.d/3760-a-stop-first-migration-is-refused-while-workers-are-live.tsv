@@ -1,0 +1,2 @@
+test-go/commands	2	^TestAStopFirstMigrationIsRefusedWhileWorkersAreLive/(mysql|mssql)$	dialect-gated per SUBTEST: PostgreSQL runs, MySQL and SQL Server skip in this PostgreSQL-only job -- two. Measured by NAME with only CLEAT_TEST_POSTGRES set.
+test-go/commands	1	^TestAStopFirstMigrationPendingOnlyInTheTenantDatabaseIsRefused$	dialect-gated (MySQL only, the tenant database exists only there): skips whole in this PostgreSQL-only job -- one. Measured by NAME with only CLEAT_TEST_POSTGRES set.

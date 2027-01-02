@@ -2161,6 +2161,35 @@ func main() {
 		}
 	}
 
+	// STOP-FIRST (cleat#3760). `--migrate-only` refuses, before the migrator below
+	// changes anything, when a pending migration is marked stop-first and a worker
+	// has heartbeated within --live-worker-window. It follows the tenant block, so
+	// the MySQL tenant database is one of the databases whose pending set counts:
+	// migrator.Run precedes tenantMigrator.Run, so a failure between them leaves
+	// the tenant database behind and a retry must still be refused. Only
+	// --migrate-only: --migrate-on-start is a single node's own opt-in.
+	if *migrateOnly {
+		verifiers := []namedVerifier{{name: "", v: migrator}}
+		for _, sh := range otherShards {
+			verifiers = append(verifiers, namedVerifier{name: "shard " + sh.name, v: sh.r})
+		}
+		if tenantMigrator != nil {
+			verifiers = append(verifiers, namedVerifier{name: "tenant database", v: tenantMigrator})
+		}
+		if err := stopFirstPreflight(ctx, verifiers,
+			&engine.WorkerRegistry{DB: db, Dialect: engine.Dialect(*driver)},
+			*liveWorkerWindow, *allowLiveWorkers,
+			func(msg string, args ...any) {
+				logger.InfoContext(ctx, msg, append([]any{"worker_id", workerID}, args...)...)
+			},
+			func(msg string, args ...any) {
+				logger.WarnContext(ctx, msg, append([]any{"worker_id", workerID}, args...)...)
+			}); err != nil {
+			logger.ErrorContext(ctx, "refusing to migrate (stop-first): "+err.Error(), "worker_id", workerID)
+			os.Exit(1)
+		}
+	}
+
 	// MIGRATE OR VERIFY (cleat#2117). Migration is a deploy step: `--migrate-only`
 	// applies it and exits; a normal start only VERIFIES that the schema is not
 	// behind this binary and refuses, with the remediation, if it is. The old

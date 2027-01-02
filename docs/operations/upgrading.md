@@ -353,6 +353,13 @@ later, that is a new decision.
   at a time migrates under the ones still running; stop every worker unit first, then start
   them (not tested).
 
+**The binary does not guard this step.** The refusal described in
+[Stop-first migrations are refused while workers are live](#stop-first-migrations-are-refused-while-workers-are-live)
+applies to a release that ships a migration marked stop-first, from the release that carries
+cleat#3760 onward. No migration in the 0.5.0 to 0.6.0 step is marked (a marker is part of the file's checksum, so
+it cannot be added to a migration that has shipped), and the 0.6.0 binary predates the guard.
+For this step the scale-down above is still the only protection.
+
 Why mixing matters is an inference, not a reproduction: a post-0.5.0 PostgreSQL migration drops
 `NOT NULL` from `workflow_defs.wasm_bytes` (`005_workflow_libraries.sql`), so a 0.5.0 worker
 that reads a library member's definition could meet a `NULL` it cannot scan (cleat#3758).
@@ -440,19 +447,84 @@ verifies the schema, changes nothing, and if a migration is missing says which.
 
 ### Migration files
 
-Each migration is a numbered SQL file in the project's `migrations/` directory
-with an up/down pair:
+Each migration is a numbered SQL file under the dialect's directory in the repository's
+`migrations/` directory, `migrations/<dialect>/NNN_name.sql`, and the binary embeds the whole tree:
 
 ```
 migrations/
-  001_initial_schema.up.sql
-  001_initial_schema.down.sql
-  002_add_promises_table.up.sql
-  002_add_promises_table.down.sql
+  postgres/001_schema.sql
+  postgres/002_...sql
+  mysql/001_schema.sql
+  mssql/001_schema.sql
 ```
 
-Migrations are applied in numeric order. Down migrations are used only during
-rollback (see [Rolling back a schema migration](#rolling-back-a-schema-migration--there-is-no-down-path)).
+Each dialect has its own numbered series, applied in numeric order. There are no down files
+(see [Rolling back a schema migration](#rolling-back-a-schema-migration--there-is-no-down-path)).
+
+### Stop-first migrations are refused while workers are live
+
+Most releases are additive: a schema one release ahead of a running worker still serves it, which
+is why a worker starts against a schema **ahead** of its binary (see
+[Running old and new workers side by side](#running-old-and-new-workers-side-by-side)). Some
+migrations are not: dropping or renaming something the previous release reads, or tightening a
+constraint it relies on, breaks a still-running old worker (cleat#3758 was one). Such a release
+must be applied with every old worker stopped. `cleat-worker --migrate-only` enforces that for you
+(cleat#3760).
+
+**The rule is in the migration file.** A migration the previous release's workers cannot survive
+carries one line in its leading comment block (the comment lines at the top of the file, before the first statement):
+
+```sql
+-- cleat-stop-first: <one line: what the previous release reads that this drops or changes>
+```
+
+A release is stop-first, on a dialect, when its **pending** migrations include a marked file.
+Only pending files count, so an additive release migrates exactly as before, and running
+`--migrate-only` again on a migrated database never refuses. The marker is read loudly: an empty
+reason, a second marker in one file, or a marker after the first statement is an error that names
+the file, not a comment that is silently ignored. Prose that merely mentions the marker
+(`-- see cleat-stop-first: ...`) is not a marker. **No migration that has shipped is marked.**
+
+**Authors:** mark a file when the previous release's workers cannot run against it, and **only
+when the file first ships.** The marker is part of the file, so it is part of the file's
+SHA-256 (see *What the worker checks* above): adding it to a migration a database has already
+applied changes the checksum, and that database is then refused as a foreign chain.
+
+**What `--migrate-only` does.** Before it changes anything, it reads each database it is about to
+migrate (every shard with `--shards-file`, and on MySQL the tenant database). If a stop-first
+migration is pending it reads the worker registry and **refuses, with a non-zero exit and nothing
+changed**, while any worker has heartbeated within `--live-worker-window`. The message names the live
+workers (`worker_id`, host, pid, address, last heartbeat as stored), the marked migrations with their
+reasons, and the next step. Then:
+
+| situation | result |
+|---|---|
+| no pending stop-first migration (an additive release, or already migrated) | migrates as before; the registry is not read |
+| a pending stop-first migration, no worker row, or only rows older than the window | migrates |
+| a pending stop-first migration and a worker within the window | **refused** |
+| `--allow-live-workers` | migrates without reading the registry, and says so |
+| the database has never been migrated | migrates: no worker can have registered |
+| the registry cannot be read | refused (it fails closed); fix the read or use `--allow-live-workers` |
+
+- **`--live-worker-window`** (default `5m`, above 0 and at most `24h`). A worker that was stopped
+  cleanly removes its row at once; a worker that **crashed** leaves its row, which stops counting
+  this long after its last heartbeat, so a crashed worker never blocks a migration forever.
+  The default is the window the secret-key gate uses for "could this worker still be serving": a
+  a worker refuses to start with a heartbeat of 150 seconds or more, so its gap stays below 300 seconds and 5 minutes covers it. Keep it at
+  least twice the fleet's `--heartbeat`; a shorter window can miss a live worker.
+- **`--allow-live-workers`** (default off). For an operator who knows every worker is gone, for
+  instance a crashed worker's row they would rather not wait out. It is never the default.
+- Both apply to `--migrate-only` only. `--migrate-on-start`, a single node's own opt-in, is not guarded.
+
+**Every deployment shape that runs `--migrate-only` before the workers is covered, with no
+manifest change:** the Helm pre-upgrade hook, `k8s/migrate-job.yaml`, the `migrate` service in
+`docker-compose.cluster.yml`, and `ExecStartPre` in the systemd unit. **It is a backstop; the stop steps
+stay the procedure.** It reads the registry once and then migrates, so it catches a fleet that was not stopped,
+but it does not stop a worker that starts during the migration (a systemd `Restart=on-failure` unit, or a
+Deployment that is not really at zero). The systemd unit has one more edge: a worker that crashed
+right after a binary upgrade with a marked migration pending refuses to restart, because its own row is
+still inside the window, and it may reach systemd's start limit. Stop the units, wait out the window,
+or pass `--allow-live-workers` once.
 
 ### Safety checks
 

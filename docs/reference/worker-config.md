@@ -167,6 +167,36 @@ several run at once, or alongside a `--migrate-on-start` worker: they queue on a
 named lock in the database, on every dialect. A plugin migration that fails fails
 the run.
 
+**It refuses a stop-first migration while workers are live (cleat#3760).** If a
+pending migration carries `-- cleat-stop-first: <reason>` in its leading comment block,
+`--migrate-only` reads the worker registry before it changes anything, on every shard
+and on the MySQL tenant database, and exits non-zero while any worker has heartbeated
+within `--live-worker-window`, naming the workers and the next step. An additive
+release is never refused. See
+[Stop-first migrations](../operations/upgrading.md#stop-first-migrations-are-refused-while-workers-are-live).
+
+---
+
+### --live-worker-window
+
+| Type | Default | Description |
+|------|---------|-------------|
+| duration | `5m` | How recently a worker must have heartbeated to block a stop-first migration |
+
+`--migrate-only` only. A crashed worker's row stops blocking the migration this long
+after its last heartbeat. Keep it at least twice the fleet's `--heartbeat`: a shorter
+window can miss a live worker. Above 0 and at most `24h`.
+
+---
+
+### --allow-live-workers
+
+| Type | Default | Description |
+|------|---------|-------------|
+| bool | `false` | Migrate a stop-first release without checking for live workers |
+
+`--migrate-only` only. Never the default: use it once you know every worker is stopped.
+
 ---
 
 ### --migrate-on-start
@@ -2848,6 +2878,7 @@ The sections above carry the full description of each flag that has one.
 
 | Flag | Type | Default | Usage |
 |------|------|---------|-------|
+| `--allow-live-workers` | bool | `false` | --migrate-only only. Migrate a stop-first release without checking for live workers. Never the default: use it once you know every worker is stopped, for instance a crashed worker's row you do not want to wait out. cleat#3760 |
 | `--ambiguity-lookup` | string | `""` | Comma-separated service.operation=service.lookup_operation pairs. When a crash leaves a --write-ahead-intent-ops call's outcome unrecorded, the worker asks the named lookup operation on the SAME service, under the same idempotency key, instead of surfacing [AMBIGUOUS] to every replay forever: a 200 settles the step with the lookup's response, a 404 settles it as a retryable failure (the call never arrived), and anything else (including a timeout) falls back to today's [AMBIGUOUS]. The named operation must also be declared in --write-ahead-intent-ops -- a lookup for an operation that never records a pending intent would be a mechanism wired to nothing, and the worker refuses to start rather than ship one. |
 | `--api-addr` | string | `""` | HTTP API listen address (e.g., :8080) |
 | `--api-key-file` | string | `""` | Path to the tenant API key: read when the file exists, created mode 0600 when it does not, and never printed. A file readable by group or other is refused at startup. Applies to the worker's own (default) tenant and needs --api-addr. |
@@ -2914,6 +2945,7 @@ The sections above carry the full description of each flag that has one.
 | `--idle-pass-period-per-tenant` | duration | `0s` | Makes the sleep after a completed empty pass grow with the tenant count: from the sixth such pass the worker sleeps the longer of --idle-pass-period and this duration x the number of tenants it saw in its last pass. 0 (the default) is the flat --idle-pass-period. 189ms is the shape 1s/5.3 per tenant: 189 s at N=1,000 and 1,890 s at N=10,000. It holds the per-tenant claims an idle worker issues each second flat as tenants are added (per-tick calls to list the tenants and claim sticky runs are not scaled, so total statements fall more slowly). The cost is the same number as the revisit interval: on a dialect with no wake a new run in an idle tenant can wait up to the whole sleep (up to this duration x N), and a suspended timer due more than 15 minutes out is claimed up to that late. Needs a positive --idle-pass-period; a negative value stops the worker at startup. It applies to PostgreSQL and SQL Server and has no effect on MySQL, which is single-tenant and claims only its own tenant (cleat#4712) |
 | `--internal-addr` | string | `""` | Worker-to-worker internal HTTP listen address (e.g., :7070). Serves /internal/holds for cleat#2196's reaper veto channel. Empty disables it (default). Requires CLEAT_INTERNAL_AUTH_KEY to be set, and is refused otherwise. |
 | `--list-plugins` | bool | `false` | Print the plugins linked into this binary and exit. A plugin registers via init(), so this reports the import block in main.go -- see IMPROVEMENT-PLAN.md 3.315. |
+| `--live-worker-window` | duration | `5m0s` | --migrate-only only. How recently a worker must have heartbeated to count as live when a pending migration is marked stop-first. A crashed worker's row stops blocking the migration this long after its last heartbeat. Keep it at least twice the fleet's --heartbeat (a shorter window can miss a live worker); above 0 and at most 24h. The default is the window the secret-key gate already uses for "could this worker still be serving". cleat#3760 |
 | `--log-level` | string | `"info"` | Log level: debug, info, warn, error |
 | `--max-body-size` | int64 | `1048576` | Maximum request body size in bytes (default 1 MiB) |
 | `--max-definition-body-size` | int64 | `67108864` | Maximum request body size in bytes for POST /api/definitions, which carries a whole workflow component as base64 inside JSON (about a third larger than the component). Separate from --max-body-size. A Python component is about 19.5 MB, so it is about 26 MB on the wire (default 64 MiB) |
@@ -2936,7 +2968,7 @@ The sections above carry the full description of each flag that has one.
 | `--metrics-sweep-interval` | duration | `1m0s` | Interval between database sweeps that publish the gauges nothing else feeds: stuck workflows, event-history size and row count, and active concurrency keys. 0 disables the sweep. |
 | `--migrate-db` | string | `""` | Database URL used only for schema migrations, which need DDL rights (default: --db). Set this when --db is an unprivileged role such as cleat_app. |
 | `--migrate-on-start` | bool | `false` | Let this worker apply pending migrations at startup, as every worker did before cleat#2117. Off by default: a normal start VERIFIES the schema and refuses to start, with the remediation in the message, if a migration this binary ships is not applied (a schema AHEAD of the binary starts, with a warning: a rolling upgrade migrates to N+1 while N workers are still running). For a single-node install or development, where there is no deploy step; a fleet should use --migrate-only instead. cleat#2117 |
-| `--migrate-only` | bool | `false` | Apply the core and plugin schema migrations and EXIT: 0 on success, non-zero on any failure, nothing else started. This is the deploy step -- a Kubernetes Job or Helm hook, a systemd ExecStartPre or one-shot unit, a compose service the workers depend on. Use --migrate-db for a DSN with DDL rights (default: --db). Idempotent: a second run on a migrated database changes nothing. Safe to run while another --migrate-only or a --migrate-on-start worker migrates the same database: they queue on a named lock on every dialect. Exits BEFORE the worker registers or reads the secrets, so it needs no master key. Plugin migrations follow the same rule, and a plugin migration that fails fails the run. With --shards-file the core migrations run on EVERY shard, plugin migrations on the first (the admin shard), and a shard that cannot be migrated fails the run, naming it. cleat#2117, cleat#3718 |
+| `--migrate-only` | bool | `false` | Apply the core and plugin schema migrations and EXIT: 0 on success, non-zero on any failure, nothing else started. This is the deploy step -- a Kubernetes Job or Helm hook, a systemd ExecStartPre or one-shot unit, a compose service the workers depend on. Use --migrate-db for a DSN with DDL rights (default: --db). Idempotent: a second run on a migrated database changes nothing. Safe to run while another --migrate-only or a --migrate-on-start worker migrates the same database: they queue on a named lock on every dialect. Exits BEFORE the worker registers or reads the secrets, so it needs no master key. Plugin migrations follow the same rule, and a plugin migration that fails fails the run. With --shards-file the core migrations run on EVERY shard, plugin migrations on the first (the admin shard), and a shard that cannot be migrated fails the run, naming it. If a pending migration is marked stop-first (a "-- cleat-stop-first:" line in its leading comment block), it REFUSES, before changing anything, while any worker has heartbeated within --live-worker-window, naming them; --allow-live-workers overrides. An additive release is never refused. cleat#2117, cleat#3718, cleat#3760 |
 | `--migration-lock-timeout` | duration | `30s` | How long a migration statement waits for a lock before failing. A migration needing ACCESS EXCLUSIVE (ALTER TABLE, CREATE INDEX without CONCURRENTLY, DROP) otherwise waits forever behind any conflicting lock -- an idle-in-transaction session is enough -- and queues every later reader behind itself. It is worse than a slow boot: every worker migrates at boot, a worker stuck in migrations is not heartbeating, so its runs go stale and the reaper collects them while the database is mid-DDL. 0 disables the bound and restores the historical behaviour of waiting indefinitely, which is a real choice for a first migration onto a large busy table. PostgreSQL only: the other dialects have no pinned migration session to set it on, and setting it on a pooled handle would leak the bound into application traffic. See cleat#1775. |
 | `--migrations-dir` | string | `""` | Directory to read SQL migrations from (a dialect subdirectory -- postgres, mysql or mssql -- must exist inside it), overriding the migrations embedded in this binary. Empty (the default) uses the embedded copy, which is what makes migrating work regardless of the worker's own working directory. Set this only to run migrations newer than the binary, or a locally modified copy. See cleat#1968. |
 | `--no-per-step-flush` | bool | `false` | Skip per-step event flush; rely on batch finalization for persistence (higher throughput, weaker crash safety) |
