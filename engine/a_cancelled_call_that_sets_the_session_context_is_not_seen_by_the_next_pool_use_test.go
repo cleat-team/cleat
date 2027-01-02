@@ -240,7 +240,7 @@ func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.
 	}
 
 	// 2. A cancel that arrives while the procedure is inside its loop, on the engine's own path.
-	run := func(pinned bool) (spid int, after string) {
+	run := func(pinned bool) (spid int, after string, offset int) {
 		blocker, err := c.rig.admin.Conn(ctx)
 		if err != nil {
 			t.Fatalf("UNMEASURED: %v", err)
@@ -280,6 +280,7 @@ func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.
 		}
 		blocked := false
 		var waitType, waiting string
+		offset = -1
 		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline) && !blocked; {
 			// A call that returned while the blocker was held did not wait on it: say so now, and not after
 			// the deadline as "never blocked".
@@ -293,8 +294,8 @@ func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.
 			}
 			var n int
 			if err := c.rig.admin.QueryRowContext(ctx,
-				`SELECT count(*), ISNULL(MAX(r.wait_type), N''), ISNULL(MAX(LEFT(REPLACE(REPLACE(SUBSTRING(t.text, r.statement_start_offset/2+1, 400), CHAR(13), N' '), CHAR(10), N' '), 40)), N'')
-				 FROM sys.dm_exec_requests r OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t WHERE r.session_id = @p1 AND r.blocking_session_id <> 0`, spid).Scan(&n, &waitType, &waiting); err != nil {
+				`SELECT count(*), ISNULL(MAX(r.wait_type), N''), ISNULL(MAX(r.statement_start_offset), -1), ISNULL(MAX(LEFT(REPLACE(REPLACE(SUBSTRING(t.text, r.statement_start_offset/2+1, 400), CHAR(13), N' '), CHAR(10), N' '), 40)), N'')
+				 FROM sys.dm_exec_requests r OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t WHERE r.session_id = @p1 AND r.blocking_session_id <> 0`, spid).Scan(&n, &waitType, &offset, &waiting); err != nil {
 				t.Fatalf("UNMEASURED: reading dm_exec_requests: %v", err)
 			}
 			if blocked = n > 0; !blocked {
@@ -304,7 +305,7 @@ func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.
 		if !blocked {
 			t.Fatalf("UNMEASURED: session %d never blocked on %s, so no cancel arrived mid-call", spid, b.desc)
 		}
-		t.Logf("session %d blocked (wait %s, at %q) on %s", spid, waitType, waiting, b.desc)
+		t.Logf("session %d blocked (wait %s, at offset %d %q) on %s", spid, waitType, offset, waiting, b.desc)
 		cancel()
 		select {
 		case err := <-done:
@@ -326,13 +327,14 @@ func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.
 				t.Fatalf("UNMEASURED: the next use was session %d, not the cancelled %d", spid2, spid)
 			}
 		}
-		return spid, after
+		return spid, after, offset
 	}
 
 	// The same session, before the pool can reset it: shows the cancel really arrived inside the procedure.
 	// If a procedure ever restores itself on an attention this reads no tenant; that is good news and not a
 	// failure, since the guard in 1 and the assertion below still hold.
-	if spid, same := run(true); same == "<NULL>" {
+	spid, same, midOffset := run(true)
+	if same == "<NULL>" {
 		if requireMidCall {
 			t.Fatalf("UNMEASURED: session %d held no tenant after the cancel, so the cancel did not arrive mid-procedure (%s stopped it before it set one, or it restored itself)", spid, b.desc)
 		}
@@ -340,7 +342,14 @@ func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.
 	} else {
 		t.Logf("session %d still held tenant %s after the cancel, so the cancel arrived mid-procedure", spid, same)
 	}
-	spid, after := run(false)
+	spid, after, offset := run(false)
+	// The attempt asserted on below returns to the pool before it can be read, so it cannot show a tenant
+	// itself. Under RCS on the blocker only stops the procedure past the tenant setter when a plan is cached,
+	// and the warm-up is repeated on every attempt, so this attempt is held to the position the pinned one
+	// was shown to hold a tenant at: the same statement offset, and not -1 (the wait in the compile at the top).
+	if requireMidCall && (offset < 0 || offset != midOffset) {
+		t.Fatalf("UNMEASURED: the attempt asserted on waited at statement offset %d, not at offset %d where the pinned attempt held a tenant, so it is not shown to be a cancel mid-procedure (%s)", offset, midOffset, b.desc)
+	}
 	if after != "<NULL>" {
 		t.Errorf("the next use of connection %d after a cancelled call read tenant %q: the pool handed a tenant to a statement that never chose it", spid, after)
 	}
