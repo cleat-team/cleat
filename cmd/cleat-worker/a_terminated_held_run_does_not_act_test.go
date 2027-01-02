@@ -234,10 +234,13 @@ func runTerminatedWhileSleeping(t *testing.T, o heldRunOptions) heldRunOutcome {
 			unmeasured = "UNMEASURED: the action committed after the wake"
 		}
 	}
+	// The wait is bounded from the wake, not from now. A run with no action finishes only after its guest wakes (created_at + sleepLongThenCallMs), and the asleep
+	// reading can come long before that, so a flat bound started here would leave the claim check, the call and the finalize write only what the asleep wait left over.
+	stopBound := max(10*time.Second, time.Until(wake)+postWakeBound)
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the execution never stopped (residency=%v; logs:\n%s)", residency, logs.String())
+	case <-time.After(stopBound):
+		t.Fatalf("the execution never stopped within %s (residency=%v; logs:\n%s)", stopBound.Round(time.Millisecond), residency, logs.String())
 	}
 	if unmeasured != "" {
 		t.Fatalf("%s (residency=%v, wake at created_at+%s, %s after created_at now); a failure of the check, not a finding about the engine\nworker logs:\n%s", unmeasured, residency, sleepLongThenCallMs*time.Millisecond, time.Since(claimed.CreatedAt).Round(time.Millisecond), logs.String())
@@ -269,6 +272,9 @@ const (
 	asleepBound = 20 * time.Second
 	// marginBeforeWake is the least time an action needs before the wake with residency on. Chosen, not measured: the checks after the action catch what it lets through.
 	marginBeforeWake = 500 * time.Millisecond
+	// postWakeBound is what the execution gets after the wake to finish: the claim check, the call to the service and the finalize write. Chosen, not measured; it
+	// only has to be far above their latency on a loaded shared database, because a run that is stuck is caught by it and a slow one is not failed.
+	postWakeBound = 10 * time.Second
 )
 
 // warmUpResidentSleep runs the fixture's SpinOnly entry to completion on w, which compiles the module into w's backend before the measured run exists. SpinOnly makes
