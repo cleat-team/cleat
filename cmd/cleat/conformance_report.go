@@ -356,7 +356,7 @@ func confReport(a confArgs, res *confResults, stdout, stderr io.Writer) int {
 	var tab *capabilitytags.Table
 	var err error
 	// overrideFailed reports a --registry or --tags table that did not load. The per-id
-	// report and every other check need that table, so none runs: the tool stops here.
+	// report needs that table, and the tool stops here, before any other check runs.
 	// A failing test the results parser already observed still outranks it (exit 1,
 	// as it does over every other check failure below); with none, it is exit 2.
 	overrideFailed := func(msg string) int {
