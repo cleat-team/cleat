@@ -109,9 +109,9 @@ func assertPromotable(t *testing.T, bar Bar) {
 // (cleat#5181) and the resumable wait is covered (cleat#5183). Python joined it when the plain wait was measured (cleat#5424), its last pending
 // row, so those two are asserted promotable here. TypeScript is tier 1 as well (tiers.yaml lists go, python and typescript), and it is still
 // blocked: its resumable wait has no arm, because it departs on the core timeout halves with an SDK-produced departure that tier 1 cannot carry as
-// a known failure (cleat#5437). Java and C# are blocked too, on a resumable or plain wait with no script-guest arm yet (cleat#5424). So the
-// control still has blocked SDKs to measure the fixtures against. The loop reads every required SDK, not only tier 1, so that a tier-2 or
-// component SDK that gets there is not asserted either way. The day the last of them is armed, this is the test to edit.
+// a known failure (cleat#5437). Java and Rust are blocked on the same pending resumable wait (cleat#5437, four known failures each), and C# left the
+// blocked set when cleat#5442 armed both waits. So the control still has blocked SDKs to measure the fixtures against. The loop reads every required
+// SDK, not only tier 1, so that a tier-2 or component SDK that gets there is not asserted either way. The day cleat#5437 lands, this is the test to edit.
 func TestPromotionBarRealTreeIsBlocked(t *testing.T) {
 	tree := promotionTree(t)
 	blocked := 0

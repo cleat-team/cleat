@@ -448,7 +448,7 @@ func TestArmImportsDropsExactlyTheNoArmIdentities(t *testing.T) {
 	if !all["cleat_child_workflow"] {
 		t.Error("ArmImports changed its argument")
 	}
-	// Java's only NoArm entries are the two plain waits (a permanent departure, cleat#5424), and none of cleat_wait_for_event is in this input; since
+	// Java's only NoArm entries are the two plain waits (a permanent departure, cleat#4539), and none of cleat_wait_for_event is in this input; since
 	// cleat#5210 gave it an arm for interrupt_requested (and cleat#5242 and #5243 for defer_phase and side_effect) nothing else is listed, so its
 	// import set comes back unchanged, cleat_interrupt_requested included.
 	in := map[string]bool{"cleat_log": true, "cleat_defer_phase": true, "cleat_side_effect": true, "cleat_interrupt_requested": true}
