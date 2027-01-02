@@ -152,6 +152,28 @@ public static partial class ConformanceScript
         throw new InvalidOperationException("cleat-hostcalls: argument " + name + " is not a number: " + raw.ToJsonString(Compact));
     }
 
+    /// <summary>
+    /// A timeout argument for a binding that takes a <c>long</c> (<c>WaitForEventMs</c>), passed through unchanged. It is not <see cref="Ms"/>,
+    /// which clamps a negative to 0 before the binding sees it, so the negative-timeout tuples would measure this guest and not the binding's
+    /// own <c>&lt;= 0 → 0</c>. It is not <see cref="Int"/> either: a JSON integer above <c>long.MaxValue</c> (the wrapped-timeout cases send
+    /// 2^63) would go through <c>(long)double</c>, whose result for an out-of-range value is not specified. C#'s public surface takes a
+    /// <c>long</c>, so "a value above any long" has one spelling there, <c>long.MaxValue</c>, and the binding's 100-year cap refuses it as
+    /// Python's refuses 2^63. An integer below <c>long.MinValue</c> saturates the other way. Anything that is not an integer is a guest error.
+    /// </summary>
+    private static long TimeoutMs(State state, JsonObject step, string name, long fallback)
+    {
+        var raw = Arg(state, step, name);
+        if (raw is null)
+            return fallback;
+        if (raw is JsonValue v && v.TryGetValue<long>(out var l))
+            return l;
+        var text = raw is JsonValue ? raw.ToJsonString(Compact) : "";
+        var digits = text.StartsWith('-') ? text[1..] : text;
+        if (digits.Length > 0 && digits.All(char.IsAsciiDigit))
+            return text.StartsWith('-') ? long.MinValue : long.MaxValue;
+        throw new InvalidOperationException("cleat-hostcalls: argument " + name + " is not an integer: " + raw.ToJsonString(Compact));
+    }
+
     /// <summary>A boolean argument (the <c>on</c> of <c>defer_phase</c>); a missing one is the fallback, and any other JSON type is a guest error.</summary>
     private static bool Bool(State state, JsonObject step, string name, bool fallback)
     {
