@@ -133,10 +133,6 @@ func runTerminatedWhileSleeping(t *testing.T, o heldRunOptions) heldRunOutcome {
 		t.Fatalf("DeployWorkflowDef: %v", err)
 	}
 	wfID := fmt.Sprintf("held-terminate-%d", time.Now().UnixNano())
-	if _, _, err := store.StartNewRun(ctx, wfID, defName, meta.WorkflowVersion,
-		json.RawMessage(`{"__entry_point":"SleepLongThenCall"}`), "", engine.DefaultTenantUUID, 0); err != nil {
-		t.Fatalf("StartNewRun: %v", err)
-	}
 
 	calls := &recordedCalls{}
 	var mu sync.Mutex
@@ -156,6 +152,10 @@ func runTerminatedWhileSleeping(t *testing.T, o heldRunOptions) heldRunOutcome {
 	w := newRealDeferPhaseWorker(t, db, store, logs)
 	w.id = "held-terminate-worker"
 	w.egress = &engine.EgressGuard{AllowLoopback: true, TenantOptional: func(context.Context) bool { return true }}
+	// cleat#4574: the module is compiled on this worker's backend BEFORE the measured run exists. The sleep's deadline is anchored to the row's created_at (see
+	// sleepLongThenCallMs), so a cold compile that ran after StartNewRun spent part of the 8 s before the guest could sleep, and under load the run was not asleep
+	// inside the wait that used to follow. The warm-up runs with residency still off, so it is never held and the measured run's hold is the only one in the set.
+	warmUpResidentSleep(t, ctx, store, w, defName, meta.WorkflowVersion)
 	if residency {
 		cfg := engine.DefaultResidencyConfig()
 		cfg.MaxRuns = 2
@@ -165,9 +165,21 @@ func runTerminatedWhileSleeping(t *testing.T, o heldRunOptions) heldRunOutcome {
 		}
 		w.resident = set
 	}
+	// The warm-up took a while, and this worker runs no heartbeat loop, so the seed heartbeatPresumedLost reads is re-set. The window is far larger than a warm-up
+	// (see reclaimAfter), so this removes a dependence on that arithmetic rather than fixing a failure.
+	w.lastHeartbeatOK.Store(time.Now().UnixNano())
+
+	if _, _, err := store.StartNewRun(ctx, wfID, defName, meta.WorkflowVersion,
+		json.RawMessage(`{"__entry_point":"SleepLongThenCall"}`), "", engine.DefaultTenantUUID, 0); err != nil {
+		t.Fatalf("StartNewRun: %v", err)
+	}
+	// A run left claimable would be picked up by whichever test next claims from this shared database, so it is settled on every exit path.
+	t.Cleanup(func() { terminateIfClaimable(ctx, realStore, wfID) })
 
 	claimed := claimOne(t, ctx, store, w.id, wfID)
 	w.inflight.Store(wfID, claimed)
+	// The instant the guest's sleep ends: the worker seeds the guest's clock with created_at, in milliseconds.
+	wake := time.UnixMilli(claimed.CreatedAt.UnixMilli()).Add(sleepLongThenCallMs * time.Millisecond)
 
 	done := make(chan struct{})
 	go func() {
@@ -176,51 +188,59 @@ func runTerminatedWhileSleeping(t *testing.T, o heldRunOptions) heldRunOutcome {
 	}()
 
 	out := heldRunOutcome{}
-	// Both scenarios are settled DURING the sleep, the same way. Residency on, the run is in the resident set. Residency off the run is a suspended row: the
-	// worker re-claims its own suspended run within the same executeWorkflow call (a suspend makes this worker claim it again milliseconds later), so the
-	// execution does NOT return at the sleep, and settling after it returns would settle a finished run, which this test did on its first attempt.
-	deadline := time.Now().Add(5 * time.Second)
-	sleeping := func() bool {
-		if residency {
-			return w.resident.Len() > 0
-		}
-		st := statusOf(t, ctx, store, wfID)
-		return st != "running" && st != "done"
-	}
-	for !sleeping() && time.Now().Before(deadline) {
-		select {
-		case <-done:
-			deadline = time.Now() // the run ended without ever sleeping
-		case <-time.After(2 * time.Millisecond):
-		}
-	}
-	out.heldAtTerminate = sleeping()
-	if residency {
-		out.statusAtSettle = "held"
-	} else {
-		out.statusAtSettle = statusOf(t, ctx, store, wfID)
+	// Both scenarios are settled DURING the sleep, the same way. Residency on, the run is in the resident set. Residency off it is a suspended row: status ready with a
+	// wake in the future (measured 2027-01-01: the execution returns at the suspension and nothing re-claims the row before its wake, because this harness runs no dispatch
+	// loop).
+	asleep, status := waitUntilAsleep(t, ctx, store, w, wfID, done, asleepBound)
+	out.heldAtTerminate = asleep
+	out.statusAtSettle = status
+	t.Logf("asleep = %v (residency=%v, status %q) %s after created_at", asleep, residency, status, time.Since(claimed.CreatedAt).Round(time.Millisecond))
+	if !asleep {
+		stopAndFail(t, ctx, realStore, w, wfID, done, logs, fmt.Sprintf("UNMEASURED: the run was not asleep (residency=%v, status %q, %s after created_at) when its execution ended or the %s wait from the claim ran out; this is a failure of the check, not a finding about the engine", residency, status, time.Since(claimed.CreatedAt).Round(time.Millisecond), asleepBound))
 	}
 
+	// With residency on, an action has to land BEFORE the wake: after it the held guest has woken, passed its claim check and made its call, and what is measured is
+	// a run that finished. The actions are skipped (and the case reported UNMEASURED once the execution has stopped) when the margin is gone, and the verdicts below
+	// are flags so that nothing fails while the execution can still run (a Fatalf runs the cleanups, and the backend closes before the worker's context is cancelled).
+	acts := residency && (o.settle != nil || o.storeDownAtWake || o.replacedAtHold)
+	var unmeasured string
 	settledAt := time.Now()
-	if o.storeDownAtWake {
-		flaky.fail.Store(true)
-	}
-	if o.settle != nil {
-		if err := o.settle(ctx, store, wfID); err != nil {
-			t.Fatalf("settling the run (residency=%v, status before: %s): %v\nworker logs:\n%s", residency, out.statusAtSettle, err, logs.String())
+	if acts && time.Until(wake) < marginBeforeWake {
+		unmeasured = fmt.Sprintf("UNMEASURED: the margin to the wake was gone before the action (%s left; need %s)", time.Until(wake).Round(time.Millisecond), marginBeforeWake)
+	} else {
+		if o.storeDownAtWake {
+			flaky.fail.Store(true)
 		}
-	}
-	if o.replacedAtHold {
-		registerInflightExecution(w, wfID, defName, claimed.Generation+1)
-	}
-	if o.heartbeatRightAfter {
-		// The ticker firing straight after the settle, which is the best case: the fenced heartbeat sees the lease's generation move and fences the run (setup.go).
-		w.heartbeatAndFenceInFlight()
+		if o.settle != nil {
+			if err := o.settle(ctx, store, wfID); err != nil {
+				if acts && !time.Now().Before(wake) {
+					// TerminateWorkflow and CancelWorkflow refuse a settled run, and a run that woke, passed its claim check and finished before the settle committed is one.
+					unmeasured = fmt.Sprintf("UNMEASURED: the settle was refused after the wake (status %s): %v", statusOf(t, ctx, store, wfID), err)
+				} else {
+					stopAndFail(t, ctx, realStore, w, wfID, done, logs, fmt.Sprintf("settling the run (residency=%v, status before: %s): %v", residency, out.statusAtSettle, err))
+				}
+			}
+		}
+		if o.replacedAtHold {
+			registerInflightExecution(w, wfID, defName, claimed.Generation+1)
+		}
+		if o.heartbeatRightAfter {
+			// The ticker firing straight after the settle, which is the best case: the fenced heartbeat sees the lease's generation move and fences the run (setup.go).
+			w.heartbeatAndFenceInFlight()
+		}
+		// The clock is read after the action returns, not when it committed, so a settle that committed just before the wake and returned just after is reported here
+		// too. That errs towards UNMEASURED and never towards a false pass.
+		if acts && unmeasured == "" && !time.Now().Before(wake) {
+			unmeasured = "UNMEASURED: the action committed after the wake"
+		}
 	}
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatalf("the execution never stopped (residency=%v; logs:\n%s)", residency, logs.String())
+	}
+	if unmeasured != "" {
+		t.Fatalf("%s (residency=%v, wake at created_at+%s, %s after created_at now); a failure of the check, not a finding about the engine\nworker logs:\n%s", unmeasured, residency, sleepLongThenCallMs*time.Millisecond, time.Since(claimed.CreatedAt).Round(time.Millisecond), logs.String())
 	}
 	out.timeToEviction = time.Since(settledAt)
 	// Give a late call a moment to arrive; the held run's timer fires up to 8 s after the sleep began.
@@ -238,6 +258,107 @@ func runTerminatedWhileSleeping(t *testing.T, o heldRunOptions) heldRunOutcome {
 	out.generationAtEnd = generationOf(t, ctx, db, wfID)
 	out.generationAtClaim = claimed.Generation
 	return out
+}
+
+const (
+	// sleepLongThenCallMs is the sleep in testdata/residentsleep's SleepLongThenCall. Its deadline is created_at + this (the worker seeds the guest's clock with the row's
+	// created_at, cmd/cleat-worker/setup.go WithWorkflowStartTime), so it counts from StartNewRun and not from the claim: measured 2027-01-01, next_wake_at - created_at = 7.9993 s.
+	sleepLongThenCallMs = 8000
+	// asleepBound bounds the wait for the run to be asleep, measured from the claim. A run that is not asleep by its wake never will be, and `done` ends that wait early,
+	// so the bound only catches an execution that hangs. It follows the query-state test's wait for the same state.
+	asleepBound = 20 * time.Second
+	// marginBeforeWake is the least time an action needs before the wake with residency on. Chosen, not measured: the checks after the action catch what it lets through.
+	marginBeforeWake = 500 * time.Millisecond
+)
+
+// warmUpResidentSleep runs the fixture's SpinOnly entry to completion on w, which compiles the module into w's backend before the measured run exists. SpinOnly makes
+// no outbound call, so the service's call record stays clean. Its goroutine has finished before this returns, or the test has failed after stopping it.
+func warmUpResidentSleep(t *testing.T, ctx context.Context, store engine.WorkflowStore, w *Worker, defName string, version int) {
+	t.Helper()
+	warmID := fmt.Sprintf("held-terminate-warm-%d", time.Now().UnixNano())
+	if _, _, err := store.StartNewRun(ctx, warmID, defName, version, json.RawMessage(`{"__entry_point":"SpinOnly"}`), "", engine.DefaultTenantUUID, 0); err != nil {
+		t.Fatalf("StartNewRun (warm-up): %v", err)
+	}
+	t.Cleanup(func() { terminateIfClaimable(ctx, store, warmID) })
+	warm := claimOne(t, ctx, store, w.id, warmID)
+	w.inflight.Store(warmID, warm)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runExecuteWorkflow(w, warm)
+	}()
+	select {
+	case <-done:
+	case <-time.After(60 * time.Second):
+		stopAndFail(t, ctx, store, w, warmID, done, nil, "UNMEASURED: the warm-up run did not finish in 60s; a failure of the check, not a finding about the engine")
+	}
+	if st := statusOf(t, ctx, store, warmID); st != "done" {
+		t.Fatalf("UNMEASURED: the warm-up run ended %q, not \"done\"; a failure of the check, not a finding about the engine", st)
+	}
+}
+
+// waitUntilAsleep waits for the run to be asleep in the way the scenario puts it asleep and returns the status it saw in the SAME read that decided: held in the
+// resident set (residency on), or a suspended row, status "ready" with a wake still ahead (residency off). It stops at the first asleep reading, when `done` closes
+// (after one last read), or after bound.
+//
+// The goroutine that closes `done` is still running when this returns. Callers that fail must go through stopAndFail first.
+func waitUntilAsleep(t *testing.T, ctx context.Context, store engine.WorkflowStore, w *Worker, wfID string, done <-chan struct{}, bound time.Duration) (bool, string) {
+	t.Helper()
+	read := func() (bool, string) {
+		if w.resident != nil {
+			return w.resident.Len() > 0, "held"
+		}
+		wf, err := store.GetWorkflowByID(ctx, wfID)
+		if err != nil || wf == nil {
+			return false, fmt.Sprintf("unreadable (%v)", err)
+		}
+		return wf.Status == "ready" && wf.NextWakeAt.After(time.Now()), wf.Status
+	}
+	deadline := time.Now().Add(bound)
+	for {
+		if asleep, status := read(); asleep {
+			return true, status
+		} else if !time.Now().Before(deadline) {
+			return false, status
+		}
+		select {
+		case <-done:
+			return read() // the run ended; this is the last reading there will be
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+}
+
+// stopAndFail fails the test once the execution of wfID can no longer run. t.Fatalf runs the cleanups, and the backend closes before the worker's context is
+// cancelled, so failing under a live guest closes the engine beneath it. It settles the run, fences the execution and waits for done; if done never closes, the
+// message says so.
+func stopAndFail(t *testing.T, ctx context.Context, store engine.WorkflowStore, w *Worker, wfID string, done <-chan struct{}, logs *syncBuffer, msg string) {
+	t.Helper()
+	_ = store.TerminateWorkflow(ctx, wfID, "held-run test stopping after an unestablished precondition")
+	w.heartbeatAndFenceInFlight()
+	stopped := "the execution had stopped"
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		stopped = "the execution was still running after 10s"
+	}
+	tail := ""
+	if logs != nil {
+		tail = "\nworker logs:\n" + logs.String()
+	}
+	t.Fatalf("%s (%s)%s", msg, stopped, tail)
+}
+
+// terminateIfClaimable settles a run a failed or early-exiting test left claimable.
+func terminateIfClaimable(ctx context.Context, store engine.WorkflowStore, id string) {
+	wf, err := store.GetWorkflowByID(ctx, id)
+	if err != nil || wf == nil {
+		return
+	}
+	switch wf.Status {
+	case "ready", "running", "terminating":
+		_ = store.TerminateWorkflow(ctx, id, "held-run test cleanup")
+	}
 }
 
 func generationOf(t *testing.T, ctx context.Context, db *sql.DB, id string) int64 {
