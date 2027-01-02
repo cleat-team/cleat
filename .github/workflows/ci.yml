@@ -4162,6 +4162,41 @@ jobs:
             -run '^TestARealPostgresDockerPauseDoesNotLetAnIdleWorkerReclaimALiveRun$' \
             ./cmd/cleat-worker/... 2>&1 | tee docker-pause-report.txt
 
+      # THE !cgo WORKER TESTS (cleat#3817). cmd/cleat-worker/verify_backend_nocgo_test.go
+      # is `//go:build !cgo`, and every other `go test` in this workflow runs
+      # with cgo on (and `-race`), so without this step those tests run in no
+      # job at all. The second one, TestAWorkerWithoutWasmtimeRefusesAndSaysWhatToDo,
+      # is the only test of the refusal a person sees after `go install` on a
+      # machine with no C compiler.
+      #
+      # `ok` IS NOT TRUSTED. A `-run` that matches nothing prints
+      # `ok ... [no tests to run]` and exits 0, and so does a tree where the
+      # `!cgo` build tag excludes the file. So the step reads the `-v` output
+      # and requires `--- PASS: <name> (` for EACH name, not a count: a count
+      # of two is met by two lines for one name, or by a third test while a
+      # named one is missing. The `(` stops a prefix match. Inline rather than a
+      # script because it is three lines and the `Run tests` step above already
+      # asserts inline; a scripts/ file would bring a mode bit, a self-test and
+      # check-workflow-invoked-executables.py for no gain.
+      #
+      # `set -o pipefail` for the reason `Run tests` gives: without it `tee`
+      # supplies the exit status. `-count=1` so a cached result cannot stand
+      # for a run (setup-go restores GOCACHE). No `-race`: on the linux runner
+      # `-race` needs cgo, which this step turns off.
+      #
+      # THE GATE IS TIED TO THE SHARD MATRIX ABOVE. cmd/cleat-worker is on the
+      # `rest` leg, shard 2, so that is where this runs; re-sharding the matrix
+      # must move this `if:` (and the GAP2 steps') or the step will skip
+      # silently and the job will stay green.
+      - name: Run the !cgo worker tests (cleat#3817)
+        if: matrix.leg == 'rest' && matrix.shard == 2
+        run: |
+          set -o pipefail
+          CGO_ENABLED=0 go test ./cmd/cleat-worker/ -count=1 -run '^(TestVerifyBackendFailsWithoutCGO|TestAWorkerWithoutWasmtimeRefusesAndSaysWhatToDo)$' -v 2>&1 | tee nocgo-worker-tests.txt
+          for t in TestVerifyBackendFailsWithoutCGO TestAWorkerWithoutWasmtimeRefusesAndSaysWhatToDo; do
+            grep -qE "^--- PASS: $t \(" nocgo-worker-tests.txt || { echo "::error::$t did not reach --- PASS -- see the go test output above" >&2; exit 1; }
+          done
+
       # The artifact is how the aggregate job sees this leg at all, so it
       # uploads on failure too. `packages.txt` is not diagnostic -- it is the
       # claim the aggregate checks, so a leg that died before writing it must
