@@ -138,7 +138,6 @@ for (const [abi, camel] of lines) {
     continue;
   }
   if (sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym); // `export { impl as lateScope }`: the alias has no Value flag
-  if (sym.flags === 0) continue; // the checker's unknown symbol: the target could not be resolved
   if (!(sym.flags & ts.SymbolFlags.Value)) { found.push(head + ", but " + base + ' exports "' + camel + '" only as a type'); continue; }
   const type = checker.getTypeOfSymbol(sym);
   if (type.getCallSignatures().length) continue;
@@ -153,9 +152,8 @@ case "$rc" in
   *) unmeasured "the entry-export check could not run (exit $rc, see above)" ;;
 esac
 
-
-# The plugin, and WHICH plugin (cleat#3897). Only CLEAT_SHIMS_OFF and CLEAT_FAULT change the plugin itself (the crate reads them with
-# option_env!); the other switches below are esbuild defines. A build that sets either is a red control, and its plugin must never be
+# The plugin, and WHICH plugin (cleat#3897). CLEAT_SHIMS_OFF and CLEAT_FAULT are the two the plugin crate reads with option_env!, so they are what
+# this script keys the plugin on; the other switches below are esbuild defines (RUSTFLAGS and build.rs inputs are not part of the key). A build that sets either is a red control, and its plugin must never be
 # the file an ordinary build reuses: a shipped build keeps `$W/cleat-plugin.wasm`, a control build gets `$W/cleat-plugin.control-<k>.wasm`,
 # <k> naming the variant. Beside each managed file, `<file>.variant` records which variant it was built as, and the file is rebuilt when
 # that is not the variant asked for, so a file left by a build before this existed (no stamp), or by an interrupted one, is never trusted.
@@ -172,9 +170,11 @@ PY
   vk=${vout%% *}; variant_id=${vout#* }
 fi
 plugin_state=supplied
+variant_shown=$variant_id
 if [ -n "${PLUGIN:-}" ]; then
   [ -z "$vk" ] || unmeasured "PLUGIN is set, so it is used as is and CLEAT_SHIMS_OFF / CLEAT_FAULT cannot reach it: unset PLUGIN, or the switch"
   [ -f "$PLUGIN" ] || unmeasured "PLUGIN=$PLUGIN is not a file"
+  variant_shown=unknown   # this script did not build it and cannot tell which variant it is
 else
   PLUGIN=$W/cleat-plugin.wasm
   [ -z "$vk" ] || PLUGIN=$W/cleat-plugin.control-$vk.wasm
@@ -198,7 +198,7 @@ else
     printf '%s\n' "$variant_id" > "$stamp"
   fi
 fi
-echo "plugin: $PLUGIN ($variant_id; $plugin_state)"
+echo "plugin: $PLUGIN ($variant_shown; $plugin_state)"
 if [ ! -x "$LINK_DIR/target/release/cleat-js-link" ]; then
   ( cd "$LINK_DIR" && cargo build --locked --release ) || unmeasured "building crates/cleat-js-link failed"
 fi

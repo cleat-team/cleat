@@ -119,6 +119,7 @@ func TestTypeScriptBuildAcceptsEveryWayOfExportingACallableEntry(t *testing.T) {
 		{"typedstar", map[string]string{"main.ts": "export * from \"./impl\";\n", "impl.ts": typedImpl}, ""},
 		{"any", map[string]string{"main.ts": sdkImport + "export const lateScope: any = workflow(async () => 1);\n"}, ""},
 		{"untypedstar", map[string]string{"main.ts": "export * from \"./impl.js\";\n", "impl.js": untypedImpl}, "./impl.js"},
+		{"namedreexport", map[string]string{"main.ts": "export { lateScope } from \"./impl.js\";\n", "impl.js": untypedImpl}, ""},
 		{"nestedstar", map[string]string{"main.ts": "export * from \"./mid\";\n", "mid.ts": "export * from \"./impl.js\";\nexport const other = 1;\n", "impl.js": untypedImpl}, "./impl.js"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -213,6 +214,12 @@ func TestTypeScriptAControlPluginBuildNeverReachesAnOrdinaryBuild(t *testing.T) 
 	work := filepath.Join(root, "packages", "cleat-ts", ".work")
 	shipped := filepath.Join(work, "cleat-plugin.wasm")
 	control := []string{"CLEAT_SHIMS_OFF=nativepoll"}
+	t.Cleanup(func() { // removeWork does not reach the control plugin files
+		m, _ := filepath.Glob(filepath.Join(work, "cleat-plugin.control-*"))
+		for _, f := range m {
+			_ = os.Remove(f)
+		}
+	})
 	last := time.Now()
 	lap := func(step string) { // what each build cost, read with -v: a plugin compile is the expensive part of this test
 		t.Logf("%s took %s", step, time.Since(last).Round(time.Second))
@@ -266,6 +273,7 @@ func TestTypeScriptAControlPluginBuildNeverReachesAnOrdinaryBuild(t *testing.T) 
 
 	lap("s4")
 	// s5: a control plugin on the shipped path with no stamp, as a developer's tree is after the defect.
+	planted := sha(t, cPath) // what is put on the shipped path; a rebuild of the control file need not be byte-identical to c
 	copyFile(t, cPath, shipped)
 	_ = os.Remove(shipped + ".variant")
 	s5 := guardBuild(t, root, src, "late_scope")
@@ -274,8 +282,8 @@ func TestTypeScriptAControlPluginBuildNeverReachesAnOrdinaryBuild(t *testing.T) 
 	}
 	lap("s5")
 	got := pinOf(t, s5)
-	if got == c {
-		t.Errorf("s5: an ordinary build reused the control plugin %s planted on the shipped path", c)
+	if got == planted || got == c {
+		t.Errorf("s5: an ordinary build reused the control plugin %s planted on the shipped path", planted)
 	}
 	if got != sha(t, shipped) {
 		t.Errorf("s5: the module carries %s but the shipped file is %s", got, sha(t, shipped))
@@ -302,7 +310,22 @@ func TestTypeScriptASuppliedPluginIsUsedAsIs(t *testing.T) {
 	}
 	supplied := filepath.Join(t.TempDir(), "supplied.wasm")
 	copyFile(t, shipped, supplied)
+	// A valid wasm custom section ("x", one byte) appended, so the supplied file is NOT the shipped plugin: a build that used the
+	// shipped one instead would carry a different hash in its module.
+	f, err := os.OpenFile(supplied, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte{0x00, 0x03, 0x01, 'x', 0x00}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 	before := sha(t, supplied)
+	if before == sha(t, shipped) {
+		t.Fatal("the supplied plugin is the shipped one: this test cannot tell which was used")
+	}
 
 	a := guardBuild(t, root, src, "late_scope", "PLUGIN="+supplied, "CLEAT_SHIMS_OFF=nativepoll")
 	if a.exit != 2 || !strings.Contains(a.output, "PLUGIN") || !strings.Contains(a.output, "CLEAT_SHIMS_OFF") || !strings.Contains(a.output, "UNMEASURED") {
