@@ -77,6 +77,10 @@ func TestReplayUnderOriginalKey_StatusCodeDecidesTheOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotPath, gotKey, gotBody string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !isServiceCall(r) {
+					http.NotFound(w, r)
+					return
+				}
 				gotPath = r.URL.Path
 				gotKey = r.Header.Get("Idempotency-Key")
 				buf, _ := io.ReadAll(r.Body)
@@ -97,6 +101,7 @@ func TestReplayUnderOriginalKey_StatusCodeDecidesTheOutcome(t *testing.T) {
 			}
 
 			resp, outcome, err := c.ReplayUnderOriginalKey(context.Background(), "payment", "charge", `{"amount":100}`, "key-abc")
+			sendStrays(t, srv.URL)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr = %v", err, tc.wantErr)
 			}
@@ -126,7 +131,11 @@ func TestReplayUnderOriginalKey_StatusCodeDecidesTheOutcome(t *testing.T) {
 // answers for an operation --idempotency-key-ops named.
 func TestReplayUnderOriginalKey_UnconfiguredOperationCannotSay(t *testing.T) {
 	var reached bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isServiceCall(r) {
+			http.NotFound(w, r)
+			return
+		}
 		reached = true
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -143,6 +152,7 @@ func TestReplayUnderOriginalKey_UnconfiguredOperationCannotSay(t *testing.T) {
 	}
 
 	resp, outcome, err := c.ReplayUnderOriginalKey(context.Background(), "payment", "refund", "{}", "key-abc")
+	sendStrays(t, srv.URL)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

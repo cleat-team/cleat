@@ -107,6 +107,12 @@ func TestIdempotencyKeyReplayEndToEnd_ResolvesACrashedCall(t *testing.T) {
 	unblock := func() { unblockOnce.Do(func() { close(unblockCharge) }) }
 
 	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isServiceCall(r) {
+			// Not a service call: a stray client on this ephemeral port
+			// (cleat#3711, cleat#3739). Answer it without recording it.
+			http.NotFound(w, r)
+			return
+		}
 		op := strings.TrimPrefix(r.URL.Path, "/call/")
 		key := r.Header.Get("Idempotency-Key")
 		calls.add(op, key)
@@ -230,6 +236,7 @@ func TestIdempotencyKeyReplayEndToEnd_ResolvesACrashedCall(t *testing.T) {
 		t.Fatalf("status after worker B's run = %q, want \"done\" (logs:\n%s)", got, logsB.String())
 	}
 
+	sendStrays(t, svc.URL)
 	chargeKeys := calls.keysForOp("billing/charge")
 	if len(chargeKeys) < 2 {
 		t.Fatalf("billing/charge was called %d times, want at least 2 (the orphaned original plus "+

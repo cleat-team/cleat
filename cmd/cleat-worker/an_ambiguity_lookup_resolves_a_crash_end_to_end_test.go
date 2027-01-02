@@ -194,6 +194,12 @@ func testAmbiguityLookupEndToEnd(t *testing.T, caseName string, lookupStatus int
 	chargedKeys := map[string]bool{}
 
 	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isServiceCall(r) {
+			// Not a service call: a stray client on this ephemeral port
+			// (cleat#3711, cleat#3739). Answer it without recording it.
+			http.NotFound(w, r)
+			return
+		}
 		op := strings.TrimPrefix(r.URL.Path, "/call/")
 		key := r.Header.Get("Idempotency-Key")
 		calls.add(op, key)
@@ -325,6 +331,7 @@ func testAmbiguityLookupEndToEnd(t *testing.T, caseName string, lookupStatus int
 	if got := statusOf(t, ctx, store, wfID); got != wantStatus {
 		t.Fatalf("status after worker B's run = %q, want %q (logs:\n%s)", got, wantStatus, logsB.String())
 	}
+	sendStrays(t, svc.URL)
 	if !calls.countOpAtLeast("billing/get_by_key", 1) {
 		t.Fatalf("the lookup operation was never called, so this test exercised no resolver at all (logs:\n%s)", logsB.String())
 	}

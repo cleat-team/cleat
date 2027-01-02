@@ -34,12 +34,23 @@ import (
 // real listener. Nothing in this file can pass because a type implements an
 // interface.
 
+// fetchOwnPath is the one path these tests fetch. A guest supplies the URL of
+// an http.fetch, so there is no /call/ route to recognise a test's own request
+// by; the marker path does that job instead.
+const fetchOwnPath = "/fetch-own"
+
 // fetchCapture runs an httptest server and records the Idempotency-Key of each
-// request it receives.
+// request it receives at fetchOwnPath. Any other arrival -- a stray client that
+// found the ephemeral port (cleat#3711, cleat#3739) -- is answered 404 and is
+// not recorded, so it cannot change the count the tests assert on.
 func fetchCapture(t *testing.T) (*httptest.Server, *[]string) {
 	t.Helper()
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != fetchOwnPath {
+			http.NotFound(w, r)
+			return
+		}
 		seen = append(seen, r.Header.Get("Idempotency-Key"))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
@@ -70,10 +81,11 @@ func TestTheIdempotencyKeyReachesTheRequest(t *testing.T) {
 
 	const key = "MFRGGZDFMZTWQ2LK"
 	if _, err := c.call(context.Background(), "http", "fetch",
-		fetchRequestJSON(t, srv.URL, nil), key); err != nil {
+		fetchRequestJSON(t, srv.URL+fetchOwnPath, nil), key); err != nil {
 		t.Fatalf("http.fetch failed: %v", err)
 	}
 
+	sendStrays(t, srv.URL)
 	if len(*seen) != 1 {
 		t.Fatalf("UNMEASURED: the server received %d requests, want 1. Nothing was observed, "+
 			"so a passing assertion below would be about nothing.", len(*seen))
@@ -104,11 +116,12 @@ func TestTheIdempotencyKeyIsIdenticalOnReplay(t *testing.T) {
 	key := engine.DurableCallIdempotencyKey("wf-1", "run-1", 7)
 	for i := 0; i < 2; i++ {
 		if _, err := c.call(context.Background(), "http", "fetch",
-			fetchRequestJSON(t, srv.URL, nil), key); err != nil {
+			fetchRequestJSON(t, srv.URL+fetchOwnPath, nil), key); err != nil {
 			t.Fatalf("attempt %d failed: %v", i+1, err)
 		}
 	}
 
+	sendStrays(t, srv.URL)
 	if len(*seen) != 2 {
 		t.Fatalf("UNMEASURED: the server received %d requests, want 2.", len(*seen))
 	}
@@ -135,11 +148,12 @@ func TestAGuestSetIdempotencyKeyIsNotOverwritten(t *testing.T) {
 	const guestKey = "guest-chose-this"
 	const engineKey = "engine-derived-key"
 	if _, err := c.call(context.Background(), "http", "fetch",
-		fetchRequestJSON(t, srv.URL, map[string]string{"Idempotency-Key": guestKey}),
+		fetchRequestJSON(t, srv.URL+fetchOwnPath, map[string]string{"Idempotency-Key": guestKey}),
 		engineKey); err != nil {
 		t.Fatalf("http.fetch failed: %v", err)
 	}
 
+	sendStrays(t, srv.URL)
 	if len(*seen) != 1 {
 		t.Fatalf("UNMEASURED: the server received %d requests, want 1.", len(*seen))
 	}
@@ -162,11 +176,12 @@ func TestAnEmptyGuestKeyTakesTheEnginesKey(t *testing.T) {
 
 	const engineKey = "engine-derived-key"
 	if _, err := c.call(context.Background(), "http", "fetch",
-		fetchRequestJSON(t, srv.URL, map[string]string{"Idempotency-Key": ""}),
+		fetchRequestJSON(t, srv.URL+fetchOwnPath, map[string]string{"Idempotency-Key": ""}),
 		engineKey); err != nil {
 		t.Fatalf("http.fetch failed: %v", err)
 	}
 
+	sendStrays(t, srv.URL)
 	if len(*seen) != 1 {
 		t.Fatalf("UNMEASURED: the server received %d requests, want 1.", len(*seen))
 	}
