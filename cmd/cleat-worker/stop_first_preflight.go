@@ -131,7 +131,7 @@ func whereSuffix(where string) string {
 // carries no zone, so an age computed here could be hours wrong.
 func refusalMessage(pending []pendingStopFirst, live []engine.WorkerRegistration, window time.Duration) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "refusing to migrate: %d stop-first migration(s) are pending and %d worker(s) have heartbeated within --live-worker-window=%s.\n",
+	fmt.Fprintf(&b, "%d stop-first migration(s) are pending and %d worker(s) have heartbeated within --live-worker-window=%s.\n",
 		len(pending), len(live), window)
 	b.WriteString("Pending stop-first migration(s) -- the previous release's workers cannot run against them:\n")
 	for _, p := range pending {
