@@ -83,6 +83,90 @@
           "observed": "wait_for_event: no event for conformance/claim within 0ms"
         }
       ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-wait-for-event-resumable",
+      "case": "wfer/negative-timeout-core",
+      "mode": "fresh",
+      "issue": 5437,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`0 wait_for_event_resumable code=2` where the sequence has `close 0`"
+        },
+        {
+          "assertion": "outcome@0.text",
+          "observed": "wait_for_event: no event for conformance/claim within -1ms"
+        },
+        {
+          "assertion": "effects.plugin",
+          "observed": "boundary plugin has 1 access the case did not name"
+        },
+        {
+          "assertion": "effects.update",
+          "observed": "boundary update has 1 access the case did not name"
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-wait-for-event-resumable",
+      "case": "wfer/negative-timeout-core",
+      "mode": "replay",
+      "issue": 5437,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`0 wait_for_event_resumable code=2` where the sequence has `close 0`"
+        },
+        {
+          "assertion": "outcome@0.text",
+          "observed": "wait_for_event: no event for conformance/claim within -1ms"
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-wait-for-event-resumable",
+      "case": "wfer/zero-timeout-core",
+      "mode": "fresh",
+      "issue": 5437,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`0 wait_for_event_resumable code=2` where the sequence has `close 0`"
+        },
+        {
+          "assertion": "outcome@0.text",
+          "observed": "wait_for_event: no event for conformance/claim within 0ms"
+        },
+        {
+          "assertion": "effects.plugin",
+          "observed": "boundary plugin has 1 access the case did not name"
+        },
+        {
+          "assertion": "effects.update",
+          "observed": "boundary update has 1 access the case did not name"
+        }
+      ]
+    },
+    {
+      "sdk": "java",
+      "call": "durable-wait-for-event-resumable",
+      "case": "wfer/zero-timeout-core",
+      "mode": "replay",
+      "issue": 5437,
+      "departures": [
+        {
+          "assertion": "trace",
+          "observed": "`0 wait_for_event_resumable code=2` where the sequence has `close 0`"
+        },
+        {
+          "assertion": "outcome@0.text",
+          "observed": "wait_for_event: no event for conformance/claim within 0ms"
+        }
+      ]
     }
   ]
 }

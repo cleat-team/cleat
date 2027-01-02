@@ -35,8 +35,10 @@ import java.util.Map;
  * <p>{@code interrupt_requested} calls the public {@code HostCalls.interruptRequested} (cleat#5210), which binds
  * {@code cleat_interrupt_requested}; it is no longer an unsupported step. {@code defer_phase}
  * calls the public {@code HostCalls.deferPhase}, never the static {@code HostCalls.setDeferPhase} that the SDK's own drain makes
- * (cleat#5242), and {@code side_effect} calls the direct write {@code HostCalls.sideEffect(String)} (cleat#5243). {@code wait_for_event} and
- * {@code wait_for_event_resumable} have no arm because their call-table rows' cases are pending (cleat#5181, cleat#5183).
+ * (cleat#5242), and {@code side_effect} calls the direct write {@code HostCalls.sideEffect(String)} (cleat#5243). {@code wait_for_event_resumable} calls
+ * the public {@code HostCalls.waitForEventMs}, which dispatches pending updates before its first call and after each
+ * "still waiting" answer (code 9). {@code wait_for_event} has no arm: the binding never dispatches the plain import
+ * (cleat#4539), so that identity is a permanent departure.
  *
  * <p>The guest matches error text in exactly one place: {@code poll_signal}. The binding reports "no such signal pending" as a
  * {@link CleatResult} error whose text is {@code "signal not found: " + name}, so that one error is the step's {@code not_found}
@@ -426,6 +428,9 @@ public final class ScriptGuest {
                 return document(h.listCrons());
             case "plugin_call":
                 return document(h.pluginCall(str(st, step, "plugin", ""), str(st, step, "function", ""), str(st, step, "input", "")));
+            case "wait_for_event_resumable":
+                return document(h.waitForEventMs(str(st, step, "plugin", ""), str(st, step, "function", ""), str(st, step, "input", ""),
+                        strings(st, step, "names"), num(st, step, "timeout_ms", 0)));
             case "plugin_call_streaming":
                 return document(h.pluginCallStreaming(str(st, step, "plugin", ""), str(st, step, "function", ""), str(st, step, "input", "")));
             case "sleep":

@@ -200,6 +200,7 @@ var OpTable = map[string][]OpRow{
 		{Op: "await_all_children", Method: "awaitAllChildren"},
 		{Op: "await_any_child", Method: "awaitAnyChild"},
 		{Op: "await_promise", Method: "awaitPromiseMs"},
+		{Op: "wait_for_event_resumable", Method: "waitForEventMs"},
 		{Op: "continue_as_new", Method: "continueAsNew"},
 		{Op: "continue_as_new_versioned", Method: "continueAsNewVersioned"},
 		{Op: "set_scope", Method: "setScope"},
