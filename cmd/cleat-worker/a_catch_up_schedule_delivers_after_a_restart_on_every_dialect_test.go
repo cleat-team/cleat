@@ -319,6 +319,11 @@ func runCatchUpAfterRestart(t *testing.T, c deployDialect, bin string, wasmBytes
 	var order []string
 	var skipAdvancedAt time.Time
 	var skipNext time.Time
+	var skipMovedAt time.Time
+	// skipMoveBound is how long after the logged tick the row may be first seen moved. The schedule loop ticks every 15 s, so a claim that failed on
+	// the logged tick and was redone by the next one lands about 15 s later and must fail the control; a claim that committed on the logged tick is seen
+	// within a poll or two. 5 s separates them with a wide margin on both sides.
+	const skipMoveBound = 5 * time.Second
 	observe := func() {
 		for _, l := range parseCatchUpLog(b.out.String()) {
 			switch {
@@ -343,9 +348,13 @@ func runCatchUpAfterRestart(t *testing.T, c deployDialect, bin string, wasmBytes
 		// The control: read the skip schedule's next_run_at right after the tick that advanced it, not at the end of the run. The worker logs the
 		// "misfire policy is skip" line BEFORE it calls ClaimDueSchedule (setup.go), so a read made the moment the line appears can still see the old,
 		// past instant. Keep re-reading, on every observe(), until the row has moved past the logged tick; the row is then read within one 100 ms poll of the
-		// advance. If it never moves, the last value read is what the assertion reports.
+		// advance. If it never moves, the last value read is what the assertion reports. The time the move is first seen is kept and bounded
+		// by skipMoveBound in the assertion, so a tick-1 claim that failed and was redone by tick 2 (15 s later) is not read as "right then".
 		if !skipAdvancedAt.IsZero() && !skipNext.After(skipAdvancedAt) {
 			skipNext = schedules(b)[skip].NextRunAt
+			if skipNext.After(skipAdvancedAt) {
+				skipMovedAt = time.Now()
+			}
 		}
 		for _, id := range order {
 			f := firings[id]
@@ -393,7 +402,7 @@ func runCatchUpAfterRestart(t *testing.T, c deployDialect, bin string, wasmBytes
 		fmt.Fprintf(table, "  firing %d run=%s scheduled_at=%s\n    F=%s  D=%s  C=%s  (D-F=%s, C-D=%s)  first-seen-by-API R=%s\n", i+1, id, f.scheduledAt,
 			rel(f.F), stageOrNone(f.D, H), stageOrNone(f.C, H), diffOrNone(f.D, f.F), diffOrNone(f.C, f.D), stageOrNone(f.R, H))
 	}
-	fmt.Fprintf(table, "  skip schedule: advanced at %s, next_run_at right after = %s\n", stageOrNone(skipAdvancedAt, H), skipNext.UTC().Format(time.RFC3339))
+	fmt.Fprintf(table, "  skip schedule: advanced at %s, row first seen moved at %s, next_run_at right after = %s\n", stageOrNone(skipAdvancedAt, H), stageOrNone(skipMovedAt, H), skipNext.UTC().Format(time.RFC3339))
 	var problems []string
 	for _, l := range parseCatchUpLog(b.out.String()) {
 		if l.Level == "ERROR" || l.Level == "WARN" || strings.Contains(l.Msg, "failed to start workflow") || strings.Contains(l.Msg, "definition not found") ||
@@ -430,6 +439,9 @@ func runCatchUpAfterRestart(t *testing.T, c deployDialect, bin string, wasmBytes
 	if skipAdvancedAt.IsZero() || !skipNext.After(skipAdvancedAt) {
 		t.Errorf("CONTROL: the skip schedule must log its misfire skip and be moved to a future instant right then (advanced at %s, next_run_at %s)\n%s",
 			stageOrNone(skipAdvancedAt, H), skipNext.UTC().Format(time.RFC3339), table)
+	} else if lag := skipMovedAt.Sub(skipAdvancedAt); lag > skipMoveBound {
+		t.Errorf("CONTROL: the skip schedule's row moved %.2fs after the tick that logged the skip, more than %s; a claim that failed on that tick and was redone by the next would read this way\n%s",
+			lag.Seconds(), skipMoveBound, table)
 	}
 	for _, l := range parseCatchUpLog(b.out.String()) {
 		if l.Msg == "Scheduler: fired schedule" && l.Schedule == skip {
