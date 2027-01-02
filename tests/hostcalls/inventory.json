@@ -10,7 +10,8 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
-        "wit:durable-wait-for-event-resumable": "pending: C#'s WaitForEventMs (HostCalls.Wait.cs, cleat#5202) has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424"
+        "wit:durable-wait-for-event-resumable": "pending: C#'s WaitForEventMs (HostCalls.Wait.cs, cleat#5202) has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424",
+        "wit:durable-wait-for-event": "pending: the plain wait is measured on Python and Rust now, and C#'s WaitForEvent (HostCalls.Wait.cs, cleat#5202) has no script-guest arm yet, so it reads unsupported here #5424"
       },
       "identities": {
         "wit:continue-as-new-versioned": {
@@ -132,7 +133,7 @@
         },
         "wit:durable-wait-for-event": {
           "status": "listed",
-          "reason": "pending: Go never dispatches it (permanent, cleat#5181) and Python reaches it only inside an update handler, so the row has no cases; C#'s WaitForEvent (HostCalls.Wait.cs, cleat#5202) has no arm yet #5424"
+          "reason": "pending: the plain wait is measured on Python and Rust now, and C#'s WaitForEvent (HostCalls.Wait.cs, cleat#5202) has no script-guest arm yet, so it reads unsupported here #5424"
         },
         "wit:durable-wait-for-event-resumable": {
           "status": "listed",
@@ -423,7 +424,8 @@
       ],
       "failure_gaps": {},
       "expected_unsupported": {
-        "core:cleat_wait_for_event_resumable": "pending: Java's waitForEvent has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424"
+        "core:cleat_wait_for_event_resumable": "pending: Java's waitForEvent has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424",
+        "core:cleat_wait_for_event": "permanent: cleat#4539 retired the plain import: waitForEventMs runs cleat_wait_for_event_resumable and the import is declared and no longer called (crates/cleat-java HostCalls.java:274-276), so the binding never dispatches it and the in-handler wait is a resumable wait the host does not interrupt while an update is open (engine/wait_for_event_interrupt.go:36, the shape of Go's cleat#5181)"
       },
       "identities": {
         "core:cleat_acquire_lock": {
@@ -583,7 +585,7 @@
         },
         "core:cleat_wait_for_event": {
           "status": "listed",
-          "reason": "pending: Go never dispatches it (permanent, cleat#5181) and Python reaches it only inside an update handler, so the row has no cases; Java's waitForEvent has no arm yet #5424"
+          "reason": "permanent: cleat#4539 retired the plain import: waitForEventMs runs cleat_wait_for_event_resumable and the import is declared and no longer called (crates/cleat-java HostCalls.java:274-276), so the binding never dispatches it and the in-handler wait is a resumable wait the host does not interrupt while an update is open (engine/wait_for_event_interrupt.go:36, the shape of Go's cleat#5181)"
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
@@ -647,6 +649,16 @@
             {
               "op": "@durable-complete-update",
               "reason": "HostCalls.wait_for_event_ms dispatches pending updates before its first call and after each code-9 answer (python-sdk/cleat_sdk/host_calls.py), and with no handler registered for the request it completes it with an error inside the same step (cleat#5183)"
+            }
+          ],
+          "wait_for_event_in_handler": [
+            {
+              "op": "@durable-register-update-handler",
+              "reason": "the arm registers the update handler that waits with HostCalls.register_update_handler, which records the registration with the host inside the step (python-sdk/cleat_sdk/host_calls.py, cleat#5424)"
+            },
+            {
+              "op": "@durable-complete-update",
+              "reason": "HostCalls.dispatch_updates completes the request the handler served with the handler's answer (python-sdk/cleat_sdk/host_calls.py _serve_update), inside the same step (cleat#5424)"
             }
           ]
         },
@@ -773,8 +785,7 @@
           "status": "covered"
         },
         "wit:durable-wait-for-event": {
-          "status": "listed",
-          "reason": "pending: Python dispatches durable-wait-for-event only inside an update handler (host_calls.py wait_for_event_ms), which the script guest cannot script #5424"
+          "status": "covered"
         },
         "wit:durable-wait-for-event-resumable": {
           "status": "covered"
@@ -824,9 +835,7 @@
         "retryable",
         "text"
       ],
-      "expected_unsupported": {
-        "core:cleat_wait_for_event_resumable": "pending: Rust's wait_for_event has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424"
-      },
+      "expected_unsupported": {},
       "identities": {
         "core:cleat_acquire_lock": {
           "status": "covered"
@@ -984,12 +993,11 @@
           "status": "covered"
         },
         "core:cleat_wait_for_event": {
-          "status": "listed",
-          "reason": "pending: Go never dispatches it (permanent, cleat#5181) and Python reaches it only inside an update handler, so the row has no cases; Rust's wait_for_event has no arm yet #5424"
+          "status": "covered"
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",
-          "reason": "pending: Rust's wait_for_event has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424"
+          "reason": "pending: Rust dispatches a zero or a negative timeout to the host where Go's core halves assert a refusal before it (wfer/zero-timeout-core and wfer/negative-timeout-core, four tuples in known-failures.json) #5437"
         },
         "core:cleat_workflow_id": {
           "status": "covered"
@@ -1020,7 +1028,26 @@
               "op": "@side-effect",
               "reason": "HostCalls.side_effect_with asks cleat_side_effect_recorded first and, on a fresh run, then writes the value with cleat_side_effect inside the same step (crates/cleat-sdk/src/host_calls.rs:2831-2836 side_effect_with, cleat#4113)"
             }
+          ],
+          "wait_for_event_in_handler": [
+            {
+              "op": "@durable-register-update-handler",
+              "reason": "the arm registers the update handler that waits with HostCalls::register_update_handler_fn, which records the registration with the host inside the step (crates/cleat-sdk/src/updates.rs, cleat#5424)"
+            },
+            {
+              "op": "@durable-complete-update",
+              "reason": "HostCalls::dispatch_updates completes the request the handler served with the handler's answer (crates/cleat-sdk/src/updates.rs run_update_with), inside the same step (cleat#5424)"
+            }
+          ],
+          "wait_for_event_resumable": [
+            {
+              "op": "@durable-complete-update",
+              "reason": "HostCalls::wait_for_event_ms dispatches pending updates before its first call and after each code-9 answer (crates/cleat-sdk/src/host_calls.rs), and with no handler registered for the request it completes it with an error inside the same step (cleat#5183, cleat#5424)"
+            }
           ]
+        },
+        "pattern": {
+          "wait_for_event_resumable": "(target code=9 (@durable-complete-update)*)* target"
         }
       }
     },
@@ -1040,7 +1067,8 @@
         "core:cleat_defer_phase": "permanent: core:cleat_defer_phase is the SDK's own drain bracket, set by drainDefers in the entry wrapper (packages/cleat-ts/index.ts) and mirrored by the guest's inDeferPhase flag, and that is the intended path; a public toggle would let the host's flag and the guest's disagree, so no Ctx member dispatches it",
         "core:cleat_interrupt_requested": "permanent: polled by the plugin's own QuickJS interrupt handler (crates/cleat-js-plugin/src/lib.rs), never through a __cleat_* global (packages/cleat-ts/host-calls.json)",
         "core:cleat_poll_update": "permanent: an update is delivered by the SDK's own dispatch (dispatchUpdates in groups/updates.ts polls, runs the handler and completes in one pass), and that is the intended path; a public poll would take a delivery dispatchUpdates owns, so no member dispatches core:cleat_poll_update alone",
-        "core:cleat_wait_for_event_resumable": "pending: TypeScript's waitForEvent has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424"
+        "core:cleat_wait_for_event_resumable": "pending: TypeScript's waitForEvent has no script-guest arm yet, so the resumable wait's cases run on Go and Python only #5424",
+        "core:cleat_wait_for_event": "permanent: cleat#4539 retired the plain import: waitForEvent runs cleat_wait_for_event_resumable and __cleat_wait_for_event is declared and no longer called (packages/cleat-ts/groups/plugins.ts:13-17), so the binding never dispatches it and the in-handler wait is a resumable wait the host does not interrupt while an update is open (engine/wait_for_event_interrupt.go:36, the shape of Go's cleat#5181)"
       },
       "ambient": {
         "outside": {
@@ -1223,7 +1251,7 @@
         },
         "core:cleat_wait_for_event": {
           "status": "listed",
-          "reason": "pending: TypeScript's plain wait has no script-guest arm, and Go never dispatches the import (permanent, cleat#5181) #5424"
+          "reason": "permanent: cleat#4539 retired the plain import: waitForEvent runs cleat_wait_for_event_resumable and __cleat_wait_for_event is declared and no longer called (packages/cleat-ts/groups/plugins.ts:13-17), so the binding never dispatches it and the in-handler wait is a resumable wait the host does not interrupt while an update is open (engine/wait_for_event_interrupt.go:36, the shape of Go's cleat#5181)"
         },
         "core:cleat_wait_for_event_resumable": {
           "status": "listed",

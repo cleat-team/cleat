@@ -1,0 +1,1212 @@
+{
+  "call": "durable-wait-for-event",
+  "class": "K2",
+  "requires": [
+    "S.value",
+    "S.in-handler",
+    "R.recorded",
+    "D0.refused",
+    "D1.stop",
+    "D1.wake",
+    "D2.continue",
+    "U.wait",
+    "R.wake",
+    "L.timeout.neg",
+    "L.timeout.zero",
+    "L.timeout.max",
+    "L.timeout.wrap",
+    "N.no-store",
+    "V.plugin",
+    "V.function",
+    "F.code0"
+  ],
+  "na": {
+    "V.input": "n/a: the input is opaque text the claim function receives (engine/wait_for_event.go hands it to the plugin unread), so the host refuses nothing and there is no validation outcome to observe (plugin-call.json states the same)",
+    "V.names": "n/a: any string is a valid signal name to wait for; a name no delivery carries simply never completes (durable-await-signals.json states the same)",
+    "V.timeout-ms": "n/a: the host accepts every timeout (a zero or negative one is a timeout failure after one claim, not a refusal), and the refusals that do exist are the SDKs' own and differ by ABI (core refuses 0 or less, the component binding refuses above 100 years), so they are L.timeout.* outcomes carried by split pairs, whose halves must credit the same IDs; a V credit would be true of one half only"
+  },
+  "codes": {
+    "0": {
+      "produced_at": "engine/plugins.go:785"
+    },
+    "1": {},
+    "3": {},
+    "5": {},
+    "2": {
+      "na": "n/a: code 2 is produced (waitForEventTimeout packs callFailureCode after a timeout) and the Python half of the zero and negative pairs observes it, but the Go half refuses before the host with no code, and a split's halves must credit the same IDs, so no single-ABI case states it; UNMEASURED as a credit"
+    },
+    "4": {
+      "na": "n/a: the host refuses an invalid plugin or function name with code 4 on a component (Python measures [4] on wfer/empty-plugin), but the Go adapter carries no classification, so the case asserts only that the step raised and the code is not a credit"
+    },
+    "6": {
+      "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); a wait has no policy"
+    },
+    "7": {
+      "na": "n/a: truncation needs a claimed event larger than the guest's output buffer; no case file here carries an event that large (the claim fake's answer is fixed)"
+    },
+    "8": {
+      "na": "n/a: code 8 is a write into the guest's output buffer that fails outright (engine/flush.go:127); a wait that supplies a buffer and an event that fits does not reach it"
+    }
+  },
+  "cases": [
+    {
+      "id": "wfe/claimed",
+      "why": "the plain import's first claim finds the event and the wait returns it without registering or suspending: S.value, and a replay answers the recorded claim without asking the plugin again (R.recorded). The arm is the inert route (cleat#5424): the binding is put in the state a running update handler puts it in, so the plain import is dispatched and no update poll is",
+      "host": {
+        "stores": [
+          "update",
+          "plugin"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 60000
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "found": true,
+              "event": {
+                "kind": "approved"
+              }
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "plugin.call": [
+            "conformance/claim"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "plugin.call": []
+        }
+      }
+    },
+    {
+      "id": "wfe/update-waiting-inert",
+      "why": "the inert route dispatches no update poll: an update (`wfe`) is waiting, no handler is registered, and the bracket holds the wait and nothing else. A dispatching arm would poll, receive the request, find no handler and complete it with an error inside this step, so the tuple goes red on the poll and on @durable-complete-update. A duplicate S.value credit, because a case with no credit derives no tuple and would never run (cleat#5424)",
+      "host": {
+        "stores": [
+          "update",
+          "plugin"
+        ],
+        "script": {
+          "updates": [
+            {
+              "request_id": "r1",
+              "name": "wfe",
+              "payload": "{}"
+            }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 60000
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "found": true,
+              "event": {
+                "kind": "approved"
+              }
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "plugin.call": [
+            "conformance/claim"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "plugin.call": []
+        }
+      }
+    },
+    {
+      "id": "wfe/suspend-then-wake",
+      "why": "a claim-late wait: the first claim finds nothing, the wait registers and suspends on its first 6000 ms slice (U.wait); the clock advances past the slice with nothing delivered, the replayed await answers expired, the next claim finds the event and the wait returns it (R.wake). The plain import never answers code 9, so there is no I.* credit",
+      "host": {
+        "stores": [
+          "update",
+          "claim-late"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 3600000
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "U.wait",
+          "step": "0"
+        },
+        {
+          "outcome": "R.wake",
+          "step": "0"
+        }
+      ],
+      "wake": {
+        "advance_clock": {
+          "ms": 10000
+        }
+      },
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "found": true,
+              "event": {
+                "kind": "approved"
+              }
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [],
+          "plugin.call": [
+            "conformance/claim"
+          ]
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event stop suspends",
+              "end suspended await_signals([\"__evt:payment\"], 6000ms)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "wake": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "wake",
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "plugin.call": [
+            "conformance/claim"
+          ]
+        }
+      }
+    },
+    {
+      "id": "wfe/defer-scaffold",
+      "why": "the defer rule (ABI.md section 2.10c) with the plain wait as the suspending body call. d0: the inline gate (engine/wait_for_event.go:139) refuses a first call in a defer segment before any claim. g1: the claim finds nothing and the wait suspends, and the guest sees a stop (waitForEventLoop returns the sentinel once the session is suspended, whatever the await answered), so the guest drain stops (D1.stop). g2: an hour later the replayed await answers expired, the next claim finds the event and the wake finishes (D1.wake). h: the host drain swallows the suspension of a single body and continues to the next body (D2.continue), which is an op the engine answers with the stop word inside a host drain too, unlike await_signals and await_promise (ABI.md:724)",
+      "host": {
+        "stores": [
+          "claim-late"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 60000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        },
+        {
+          "outcome": "D1.stop",
+          "step": "x"
+        },
+        {
+          "outcome": "D1.wake",
+          "step": "x"
+        },
+        {
+          "outcome": "D2.continue",
+          "step": "x"
+        }
+      ],
+      "wake": {
+        "advance_clock": {
+          "ms": 3600000
+        }
+      },
+      "scaffold": "defer"
+    },
+    {
+      "id": "wfe/no-registry",
+      "why": "a worker with no plugin registry refuses the wait's first claim and records NOTHING (RecordsNothing, engine/plugins.go:640), so this is a fresh-only observation and the replay is the same refusal again, live (the plugin-call/no-registry shape). Python and Rust both carry the message text and the host's code 0 (F.code0)",
+      "host": {
+        "stores": [
+          "update"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 60000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "N.no-store",
+          "step": "0"
+        },
+        {
+          "outcome": "F.code0",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "no plugin registry configured"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "wfe/empty-plugin",
+      "why": "an empty plugin name is refused by the host before any claim (V.plugin): neither binding validates it, both dispatch the wait, and the host answers a failure, so the credit is earned at the host layer. The case asserts only that the step raised",
+      "host": {
+        "stores": [
+          "update",
+          "claim-late"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 60000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "V.plugin",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "wfe/empty-function",
+      "why": "an empty function name is refused by the host before any claim (V.function), measured and shaped as wfe/empty-plugin",
+      "host": {
+        "stores": [
+          "update",
+          "claim-late"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 60000
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "V.function",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised"
+          }
+        ],
+        "effects": {},
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event",
+              "close 0",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {}
+      }
+    },
+    {
+      "id": "wfe/zero-timeout",
+      "why": "a zero timeout: neither binding refuses it (the Python binding validates only an unlimited or over-100-year timeout, the Rust binding checks nothing), so both dispatch the wait; the host claims once (not found: claim-late), finds the deadline already passed and answers a timeout failure (code 2, engine/wait_for_event.go waitForEventTimeout) that names 0ms, so the brackets hold the dispatch and the credit is the host's. Unsplit, because both ABIs measure the same text",
+      "host": {
+        "stores": [
+          "update",
+          "claim-late"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 0
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.zero",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "within 0ms"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "plugin.call": [
+            "conformance/claim"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "plugin.call": []
+        }
+      }
+    },
+    {
+      "id": "wfe/negative-timeout-component",
+      "why": "a negative timeout, component half: the Python binding clamps it to 0 (_host_timeout_ms) and dispatches the wait; the host claims once (not found: claim-late), finds the deadline already passed and answers a timeout failure (code 2, engine/wait_for_event.go waitForEventTimeout) that names 0ms, so the credit is the host's",
+      "only_abi": {
+        "abis": [
+          "component"
+        ],
+        "why": "the component binding clamps a negative timeout to 0 before the host, so the host's text says 0ms where a core binding's says -1ms (split from wfe/negative-timeout-core)",
+        "split": "wfe/negative-timeout-core"
+      },
+      "host": {
+        "stores": [
+          "update",
+          "claim-late"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": -1
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.neg",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "within 0ms"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "plugin.call": [
+            "conformance/claim"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "plugin.call": []
+        }
+      }
+    },
+    {
+      "id": "wfe/negative-timeout-core",
+      "why": "a negative timeout, core half: the Rust binding dispatches the wait with the timeout as given (no check), the host claims once (not found: claim-late), finds the deadline already passed and answers a timeout failure (code 2) that names -1ms, so the credit is the host's. READ, not run on these SDKs: Java and C# dispatch it too; TypeScript refuses it with its own text (cleat#5437)",
+      "only_abi": {
+        "abis": [
+          "core"
+        ],
+        "why": "a core binding hands the host the timeout as given, so the host's text says -1ms where the component binding's says 0ms (split from wfe/negative-timeout-component)",
+        "split": "wfe/negative-timeout-component"
+      },
+      "host": {
+        "stores": [
+          "update",
+          "claim-late"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": -1
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.neg",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "within -1ms"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "plugin.call": [
+            "conformance/claim"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "plugin.call": []
+        }
+      }
+    },
+    {
+      "id": "wfe/max-timeout-core",
+      "why": "the largest i64 timeout, core half: the Rust binding passes it to the host unchecked, and the host saturates the deadline it packs at 2^63-1 (ABI.md:2367, cleat#5182), so the wait SUSPENDS on its first slice carrying the deadline (L.timeout.max); a replay of that run suspends again",
+      "only_abi": {
+        "abis": [
+          "core"
+        ],
+        "why": "a core binding hands the host the timeout as given, where the component binding refuses one above 100 years before any dispatch (split from wfe/max-timeout-component)",
+        "split": "wfe/max-timeout-component"
+      },
+      "host": {
+        "stores": [
+          "update",
+          "claim-late"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 9223372036854775807
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.max",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "effects": {
+          "service": [],
+          "plugin.call": [
+            "conformance/claim"
+          ]
+        },
+        "suspended": {
+          "reason_contains": "await_signals("
+        },
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event stop suspends",
+              "end suspended await_signals([\"__evt:payment\"], 6000ms)"
+            ],
+            "omitted": [
+              "1"
+            ]
+          },
+          "replay": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event stop suspends",
+              "end suspended await_signals([\"__evt:payment\"], 6000ms) [replayed]"
+            ],
+            "omitted": [
+              "1"
+            ]
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "plugin.call": []
+        }
+      }
+    },
+    {
+      "id": "wfe/max-timeout-component",
+      "why": "the largest i64 timeout, component half: the Python binding refuses a timeout above 100 years before any dispatch (_finite_wait_timeout_ms), so the brackets are empty and the outcome is raised; the credit is the SDK-layer refusal, with wfe/claimed as the sibling",
+      "only_abi": {
+        "abis": [
+          "component"
+        ],
+        "why": "the component binding refuses a timeout above 100 years before the host, where a core binding dispatches it (split from wfe/max-timeout-core)",
+        "split": "wfe/max-timeout-core"
+      },
+      "host": {
+        "stores": [
+          "update",
+          "claim-late"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 9223372036854775807
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.max",
+          "step": "0",
+          "layers": [
+            "sdk"
+          ]
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "100 years"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "wfe/wrapped-timeout-refused",
+      "why": "a timeout of 2^63, one more than the largest i64 (L.timeout.wrap): the Python binding refuses a timeout above 100 years before any dispatch, so the wait does not wrap negative and the brackets are empty. 2^63 is no i64, so the case is component-only by only_abi (guard componentOnlyOutcomes, design section 3.3), and the credit is the SDK-layer refusal; the engine's own saturation of a u64 above 2^63-1 is measured by the await_signals, await_promise and sleep wrap cases, which reach the host",
+      "only_abi": {
+        "abis": [
+          "component"
+        ],
+        "why": "2^63 is a u64 on the component ABI and no i64 on core, so the value has no core spelling; the outcome is component-only (guard componentOnlyOutcomes)"
+      },
+      "host": {
+        "stores": [
+          "update",
+          "claim-late"
+        ]
+      },
+      "steps": [
+        {
+          "op": "wait_for_event",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 9223372036854775808
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "L.timeout.wrap",
+          "step": "0",
+          "layers": [
+            "sdk"
+          ]
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "raised",
+            "text_contains": "100 years"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "wfe/in-handler",
+      "why": "the handler route, the way a real workflow reaches the plain import: a handler named `wfe` is registered and waits, and the dispatch delivers the seeded request, so the handler's wait dispatches cleat_wait_for_event with its first claim finding the event (S.in-handler). The poll that delivers the request and the registration and completion around it are the binding's own and sit inside this step's bracket, tolerated only for this op (pollingOps)",
+      "host": {
+        "stores": [
+          "update",
+          "plugin"
+        ],
+        "script": {
+          "updates": [
+            {
+              "request_id": "r1",
+              "name": "wfe",
+              "payload": "{}"
+            }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "op": "wait_for_event_in_handler",
+          "args": {
+            "plugin": "conformance",
+            "function": "claim",
+            "input": "{}",
+            "names": [
+              "__evt:payment"
+            ],
+            "timeout_ms": 60000,
+            "update": "wfe"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.in-handler",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "found": true,
+              "event": {
+                "kind": "approved"
+              }
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ],
+          "plugin.call": [
+            "conformance/claim"
+          ],
+          "update.pending": [
+            "w",
+            "w"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 wait_for_event_in_handler/@durable-register-update-handler",
+              "0 wait_for_event_in_handler",
+              "0 wait_for_event_in_handler/@durable-complete-update",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": [],
+          "plugin.call": [],
+          "update.pending": [
+            "w"
+          ]
+        }
+      }
+    }
+  ]
+}

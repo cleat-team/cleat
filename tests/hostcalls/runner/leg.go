@@ -1239,9 +1239,13 @@ func (e *Env) unsupportedSteps(t guard.Tuple, c guard.Case, o observation) []str
 			// A core module that does not import the identity cannot dispatch it (section 5.4). A component imports the whole world, so it has no
 			// such signal (Imports is nil): its guest's own NoArm list says the op has no arm, so a defer-body step, which writes no outcome of
 			// its own, opens and closes its bracket without a host call (cleat#5206 introduced it for C# defer_phase, which has an arm since).
+			// NoArm is read on a core leg too (cleat#5424): a module can import an identity its guest has no arm for, because another arm reaches the
+			// same import (Go's resumable arm calls HostCalls.WaitForEvent, so Go imports cleat_wait_for_event with no plain arm), and ArmImports
+			// narrows only TypeScript. A NoArm op has no arm by definition, so a defer-body step of it that opened and dispatched nothing is the
+			// no-arm case on either kind of leg.
 			name, isCore := strings.CutPrefix(target, "core:")
 			noImport := isCore && e.Imports != nil && !e.Imports[name]
-			noArm := e.Imports == nil && slices.Contains(NoArm[e.SDK], s.Op)
+			noArm := slices.Contains(NoArm[e.SDK], s.Op)
 			if (noImport || noArm) && o.tokens.Inside[s.Path] != nil {
 				out = append(out, fmt.Sprintf("op %s step %s (%s)", s.Op, s.Path, target))
 			}

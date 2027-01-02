@@ -422,10 +422,10 @@
       "call": "durable-wait-for-event",
       "class": "K2",
       "identities": {"wit": "durable-wait-for-event", "core": "cleat_wait_for_event"},
-      "ops": ["wait_for_event"],
+      "ops": ["wait_for_event", "wait_for_event_in_handler"],
       "step": null,
       "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/wait_for_event.go:139"},
-      "cases": "pending: Go never dispatches it (declared permanent, cleat#5181); Python reaches it only inside an update handler the script guest cannot script #5424"
+      "cases": "required"
     },
     {
       "call": "durable-wait-for-event-resumable",

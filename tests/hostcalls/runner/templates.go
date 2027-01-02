@@ -119,6 +119,10 @@ var stopWordInADeferDrain = map[string]string{
 	// loop returns callSuspendSentinel once suspendErr is set, whatever the await answered (waitForEventLoop), so the guest sees a stop. The host drain
 	// swallows a per-body suspend and goes on to the next body, so an `h` template exists and the op earns D2.continue (cleat#5183).
 	"wait_for_event_resumable": "engine/wait_for_event.go:253-266 (waitForEventLoop returns the sentinel once the session is suspended)",
+	// The plain import runs the same loop (waitForEventLoop serves both cleat_wait_for_event and cleat_wait_for_event_resumable, engine/wait_for_event.go:122-139),
+	// so it returns the same sentinel. wait_for_event_in_handler is not listed: no update handler runs in a defer drain (stopBeforeNewWork makes cleat_poll_update
+	// refuse, engine/updater.go:126), so that route has no drain case (cleat#5424).
+	"wait_for_event": "engine/wait_for_event.go:253-266 (waitForEventLoop returns the sentinel once the session is suspended; the plain import runs the same loop)",
 }
 
 // drainFlags is X's flags in a scaffold drain: `stop suspends` for an op that answers the stop word there, `suspends` for the rest.
@@ -471,16 +475,23 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 //	python: sleep_ms, await_signals_ms, await_child, await_promise_ms and wait_for_event_ms (python-sdk/cleat_sdk/host_calls.py:2053,2318,2519,2764,
 //	        and wait_for_event_ms's own, after it validates the timeout). NOT
 //	        await_all_children or await_any_child, whose bodies call none.
-//	java:   cleatSleepMs, awaitChild, awaitPromiseMs and awaitSignalsMs (`dispatchUpdates();` in crates/cleat-java/src/main/java/cleat/HostCalls.java).
-//	        NOT awaitAllChildren or awaitAnyChild, whose bodies call none.
+//	java:   cleatSleepMs, awaitChild, awaitPromiseMs and awaitSignalsMs (`dispatchUpdates();` in crates/cleat-java/src/main/java/cleat/HostCalls.java), and the
+//	        resumable wait (HostCalls.java:1448). NOT awaitAllChildren or awaitAnyChild, whose bodies call none.
 //	csharp: SleepMs, AwaitSignalsMs, AwaitChild, AwaitPromiseMs and WaitForEventMs (packages/cleat-csharp/src/Bindings: HostCalls.cs,
 //	        HostCalls.Signals.cs, HostCalls.Children.cs, HostCalls.Promises.cs, HostCalls.Wait.cs, each calling DispatchUpdates() on its first
-//	        line, or after validating a refused argument). NOT AwaitAllChildren or AwaitAnyChild. WaitForEventMs has no op row (no C# arm, cleat#5424), so
-//	        pollingOps gains no C# op for it.
-//	rust:   cleat_sleep_ms, await_child, await_signals_ms and await_promise_ms (crates/cleat-sdk/src/host_calls.rs:689,929,969,1297, each a
-//	        `self.dispatch_updates();` line). NOT await_all_children or await_any_child, whose bodies call none. (:1090 is wait_for_event_ms, no tuples.)
+//	        line, or after validating a refused argument). NOT AwaitAllChildren or AwaitAnyChild. WaitForEventMs is the op wait_for_event_resumable
+//	        at the top level (HostCalls.Wait.cs:74) and wait_for_event_in_handler inside an update handler.
+//	rust:   cleat_sleep_ms, await_child, await_signals_ms and await_promise_ms (crates/cleat-sdk/src/host_calls.rs, each a `self.dispatch_updates();` line),
+//	        and wait_for_event_ms, which dispatches at the top of the resumable loop (:1571) and, on the handler route, inside the handler. NOT
+//	        await_all_children or await_any_child, whose bodies call none.
 //	typescript: sleep, waitForSignal, awaitPromise (packages/cleat-ts/index.ts) and awaitAll, awaitAny (packages/cleat-ts/groups/children.ts), each wrapping
-//	        its host call in dispatchThen. Unlike Go, await_signals polls. There is no await_child arm: `ctx.child` starts the child as well.
+//	        its host call in dispatchThen, and the resumable wait (packages/cleat-ts/groups/plugins.ts:167). Unlike Go, await_signals polls. There is no
+//	        await_child arm: `ctx.child` starts the child as well.
+//
+// The plain wait_for_event import has two ops, one per route, and only the handler route is listed (cleat#5424). wait_for_event is the inert route: the
+// arm puts the binding in the state a running update handler puts it in, so the binding takes its plain branch and does NOT dispatch, and a poll
+// inside that op's bracket must be an untolerated token, or the no-poll claim of the case could never fail. wait_for_event_in_handler is the handler
+// route, where the poll that runs the handler, and the registration and completion around it, are the binding's own.
 //
 // Re-derive with `grep -n 'DispatchUpdates()' cleat/*.go`, `grep -n 'dispatch_updates()' python-sdk/cleat_sdk/host_calls.py`,
 // `grep -n 'dispatchUpdates();' crates/cleat-java/src/main/java/cleat/HostCalls.java`,
@@ -491,11 +502,11 @@ func (e *Env) CompareScaffold(xPath, xOp string, template, observed []string, st
 // that confirms the table; a tuple that disagrees fails, and the table is not edited to match it.
 var pollingOps = map[string][]string{
 	"go":         {"sleep", "await_child", "await_all_children", "await_any_child", "await_promise", "wait_for_event_resumable"},
-	"python":     {"sleep", "await_signals", "await_child", "await_promise", "wait_for_event_resumable"},
-	"java":       {"sleep", "await_signals", "await_child", "await_promise"},
-	"csharp":     {"sleep", "await_signals", "await_child", "await_promise"},
-	"rust":       {"sleep", "await_signals", "await_child", "await_promise"},
-	"typescript": {"sleep", "await_signals", "await_all_children", "await_any_child", "await_promise"},
+	"python":     {"sleep", "await_signals", "await_child", "await_promise", "wait_for_event_resumable", "wait_for_event_in_handler"},
+	"java":       {"sleep", "await_signals", "await_child", "await_promise", "wait_for_event_resumable"},
+	"csharp":     {"sleep", "await_signals", "await_child", "await_promise", "wait_for_event_resumable", "wait_for_event_in_handler"},
+	"rust":       {"sleep", "await_signals", "await_child", "await_promise", "wait_for_event_resumable", "wait_for_event_in_handler"},
+	"typescript": {"sleep", "await_signals", "await_all_children", "await_any_child", "await_promise", "wait_for_event_resumable"},
 }
 
 // dropPolls removes from observed every update poll the binding dispatches inside a step whose op is in pollingOps for this leg's SDK, and says

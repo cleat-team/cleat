@@ -10,7 +10,7 @@
     "executed": 50
   },
   "rust": {
-    "covered": 69,
+    "covered": 70,
     "surface": 81,
     "executed": 61
   },

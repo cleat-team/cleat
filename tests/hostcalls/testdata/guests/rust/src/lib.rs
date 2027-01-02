@@ -36,7 +36,7 @@ use std::rc::Rc;
 
 use cleat_macro::cleat_entry;
 use cleat_sdk::{
-    clear_suspended, is_suspended, CallError, ChildWorkflowOptions, HostCalls, RetryPolicy,
+    clear_suspended, is_suspended, CallError, ChildWorkflowOptions, HostCalls, Json, RetryPolicy,
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -584,6 +584,77 @@ fn dispatch(h: &HostCalls, st: &Shared, step: &Value, path: &str) -> Result<Valu
                 doc.insert("payload".to_string(), Value::String(awaited.payload));
             }
             Ok(valued(Value::Object(doc)))
+        }
+        "wait_for_event_resumable" => {
+            // wait_for_event_ms at the top level: outside an update handler it runs the resumable loop and dispatches
+            // cleat_wait_for_event_resumable (host_calls.rs:1571-1592), the import this op names.
+            let (plugin, function, input) = (
+                a.string("plugin", "")?,
+                a.string("function", "")?,
+                a.string("input", "")?,
+            );
+            let names = a.strings("names")?;
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            let event =
+                h.wait_for_event_ms(&plugin, &function, &input, &refs, a.int("timeout_ms", 0)?)?;
+            Ok(ok_document(event))
+        }
+        "wait_for_event" => {
+            // The plain import, reached the way a running update handler reaches it but with no handler and no poll (cleat#5424). The binding takes
+            // its plain branch only when dispatch is inert (updates::dispatch_is_inert, host_calls.rs:1593-1620), and a running handler is the one thing
+            // that makes it so in a script. This arm sets the bridge switch around the one public call instead. It is documented "for a language bridge
+            // only" (updates.rs:175-181) and is used here as a bridge uses it: this arm dispatches nothing itself, inside one step, and it is switched
+            // off before the result is looked at, so no stop or failure leaves it on (Rust has no unwinding, see the module comment) and no
+            // registered handler is silenced outside the step. Every argument is read first, so no `?` can skip the restore.
+            let (plugin, function, input) = (
+                a.string("plugin", "")?,
+                a.string("function", "")?,
+                a.string("input", "")?,
+            );
+            let names = a.strings("names")?;
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            let timeout_ms = a.int("timeout_ms", 0)?;
+            cleat_sdk::updates::set_external_dispatch(true);
+            let event = h.wait_for_event_ms(&plugin, &function, &input, &refs, timeout_ms);
+            cleat_sdk::updates::set_external_dispatch(false);
+            Ok(ok_document(event?))
+        }
+        "wait_for_event_in_handler" => {
+            // The real-world route: register an update handler that waits, then dispatch the pending updates. The handler's body calls the public
+            // millisecond wait and keeps its answer or failure in `slot`, because the handler's own return value completes the update and is not the
+            // step's outcome. A stop raised inside the handler is kept too and is the step's stop below. The handler has to be 'static, so every
+            // argument is read first.
+            let (plugin, function, input) = (
+                a.string("plugin", "")?,
+                a.string("function", "")?,
+                a.string("input", "")?,
+            );
+            let names = a.strings("names")?;
+            let timeout_ms = a.int("timeout_ms", 0)?;
+            let update = a.string("update", "wfe")?;
+            let slot: Rc<RefCell<Option<Result<String, CallError>>>> = Rc::new(RefCell::new(None));
+            let sink = Rc::clone(&slot);
+            h.register_update_handler_fn(
+                &update,
+                move |_payload| {
+                    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let h = HostCalls;
+                    let waited = h.wait_for_event_ms(&plugin, &function, &input, &refs, timeout_ms);
+                    *sink.borrow_mut() = Some(waited);
+                    Ok(Json::none())
+                },
+                None::<fn(&str) -> Result<(), String>>,
+            );
+            h.dispatch_updates();
+            let waited = slot.borrow_mut().take();
+            match waited {
+                Some(Ok(event)) => Ok(ok_document(event)),
+                Some(Err(err)) => Err(Fail::from(err)),
+                None => Err(Fail::from(
+                    "hostcallsscript: the update handler never ran, so the wait was never reached"
+                        .to_string(),
+                )),
+            }
         }
         "await_child" => Ok(ok(Value::String(h.await_child(&a.string("run_id", "")?)?))),
         "await_all_children" => {

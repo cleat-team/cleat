@@ -2,7 +2,6 @@ package guard
 
 import (
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -41,9 +40,9 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 	}
 	// Every row this batch wrote is required WITH its file; every other row is not required. Every K1 row is written now (fetch left the
 	// pending set when cleat#5166 landed, and side-effect when cleat#5169 gave Go and Python a direct write).
-	// The K2 waits: the seven written are required with their files, and the plain wait_for_event is pending on the issue that says why
-	// (Go never dispatches core:cleat_wait_for_event and Python only inside an update handler, #5181 and #5424; the resumable wait was written by cleat#5183, its inline gate admitted ahead of its neverRefuse step). The set is closed in
-	// both directions, so a K2 row that is neither is a regression and not an unchecked row.
+	// The K2 waits: the eight are required with their files. The plain wait_for_event was the last one pending (cleat#5424) and is written now, with two
+	// ops for its two routes; the resumable wait was written by cleat#5183, its inline gate admitted ahead of its neverRefuse step. The set is closed in
+	// both directions, so a K2 row that is not written is a regression and not an unchecked row.
 	writtenK2 := map[string]bool{
 		"durable-sleep":                    true,
 		"durable-await-signals":            true,
@@ -52,9 +51,7 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 		"durable-await-any-child":          true,
 		"durable-await-promise":            true,
 		"durable-wait-for-event-resumable": true,
-	}
-	pendingK2 := map[string]string{
-		"durable-wait-for-event": "#5424",
+		"durable-wait-for-event":           true,
 	}
 	// The K4 lifecycle calls: S4d wrote nine and cleat#5192 wrote the tenth (durable-defer-phase), so every K4 row is required with its file
 	// (continue-as-new-versioned measured on Python only, with Go's `core:cleat_continue_as_new_versioned` in expected_unsupported on #5190, the
@@ -84,14 +81,10 @@ func TestGatedMilestoneRealTree(t *testing.T) {
 				continue
 			}
 			wrote++
-		case row.Class == "K2" && pendingK2[row.Call] != "":
-			if !strings.HasPrefix(row.Cases, "pending:") || !strings.Contains(row.Cases, pendingK2[row.Call]) {
-				t.Errorf("the %s row is %q, want pending on the issue that blocks it (%s)", row.Call, row.Cases, pendingK2[row.Call])
-			}
 		case row.Class == "K4":
 			t.Errorf("K4 row %s is %q and is not in writtenK4; every K4 row is written, required with its case file", row.Call, row.Cases)
 		case row.Class == "K2":
-			t.Errorf("K2 row %s is %q; every K2 row must be required with its case file, or the one named pending (durable-wait-for-event #5424)", row.Call, row.Cases)
+			t.Errorf("K2 row %s is %q; every K2 row must be required with its case file", row.Call, row.Cases)
 		case row.Class == "K1":
 			// A K1 row that is not required with its case file is a regression, not an unchecked row.
 			t.Errorf("K1 row %s is %q; every K1 row must be required with its case file", row.Call, row.Cases)

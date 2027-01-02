@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -98,37 +99,41 @@ func assertPromotable(t *testing.T, bar Bar) {
 	}
 }
 
-// The control the clean fixture is measured against: on the real tree neither required SDK is promotable, and the reason
-// is their own pending coverage. Without this, "promotable after the mutation" would not say the mutation did anything.
+// The control the clean fixture is measured against: on the real tree some required SDK is not promotable, and the reason is its own pending
+// coverage. Without this, "promotable after the mutation" would not say the mutation did anything.
 //
-// This asserts a property of TODAY's tree, so it is meant to be edited rather than deleted the day it stops holding: S3-S6
-// resolve the pending entries, and the SDK that gets there is promotable on the real tree, which is the outcome the bar
-// exists to report.
+// This asserts a property of TODAY's tree, so it is meant to be edited rather than deleted the day it stops holding: S3-S6 resolve the pending
+// entries, and the SDK that gets there is promotable on the real tree, which is the outcome the bar exists to report.
 //
 // Go became promotable on the real tree when its last pending identities left the set: the plain wait_for_event is a recorded permanent departure
-// (cleat#5181) and the resumable wait is covered (cleat#5183). That is the outcome the bar exists to report, so Go is asserted promotable here, and the
-// control still has a blocked SDK to measure the fixtures against: Python's plain wait stays pending on cleat#5424.
+// (cleat#5181) and the resumable wait is covered (cleat#5183). Python joined it when the plain wait was measured (cleat#5424), its last pending
+// row, so both tier-1 SDKs are asserted promotable here. The control still has blocked SDKs to measure the fixtures against: the tier-2 and
+// component SDKs whose resumable or plain wait has no script-guest arm yet (Java, TypeScript, C#; cleat#5424). The loop reads every required SDK,
+// not only tier 1, because tier 1 no longer has one to offer. The day the last of them is armed, this is the test to edit.
 func TestPromotionBarRealTreeIsBlocked(t *testing.T) {
 	tree := promotionTree(t)
 	blocked := 0
-	for _, sdk := range tree.Tier1 {
+	for _, sdk := range slices.Sorted(maps.Keys(tree.Inventory.SDKs)) {
+		if tree.Inventory.SDKs[sdk].Leg != "required" {
+			continue
+		}
 		bar := PromotionBar(tree, sdk, artifact(sdk))
-		if sdk == "go" {
+		if sdk == "go" || sdk == "python" {
 			assertPromotable(t, bar)
+			continue
+		}
+		if bar.Promotable {
+			// Promotable and not asserted above: a tier-2 SDK that got there. It is no control, and it is not a failure.
 			continue
 		}
 		blocked++
 		if _, ok := unmetClause(bar, ClausePending); !ok {
-			t.Fatalf("%s's real-tree bar has no unmet pending clause, so the fixtures that clear pending coverage and "+
-				"expect PROMOTABLE no longer prove anything: %+v\nIf %s has genuinely become promotable, this control has "+
-				"done its job -- update it to assert that, in the PR that made it so.", sdk, bar, sdk)
-		}
-		if bar.Promotable {
-			t.Fatalf("%s is promotable on the unmutated tree with a pending clause unmet: the bar reads nothing", sdk)
+			t.Fatalf("%s's real-tree bar is not promotable with no unmet pending clause, so the fixtures that clear pending coverage and "+
+				"expect PROMOTABLE no longer prove anything: %+v", sdk, bar)
 		}
 	}
 	if blocked == 0 {
-		t.Fatal("no tier-1 SDK is blocked on the real tree, so the fixtures that clear pending coverage prove nothing")
+		t.Fatal("no required SDK is blocked on the real tree, so the fixtures that clear pending coverage prove nothing")
 	}
 }
 
