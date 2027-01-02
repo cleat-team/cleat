@@ -1,0 +1,4 @@
+---
+section: fixed
+---
+- **A run created by a schedule waited for the worker's idle dispatch ladder before it started (cleat#4133).** The schedule loop created the run and advanced the schedule, but never woke the worker's own dispatch loop. On SQL Server, which has no change notification, an idle worker's dispatch loop had backed off to `--idle-pass-period` (30 s by default), so a run fired after a restart was claimed about 22 to 24 s late (measured 2027-01-01, six runs over 5 s; re-derive with `go test ./cmd/cleat-worker/ -run TestACatchUpScheduleDeliversAfterARestartOnEveryDialect -v` with only `CLEAT_TEST_MSSQL` set). The schedule loop now wakes its own idle dispatch loop after it creates a run, as the signal handler already did (cleat#4507), which brought that wait to about 1 s. The wake reaches only the worker that fired the schedule.

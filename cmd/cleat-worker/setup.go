@@ -3376,7 +3376,7 @@ type Worker struct {
 	parentWakeCh chan struct{}
 
 	// timerWakeCh is signaled (non-blocking, one token) when a run this worker suspended on a timer comes due, by timerNudge (cleat#4491), and when this worker's API accepted a
-	// signal, by wakeIdleDispatch from handleSignal (cleat#4507). ONLY the idle backoff in dispatchLoop reads it, so that it polls then and not at the next rung of the ladder.
+	// signal, by wakeIdleDispatch from handleSignal (cleat#4507), and when scheduleLoop created a run (cleat#4133). ONLY the idle backoff in dispatchLoop reads it, so that it polls then and not at the next rung of the ladder.
 	// nil in a Worker built without it, which makes the send a no-op and the case never ready. The name predates the second producer and is kept: a rename touches main.go.
 	timerWakeCh chan struct{}
 	timerNudge  *dispatchNudger
@@ -4052,7 +4052,7 @@ func (w *Worker) idleWait(d time.Duration) (stop, woke bool) {
 	case <-w.notifyCh:
 		return false, true // PostgreSQL NOTIFY: reset backoff, poll immediately
 	case <-w.timerWakeCh:
-		return false, true // a timer this worker suspended came due (cleat#4491), or this worker accepted a signal (cleat#4507): poll now, not at the next rung of the ladder
+		return false, true // a timer this worker suspended came due (cleat#4491), or this worker accepted a signal (cleat#4507), or its schedule loop created a run (cleat#4133): poll now, not at the next rung of the ladder
 	case <-w.reclaimWakeCh:
 		return false, true // READ: reclaimWakeCh field doc above (cleat#4719): this worker's reaper reclaimed a run; the loop polls now
 	case <-w.after(d):
@@ -8184,6 +8184,7 @@ func (w *Worker) scheduleLoop() {
 					w.logger.DebugContext(w.ctx, "Scheduler: another worker advanced this schedule first", "worker_id", w.id, "schedule", sch.Name, "scheduled_at", scheduled.Format(time.RFC3339))
 					continue
 				}
+				w.wakeIdleDispatch() // the run exists and this worker owns the instant: its idle dispatch loop claims it now, not at the next rung of the ladder (cleat#4133, as cleat#4507)
 
 				w.logger.InfoContext(w.ctx, "Scheduler: fired schedule", "worker_id", w.id, "schedule", sch.Name, "workflow_id", runID, "scheduled_at", scheduled.Format(time.RFC3339), "next_at", nextRun.Format(time.RFC3339), "timezone", loc.String())
 			}

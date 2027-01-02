@@ -16,10 +16,12 @@ package main
 //
 // What it measured (2027-01-01, one shared host at load average about 160; SQL Server amd64-emulated, so compare stages across dialects, not with CI): the schedule loop fires
 // on time on every dialect (F about 15 s). On SQL Server the run then waits about 23 s for the dispatch loop's idle ladder (D-F), because SQL Server has no NOTIFY and the loop's
-// sleep has reached --idle-pass-period (30 s) by the time the run exists; PostgreSQL's NOTIFY and MySQL's unchanged per-tick ladder claim it within about 1.5 s. So the first delivery
-// completes about 39 to 49 s after the restart on SQL Server, against the port test's 40 s. The bound on that delivery is therefore PRINTED here and not asserted: it is red on
-// develop. What is asserted holds on any correct worker: the first firing is on time, both backlog instants complete within the port's 75 s drain, and the skip schedule
-// delivers none of its backlog. To re-derive: read the stage table from `go test -v` with only one dialect's DSN set.
+// sleep had reached --idle-pass-period (30 s) by the time the run existed; PostgreSQL's NOTIFY and MySQL's per-tick ladder claimed it within about 1.5 s. So the first delivery
+// completed about 39 to 49 s after the restart on SQL Server, against the port test's 40 s. That was measured before cleat#4133's fix: scheduleLoop now wakes this worker's idle
+// dispatch loop after it creates the run (as cleat#4507 does for a signal), which took D-F on SQL Server to about 1 s. Both bounds are asserted: D-F at most 5 s, and the first
+// delivery within the port's 40 s. D-F is the deterministic one: without the wake the measured minimum on SQL Server was 22.32 s, while the 40 s bound alone was met by 2 of 6 runs
+// without it (38.87 s and 39.1 s). The rest holds on any correct worker: the first firing is on time, both backlog instants complete within the port's 75 s drain, and the skip
+// schedule delivers none of its backlog. To re-derive: read the stage table from `go test -v` with only one dialect's DSN set.
 
 import (
 	"context"
@@ -325,14 +327,19 @@ func runCatchUpAfterRestart(t *testing.T, c deployDialect, bin string, wasmBytes
 	// within a poll or two. 5 s separates them with a wide margin on both sides.
 	const skipMoveBound = 5 * time.Second
 	observe := func() {
-		for _, l := range parseCatchUpLog(b.out.String()) {
-			switch {
-			case l.Msg == "Scheduler: fired schedule" && l.Schedule == catchUp:
+		// D is attributed by run id in a second pass, so it does not depend on which line the log wrote first: on PostgreSQL the run's NOTIFY can make the dispatch
+		// loop log "claimed workflow" before the schedule loop logs the firing, and a zero D must mean the run was never claimed.
+		lines := parseCatchUpLog(b.out.String())
+		for _, l := range lines {
+			if l.Msg == "Scheduler: fired schedule" && l.Schedule == catchUp {
 				if _, ok := firings[l.WorkflowID]; !ok {
 					firings[l.WorkflowID] = &firing{run: l.WorkflowID, scheduledAt: l.ScheduledAt, F: l.Time}
 					order = append(order, l.WorkflowID)
 				}
-			case l.Msg == "claimed workflow":
+			}
+		}
+		for _, l := range lines {
+			if l.Msg == "claimed workflow" {
 				if f, ok := firings[l.WorkflowID]; ok && f.D.IsZero() {
 					f.D = l.Time
 				}
@@ -377,7 +384,8 @@ func runCatchUpAfterRestart(t *testing.T, c deployDialect, bin string, wasmBytes
 	}
 
 	// The port's own bounds: 40 s to the first delivery, 75 s in all for the second instant. Wait for both completions, up to the larger.
-	const firstTickSeconds, drainSeconds, firstFiringSeconds = 40, 75, 20
+	// D-F is bounded at 5 s here: the wake after the claim makes it about 1 s on SQL Server, and MySQL's per-tick ladder caps it at 3 s without one.
+	const firstTickSeconds, drainSeconds, firstFiringSeconds, dispatchWaitSeconds = 40, 75, 20, 5
 	deadline := H.Add(drainSeconds * time.Second)
 	for time.Now().Before(deadline) {
 		observe()
@@ -416,7 +424,7 @@ func runCatchUpAfterRestart(t *testing.T, c deployDialect, bin string, wasmBytes
 	}
 	t.Log("\n" + table.String())
 
-	// Assertions that hold on any correct worker. The bounds that separate a late dispatch are added with the fix.
+	// Assertions. The two that separate a late dispatch (D-F, and the port's 40 s) were added with cleat#4133's fix.
 	if len(order) == 0 {
 		t.Fatalf("the catch_up schedule never fired within %ds of H\n%s\n--- worker tail ---\n%s", drainSeconds, table, tail(b.out.String(), 3000))
 	}
@@ -428,10 +436,19 @@ func runCatchUpAfterRestart(t *testing.T, c deployDialect, bin string, wasmBytes
 	if first.C.IsZero() {
 		t.Errorf("the first catch-up run never completed within %ds of H\n%s", drainSeconds, table)
 	}
-	// NOT asserted, printed: the port's own bound on this delivery. Measured on develop (2027-01-01), a SQL Server worker exceeds it here because the run waits for the dispatch loop's
-	// idle ladder (D-F of about 22 s). PostgreSQL does not (its NOTIFY wakes dispatch) and MySQL did not either (D-F 1.57 s, its per-tick fallback caps the idle sleep at 3 s). The assertion is not committed because it is red on develop; the table above is the evidence.
-	if first.C.Sub(H) > firstTickSeconds*time.Second {
-		t.Logf("[%s] PORT BOUND EXCEEDED: the first delivery completed %.2fs after H; the port test allows %ds (dispatch wait D-F = %s)", c.name, first.C.Sub(H).Seconds(), firstTickSeconds, diffOrNone(first.D, first.F))
+	// The dispatch wait. Measured before the fix (2027-01-01), a SQL Server worker waited 22.3 to 23.8 s here for the dispatch loop's idle ladder (6 of 6 runs over 5 s);
+	// PostgreSQL's NOTIFY and MySQL's per-tick fallback (idle sleep capped at 3 s; D-F 1.57 s) did not. A negative D-F (a NOTIFY before the firing is logged) passes.
+	if !first.C.IsZero() || !first.D.IsZero() {
+		if first.D.IsZero() {
+			t.Errorf("the first catch-up run was never claimed by the dispatch loop (no \"claimed workflow\" line for run %s)\n%s", first.run, table)
+		} else if wait := first.D.Sub(first.F); wait > dispatchWaitSeconds*time.Second {
+			t.Errorf("the first catch-up run waited %.2fs between its firing and its claim, more than %ds: it waited for the dispatch loop's idle ladder; scheduleLoop must wake it (cleat#4133)\n%s",
+				wait.Seconds(), dispatchWaitSeconds, table)
+		}
+	}
+	// The port's own bound on the first delivery (cleat#4133).
+	if !first.C.IsZero() && first.C.Sub(H) > firstTickSeconds*time.Second {
+		t.Errorf("the first delivery completed %.2fs after H; the port test allows %ds (dispatch wait D-F = %s)\n%s", first.C.Sub(H).Seconds(), firstTickSeconds, diffOrNone(first.D, first.F), table)
 	}
 	if len(order) < 2 || firings[order[1]].C.IsZero() {
 		t.Errorf("a second catch-up firing did not complete within %ds of H\n%s", drainSeconds, table)
