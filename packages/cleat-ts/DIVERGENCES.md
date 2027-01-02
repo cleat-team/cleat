@@ -424,7 +424,7 @@ loud against 24, and the `xn--` forms are therefore left out of `JoinerContextSw
 **Setters** add two: `foo:/a` with `host = ""` (above), and the two IDN `hostname` values above. None else was found: the corpus
 was run under both versions and each run read 0 differences over 3,655 lines, on 2026-12-09.
 
-A control build leaves the shim-less plugin in `packages/cleat-ts/.work/`, and the next ordinary build reuses it (cleat#3897): run the next build with `REBUILD_PLUGIN=1` to put the shipped plugin back.
+A control build used to leave the shim-less plugin in `packages/cleat-ts/.work/`, where the next ordinary build reused it (cleat#3897). It now compiles its own plugin into `.work/cleat-plugin.control-<k>.wasm` and never writes the shipped plugin (cleat-plugin.wasm in the same directory); a plugin file is rebuilt when the `.variant` file beside it does not name the variant asked for.
 
 ## Where the guest differs from the other cleat SDKs
 

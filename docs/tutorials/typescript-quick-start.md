@@ -116,9 +116,9 @@ The argument is `file.ts:entry`; the entry is the exported name. The command pri
 because `build.sh` builds Rust crates and a Go check from the checkout around it (`cmd/cleat/build_ts.go` `findTSToolchain`).
 
 **What `cleat build` controls.** `cleat build` sets the output directory from `-o` and the source root itself, and names the module
-after the source file. It **removes these nine variables from the environment before it runs `build.sh`, and prints nothing**:
-`OUT_NAME`, `JAVY_DETERMINISTIC`, `SOURCEMAP`, `NAN_POLICY`, `SUSPEND_MODE`, `RESULT_CANONICAL`, `PLUGIN`, `CLEAT_SHIMS_OFF` and
-`CLEAT_FAULT` (`tsScrubbedEnv` in `cmd/cleat/build_ts.go`; they are removed so that a variable left in your shell cannot change the
+after the source file. It **removes these ten variables from the environment before it runs `build.sh`, and prints nothing**:
+`OUT_NAME`, `JAVY_DETERMINISTIC`, `SOURCEMAP`, `NAN_POLICY`, `SUSPEND_MODE`, `RESULT_CANONICAL`, `PLUGIN`, `CLEAT_SHIMS_OFF`,
+`CLEAT_FAULT` and `CLEAT_TS_BUILTINS_OFF` (`tsScrubbedEnv` in `cmd/cleat/build_ts.go`; they are removed so that a variable left in your shell cannot change the
 module with nothing on the command line to show it). So `SOURCEMAP=0 cleat build --target ts ...` still embeds the source map, and
 `OUT_NAME` does not rename the output. `REBUILD_PLUGIN=1` is not on the list and reaches `build.sh`.
 
@@ -126,8 +126,9 @@ module with nothing on the command line to show it). So `SOURCEMAP=0 cleat build
 - `JAVY_DETERMINISTIC` controls Javy's deterministic mode, which is **on** when it is unset.
 - `SUSPEND_MODE`, `RESULT_CANONICAL`, `NAN_POLICY`, `CLEAT_SHIMS_OFF` and `CLEAT_FAULT` are determinism-test red controls, empty in a
   shipped build (the `build.sh` header). `CLEAT_SHIMS_OFF` and `CLEAT_FAULT` are compiled into the plugin, so a `build.sh` run with them
-  leaves that plugin in `.work/`, and later builds reuse it until one runs with `REBUILD_PLUGIN=1` (cleat#3897; `DIVERGENCES.md`).
-- `PLUGIN` replaces the embedded plugin.
+  compiles its own plugin into `.work/cleat-plugin.control-<k>.wasm` and leaves the shipped plugin (cleat-plugin.wasm in the same directory) alone (cleat#3897;
+  `DIVERGENCES.md`).
+- `PLUGIN` replaces the embedded plugin. It is used as is, so `PLUGIN` together with `CLEAT_SHIMS_OFF` or `CLEAT_FAULT` is refused (exit 2).
 
 A non-default `--version` prints "`--version` is not stamped by the TypeScript target", and a `--channel` other than `latest` or
 `stable` prints "`--channel` has no meaning for the TypeScript target"; neither changes the build. A warning for a stripped variable

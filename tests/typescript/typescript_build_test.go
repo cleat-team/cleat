@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -255,30 +256,55 @@ func TestTypeScriptBuildIsIndependentOfWhereAnImportLives(t *testing.T) {
 // TestTypeScriptAFailedBuildStepIsUNMEASUREDNotAFinding pins the exit-status contract: 1 means the source was refused (a finding
 // about the workflow) and 2 means the build could not look (a failure of the setup). A Python step that fails inside build.sh is
 // the second, never the first: with `set -e` an uncaught failure exits with the step's own status, which for a Python exception is
-// 1, so a broken environment would read as "your workflow was refused". Each of the three Python steps (the entry generator, the
-// path relabelling, the engine pin) is made to fail in turn by a `python3` on PATH that fails when it is handed that step's script
-// and runs the real one otherwise.
+// 1, so a broken environment would read as "your workflow was refused". Each of the four Python steps (the entry generator, the
+// plugin variant, the path relabelling, the engine pin) is made to fail in turn by a `python3` on PATH that fails when it is handed that step's script
+// and runs the real one otherwise; the entry-export check, a node script, is made to crash (status 1) and to give up (status 2) the same way.
 func TestTypeScriptAFailedBuildStepIsUNMEASUREDNotAFinding(t *testing.T) {
 	root := needToolchain(t)
 	realPython, err := exec.LookPath("python3")
 	if err != nil {
 		t.Fatalf("build.sh needs python3 and there is none on PATH: %v", err) // a prerequisite of the toolchain, not an optional resource
 	}
-	for _, step := range []struct{ name, marker string }{
-		{"the entry generator", "camel = lambda"},
-		{"the path relabelling", "def label("},
-		{"the engine pin", "pin_version"},
+	for _, step := range []struct {
+		name, marker string
+		env          []string
+		tool         string // the tool on PATH that is made to fail; python3 when empty
+		exit         int    // the status the wrapper fails with; 1 when 0
+	}{
+		{"the entry generator", "camel = lambda", nil, "", 0},
+		{"the path relabelling", "def label(", nil, "", 0},
+		{"the engine pin", "pin_version", nil, "", 0},
+		// Only a control build runs this step, so the row asks for one; it fails before cargo is reached.
+		{"the plugin variant", "json.dumps([", []string{"CLEAT_SHIMS_OFF=nativepoll"}, "", 0},
+		// The entry-export check is a node script on stdin. Its own finding is exit 8 inside the script; node's status for an
+		// uncaught exception is 1, and the script's "could not look" is 2. Neither may reach the user as "your workflow was refused".
+		{"the entry-export check crashing", "entry-export check:", nil, "node", 1},
+		{"the entry-export check unable to look", "entry-export check:", nil, "node", 2},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			dir := t.TempDir()
+			tool, real, status := "python3", realPython, step.exit
+			if step.tool != "" {
+				tool = step.tool
+				var err error
+				if real, err = exec.LookPath(tool); err != nil {
+					t.Fatalf("build.sh needs %s and there is none on PATH: %v", tool, err)
+				}
+			}
+			if status == 0 {
+				status = 1
+			}
+			// Only an invocation that reads its script from stdin is looked at: `node` is also run by npx and the checks, with no stdin.
 			wrapper := "#!/usr/bin/env bash\n" +
+				"case \" $* \" in *\" - \"*) ;; *) if [ '" + tool + "' = node ]; then exec '" + real + "' \"$@\"; fi ;; esac\n" +
 				"input=$(cat)\n" +
-				"if printf '%s' \"$input\" | grep -q -F -e '" + step.marker + "'; then echo 'simulated failure in a python step' >&2; exit 1; fi\n" +
-				"printf '%s\\n' \"$input\" | exec '" + realPython + "' \"$@\"\n"
-			if err := os.WriteFile(filepath.Join(dir, "python3"), []byte(wrapper), 0o755); err != nil {
+				"if printf '%s' \"$input\" | grep -q -F -e '" + step.marker + "'; then echo 'simulated failure in a " + tool + " step' >&2; exit " + strconv.Itoa(status) + "; fi\n" +
+				"printf '%s\\n' \"$input\" | exec '" + real + "' \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(dir, tool), []byte(wrapper), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			res := build(t, root, "tests/typescript/testdata/workflows/hello.ts", "hello", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			env := append([]string{"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")}, step.env...)
+			res := build(t, root, "tests/typescript/testdata/workflows/hello.ts", "hello", env...)
 			if res.exit != 2 {
 				t.Fatalf("a failing %s: exit = %d, want 2 (UNMEASURED, a failure of the setup)\n%s", step.name, res.exit, res.output)
 			}

@@ -9,13 +9,16 @@
 #
 # Run packages/cleat-ts/bootstrap.sh first: it installs the pinned javy, esbuild and typescript, verified against toolchain.lock.
 #
-# Exit: 0 built; 1 the static check refused the source; 2 UNMEASURED (a tool or input is missing, or a build step
-# failed): a failure of the setup, not a finding about the workflow.
+# Exit: 0 built; 1 the static check or the entry-export check refused the source (the latter: an ABI entry's camelCase export is
+# missing or is not a function, cleat#3911); 2 UNMEASURED (a tool or input is missing, or a build step failed): a failure of the
+# setup, not a finding about the workflow.
 #
 # Build-time switches for determinism red controls, all empty in a shipped build: SUSPEND_MODE, RESULT_CANONICAL,
 # NAN_POLICY (read by index.ts), CLEAT_TS_BUILTINS_OFF (read by builtins.ts: a comma list of its fix-/loud- blocks to compile
 # out, cleat#4184) and CLEAT_SHIMS_OFF / CLEAT_FAULT (read by the plugin crate). CLEAT_SHIMS_OFF=nativepoll
-# compiles the native-work counting out of QuickJS (cleat#4182): the control build, which is plain QuickJS.
+# compiles the native-work counting out of QuickJS (cleat#4182): the control build, which is plain QuickJS. A build that sets either
+# of those two compiles its own plugin into `.work/cleat-plugin.control-<k>.wasm` and never touches the shipped `.work/cleat-plugin.wasm`
+# (cleat#3897).
 set -euo pipefail
 unmeasured() { echo "UNMEASURED: $*" >&2; echo "  (this is a failure of the setup, not a finding about the workflow)" >&2; exit 2; }
 
@@ -34,7 +37,6 @@ export NODE_PATH="$HERE/node_modules${NODE_PATH:+:$NODE_PATH}"
 out=${OUT_NAME:-$name}
 J=.tools/javy; W=.work
 PLUGIN_DIR=$ROOT/crates/cleat-js-plugin; LINK_DIR=$ROOT/crates/cleat-js-link
-PLUGIN=${PLUGIN:-$W/cleat-plugin.wasm}   # a determinism control build passes its own plugin variant
 mkdir -p "$W"
 [ -x "$J" ] || unmeasured "$HERE/$J is missing: run packages/cleat-ts/bootstrap.sh"
 [ -x node_modules/.bin/esbuild ] || unmeasured "esbuild is missing: run packages/cleat-ts/bootstrap.sh"
@@ -45,33 +47,6 @@ mkdir -p "$W"
 ( cd "$ROOT" && go build -o "$HERE/$W/cleat-ts-check" ./cmd/cleat-ts-check ) || unmeasured "building cmd/cleat-ts-check failed"
 "$W/cleat-ts-check" "$SRC_ABS" || { rc=$?; echo "build refused by cleat-ts-check (exit $rc: 1 = finding, 2 = UNMEASURED)" >&2; exit "$rc"; }
 
-# The plugin: rebuilt when its sources are newer than the initialised module, or on request.
-newer=""
-if [ -f "$W/cleat-plugin.wasm" ]; then
-  newer=$(find "$PLUGIN_DIR/src" "$PLUGIN_DIR/Cargo.toml" "$PLUGIN_DIR/Cargo.lock" "$PLUGIN_DIR/vendor/rquickjs-sys" "$ROOT/crates/cleat-sdk/src" -newer "$W/cleat-plugin.wasm" -type f -print -quit)
-fi
-if [ -n "${REBUILD_PLUGIN:-}" ] || [ ! -f "$W/cleat-plugin.wasm" ] || [ -n "$newer" ]; then
-  # --remap-path-prefix keeps the cargo home directory (a user's name) out of the module's panic-location strings.
-  # No `|| true`: a failed compile must stop the build, not fall through to a stale artefact.
-  ( cd "$PLUGIN_DIR" && RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
-      cargo build --locked --target wasm32-wasip1 --release ) || unmeasured "building crates/cleat-js-plugin failed"
-  "$J" init-plugin --deterministic "$PLUGIN_DIR/target/wasm32-wasip1/release/cleat_js_plugin.wasm" -o "$W/cleat-plugin.wasm" \
-    || unmeasured "javy init-plugin failed"
-fi
-if [ ! -x "$LINK_DIR/target/release/cleat-js-link" ]; then
-  ( cd "$LINK_DIR" && cargo build --locked --release ) || unmeasured "building crates/cleat-js-link failed"
-fi
-
-define=()
-[ -z "${SUSPEND_MODE:-}" ] || define+=(--define:SUSPEND_MODE="\"$SUSPEND_MODE\"")
-[ -z "${RESULT_CANONICAL:-}" ] || define+=(--define:RESULT_CANONICAL="$RESULT_CANONICAL")
-[ -z "${NAN_POLICY:-}" ] || define+=(--define:NAN_POLICY="\"$NAN_POLICY\"")
-# builtins.ts's block switch. The value is a comma list of block names ([a-z0-9-]); anything else is refused rather than spliced
-# into a define.
-if [ -n "${CLEAT_TS_BUILTINS_OFF:-}" ]; then
-  [[ "$CLEAT_TS_BUILTINS_OFF" =~ ^[a-z0-9,-]+$ ]] || unmeasured "CLEAT_TS_BUILTINS_OFF must be a comma list of block names ([a-z0-9-]), got '$CLEAT_TS_BUILTINS_OFF'"
-  define+=(--define:CLEAT_TS_BUILTINS_OFF="\"$CLEAT_TS_BUILTINS_OFF\"")
-fi
 # Javy finds a module's exports SYNTACTICALLY: `export function f()` and `export { f }` where f is a function
 # DECLARATION with no parameters. `export const f = workflow(...)` is not seen. So the bundle's entry is a generated
 # file that wraps each workflow in a parameterless function declaration and exports that.
@@ -91,6 +66,153 @@ lines.append("export { " + ", ".join(camel(e) for e in entries.split(",")) + " }
 open(path, "w").write("\n".join(lines) + "\n")
 open(exports_path, "w").write("".join(f"{e}\t{camel(e)}\n" for e in entries.split(",")))
 PY
+# Entry-export check (cleat#3911). The entry above calls `m.<camel>()` for every ABI entry, and nothing else looks at whether the source
+# provides it: esbuild only WARNS about a missing export, so a source exporting `late_scope` instead of `lateScope` used to build and
+# fail at run time with `Error: not a function`. This reads the type checker (never executes the source) and refuses, before the plugin,
+# esbuild and javy are spent, an entry whose camelCase export is missing or cannot be called. It reads the camelCase names from
+# $exports_file, so the naming rule stays in the generator above. Whatever it cannot decide it accepts (`any`, a union, an unresolved
+# `export *`): a refusal is a claim about the source, so it is made only when the type is known.
+# Its own exit status 8 means "a finding": node uses 1 for an uncaught exception, which must read as UNMEASURED, not as a finding.
+rc=0
+node --input-type=module - "$SRC_ABS" "$exports_file" "$HERE/index.ts" <<'JS' || rc=$?
+import fs from "node:fs";
+import path from "node:path";
+const cannotRun = (why) => { process.stderr.write("entry-export check: " + why + "\n"); process.exit(2); };
+const [srcPath, exportsPath, sdkIndex] = process.argv.slice(2); // argv[1] is "-", the script on stdin
+if (!exportsPath || !sdkIndex) cannotRun("usage: <abs workflow.ts> <exports file> <sdk index.ts>");
+let ts;
+try { ts = (await import("typescript")).default; } catch (e) { cannotRun("cannot load typescript: " + e.message); }
+const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+let lines;
+try {
+  for (const p of [srcPath, sdkIndex]) if (!fs.statSync(p).isFile()) throw new Error(p + " is not a file");
+  lines = fs.readFileSync(exportsPath, "utf8").split("\n").filter((l) => l !== "").map((l) => l.split("\t"));
+} catch (e) { cannotRun("cannot read an input: " + e.message); }
+if (!lines.length || lines.some((l) => !l[0] || !l[1])) cannotRun("no usable lines in " + exportsPath);
+// The emitter's options (schema-emitter.mjs), so both read the source the same way.
+const program = ts.createProgram({
+  rootNames: [srcPath, sdkIndex],
+  options: {
+    strict: true, noEmit: true, skipLibCheck: true, types: [], lib: ["lib.es2020.d.ts"], target: ts.ScriptTarget.ES2020,
+    module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, allowImportingTsExtensions: true,
+    paths: { "@cleat/ts": [sdkIndex] },
+  },
+});
+const checker = program.getTypeChecker();
+const sf = program.getSourceFile(srcPath) ?? program.getSourceFile(real(srcPath));
+if (!sf) cannotRun(srcPath + " is not in the program");
+const modSym = checker.getSymbolAtLocation(sf);
+const exported = new Map();
+if (modSym) for (const s of checker.getExportsOfModule(modSym)) exported.set(s.name, s);
+// getExportsOfModule follows a RESOLVED `export *` and drops one it cannot resolve (an untyped .js, a package reached only through
+// NODE_PATH), at any depth. So when any star in the closure is unresolved a missing name is undecidable, not missing.
+const unresolvedStars = [];
+const seen = new Set();
+const queue = [sf];
+while (queue.length) {
+  const f = queue.pop();
+  if (seen.has(f.fileName)) continue;
+  seen.add(f.fileName);
+  for (const st of f.statements) {
+    if (!ts.isExportDeclaration(st) || st.exportClause || !st.moduleSpecifier) continue;
+    const target = checker.getSymbolAtLocation(st.moduleSpecifier);
+    const decl = target && target.flags !== 0 ? (target.declarations || []).find((d) => ts.isSourceFile(d)) : undefined;
+    const file = decl && program.getSourceFile(decl.fileName);
+    if (file) queue.push(file); else unresolvedStars.push(st.moduleSpecifier.text);
+  }
+}
+const base = path.basename(srcPath);
+const found = [];
+for (const [abi, camel] of lines) {
+  const head = 'ABI entry "' + abi + '" calls the export "' + camel + '"';
+  let sym = exported.get(camel);
+  if (!sym) {
+    if (unresolvedStars.length) {
+      process.stderr.write("entry-export check: " + head + ", which is not visible here: `export * from \"" + unresolvedStars[0] + "\"` has no types, so the check accepts it\n");
+    } else if (exported.has(abi)) {
+      found.push(head + ", but " + base + ' exports "' + abi + '" (snake_case); rename it to "' + camel + '"');
+    } else {
+      const names = [...exported.keys()];
+      found.push(head + ", but " + base + " does not have it (" + (names.length ? "it exports " + names.slice(0, 10).join(", ") + (names.length > 10 ? ", ..." : "") : "it has no exports") + ")");
+    }
+    continue;
+  }
+  if (sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym); // `export { impl as lateScope }`: the alias has no Value flag
+  if (!(sym.flags & ts.SymbolFlags.Value)) { found.push(head + ", but " + base + ' exports "' + camel + '" only as a type'); continue; }
+  const type = checker.getTypeOfSymbol(sym);
+  if (type.getCallSignatures().length) continue;
+  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Instantiable) || type.isUnionOrIntersection()) continue;
+  found.push(head + ", but " + base + ' exports "' + camel + '" and it is not a function (its type is ' + checker.typeToString(type) + ")");
+}
+if (found.length) { for (const f of found) process.stderr.write(f + "\n"); process.exit(8); }
+JS
+case "$rc" in
+  0) ;;
+  8) echo "build refused by the entry-export check (exit 1: the workflow source does not export what its ABI entries call)" >&2; exit 1 ;;
+  *) unmeasured "the entry-export check could not run (exit $rc, see above)" ;;
+esac
+
+# The plugin, and WHICH plugin (cleat#3897). CLEAT_SHIMS_OFF and CLEAT_FAULT are the two the plugin crate reads with option_env!, so they are what
+# this script keys the plugin on; the other switches below are esbuild defines (RUSTFLAGS and build.rs inputs are not part of the key). A build that sets either is a red control, and its plugin must never be
+# the file an ordinary build reuses: a shipped build keeps `$W/cleat-plugin.wasm`, a control build gets `$W/cleat-plugin.control-<k>.wasm`,
+# <k> naming the variant. Beside each managed file, `<file>.variant` records which variant it was built as, and the file is rebuilt when
+# that is not the variant asked for, so a file left by a build before this existed (no stamp), or by an interrupted one, is never trusted.
+# A supplied PLUGIN is used as is: this script neither builds nor stamps it, so a plugin switch beside it could not reach it: exit 2.
+variant_id=shipped
+vk=""
+if [ -n "${CLEAT_SHIMS_OFF:-}${CLEAT_FAULT:-}" ]; then
+  vout=$(python3 - "${CLEAT_SHIMS_OFF:-}" "${CLEAT_FAULT:-}" <<'PY'
+import hashlib, json, sys
+vid = json.dumps([sys.argv[1], sys.argv[2]])   # one JSON string per value, so two different pairs never share an id
+print(hashlib.sha256(vid.encode()).hexdigest()[:16], vid)
+PY
+  ) || unmeasured "naming the plugin variant failed"
+  vk=${vout%% *}; variant_id=${vout#* }
+fi
+plugin_state=supplied
+variant_shown=$variant_id
+if [ -n "${PLUGIN:-}" ]; then
+  [ -z "$vk" ] || unmeasured "PLUGIN is set, so it is used as is and CLEAT_SHIMS_OFF / CLEAT_FAULT cannot reach it: unset PLUGIN, or the switch"
+  [ -f "$PLUGIN" ] || unmeasured "PLUGIN=$PLUGIN is not a file"
+  variant_shown=unknown   # this script did not build it and cannot tell which variant it is
+else
+  PLUGIN=$W/cleat-plugin.wasm
+  [ -z "$vk" ] || PLUGIN=$W/cleat-plugin.control-$vk.wasm
+  stamp="$PLUGIN.variant"
+  # Rebuilt when its sources are newer than the initialised module, when it is not the variant asked for, or on request.
+  newer=""
+  if [ -f "$PLUGIN" ]; then
+    newer=$(find "$PLUGIN_DIR/src" "$PLUGIN_DIR/Cargo.toml" "$PLUGIN_DIR/Cargo.lock" "$PLUGIN_DIR/vendor/rquickjs-sys" "$ROOT/crates/cleat-sdk/src" -newer "$PLUGIN" -type f -print -quit)
+  fi
+  have=$(cat "$stamp" 2>/dev/null || true)
+  plugin_state=reused
+  if [ -n "${REBUILD_PLUGIN:-}" ] || [ ! -f "$PLUGIN" ] || [ "$have" != "$variant_id" ] || [ -n "$newer" ]; then
+    plugin_state=rebuilt
+    rm -f "$stamp"   # before the build, written after it: a build that stops half way leaves a file nothing will trust
+    # --remap-path-prefix keeps the cargo home directory (a user's name) out of the module's panic-location strings.
+    # No `|| true`: a failed compile must stop the build, not fall through to a stale artefact.
+    ( cd "$PLUGIN_DIR" && RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+        cargo build --locked --target wasm32-wasip1 --release ) || unmeasured "building crates/cleat-js-plugin failed"
+    "$J" init-plugin --deterministic "$PLUGIN_DIR/target/wasm32-wasip1/release/cleat_js_plugin.wasm" -o "$PLUGIN" \
+      || unmeasured "javy init-plugin failed"
+    printf '%s\n' "$variant_id" > "$stamp"
+  fi
+fi
+echo "plugin: $PLUGIN ($variant_shown; $plugin_state)"
+if [ ! -x "$LINK_DIR/target/release/cleat-js-link" ]; then
+  ( cd "$LINK_DIR" && cargo build --locked --release ) || unmeasured "building crates/cleat-js-link failed"
+fi
+
+define=()
+[ -z "${SUSPEND_MODE:-}" ] || define+=(--define:SUSPEND_MODE="\"$SUSPEND_MODE\"")
+[ -z "${RESULT_CANONICAL:-}" ] || define+=(--define:RESULT_CANONICAL="$RESULT_CANONICAL")
+[ -z "${NAN_POLICY:-}" ] || define+=(--define:NAN_POLICY="\"$NAN_POLICY\"")
+# builtins.ts's block switch. The value is a comma list of block names ([a-z0-9-]); anything else is refused rather than spliced
+# into a define.
+if [ -n "${CLEAT_TS_BUILTINS_OFF:-}" ]; then
+  [[ "$CLEAT_TS_BUILTINS_OFF" =~ ^[a-z0-9,-]+$ ]] || unmeasured "CLEAT_TS_BUILTINS_OFF must be a comma list of block names ([a-z0-9-]), got '$CLEAT_TS_BUILTINS_OFF'"
+  define+=(--define:CLEAT_TS_BUILTINS_OFF="\"$CLEAT_TS_BUILTINS_OFF\"")
+fi
 # Source maps (SOURCEMAP=0 turns them off): esbuild writes an external map; it is trimmed to {sources, mappings} and
 # APPENDED to the bundle as a global, after everything else, so no line number of the bundle moves. The SDK uses it to
 # turn `function.mjs:L:C` into `src.ts:L:C`.

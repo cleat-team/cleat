@@ -9,7 +9,7 @@ package main
 // statuses distinct:
 //
 //	0  built
-//	1  a finding: the source was refused (a static-check finding, or a malformed argument)
+//	1  a finding: the source was refused (a static-check or entry-export finding, or a malformed argument)
 //	2  UNMEASURED: the toolchain is missing or a build step failed -- a failure of the setup, not a finding about the source
 //
 // The logic is in tsBuild, which returns the exit code and writes to a writer, so it is tested without the real toolchain and
@@ -167,7 +167,7 @@ func tsBuild(spec, outDir string, channel string, workflowVersion int, stderr io
 	if err := cmd.Run(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			// build.sh's own statuses are kept: 1 = a finding (the static check refused the source), 2 = UNMEASURED.
+			// build.sh's own statuses are kept: 1 = a finding (the static check or the entry-export check refused the source), 2 = UNMEASURED.
 			if code := ee.ExitCode(); code == 1 || code == 2 {
 				fmt.Fprintf(stderr, "\nError: the TypeScript build failed (exit %d); no artifact was emitted.\n", code)
 				return code

@@ -120,7 +120,8 @@ func firstLine(err error) string {
 //	CLEAT_SHIMS_OFF= go test -tags measure ./tests/typescript/ -run TestMeasureInterruptGapPerShape -count=1 -v
 //	CLEAT_SHIMS_OFF=nativepoll REBUILD_PLUGIN=1 go test -tags measure ./tests/typescript/ -run TestMeasureInterruptGapPerShape -count=1 -v
 //
-// (the test forces a plugin rebuild for both variants, so the second run never measures the first one's cached plugin.)
+// (the test still forces a plugin rebuild for both variants. Since cleat#3897 a control build has its own plugin file, so it is no
+// longer needed to keep the second run off the first one's plugin.)
 //
 // WHAT THE FIGURE IS. maxGap is the largest COMPLETED interval between two consecutive polls after probe/loop. It does not
 // include the LEADING interval (from probe/loop to the first poll) nor the TERMINAL interval (from the
@@ -131,8 +132,8 @@ func firstLine(err error) string {
 func TestMeasureInterruptGapPerShape(t *testing.T) {
 	root := needToolchain(t)
 	src := "tests/typescript/testdata/workflows/defer_kill_shapes.ts"
-	// build.sh keeps a plugin built by mtime, so REBUILD_PLUGIN is forced for BOTH variants: otherwise the shipped run after
-	// the control run measures the cached control plugin.
+	// REBUILD_PLUGIN is forced for BOTH variants, as it was when a control build's plugin was the file the next shipped build reused
+	// (cleat#3897); each variant has its own plugin file now, so this only keeps the measurement off a stale one.
 	env := []string{"REBUILD_PLUGIN=1", "CLEAT_SHIMS_OFF=" + os.Getenv("CLEAT_SHIMS_OFF")}
 	res := build(t, root, src, strings.Join(interruptShapes, ","), env...)
 	if res.exit != 0 {
