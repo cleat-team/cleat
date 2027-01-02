@@ -17,15 +17,17 @@ import (
 // tenant they visit and put the caller's value back at the end and in CATCH:
 //
 //   - dbo.library_clashing_names (migration 010), run by the library publisher's login;
-//   - admin.drop_tenant (migration 003), run by the APPLICATION login (001_schema grants EXECUTE on
-//     schema admin to cleat_app_role; a cleat_admin member is denied), which is the login the
-//     tenant-scoped stores use.
+//   - admin.drop_tenant (migration 026, which replaced 003's body), run by the APPLICATION login (001_schema
+//     grants EXECUTE on schema admin to cleat_app_role; a cleat_admin member is denied), which is the login
+//     the tenant-scoped stores use.
 //
 // A client cancel is a TDS attention, and CATCH does not run on one, so a call cancelled inside either
 // procedure leaves the last tenant it set in the SESSION. Measured 2026-10-31 (cleat#3647): the same
 // session reads that tenant afterwards, for both procedures. No edit to either procedure can fix that.
 // Measured on go-mssqldb v1.11.2 on 2026-10-31, and re-run on the pinned v1.12.0 on 2026-12-31 (SQL Server
 // 2022, 16.0.4335.5, READ_COMMITTED_SNAPSHOT off): both arms pass, and each logs a cancel that arrived mid-procedure.
+// Measured again on 2027-01-02 (cleat#5407) with READ_COMMITTED_SNAPSHOT ON, on the same server and driver: the
+// RCS-on subtest below passes for both procedures, each logging "still held tenant ... arrived mid-procedure".
 //
 // What stops it reaching the next statement is NOT the procedures. It is go-mssqldb: database/sql
 // asks the driver to reset the session when a connection is reused, and the driver sends the reset, which
@@ -41,29 +43,51 @@ import (
 // end, and how the tenant-scoped stores set their own context on a pooled connection (cleat#3677 and
 // cleat#3682 pin them).
 //
-// NOT covered (unmeasured as of 2026-12-31; cleat#3647 was closed with these three handed to cleat#5407):
-//   - any driver or pooler other than go-mssqldb under database/sql;
-//   - READ_COMMITTED_SNAPSHOT on: the blocker below is a table lock, which a snapshot reader does not
-//     wait for, so the cancel would never arrive mid-call. That is reported as UNMEASURED, not passed;
-//   - code outside auth and engine.MSSQLStore that sets a session context.
+// READ_COMMITTED_SNAPSHOT on needs its own blockers, because a snapshot reader does not wait for the table
+// lock the RCS-off arms use: measured (cleat#5407), the same clash reader under RCS on finished while that
+// lock was held, so no cancel arrived. The reader arm is therefore blocked by a schema change, an ALTER TABLE
+// inside the blocker's transaction: it holds Sch-M until the rollback, and even a snapshot reader needs
+// Sch-S, which waits (LCK_M_SCH_S, at the procedure's INSERT, after it set a tenant). That holds only when the
+// procedure already has a cached plan to recompile: measured, the first call after the switch to RCS had none
+// and waited at the procedure's top, before anything was set, so the arm runs the procedure once first (the
+// warm-up) and the same blocker then stops it at the INSERT. The drop arm's DELETE still waits for the
+// exclusive table lock (LCK_M_IX). Both RCS-on arms fail as UNMEASURED if the cancel arrived before a tenant
+// was set, where the RCS-off arms log it.
+//
+// NOT covered (cleat#5407 closed the RCS item; these two stay):
+//   - any driver or pooler other than go-mssqldb under database/sql: UNMEASURED, because no second SQL Server
+//     driver or pooler exists in any module's dependency graph in this repository and none was added for this;
+//   - code outside auth and engine.MSSQLStore that sets a session context: audited for cleat#5407, read only,
+//     and no path was found that reads a policy table without setting its own context; the site-by-site
+//     table is in that pull request.
 func TestACancelledCallThatSetsTheSessionContextIsNotSeenByTheNextPoolUse(t *testing.T) {
 	rig := newMSSQLLibRig(t)
+	// RCS off is a checked precondition of the first two arms and not a hope about the database the DSN
+	// names: on a database that has it on, this turns it off (and the cleanup puts it back) before any
+	// pool of this test is opened.
+	rig.setRCSI(t, false)
 	c := newPrefixCase(t, rig)
 	c.tdialect = testutil.DialectMSSQL
 	c.registerTenants(t)
 	ctx := context.Background()
 
-	t.Run("the publisher's clash reader", func(t *testing.T) {
+	clashArm := func(t *testing.T, b ctxBlocker, requireMidCall, warm bool) {
 		c.openPublisher(t)
 		c.pub.SetMaxOpenConns(1)
 		lib := c.library(t, "cancelctx")
-		cancelledCallLeavesNothingOnThePool(t, c, c.pub, "dbo.workflow_defs", func(ctx context.Context, q libraryPrefixQueryer) error {
+		if warm {
+			b.warm = func(ctx context.Context) error {
+				_, err := libraryPrefixClashes(ctx, c.pub, DialectMSSQL, lib)
+				return err
+			}
+		}
+		cancelledCallLeavesNothingOnThePool(t, c, c.pub, b, requireMidCall, func(ctx context.Context, q libraryPrefixQueryer) error {
 			_, err := libraryPrefixClashes(ctx, q, DialectMSSQL, lib)
 			return err
 		})
-	})
+	}
 
-	t.Run("admin.drop_tenant on the application login", func(t *testing.T) {
+	dropArm := func(t *testing.T, b ctxBlocker, requireMidCall bool) {
 		victim := uuid.NewString()
 		const pw = "Cancel3647!pw1"
 		login := scratchObjectName(t)
@@ -111,7 +135,7 @@ func TestACancelledCallThatSetsTheSessionContextIsNotSeenByTheNextPoolUse(t *tes
 		app.SetMaxOpenConns(1)
 
 		// The statement is the one auth.TenantStore.DropTenant runs (auth/tenant_drop.go).
-		cancelledCallLeavesNothingOnThePool(t, c, app, "dbo.workflow_tags", func(ctx context.Context, q libraryPrefixQueryer) error {
+		cancelledCallLeavesNothingOnThePool(t, c, app, b, requireMidCall, func(ctx context.Context, q libraryPrefixQueryer) error {
 			rows, err := q.QueryContext(ctx, `EXEC admin.drop_tenant @tenant_id = @p1`, victim)
 			if rows != nil {
 				rows.Close()
@@ -130,7 +154,40 @@ func TestACancelledCallThatSetsTheSessionContextIsNotSeenByTheNextPoolUse(t *tes
 		if _, err := app.ExecContext(ctx, `EXEC admin.drop_tenant @tenant_id = @p1`, victim); err != nil {
 			t.Fatalf("a normal drop of the same tenant afterwards failed: %v", err)
 		}
+	}
+
+	// RCS off: the blocker is a table lock that both procedures' first statement waits for.
+	t.Run("the publisher's clash reader", func(t *testing.T) {
+		clashArm(t, ctxBlocker{desc: "a TABLOCKX on dbo.workflow_defs", stmt: `SELECT TOP 1 1 FROM dbo.workflow_defs WITH (TABLOCKX, HOLDLOCK)`}, false, false)
 	})
+	t.Run("admin.drop_tenant on the application login", func(t *testing.T) {
+		dropArm(t, ctxBlocker{desc: "a TABLOCKX on dbo.workflow_tags", stmt: `SELECT TOP 1 1 FROM dbo.workflow_tags WITH (TABLOCKX, HOLDLOCK)`}, false)
+	})
+
+	// RCS on (cleat#5407). A snapshot reader does not take the shared lock a TABLOCKX blocks, so the reader
+	// arm is blocked by a schema change instead: an ALTER holds Sch-M until the transaction ends, and even a
+	// snapshot reader needs Sch-S to compile and run its statement. The drop arm's DELETE still waits on an
+	// exclusive table lock. Both refuse a cancel that came before any tenant was set, because under RCS on
+	// the likelier failure is a blocker that stopped the procedure before it set anything.
+	t.Run("READ_COMMITTED_SNAPSHOT on", func(t *testing.T) {
+		rig.setRCSI(t, true)
+		t.Run("the publisher's clash reader", func(t *testing.T) {
+			clashArm(t, ctxBlocker{desc: "a schema change (Sch-M) on dbo.workflow_defs", stmt: `ALTER TABLE dbo.workflow_defs ADD blocker_5407 INT NULL`}, true, true)
+		})
+		t.Run("admin.drop_tenant on the application login", func(t *testing.T) {
+			dropArm(t, ctxBlocker{desc: "a TABLOCKX on dbo.workflow_tags", stmt: `SELECT TOP 1 1 FROM dbo.workflow_tags WITH (TABLOCKX, HOLDLOCK)`}, true)
+		})
+	})
+}
+
+// ctxBlocker is what holds the procedure up: desc names it in messages, stmt runs in the blocker's
+// transaction and is rolled back with it. warm, when set, runs once BEFORE the blocker is taken, on every
+// attempt: the schema-change blocker only stops the procedure at its INSERT, after it set a tenant, when
+// the procedure already has a cached plan to recompile; with no cached plan (the RCS switch clears them)
+// the compile itself waits, at the top, before anything is set (measured, cleat#5407).
+type ctxBlocker struct {
+	desc, stmt string
+	warm       func(context.Context) error
 }
 
 type ctxReader interface {
@@ -153,7 +210,10 @@ func readSessionContext(t *testing.T, q ctxReader) (int, string) {
 
 // cancelledCallLeavesNothingOnThePool runs `call` on a pool of ONE connection, cancels it while it is
 // blocked inside the procedure, and asserts the next use of the same physical connection reads no tenant.
-func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.DB, blockOn string, call func(context.Context, libraryPrefixQueryer) error) {
+// requireMidCall turns "the cancel left no tenant behind" from a log line into an UNMEASURED failure: it
+// is what the RCS-on arms pass, since there a blocker that stops the procedure before it sets a tenant is
+// the likely fault and a green would have measured nothing.
+func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.DB, b ctxBlocker, requireMidCall bool, call func(context.Context, libraryPrefixQueryer) error) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -180,7 +240,7 @@ func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.
 	}
 
 	// 2. A cancel that arrives while the procedure is inside its loop, on the engine's own path.
-	run := func(pinned bool) (spid int, after string) {
+	run := func(pinned bool) (spid int, after string, offset int) {
 		blocker, err := c.rig.admin.Conn(ctx)
 		if err != nil {
 			t.Fatalf("UNMEASURED: %v", err)
@@ -191,8 +251,13 @@ func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.
 		}
 		release := func() { _ = btx.Rollback(); blocker.Close() }
 		defer release()
-		if _, err := btx.ExecContext(ctx, `SELECT TOP 1 1 FROM `+blockOn+` WITH (TABLOCKX, HOLDLOCK)`); err != nil {
-			t.Fatalf("UNMEASURED: taking the blocking lock on %s: %v", blockOn, err)
+		if b.warm != nil {
+			if err := b.warm(ctx); err != nil {
+				t.Fatalf("UNMEASURED: the warm-up call before the blocker: %v", err)
+			}
+		}
+		if _, err := btx.ExecContext(ctx, b.stmt); err != nil {
+			t.Fatalf("UNMEASURED: taking the blocker (%s): %v", b.desc, err)
 		}
 
 		cctx, cancel := context.WithCancel(ctx)
@@ -214,10 +279,23 @@ func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.
 			go func() { done <- call(cctx, tx) }()
 		}
 		blocked := false
+		var waitType, waiting string
+		offset = -1
 		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline) && !blocked; {
+			// A call that returned while the blocker was held did not wait on it: say so now, and not after
+			// the deadline as "never blocked".
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("UNMEASURED: the call returned %v before session %d blocked on %s", err, spid, b.desc)
+				}
+				t.Fatalf("UNMEASURED: session %d never blocked on %s, so no cancel arrived mid-call (the call completed while it was held)", spid, b.desc)
+			default:
+			}
 			var n int
 			if err := c.rig.admin.QueryRowContext(ctx,
-				`SELECT count(*) FROM sys.dm_exec_requests WHERE session_id = @p1 AND blocking_session_id <> 0`, spid).Scan(&n); err != nil {
+				`SELECT count(*), ISNULL(MAX(r.wait_type), N''), ISNULL(MAX(r.statement_start_offset), -1), ISNULL(MAX(LEFT(REPLACE(REPLACE(SUBSTRING(t.text, r.statement_start_offset/2+1, 400), CHAR(13), N' '), CHAR(10), N' '), 40)), N'')
+				 FROM sys.dm_exec_requests r OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t WHERE r.session_id = @p1 AND r.blocking_session_id <> 0`, spid).Scan(&n, &waitType, &offset, &waiting); err != nil {
 				t.Fatalf("UNMEASURED: reading dm_exec_requests: %v", err)
 			}
 			if blocked = n > 0; !blocked {
@@ -225,8 +303,9 @@ func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.
 			}
 		}
 		if !blocked {
-			t.Fatalf("UNMEASURED: session %d never blocked on %s, so no cancel arrived mid-call (READ_COMMITTED_SNAPSHOT on would do this: a snapshot reader does not wait for a table lock)", spid, blockOn)
+			t.Fatalf("UNMEASURED: session %d never blocked on %s, so no cancel arrived mid-call", spid, b.desc)
 		}
+		t.Logf("session %d blocked (wait %s, at offset %d %q) on %s", spid, waitType, offset, waiting, b.desc)
 		cancel()
 		select {
 		case err := <-done:
@@ -248,18 +327,29 @@ func cancelledCallLeavesNothingOnThePool(t *testing.T, c *prefixCase, pool *sql.
 				t.Fatalf("UNMEASURED: the next use was session %d, not the cancelled %d", spid2, spid)
 			}
 		}
-		return spid, after
+		return spid, after, offset
 	}
 
 	// The same session, before the pool can reset it: shows the cancel really arrived inside the procedure.
 	// If a procedure ever restores itself on an attention this reads no tenant; that is good news and not a
 	// failure, since the guard in 1 and the assertion below still hold.
-	if spid, same := run(true); same == "<NULL>" {
+	spid, same, midOffset := run(true)
+	if same == "<NULL>" {
+		if requireMidCall {
+			t.Fatalf("UNMEASURED: session %d held no tenant after the cancel, so the cancel did not arrive mid-procedure (%s stopped it before it set one, or it restored itself)", spid, b.desc)
+		}
 		t.Logf("session %d held no tenant after a cancel: the procedure restored itself, or the cancel came before it set one", spid)
 	} else {
 		t.Logf("session %d still held tenant %s after the cancel, so the cancel arrived mid-procedure", spid, same)
 	}
-	spid, after := run(false)
+	spid, after, offset := run(false)
+	// The attempt asserted on below returns to the pool before it can be read, so it cannot show a tenant
+	// itself. Under RCS on the blocker only stops the procedure past the tenant setter when a plan is cached,
+	// and the warm-up is repeated on every attempt, so this attempt is held to the position the pinned one
+	// was shown to hold a tenant at: the same statement offset, and not -1 (the wait in the compile at the top).
+	if requireMidCall && (offset < 0 || offset != midOffset) {
+		t.Fatalf("UNMEASURED: the attempt asserted on waited at statement offset %d, not at offset %d where the pinned attempt held a tenant, so it is not shown to be a cancel mid-procedure (%s)", offset, midOffset, b.desc)
+	}
 	if after != "<NULL>" {
 		t.Errorf("the next use of connection %d after a cancelled call read tenant %q: the pool handed a tenant to a statement that never chose it", spid, after)
 	}
