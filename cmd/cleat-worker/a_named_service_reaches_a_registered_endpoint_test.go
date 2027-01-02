@@ -37,6 +37,10 @@ func allowLoopbackForTest() *engine.EgressGuard {
 func TestANamedServiceReachesItsRegisteredEndpoint(t *testing.T) {
 	var gotPath, gotKey, gotTrace, gotBody, gotCT string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isServiceCall(r) {
+			http.NotFound(w, r)
+			return
+		}
 		gotPath = r.URL.Path
 		gotKey = r.Header.Get("Idempotency-Key")
 		gotTrace = r.Header.Get("traceparent")
@@ -58,6 +62,7 @@ func TestANamedServiceReachesItsRegisteredEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("call: %v", err)
 	}
+	sendStrays(t, srv.URL)
 
 	if resp != `{"charged":true}` {
 		t.Errorf("response = %q", resp)
@@ -85,12 +90,20 @@ func TestANamedServiceReachesItsRegisteredEndpoint(t *testing.T) {
 // a registration changes only the service it names.
 func TestARegisteredEndpointWinsOverTheCatchAll(t *testing.T) {
 	var reachedNamed, reachedCatchAll bool
-	named := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	named := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isServiceCall(r) {
+			http.NotFound(w, r)
+			return
+		}
 		reachedNamed = true
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	defer named.Close()
-	catchAll := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	catchAll := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isServiceCall(r) {
+			http.NotFound(w, r)
+			return
+		}
 		reachedCatchAll = true
 		_, _ = w.Write([]byte(`{}`))
 	}))
@@ -105,6 +118,8 @@ func TestARegisteredEndpointWinsOverTheCatchAll(t *testing.T) {
 	if _, err := c.Call(context.Background(), "billing", "charge", `{}`); err != nil {
 		t.Fatalf("registered service: %v", err)
 	}
+	sendStrays(t, named.URL)
+	sendStrays(t, catchAll.URL)
 	if !reachedNamed || reachedCatchAll {
 		t.Errorf("registered=%v catchAll=%v; the registration must win", reachedNamed, reachedCatchAll)
 	}
@@ -113,6 +128,8 @@ func TestARegisteredEndpointWinsOverTheCatchAll(t *testing.T) {
 	if _, err := c.Call(context.Background(), "unregistered", "op", `{}`); err != nil {
 		t.Fatalf("unregistered service: %v", err)
 	}
+	sendStrays(t, named.URL)
+	sendStrays(t, catchAll.URL)
 	if reachedNamed || !reachedCatchAll {
 		t.Errorf("registered=%v catchAll=%v; an unregistered service must still fall "+
 			"through to --bench-svc-url", reachedNamed, reachedCatchAll)
@@ -179,7 +196,11 @@ func TestARegisteredEndpointIsStillSubjectToTheEgressFloor(t *testing.T) {
 // is. This is the case the first version of the test above forbade.
 func TestARegisteredEndpointOnLoopbackIsReachable(t *testing.T) {
 	var reached bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isServiceCall(r) {
+			http.NotFound(w, r)
+			return
+		}
 		reached = true
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
@@ -195,6 +216,7 @@ func TestARegisteredEndpointOnLoopbackIsReachable(t *testing.T) {
 			"ordinary deployment (a sidecar, or a cluster-internal name), and refusing "+
 			"it deletes the feature rather than securing it", err)
 	}
+	sendStrays(t, srv.URL)
 	if !reached {
 		t.Error("the call reported success without reaching the server")
 	}
