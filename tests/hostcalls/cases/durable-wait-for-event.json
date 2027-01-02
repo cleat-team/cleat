@@ -23,7 +23,7 @@
   "na": {
     "V.input": "n/a: the input is opaque text the claim function receives (engine/wait_for_event.go hands it to the plugin unread), so the host refuses nothing and there is no validation outcome to observe (plugin-call.json states the same)",
     "V.names": "n/a: any string is a valid signal name to wait for; a name no delivery carries simply never completes (durable-await-signals.json states the same)",
-    "V.timeout-ms": "n/a: the host accepts every timeout (a zero or negative one is a timeout failure after one claim, not a refusal), and the refusals that do exist are the SDKs' own and differ by ABI (core refuses 0 or less, the component binding refuses above 100 years), so they are L.timeout.* outcomes carried by split pairs, whose halves must credit the same IDs; a V credit would be true of one half only"
+    "V.timeout-ms": "n/a: the host accepts every timeout (a zero or negative one is a timeout failure after one claim, not a refusal), and the refusals that do exist are the SDKs' own and differ by ABI: the Python component binding refuses one above 100 years (wfe/max-timeout-component, wfe/wrapped-timeout-refused) and clamps a negative one to 0, while the Rust core binding checks nothing and hands the host the value as given; those are L.timeout.* outcomes carried by split pairs, whose halves must credit the same IDs, so a V credit would be true of one half only"
   },
   "codes": {
     "0": {
@@ -33,10 +33,10 @@
     "3": {},
     "5": {},
     "2": {
-      "na": "n/a: code 2 is produced (waitForEventTimeout packs callFailureCode after a timeout) and the Python half of the zero and negative pairs observes it, but the Go half refuses before the host with no code, and a split's halves must credit the same IDs, so no single-ABI case states it; UNMEASURED as a credit"
+      "na": "n/a: code 2 is produced (waitForEventTimeout packs callFailureCode after a timeout) and wfe/zero-timeout and both negative-timeout halves reach it on Python and Rust, but they assert the host's timeout text (\"within Nms\") and not a numeric code, so the code is not stated as a credit here; UNMEASURED as a credit"
     },
     "4": {
-      "na": "n/a: the host refuses an invalid plugin or function name with code 4 on a component (Python measures [4] on wfer/empty-plugin), but the Go adapter carries no classification, so the case asserts only that the step raised and the code is not a credit"
+      "na": "n/a: the host refuses an empty plugin or function name before any claim, but wfe/empty-plugin and wfe/empty-function assert only that the step raised, so no code is observed and code 4 is not a credit; UNMEASURED as a credit"
     },
     "6": {
       "na": "n/a: only cleat_call_retry's policy is checked against the tenant's host-retry budget (engine/durablecalls.go:608); a wait has no policy"
